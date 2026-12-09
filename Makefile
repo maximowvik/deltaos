@@ -18,6 +18,10 @@ SRC_DIR      := $(MAKEFILE_DIR)
 BUILD_DIR    := $(MAKEFILE_DIR)/os
 BOOT_DIR     := $(BUILD_DIR)/boot
 KERNEL_DIR   := $(BUILD_DIR)/kernel
+PROGRAMS_DIR := $(CURDIR)/programs
+CFDISK_SRC   := $(PROGRAMS_DIR)/cfdisk/cfdisk.c
+CFDISK_OBJ   := $(PROGRAMS_DIR)/cfdisk/cfdisk.o
+CFDISK_ELF   := $(PROGRAMS_DIR)/cfdisk/cfdisk.elf
 
 # Tools
 NASM         := nasm
@@ -122,7 +126,7 @@ ISO_IMG        := $(BUILD_DIR)/deltaos.iso
 KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
-                  $(KERNEL_DIR)/block.o $(KERNEL_DIR)/cfdisk.o \
+                  $(KERNEL_DIR)/block.o \
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o
@@ -343,7 +347,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(CFDISK_ELF) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating FAT32 disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -360,6 +364,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(MAKE
 	    volume="$$img@@$$(( $(FAT32_PART_LBA) * 512 ))"; \
 	    mcopy -i "$$volume" "$(BOOT_BIN)" ::BOOT.BIN; \
 	    mcopy -i "$$volume" "$(KERNEL_BIN)" ::KERNEL.BIN; \
+	    mcopy -i "$$volume" "$(CFDISK_ELF)" ::cfdisk.elf; \
 	    mv "$$img" "$@"
 	@echo "Образ диска создан: $@"
 
@@ -372,9 +377,19 @@ $(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(SRC_DIR)/tools/make_iso.py $(MAKEFIL
 	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" --output "$@"
 	@ls -lh "$@"
 
+# Programs: cfdisk
+$(CFDISK_ELF): $(CFDISK_OBJ)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(CFDISK_OBJ): $(CFDISK_SRC) | $(PROGRAMS_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(PROGRAMS_DIR):
+	@mkdir -p $@
+
 # Ensure build directory exists
 $(BUILD_DIR):
-	@mkdir -p $@ $(BOOT_DIR) $(KERNEL_DIR)
+	@mkdir -p $@ $(BOOT_DIR) $(KERNEL_DIR) $(PROGRAMS_DIR)
 
 # =============================================================================
 # Clean targets
