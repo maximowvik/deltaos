@@ -709,7 +709,8 @@ read_sector_lba:
     mov cx, dx                ; CX = LBA % 36
     ; sector = (LBA % 36) / 18 + 1
     mov bx, cx
-    div word 18                ; AX = quotient, BX = remainder... (упрощение ниже)
+    mov bx, 18
+    div bx              ; AX = quotient, DX = remainder
     ; Проще: sector = ((LBA % 36) / 18) + 1
     mov ax, cx
     xor dx, dx

@@ -1,0 +1,366 @@
+#include "shell.h"
+#include "drivers/filesystem/fs.h"
+#include "cfdisk.h"
+#include "vga.h"
+#include "interrupts.h"
+#include "acpi.h"
+#include "rtc.h"
+#include "rtc_format.h"
+#include "status.h"
+#include "version.h"
+#include "input/keyboard/keyboard.h"
+#include "input/keyboard/ps2.h"
+
+/* Command line buffer */
+static char cmd_line[128];
+static int cmd_pos = 0;
+static int cmd_overflow = 0;
+
+/* Serial COM1 output */
+static inline u8 ser_inb(u16 port) {
+    u8 val;
+    __asm__ volatile("inb %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+static inline void ser_outb(u16 port, u8 val) {
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline void serial_out(u8 val) {
+    u16 port = 0x3F8;
+    while (!(ser_inb(port + 5) & 0x20)) { }
+    ser_outb(port, val);
+}
+
+static void serial_print(const char* s) {
+    while (*s) serial_out(*s++);
+}
+
+/* Print to both VGA (с цветом) и serial */
+static void out(const char* s, unsigned short fg) {
+    print_string(s, fg, COLOR_DEFAULT);
+    serial_print(s);
+}
+
+/* Print to both VGA (default color) and serial */
+static void dbg_print(const char* s) {
+    vga_print(s);
+    serial_print(s);
+}
+
+/* Print a 16-bit value as hex to both VGA and serial (e.g. 0x0604) */
+static void dbg_print_hex16(unsigned short v) {
+    static const char hexdig[] = "0123456789ABCDEF";
+    char buf[5];
+    buf[0] = hexdig[(v >> 12) & 0xF];
+    buf[1] = hexdig[(v >> 8) & 0xF];
+    buf[2] = hexdig[(v >> 4) & 0xF];
+    buf[3] = hexdig[v & 0xF];
+    buf[4] = '\0';
+    print_string(buf, VGA_YELLOW, COLOR_DEFAULT);
+    serial_print(buf);
+}
+
+static void shell_prompt(void) {
+    print_string("deltaos> ", VGA_LIGHTGREEN, COLOR_DEFAULT);
+    serial_print("deltaos> ");
+}
+
+static void fs_output(const char *s, unsigned short fg) {
+    print_string(s, fg, COLOR_DEFAULT);
+    serial_print(s);
+}
+
+static void shell_backspace(void) {
+    if (cmd_pos > 0) {
+        cmd_pos--;
+        cmd_line[cmd_pos] = '\0';
+        vga_backspace();
+    }
+}
+
+static void shell_clear(void) {
+    vga_clear_screen();
+}
+
+static void shell_help(void) {
+    out("Available commands:\n", VGA_LIGHTCYAN);
+    dbg_print("  ls [path], mkdir path, touch path, cat file\n  rm file, rm -rf path\n");
+    dbg_print("  cd [path]    - Change directory (cd - returns to previous)\n");
+    dbg_print("  drives/lsblk - List IDE drives and their partitions (FAT/NTFS)\n");
+    dbg_print("  cfdisk [drv] - Partition editor for a drive (default: current)\n");
+    dbg_print("  pwd          - Show current directory\n");
+    dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
+    dbg_print("    e.g. date '+%d %B %Y %T'\n");
+
+    print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
+    vga_print("- Shut down the system\n");
+
+    print_string("  power reboot ", VGA_YELLOW, COLOR_DEFAULT);
+    vga_print("- Reboot the system\n");
+
+    print_string("  power sleep  ", VGA_YELLOW, COLOR_DEFAULT);
+    vga_print("- Show sleep support status\n");
+
+    print_string("  acpi info    ", VGA_YELLOW, COLOR_DEFAULT);
+    vga_print("- Show ACPI details (PM1a_CNT, XSDT)\n");
+
+    print_string("  clear        ", VGA_YELLOW, COLOR_DEFAULT);
+    vga_print("- Clear the screen\n");
+
+    print_string("  help         ", VGA_YELLOW, COLOR_DEFAULT);
+    vga_print("- Show this help\n");
+}
+
+static int str_eq(const char* a, const char* b) {
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static void shell_date(const char *arg) {
+    rtc_datetime_t date;
+    char format[128];
+    char text[1024];
+    const char *spec = "%F %T";
+    char quote = 0;
+    unsigned n = 0;
+
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (*arg) {
+        if (*arg == '\'' || *arg == '"') quote = *arg++;
+        if (*arg++ != '+') { dbg_print("date: expected +FORMAT\n"); return; }
+        if (!quote && (*arg == '\'' || *arg == '"')) quote = *arg++;
+        while (*arg && (!quote || *arg != quote)) {
+            if (n >= sizeof(format) - 1) { dbg_print("date: format too long\n"); return; }
+            format[n++] = *arg++;
+        }
+        if (quote) {
+            if (*arg++ != quote) { dbg_print("date: unterminated quote\n"); return; }
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            if (*arg) { dbg_print("date: unexpected argument\n"); return; }
+        }
+        format[n] = '\0';
+        spec = format;
+    }
+    if (!rtc_read_datetime(&date)) {
+        out("date: RTC unavailable or invalid\n", VGA_LIGHTRED);
+        return;
+    }
+    if (rtc_format_datetime(text, sizeof(text), spec, &date) < 0) {
+        out("date: formatted output too long or invalid\n", VGA_LIGHTRED);
+        return;
+    }
+    dbg_print(text);
+    dbg_print("\n");
+}
+
+static void copy_string(char *dest, const char *src) {
+    while ((*dest++ = *src++) != '\0') { }
+}
+
+/* Current directory for display: bare path on drive 0's auto volume so
+ * the default "pwd" output stays "/..."; "N:/..." on other drives and
+ * "NpM:/..." on a specific partition. */
+static void print_cur_dir(void) {
+    unsigned drive = fs_get_cur_drive();
+    unsigned slot = fs_get_cur_slot();
+    if (drive || slot) {
+        char prefix[8];
+        unsigned n = 0;
+        prefix[n++] = (char)('0' + drive);
+        if (slot) {
+            char digits[4];
+            unsigned d = 0;
+            prefix[n++] = 'p';
+            if (!slot) digits[d++] = '0';
+            while (slot) { digits[d++] = (char)('0' + slot % 10); slot /= 10; }
+            while (d) prefix[n++] = digits[--d];
+        }
+        prefix[n++] = ':';
+        prefix[n] = '\0';
+        dbg_print(prefix);
+    }
+    dbg_print(fs_get_cur_dir());
+}
+
+static void shell_cd(const char *arg) {
+    static char previous[FS_PATH_CAP]; /* always in "N:/bare" or "NpM:/bare" form */
+    char old_locator[FS_PATH_CAP];
+    char path[FS_PATH_CAP];
+    unsigned old_drive;
+    int length = 0;
+    int print_dir = 0;
+
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    while (*arg && length < (int)sizeof(path) - 1) path[length++] = *arg++;
+    while (length && (path[length - 1] == ' ' || path[length - 1] == '\t')) --length;
+    path[length] = '\0';
+    if (str_eq(path, "-")) {
+        if (!previous[0]) { dbg_print("cd: OLDPWD not set\n"); return; }
+        copy_string(path, previous);
+        print_dir = 1;
+    } else if (!path[0] || str_eq(path, "~")) {
+        copy_string(path, "/");
+    } else if (path[0] == '~' && path[1] == '/') {
+        int i = 0;
+        do { path[i] = path[i + 1]; } while (path[i++]);
+    }
+    fs_format_cur_locator(old_locator, sizeof(old_locator));
+    old_drive = fs_get_cur_drive();
+    (void)old_drive;
+    if (fs_change_dir(path)) {
+        copy_string(previous, old_locator);
+        if (print_dir) { print_cur_dir(); dbg_print("\n"); }
+    }
+}
+
+static void shell_execute(const char* cmd) {
+    if (cmd[0] == '\0') {
+        return;
+    }
+
+    if (str_eq(cmd, "ls")) {
+        fs_command("ls", "");
+    } else if (cmd[0] == 'l' && cmd[1] == 's' && cmd[2] == ' ') {
+        fs_command("ls", cmd + 3);
+    } else if (cmd[0] == 'm' && cmd[1] == 'k' && cmd[2] == 'd' && cmd[3] == 'i' && cmd[4] == 'r' && cmd[5] == ' ') {
+        fs_command("mkdir", cmd + 6);
+    } else if (cmd[0] == 't' && cmd[1] == 'o' && cmd[2] == 'u' && cmd[3] == 'c' && cmd[4] == 'h' && cmd[5] == ' ') {
+        fs_command("touch", cmd + 6);
+    } else if (cmd[0] == 'r' && cmd[1] == 'm' && cmd[2] == ' ') {
+        const char *arg = cmd + 3;
+        if (arg[0] == '-' && arg[1] == 'r' && arg[2] == 'f' && arg[3] == ' ')
+            fs_command("rm -rf", arg + 4);
+        else if (*arg == '-') vga_print("Invalid rm option\n");
+        else fs_command("rm", arg);
+    } else if (str_eq(cmd, "cd")) {
+        shell_cd("");
+    } else if (cmd[0] == 'c' && cmd[1] == 'd' && (cmd[2] == ' ' || cmd[2] == '\t')) {
+        shell_cd(cmd + 3);
+    } else if (cmd[0] == 'c' && cmd[1] == 'a' && cmd[2] == 't' && cmd[3] == ' ') {
+        fs_command("cat", cmd + 4);
+    } else if (str_eq(cmd, "cat")) {
+        fs_command("cat", "");
+    } else if (str_eq(cmd, "drives")) {
+        fs_command("drives", "");
+    } else if (str_eq(cmd, "lsblk")) {
+        fs_command("lsblk", "");
+    } else if (str_eq(cmd, "cfdisk")) {
+        cfdisk_main(fs_get_cur_drive());
+    } else if (cmd[0] == 'c' && cmd[1] == 'f' && cmd[2] == 'd' && cmd[3] == 'i' &&
+               cmd[4] == 's' && cmd[5] == 'k' && cmd[6] == ' ') {
+        const char *arg = cmd + 7;
+        unsigned drive = 0;
+        int ok = 1;
+        while (*arg == ' ' || *arg == '\t') ++arg;
+        if (!*arg) ok = 0;
+        while (*arg && ok) {
+            if (*arg < '0' || *arg > '9') { ok = 0; break; }
+            drive = drive * 10 + (unsigned)(*arg++ - '0');
+            if (drive > 3) ok = 0;
+        }
+        if (ok) cfdisk_main(drive);
+        else dbg_print("cfdisk: usage: cfdisk [drive 0-3]\n");
+    } else if (str_eq(cmd, "pwd")) {
+        print_cur_dir();
+        dbg_print("\n");
+    } else if (str_eq(cmd, "date")) {
+        shell_date("");
+    } else if (cmd[0] == 'd' && cmd[1] == 'a' && cmd[2] == 't' && cmd[3] == 'e' &&
+               (cmd[4] == ' ' || cmd[4] == '\t')) {
+        shell_date(cmd + 5);
+    } else if (str_eq(cmd, "power off")) {
+        out("Powering off...\n", VGA_YELLOW);
+        acpi_poweroff();
+        hw_poweroff();
+    } else if (str_eq(cmd, "power reboot")) {
+        out("Rebooting...\n", VGA_YELLOW);
+        acpi_reboot();
+    } else if (str_eq(cmd, "power sleep")) {
+        out("Sleep (S3) is not supported yet. System stays on.\n", VGA_YELLOW);
+    } else if (str_eq(cmd, "acpi info")) {
+        vga_print("ACPI: ");
+        serial_print("ACPI: ");
+        if (acpi_available()) {
+            out("available", VGA_LIGHTGREEN);
+            vga_print(" (PM1a_CNT at 0x");
+            serial_print(" (PM1a_CNT at 0x");
+            dbg_print_hex16(acpi_pm1a_cnt_port());
+            vga_print(")");
+            serial_print(")");
+            if (acpi_xsdt_addr() != 0) {
+                vga_print(", XSDT present\n");
+                serial_print(", XSDT present\n");
+            } else {
+                vga_print(", RSDT only\n");
+                serial_print(", RSDT only\n");
+            }
+        } else {
+            out("not available\n", VGA_LIGHTRED);
+        }
+    } else if (str_eq(cmd, "clear")) {
+        shell_clear();
+    } else if (str_eq(cmd, "help")) {
+        shell_help();
+    } else {
+        print_string("Unknown command: ", VGA_LIGHTRED, COLOR_DEFAULT);
+        serial_print("Unknown command: ");
+        vga_print(cmd);
+        serial_print(cmd);
+        vga_print("\n");
+        serial_print("\n");
+    }
+}
+
+/* Handle a single produced character from the keyboard driver. */
+static void shell_handle_char(char c) {
+    if (c == '\n') {
+        cmd_line[cmd_pos] = '\0';
+        vga_put_char('\n');
+        serial_print("\n");
+        if (cmd_overflow) dbg_print("Command too long; not executed.\n");
+        else shell_execute(cmd_line);
+        status_refresh();
+        cmd_pos = 0;
+        cmd_overflow = 0;
+        shell_prompt();
+    } else if (c == '\b') {
+        shell_backspace();
+    } else if (c != 0 && cmd_pos < 127) {
+        cmd_line[cmd_pos++] = c;
+        cmd_line[cmd_pos] = '\0';
+        vga_put_char(c);
+        serial_out(c);
+    } else if (c != 0) {
+        cmd_overflow = 1;
+    }
+}
+
+void shell_main(void) {
+    out("DeltaOS Shell v" DELTA_OS_VERSION "\n", VGA_LIGHTCYAN);
+    out("Type 'help' for available commands.\n\n", VGA_LIGHTGRAY);
+    acpi_init();
+    if (acpi_available()) {
+        out("ACPI: found", VGA_LIGHTGREEN);
+        vga_print(" (PM1a_CNT at 0x");
+        serial_print(" (PM1a_CNT at 0x");
+        dbg_print_hex16(acpi_pm1a_cnt_port());
+        vga_print(")\n");
+        serial_print(")\n");
+    } else {
+        out("ACPI: not found\n", VGA_LIGHTRED);
+    }
+    dbg_print("\n");
+    shell_prompt();
+
+    fs_set_output(fs_output);
+
+    while (1) {
+        /* Poll the PS/2 controller; a non-zero return is a fresh char. */
+        char c = keyboard_poll_one();
+        if (c)
+            shell_handle_char(c);
+        status_poll();
+    }
+}

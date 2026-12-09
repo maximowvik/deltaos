@@ -1,0 +1,140 @@
+#include <stdint.h>
+#include "keyboard.h"
+#include "ps2.h"
+
+/* PS/2 keyboard polling driver.
+ * Project runs without an IDT / IRQs, so keys are read by polling
+ * the 8042 controller. This mirrors Kernel-C's keyboard driver API
+ * but adapted to the polling model of deltaos. */
+
+/* Minimal port I/O */
+static inline uint8_t inb(uint16_t port) {
+    uint8_t val;
+    __asm__ volatile("inb %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+/* Scan code -> ASCII (QWERTY set 1). Handles shifts and caps lock. */
+static const char sc_ascii[128] = {
+    0,  27, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b',
+    '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',
+    0,  'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`',   0,
+    '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0,   '*',   0,
+    ' ',  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+};
+
+static const char sc_ascii_shift[128] = {
+    0,  27, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b',
+    '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n',
+    0,  'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~',   0,
+    '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0,   '*',   0,
+    ' ',  0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+};
+
+/* Set when the previous byte was the 0xE0 extended-key prefix; the
+ * next byte is the extended key's own scan code. */
+static int ext_prefix;
+
+/* Read at most one key event (called repeatedly, polling style):
+ * 0 = nothing complete yet, an ASCII char, or a KEY_* code. */
+int keyboard_poll_key(void)
+{
+    uint8_t status = inb(0x64);
+    if ((status & 0x01) == 0)
+        return 0; /* no data */
+
+    uint8_t sc = inb(0x60);
+
+    /* Second byte of an extended (0xE0-prefixed) key: arrows & friends.
+     * Break codes (bit 7) just release the key and are ignored. */
+    if (ext_prefix) {
+        ext_prefix = 0;
+        if (sc & 0x80)
+            return 0;
+        switch (sc) {
+        /* Scan code set 1 (what a translated 8042 / QEMU PS/2 sends) */
+        case 0x48: return KEY_UP;
+        case 0x50: return KEY_DOWN;
+        case 0x4B: return KEY_LEFT;
+        case 0x4D: return KEY_RIGHT;
+        case 0x47: return KEY_HOME;
+        case 0x4F: return KEY_END;
+        case 0x49: return KEY_PGUP;
+        case 0x51: return KEY_PGDN;
+        case 0x52: return KEY_INS;
+        case 0x53: return KEY_DEL;
+        /* Scan code set 2 (raw mode on some real keyboards/controllers
+         * without translation): same keys, different codes. */
+        case 0x75: return KEY_UP;
+        case 0x72: return KEY_DOWN;
+        case 0x6B: return KEY_LEFT;
+        case 0x74: return KEY_RIGHT;
+        case 0x6C: return KEY_HOME;
+        case 0x69: return KEY_END;
+        case 0x7D: return KEY_PGUP;
+        case 0x7A: return KEY_PGDN;
+        case 0x70: return KEY_INS;
+        case 0x71: return KEY_DEL;
+        default:   return 0;
+        }
+    }
+    if (sc == 0xE0) { /* extended-key prefix, key code follows */
+        ext_prefix = 1;
+        return 0;
+    }
+
+    /* Break codes (bit 7 set) only release modifiers */
+    if (sc & 0x80) {
+        uint8_t mk = sc & 0x7F;
+        if (mk == 0x2A || mk == 0x36) /* left/right shift released */
+            keyboard_set_modifiers(0, keyboard_is_ctrl_down(), keyboard_is_caps_lock());
+        else if (mk == 0x1D)          /* ctrl released */
+            keyboard_set_modifiers(keyboard_is_shift_down(), 0, keyboard_is_caps_lock());
+        return 0;
+    }
+
+    /* Modifier make codes */
+    if (sc == 0x2A || sc == 0x36) {   /* left/right shift pressed */
+        keyboard_set_modifiers(1, keyboard_is_ctrl_down(), keyboard_is_caps_lock());
+        return 0;
+    }
+    if (sc == 0x1D) {                 /* ctrl pressed */
+        keyboard_set_modifiers(keyboard_is_shift_down(), 1, keyboard_is_caps_lock());
+        return 0;
+    }
+    if (sc == 0x3A) {                 /* caps lock toggled */
+        keyboard_set_modifiers(keyboard_is_shift_down(), keyboard_is_ctrl_down(),
+                               !keyboard_is_caps_lock());
+        return 0;
+    }
+
+    char c;
+    if (keyboard_is_shift_down())
+        c = (sc < 128) ? sc_ascii_shift[sc] : 0;
+    else
+        c = (sc < 128) ? sc_ascii[sc] : 0;
+
+    /* Caps lock: only affects letters */
+    if (keyboard_is_caps_lock() && c >= 'a' && c <= 'z')
+        c -= 32;
+    else if (keyboard_is_caps_lock() && c >= 'A' && c <= 'Z')
+        c += 32;
+
+    return (unsigned char)c;
+}
+
+/* Historical entry point used by the shell: same translation, but any
+ * produced character is also pushed into the keyboard buffer; extended
+ * keys are consumed silently (the shell has no use for them). */
+char keyboard_poll_one(void)
+{
+    int k = keyboard_poll_key();
+    if (k > 0 && k < 256) {
+        keyboard_push_char((char)k);
+        return (char)k;
+    }
+    return 0;
+}

@@ -77,5 +77,5 @@ error_code db 0
 ; root_dir_sectors = (root_entries*32 + bytes_per_sector - 1) / bytes_per_sector
 root_dir_sectors db 0
 
-; переменная номера диска (MBR сохраняет его в boot_drive)
-boot_drive db 0
+; Pad to 2048 bytes (4 sectors)
+times 2048-($-$$) db 0

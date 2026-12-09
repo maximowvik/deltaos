@@ -1,0 +1,24 @@
+#ifndef DELTA_FS_H
+#define DELTA_FS_H
+/* 127 path bytes, plus an optional volume prefix and the terminating NUL. */
+#define FS_PATH_CAP 130
+#define FS_DRIVE_COUNT 16 /* mirrors BLOCK_DRIVE_COUNT (block.h): IDE + AHCI + floppy + RAID slots */
+void fs_set_output(void (*writer)(const char *text, unsigned short color));
+void fs_command(const char *command, const char *argument);
+/* Returns nonzero only when the current directory was changed successfully. */
+int fs_change_dir(const char *path);
+const char *fs_get_cur_dir(void);
+/* Physical IDE drive (0..3) owning the current directory:
+ * 0 = primary master, 1 = secondary master, 2 = primary slave,
+ * 3 = secondary slave. */
+unsigned fs_get_cur_drive(void);
+/* Partition slot of the current volume for "NpM:" display paths:
+ * 0 = whole-disk/auto volume ("N:/..."), >=1 = partition M ("NpM:/..."). */
+unsigned fs_get_cur_slot(void);
+/* Always-explicit locator of the current directory ("N:/bare" or
+ * "NpM:/bare"), suitable as a cd argument even for drive 0 slot 0. */
+void fs_format_cur_locator(char *buffer, unsigned capacity);
+/* Drop every cached volume/table for a physical drive (after cfdisk
+ * rewrote its partition table) and reset the cwd if it was on it. */
+void fs_invalidate_drive(unsigned drive);
+#endif

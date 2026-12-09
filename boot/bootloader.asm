@@ -1,0 +1,62 @@
+BITS 16
+%include "layout.inc"
+ORG BOOT_ADDR
+
+start:
+  mov ax, 0x0003
+  int 0x10
+
+  mov si, boot_mes
+  call print_info
+  mov si, kernel_name
+  mov dx, KERNEL_ADDR >> 4
+  mov ecx, KERNEL_LIMIT - KERNEL_ADDR
+  call FAT32_LOAD_FILE
+  jc .disk_error
+
+  mov si, entering_to_pm
+  call print_info
+  call set_vbe_mode    ; пробуем включить 800x600x256 (VBE LFB)
+  jmp mov_to_pm
+
+.disk_error:
+  mov si, kernel_error
+  jmp boot_error
+
+; Установка видеорежима вынесена в общий boot/vbe.asm (HDD и ISO).
+%include "vbe.asm"
+
+mov_to_pm:
+  ; DEBUG: entering protected mode
+  mov al, 'P'
+  out 0xE9, al
+
+  in al, 0x92   ; чтение порта и запись значения в AL
+  or al, 2      ; устанавливаем бит №1 в AL (A20 gate bit)
+  out 0x92, al  ; обратно записываем значение из al в  порт 0x92
+
+  cli ; отключаем аппаратные прерывания до настройки IDT
+
+  lgdt [gdt_descriptor]
+
+  mov eax, cr0         ; Установить бит PE(Protected Mode)
+  or eax, 1
+  mov cr0, eax
+
+  ; Far jump to kernel at 0x10000 using flat code segment (selector 8)
+  ; Must use dword to get a 32-bit offset (jmp word truncates 0x10000 -> 0x0000)
+  jmp dword CODE_SEG:KERNEL_ADDR
+
+kernel_name    db 'KERNEL  BIN'
+boot_mes       db 'Loading KERNEL.BIN from FAT32...', 13, 10, 0
+kernel_error   db 'FAT32: cannot load KERNEL.BIN', 13, 10, 0
+entering_to_pm db 'Switching to protected 32-bit mode', 13, 10, 0
+vbe_set        db 'Enabling 800x600 256-color graphics...', 13, 10, 0
+vbe_fail       db 'VBE 800x600x8 unavailable, using VGA text mode', 13, 10, 0
+
+%include "gdt.asm"
+%include "print.asm"
+
+%if ($ - $$) > (KERNEL_ADDR - BOOT_ADDR)
+  %error BOOT.BIN does not fit below the kernel
+%endif

@@ -1,0 +1,7 @@
+#ifndef DELTA_VERSION_H
+#define DELTA_VERSION_H
+
+#define DELTA_OS_VERSION "1.0"
+#define DELTA_KERNEL_VERSION "1.0"
+
+#endif

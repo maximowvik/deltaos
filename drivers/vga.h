@@ -1,0 +1,83 @@
+#ifndef VGA_H
+#define VGA_H
+
+#define VGA_ADDRESS 0xB8000
+#define VGA_WIDTH 80
+#define VGA_HEIGHT 25
+
+#define GET_INDEX(x, y) ((y) * VGA_WIDTH + (x))
+#define VGA_COLOR(fg, bg) ((bg) << 4 | (fg))
+
+#define VGA_BLACK   0
+#define VGA_BLUE    1
+#define VGA_GREEN   2
+#define VGA_CYAN    3
+#define VGA_RED     4
+#define VGA_MAGENTA 5
+#define VGA_BROWN   6
+#define VGA_LIGHTGRAY 7
+#define VGA_WHITE   7
+#define VGA_DARKGRAY    8
+#define VGA_LIGHTBLUE   9
+#define VGA_LIGHTGREEN  10
+#define VGA_LIGHTCYAN   11
+#define VGA_LIGHTRED    12
+#define VGA_LIGHTMAGENTA 13
+#define VGA_YELLOW      14
+#define VGA_BRIGHTWHITE 15
+
+/* Фоновый цвет по умолчанию для графического режима (индекс в 256-цветной
+ * палитре; консоль сама прошивает стандартную VGA/xterm-256 палитру, см.
+ * fb_load_palette()): тёмно-синий как в DOS-редакторах, в кубе 6x6x6. */
+#define FB_DEFAULT_BG 18
+#define FB_DEFAULT_FG VGA_BRIGHTWHITE
+
+#define COLOR_DEFAULT 0xFFFF
+
+/* Выбор backend'а: вызывается ядром до первого вывода.
+ * Если адрес framebuffer'а ненулевой, включается графическая консоль
+ * (fb.addr хранится в boot_info, см. boot/bootinfo.h). */
+void vga_init_framebuffer(unsigned int addr, unsigned int pitch,
+                          unsigned int width, unsigned int height);
+
+/* Draw the fixed top row without moving the console cursor. */
+void vga_set_status_line(const char *left, const char *right);
+
+/* Basic output */
+void print_char(char c, unsigned short fg_color, unsigned short bg_color);
+void print_string(const char *str, unsigned short fg_color, unsigned short bg_color);
+void clear_screen(void);
+void scroll_screen(void);
+
+/* Shell-friendly aliases */
+#define vga_print(str) print_string(str, COLOR_DEFAULT, COLOR_DEFAULT)
+#define vga_put_char(c) print_char(c, COLOR_DEFAULT, COLOR_DEFAULT)
+#define vga_clear_screen() clear_screen()
+
+/* Write one screen cell directly (used by the cfdisk TUI). Coordinates
+ * are absolute screen cells; row 0 is the status bar and is left alone
+ * by callers. Out-of-range coordinates are ignored. */
+void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short bg_color);
+
+/* Actual console size in character cells (80x25 in text mode, fewer
+ * columns in the 800x600 graphics mode: 66). Used by the cfdisk TUI to
+ * lay out its screens so nothing is clipped off-screen. */
+unsigned vga_screen_cols(void);
+unsigned vga_screen_rows(void);
+
+/* Cursor control */
+void vga_update_cursor(int x, int y);
+void vga_get_cursor(int *x, int *y);
+void vga_cursor_init(void);
+void vga_cursor_set_visibility(int visible);
+void vga_cursor_set_shape(int top, int bottom);
+void vga_update_cursor_hw(void);
+
+/* Backspace support */
+void vga_backspace(void);
+
+/* Number printing */
+void print_dec(unsigned int num, unsigned short fg_color, unsigned short bg_color);
+void print_hex(unsigned int num, unsigned short fg_color, unsigned short bg_color);
+
+#endif /* VGA_H */

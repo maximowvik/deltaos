@@ -1,0 +1,907 @@
+#include "fs.h"
+#include "fatfs/ff.h"
+#include "fatfs/string.h"
+#include "drivers/vga.h"
+#include <string.h>
+#include "block.h"
+#include "part.h"
+#include "fatmap.h"
+#include "drivers/filesystem/ntfs/ntfs_delta.h"
+
+/* Filesystem layer: physical IDE drive -> volume (whole disk or one
+ * MBR/GPT partition) -> FAT12/16/32, exFAT (FatFs) or NTFS (read-only,
+ * GRUB driver in drivers/filesystem/ntfs/). Path prefixes:
+ *   N:/path     auto volume of physical drive N (first FAT partition,
+ *               else first NTFS partition, else whole-disk filesystem;
+ *               historical form, N=0 primary master, 1 secondary master)
+ *   NpM:/path   partition M (1-based table slot) of physical drive N
+ *   /path       absolute path on the current volume
+ *   path        relative to the current directory on the current volume
+ * Physical drives: 0 primary master, 1 secondary master,
+ * 2 primary slave, 3 secondary slave (see drivers/ata.h). */
+
+#define PATH_LIMIT 128 /* bare path: at most 127 chars + NUL */
+#define MAX_DEPTH 16
+#define FS_MAX_VOLUMES 16
+
+static FATFS fat_volumes[FF_VOLUMES];
+int delta_fatmap_physical[FF_VOLUMES] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+uint32_t delta_fatmap_offset[FF_VOLUMES];
+
+typedef struct {
+    int used;
+    unsigned drive;          /* physical drive 0-3 */
+    unsigned slot;           /* real partition slot, 0 = whole disk / auto fallback */
+    uint32_t start;          /* first sector of the volume on the drive */
+    uint32_t count;          /* sectors, 0 = unknown */
+    int kind;                /* enum fs_kind */
+    int auto_fallback;       /* probe found nothing: let FatFs auto-search at 0 */
+    int fat_logical;         /* FatFs logical drive, -1 = unassigned */
+    int fat_mounted;
+    delta_ntfs_t ntfs;
+    int ntfs_mounted;
+    int label_ready;
+    char label[32];
+} fs_volume_t;
+
+static fs_volume_t volume_tab[FS_MAX_VOLUMES];
+static int auto_volume[BLOCK_DRIVE_COUNT] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+};
+static part_table_t part_tables[BLOCK_DRIVE_COUNT];
+static int part_table_valid[BLOCK_DRIVE_COUNT];
+static DIR dirs[MAX_DEPTH];
+static FILINFO infos[MAX_DEPTH];
+static char cur_dir[PATH_LIMIT] = "/"; /* bare path, no drive prefix */
+static unsigned cur_drive;             /* physical drive of cur volume */
+static unsigned cur_slot;              /* display slot: 0 auto, >=1 partition */
+static int cur_vol_idx = -1;
+static void (*output_writer)(const char *, unsigned short);
+
+static void output(const char *text, unsigned short color)
+{
+    if (output_writer) output_writer(text, color);
+    else print_string(text, color, COLOR_DEFAULT);
+}
+
+static void print(const char *text)
+{
+    output(text, COLOR_DEFAULT);
+}
+
+static void error(FRESULT r)
+{
+    if (r == FR_NO_FILE || r == FR_NO_PATH) {
+        output("No such file or directory, or not a directory\n", VGA_LIGHTRED);
+    } else if (r == FR_INVALID_NAME) {
+        output("Invalid or too long path\n", VGA_LIGHTRED);
+    } else if (r == FR_NOT_READY) {
+        output("Disk not available\n", VGA_LIGHTRED);
+    } else if (r == FR_DENIED || r == FR_WRITE_PROTECTED) {
+        output("Access denied (read-only, directory not empty, or disk full)\n", VGA_LIGHTRED);
+    } else if (r == FR_EXIST) {
+        output("File or directory already exists\n", VGA_LIGHTRED);
+    } else if (r == FR_NO_FILESYSTEM) {
+        output("No supported filesystem on this volume\n", VGA_LIGHTRED);
+    } else if (r == FR_INVALID_DRIVE || r == FR_NOT_ENABLED) {
+        output("No such drive or volume\n", VGA_LIGHTRED);
+    } else {
+        char code[] = { '0' + r / 10, '0' + r % 10, '\n', 0 };
+        output("Filesystem error: ", VGA_LIGHTRED);
+        print(code + (r < 10));
+    }
+}
+
+static int same(const char *a, const char *b)
+{
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+static int is_digit_char(char c) { return c >= '0' && c <= '9'; }
+
+static const part_table_t *get_table(unsigned drive)
+{
+    if (drive >= BLOCK_DRIVE_COUNT) return 0;
+    if (part_table_valid[drive]) return &part_tables[drive];
+    if (!part_read_table(drive, &part_tables[drive])) return 0; /* do not cache absence */
+    part_table_valid[drive] = 1;
+    return &part_tables[drive];
+}
+
+static int find_volume_by_start(unsigned drive, uint32_t start)
+{
+    unsigned i;
+    for (i = 0; i < FS_MAX_VOLUMES; ++i)
+        if (volume_tab[i].used && volume_tab[i].drive == drive &&
+            volume_tab[i].start == start)
+            return (int)i;
+    return -1;
+}
+
+static int create_volume(unsigned drive, uint32_t start, unsigned slot,
+                         uint32_t count, int kind, int auto_fallback)
+{
+    unsigned i;
+    int existing = find_volume_by_start(drive, start);
+    if (existing >= 0) {
+        if (auto_fallback) volume_tab[existing].auto_fallback = 1;
+        return existing;
+    }
+    for (i = 0; i < FS_MAX_VOLUMES; ++i) {
+        if (!volume_tab[i].used) {
+            fs_volume_t *vol = &volume_tab[i];
+            memset(vol, 0, sizeof(*vol));
+            vol->used = 1;
+            vol->drive = drive;
+            vol->slot = slot;
+            vol->start = start;
+            vol->count = count;
+            vol->kind = kind;
+            vol->auto_fallback = auto_fallback;
+            vol->fat_logical = -1;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int get_auto_volume(unsigned drive, FRESULT *err)
+{
+    const part_table_t *table;
+    int kinds[PART_MAX];
+    unsigned i;
+    int fat_part = -1, ntfs_part = -1;
+
+    *err = FR_OK;
+    if (drive >= BLOCK_DRIVE_COUNT) { *err = FR_INVALID_DRIVE; return -1; }
+    if (auto_volume[drive] >= 0 && volume_tab[auto_volume[drive]].used)
+        return auto_volume[drive];
+    if (!block_present(drive)) { *err = FR_NOT_READY; return -1; }
+    table = get_table(drive);
+    if (!table) { *err = FR_NOT_READY; return -1; }
+
+    if (table->whole_disk_fs) {
+        int kind = part_probe_fs(drive, 0);
+        int idx = create_volume(drive, 0, 0, block_sector_count(drive), kind, 0);
+        if (idx < 0) *err = FR_NOT_ENABLED;
+        else auto_volume[drive] = idx;
+        return idx;
+    }
+    for (i = 0; i < table->count; ++i) {
+        kinds[i] = part_probe_fs(drive, table->parts[i].start);
+        if (fat_part < 0 && (kinds[i] == FSK_FAT12 || kinds[i] == FSK_FAT16 ||
+                             kinds[i] == FSK_FAT32 || kinds[i] == FSK_EXFAT))
+            fat_part = (int)i;
+        if (ntfs_part < 0 && kinds[i] == FSK_NTFS)
+            ntfs_part = (int)i;
+    }
+    {
+        int chosen = fat_part >= 0 ? fat_part : ntfs_part;
+        if (chosen >= 0) {
+            const part_entry_t *part = &table->parts[chosen];
+            int idx = create_volume(drive, part->start, part->slot, part->count,
+                                    kinds[chosen], 0);
+            if (idx < 0) *err = FR_NOT_ENABLED;
+            else auto_volume[drive] = idx;
+            return idx;
+        }
+    }
+    /* Nothing probed as a known filesystem: keep the historical FatFs
+     * auto-search behaviour on the whole disk as a fallback. */
+    {
+        int idx = create_volume(drive, 0, 0, block_sector_count(drive), FSK_NONE, 1);
+        if (idx < 0) *err = FR_NOT_ENABLED;
+        else auto_volume[drive] = idx;
+        return idx;
+    }
+}
+
+static int get_partition_volume(unsigned drive, unsigned slot, FRESULT *err)
+{
+    const part_table_t *table;
+    unsigned i;
+    *err = FR_OK;
+    if (drive >= BLOCK_DRIVE_COUNT) { *err = FR_INVALID_DRIVE; return -1; }
+    if (!block_present(drive)) { *err = FR_NOT_READY; return -1; }
+    table = get_table(drive);
+    if (!table) { *err = FR_NOT_READY; return -1; }
+    for (i = 0; i < table->count; ++i) {
+        if (table->parts[i].slot == slot) {
+            int kind = part_probe_fs(drive, table->parts[i].start);
+            int idx = create_volume(drive, table->parts[i].start, slot,
+                                    table->parts[i].count, kind, 0);
+            if (idx < 0) *err = FR_NOT_ENABLED;
+            return idx;
+        }
+    }
+    *err = FR_NO_PATH;
+    return -1;
+}
+
+static int volume_is_fat(const fs_volume_t *vol)
+{
+    return vol->auto_fallback || vol->kind == FSK_FAT12 || vol->kind == FSK_FAT16 ||
+           vol->kind == FSK_FAT32 || vol->kind == FSK_EXFAT;
+}
+
+static FRESULT ensure_mounted(int vol_idx)
+{
+    fs_volume_t *vol = &volume_tab[vol_idx];
+    if (!block_present(vol->drive)) return FR_NOT_READY;
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+        if (vol->ntfs_mounted) return FR_OK;
+        if (delta_ntfs_mount(&vol->ntfs, vol->drive, vol->start)) {
+            vol->ntfs_mounted = 1;
+            return FR_OK;
+        }
+        return FR_NO_FILESYSTEM;
+    }
+    if (!volume_is_fat(vol)) return FR_NO_FILESYSTEM;
+    if (vol->fat_mounted) return FR_OK;
+    if (vol->fat_logical < 0) {
+        unsigned i;
+        for (i = 0; i < FF_VOLUMES; ++i) {
+            if (delta_fatmap_physical[i] < 0) {
+                delta_fatmap_physical[i] = (int)vol->drive;
+                delta_fatmap_offset[i] = vol->start;
+                vol->fat_logical = (int)i;
+                break;
+            }
+        }
+        if (vol->fat_logical < 0) return FR_NOT_ENABLED;
+    }
+    {
+        char path[3];
+        FRESULT r;
+        path[0] = (char)('0' + vol->fat_logical);
+        path[1] = ':';
+        path[2] = '\0';
+        r = f_mount(&fat_volumes[vol->fat_logical], path, 1);
+        if (r == FR_OK) vol->fat_mounted = 1;
+        return r;
+    }
+}
+
+static void build_fat_path(const fs_volume_t *vol, const char *bare, char *out)
+{
+    out[0] = (char)('0' + (vol->fat_logical >= 0 ? vol->fat_logical : 0));
+    out[1] = ':';
+    memcpy(out + 2, bare, strlen(bare) + 1);
+}
+
+static FRESULT check_directory_fatpath(const char *path)
+{
+    DIR dir;
+    FRESULT r = f_opendir(&dir, path);
+    if (r == FR_OK) r = f_closedir(&dir);
+    return r;
+}
+
+static FRESULT check_bare_directory(int vol_idx, const char *bare)
+{
+    fs_volume_t *vol = &volume_tab[vol_idx];
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+        int is_dir = 0;
+        if (!delta_ntfs_stat(&vol->ntfs, bare, &is_dir, NULL)) return FR_NO_PATH;
+        return is_dir ? FR_OK : FR_NO_PATH;
+    }
+    {
+        char tmp[FS_PATH_CAP];
+        build_fat_path(vol, bare, tmp);
+        return check_directory_fatpath(tmp);
+    }
+}
+
+/* Like rm, refuse explicit final dot components rather than recursively
+ * deleting the directory they resolve to (including with trailing slashes). */
+static int ends_in_dot_component(const char *path)
+{
+    size_t end = strlen(path), start;
+    while (end && path[end - 1] == '/') --end;
+    start = end;
+    while (start && path[start - 1] != '/') --start;
+    return (end - start == 1 && path[start] == '.') ||
+           (end - start == 2 && path[start] == '.' && path[start + 1] == '.');
+}
+
+static FRESULT remove_tree(char *path, unsigned depth)
+{
+    FILINFO *info;
+    FRESULT r;
+    if (depth >= MAX_DEPTH) return FR_NOT_ENOUGH_CORE;
+    info = &infos[depth];
+    r = f_stat(path, info);
+    if (r != FR_OK) return r;
+    if (!(info->fattrib & AM_DIR)) return f_unlink(path);
+    r = f_opendir(&dirs[depth], path);
+    if (r != FR_OK) return r;
+    size_t base = strlen(path);
+    for (;;) {
+        r = f_readdir(&dirs[depth], info);
+        if (r != FR_OK || !info->fname[0]) break;
+        if (same(info->fname, ".") || same(info->fname, "..")) continue;
+        size_t length = strlen(info->fname);
+        if (base + 1 + length >= FS_PATH_CAP) { r = FR_INVALID_NAME; break; }
+        path[base] = '/';
+        memcpy(path + base + 1, info->fname, length + 1);
+        r = remove_tree(path, depth + 1);
+        path[base] = 0;
+        if (r != FR_OK) break;
+        r = f_rewinddir(&dirs[depth]);
+        if (r != FR_OK) break;
+    }
+    FRESULT close_result = f_closedir(&dirs[depth]);
+    if (r == FR_OK) r = close_result;
+    if (r == FR_OK) r = f_unlink(path);
+    return r;
+}
+
+typedef struct {
+    int vol_idx;
+    unsigned drive;        /* physical drive */
+    unsigned slot_display; /* 0 = auto/whole ("N:"), >=1 = partition ("NpM:") */
+    char bare[PATH_LIMIT];
+    char fatpath[FS_PATH_CAP]; /* valid for FAT volumes */
+} resolved_t;
+
+/*
+ * Resolve `path` against the current volume (or an explicit N:/NpM:
+ * prefix) to a normalized bare path. "." components are dropped and
+ * ".." pops one component, but only after the directory accumulated so
+ * far has been verified to exist -- so "missing/.." or "../FILE.TXT/.."
+ * fail instead of silently escaping through a non-directory. The bare
+ * result is at most 127 bytes, exactly like the historical resolver.
+ * When check_final_slash is set and the (post-prefix) input ends in '/',
+ * the resolved path itself must be a directory.
+ *
+ * The selected volume is mounted before any directory is probed; a mount
+ * failure is returned as-is and does not poison later attempts.
+ */
+static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_slash)
+{
+    unsigned drive;
+    unsigned slot_display;
+    const char *segment;
+    int vol_idx;
+    char bare[PATH_LIMIT];
+    const char *p;
+    size_t len;
+    int trailing_slash;
+    FRESULT r;
+
+    if (!path || !*path) return FR_INVALID_NAME;
+
+    /* Parse an optional explicit prefix: "N:/..." or "NpM:/...". Anything
+     * that begins like a prefix (digit, optional p<digits>, colon) but is
+     * not followed by '/' is invalid, e.g. "0:OTHER". */
+    drive = cur_drive;
+    slot_display = cur_slot;
+    segment = path;
+    vol_idx = -1;
+    if (is_digit_char(path[0])) {
+        size_t i = 1;
+        unsigned slot = 0;
+        int has_slot = 0;
+        if (path[i] == 'p' || path[i] == 'P') {
+            size_t j = i + 1;
+            if (is_digit_char(path[j])) {
+                has_slot = 1;
+                while (is_digit_char(path[j])) {
+                    slot = slot * 10 + (unsigned)(path[j] - '0');
+                    if (slot > 128) return FR_INVALID_NAME;
+                    ++j;
+                }
+                i = j;
+            }
+        }
+        if (path[i] == ':') {
+            if (path[i + 1] != '/') return FR_INVALID_NAME;
+            drive = (unsigned)(path[0] - '0');
+            if (drive >= BLOCK_DRIVE_COUNT) return FR_INVALID_NAME;
+            if (has_slot && slot == 0) return FR_INVALID_NAME;
+            slot_display = slot;
+            segment = path + i + 1; /* starts with '/' */
+            if (slot == 0) {
+                vol_idx = get_auto_volume(drive, &r);
+            } else {
+                vol_idx = get_partition_volume(drive, slot, &r);
+            }
+            if (vol_idx < 0) return r;
+        }
+    }
+    if (vol_idx < 0) {
+        /* No prefix: the current volume (lazily its drive's auto volume). */
+        if (strlen(path) >= PATH_LIMIT) return FR_INVALID_NAME;
+        if (cur_vol_idx >= 0 && volume_tab[cur_vol_idx].used &&
+            volume_tab[cur_vol_idx].drive == cur_drive) {
+            vol_idx = cur_vol_idx;
+        } else {
+            vol_idx = get_auto_volume(cur_drive, &r);
+            if (vol_idx < 0) return r;
+        }
+        drive = volume_tab[vol_idx].drive;
+        if (segment != path && segment[0] != '/') {
+            /* unreachable: prefixed segments are absolute, handled above */
+        }
+    } else {
+        if (strlen(path) >= FS_PATH_CAP + 8) return FR_INVALID_NAME;
+    }
+
+    /* Probe nothing before the volume is mounted. */
+    r = ensure_mounted(vol_idx);
+    if (r != FR_OK) return r;
+
+    /* Base bare path. Prefixed and absolute paths start at the volume
+     * root; relative paths continue in the current directory, which is
+     * only meaningful on the current volume (the no-prefix case). */
+    if (segment[0] == '/') {
+        bare[0] = '/';
+        bare[1] = '\0';
+    } else {
+        memcpy(bare, cur_dir, strlen(cur_dir) + 1);
+    }
+    len = strlen(bare);
+
+    trailing_slash = strlen(segment) > 0 && segment[strlen(segment) - 1] == '/';
+    {
+        int allow_space = (volume_tab[vol_idx].kind == FSK_NTFS);
+        p = segment;
+        while (*p) {
+            const char *start;
+            size_t component_len;
+            while (*p == '/') ++p;
+            if (!*p) break;
+            r = check_bare_directory(vol_idx, bare);
+            if (r != FR_OK) return r;
+            start = p;
+            while (*p && *p != '/') {
+                unsigned char c = (unsigned char)*p++;
+                if ((c <= ' ' && !(allow_space && c == ' ')) || c == ':' ||
+                    c == '*' || c == '?' || c == '\\')
+                    return FR_INVALID_NAME;
+            }
+            component_len = (size_t)(p - start);
+            if (component_len == 1 && start[0] == '.') continue;
+            if (component_len == 2 && start[0] == '.' && start[1] == '.') {
+                if (len > 1) {
+                    while (len > 1 && bare[len - 1] != '/') --len;
+                    if (len > 1) --len;
+                    bare[len] = '\0';
+                }
+                continue;
+            }
+            if (len + (len > 1 ? 1 : 0) + component_len >= PATH_LIMIT)
+                return FR_INVALID_NAME;
+            if (len > 1) bare[len++] = '/';
+            memcpy(bare + len, start, component_len);
+            len += component_len;
+            bare[len] = '\0';
+        }
+    }
+    if (check_final_slash && trailing_slash) {
+        r = check_bare_directory(vol_idx, bare);
+        if (r != FR_OK) return r;
+    }
+
+    out->vol_idx = vol_idx;
+    out->drive = drive;
+    out->slot_display = slot_display;
+    memcpy(out->bare, bare, strlen(bare) + 1);
+    build_fat_path(&volume_tab[vol_idx], bare, out->fatpath);
+    return FR_OK;
+}
+
+static void copy_text(char *dst, unsigned capacity, const char *src)
+{
+    unsigned i = 0;
+    if (!dst || !capacity) return;
+    while (src && src[i] && i + 1 < capacity) { dst[i] = src[i]; ++i; }
+    dst[i] = '\0';
+}
+
+static void append_text(char *buf, unsigned capacity, unsigned *len, const char *text)
+{
+    while (*text && *len + 1 < capacity) buf[(*len)++] = *text++;
+    buf[*len] = '\0';
+}
+
+static void append_uint(char *buf, unsigned capacity, unsigned *len, unsigned value)
+{
+    char tmp[12];
+    unsigned n = 0;
+    if (!value) tmp[n++] = '0';
+    while (value) { tmp[n++] = (char)('0' + value % 10); value /= 10; }
+    while (n && *len + 1 < capacity) buf[(*len)++] = tmp[--n];
+    buf[*len] = '\0';
+}
+
+/* Human size from a sector count (512-byte sectors). */
+static void format_size(char *buf, unsigned capacity, uint32_t sectors)
+{
+    unsigned len = 0;
+    buf[0] = '\0';
+    if (sectors >= 2097152u) {          /* >= 1 GiB */
+        append_uint(buf, capacity, &len, sectors / 2097152u);
+        append_text(buf, capacity, &len, "G");
+    } else if (sectors >= 2048u) {      /* >= 1 MiB */
+        append_uint(buf, capacity, &len, sectors / 2048u);
+        append_text(buf, capacity, &len, "M");
+    } else if (sectors >= 2u) {
+        append_uint(buf, capacity, &len, sectors / 2u);
+        append_text(buf, capacity, &len, "K");
+    } else {
+        append_uint(buf, capacity, &len, sectors * 512u);
+        append_text(buf, capacity, &len, "B");
+    }
+}
+
+static void volume_label(int vol_idx, char *buf, unsigned capacity)
+{
+    fs_volume_t *vol = &volume_tab[vol_idx];
+    if (capacity) buf[0] = '\0';
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+        if (!vol->label_ready) {
+            vol->label[0] = '\0';
+            if (ensure_mounted(vol_idx) == FR_OK)
+                (void)delta_ntfs_label(&vol->ntfs, vol->label, sizeof(vol->label));
+            vol->label_ready = 1;
+        }
+        copy_text(buf, capacity, vol->label);
+    } else if (volume_is_fat(vol)) {
+        char tmp[32];
+        part_fat_label(vol->drive, vol->start, tmp, sizeof(tmp));
+        copy_text(buf, capacity, tmp);
+    }
+}
+
+static void print_drives(int detailed)
+{
+    unsigned drive;
+    int any = 0;
+    for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
+        char model[48];
+        char size[16];
+        char line[192];
+        unsigned len;
+        const part_table_t *table;
+        unsigned i;
+
+        if (!block_present(drive)) continue;
+        any = 1;
+        block_model(drive, model, sizeof(model));
+        format_size(size, sizeof(size), block_sector_count(drive));
+        len = 0;
+        line[0] = '\0';
+        if (detailed) append_text(line, sizeof(line), &len, "NAME ");
+        else append_text(line, sizeof(line), &len, "Drive ");
+        append_uint(line, sizeof(line), &len, drive);
+        append_text(line, sizeof(line), &len, ": ");
+        if (model[0]) append_text(line, sizeof(line), &len, model);
+        else append_text(line, sizeof(line), &len, "ATA disk");
+        append_text(line, sizeof(line), &len, " ");
+        append_text(line, sizeof(line), &len, size);
+        if (detailed) {
+            append_text(line, sizeof(line), &len, " disk");
+        }
+        append_text(line, sizeof(line), &len, "\n");
+        print(line);
+
+        table = get_table(drive);
+        if (!table) continue;
+        if (table->is_gpt) print("  GPT partition table\n");
+        if (table->whole_disk_fs) {
+            int kind = part_probe_fs(drive, 0);
+            char label[32];
+            char psize[16];
+            int idx = get_auto_volume(drive, &(FRESULT){0});
+            label[0] = '\0';
+            if (idx >= 0) volume_label(idx, label, sizeof(label));
+            format_size(psize, sizeof(psize), block_sector_count(drive));
+            len = 0; line[0] = '\0';
+            append_text(line, sizeof(line), &len, "  ");
+            append_uint(line, sizeof(line), &len, drive);
+            append_text(line, sizeof(line), &len, "p0: ");
+            append_text(line, sizeof(line), &len, part_fs_name(kind));
+            append_text(line, sizeof(line), &len, " ");
+            append_text(line, sizeof(line), &len, psize);
+            append_text(line, sizeof(line), &len, " (whole disk)");
+            if (label[0]) {
+                append_text(line, sizeof(line), &len, " ");
+                append_text(line, sizeof(line), &len, label);
+            }
+            append_text(line, sizeof(line), &len, "\n");
+            print(line);
+            continue;
+        }
+        for (i = 0; i < table->count; ++i) {
+            const part_entry_t *part = &table->parts[i];
+            int kind = part_probe_fs(drive, part->start);
+            FRESULT err;
+            int idx = get_partition_volume(drive, part->slot, &err);
+            char label[32];
+            char psize[16];
+            label[0] = '\0';
+            if (idx >= 0) volume_label(idx, label, sizeof(label));
+            format_size(psize, sizeof(psize), part->count);
+            len = 0; line[0] = '\0';
+            append_text(line, sizeof(line), &len, "  ");
+            append_uint(line, sizeof(line), &len, drive);
+            append_text(line, sizeof(line), &len, "p");
+            append_uint(line, sizeof(line), &len, part->slot);
+            append_text(line, sizeof(line), &len, ": ");
+            append_text(line, sizeof(line), &len, part_fs_name(kind));
+            append_text(line, sizeof(line), &len, " ");
+            append_text(line, sizeof(line), &len, psize);
+            if (!table->is_gpt) {
+                char typebuf[16];
+                unsigned tlen = 0;
+                typebuf[0] = '\0';
+                append_text(typebuf, sizeof(typebuf), &tlen, " type=0x");
+                {
+                    static const char hex[] = "0123456789ABCDEF";
+                    char two[3];
+                    two[0] = hex[(part->type >> 4) & 0xF];
+                    two[1] = hex[part->type & 0xF];
+                    two[2] = '\0';
+                    append_text(typebuf, sizeof(typebuf), &tlen, two);
+                }
+                append_text(line, sizeof(line), &len, typebuf);
+            }
+            if (label[0]) {
+                append_text(line, sizeof(line), &len, " ");
+                append_text(line, sizeof(line), &len, label);
+            }
+            append_text(line, sizeof(line), &len, "\n");
+            print(line);
+        }
+    }
+    if (!any) print("No drives found\n");
+}
+
+struct ntfs_list_ctx {
+    int failed;
+};
+
+static int ntfs_list_cb(const char *name, int is_dir, void *ctx)
+{
+    (void)ctx;
+    if (!name || !name[0] || name[0] == '$') return 0; /* hide NTFS system files */
+    if (same(name, ".") || same(name, "..")) return 0;
+    print(is_dir ? "[dir]  " : "[file] ");
+    print(name);
+    print("\n");
+    return 0;
+}
+
+static void print_volume_readonly(void)
+{
+    output("Read-only filesystem (NTFS volumes are read-only)\n", VGA_LIGHTRED);
+}
+
+void fs_set_output(void (*writer)(const char *, unsigned short))
+{
+    output_writer = writer;
+}
+
+void fs_command(const char *command, const char *argument)
+{
+    int list = same(command, "ls");
+    int recursive = same(command, "rm -rf");
+    int cat = same(command, "cat");
+    FRESULT r;
+    resolved_t res;
+    fs_volume_t *vol;
+
+    if (same(command, "drives")) { print_drives(0); return; }
+    if (same(command, "lsblk")) { print_drives(1); return; }
+
+    if (!argument || !*argument) {
+        if (!list) { print("Missing path.\n"); return; }
+        argument = ".";
+    }
+    if ((recursive || same(command, "rm")) && ends_in_dot_component(argument)) {
+        print("rm: refusing to remove . or ..\n");
+        return;
+    }
+    r = resolve_path(argument, &res, !same(command, "mkdir"));
+    if (r != FR_OK) { error(r); return; }
+    vol = &volume_tab[res.vol_idx];
+
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback && !list && !cat) {
+        print_volume_readonly();
+        return;
+    }
+    if (!list && !cat && res.bare[1] == '\0') {
+        print("Cannot modify the root directory.\n");
+        return;
+    }
+
+    if (list) {
+        if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+            struct ntfs_list_ctx ctx;
+            ctx.failed = 0;
+            if (!delta_ntfs_list(&vol->ntfs, res.bare, ntfs_list_cb, &ctx))
+                error(FR_NO_PATH);
+            return;
+        }
+        {
+            DIR dir;
+            static FILINFO info;
+            r = f_opendir(&dir, res.fatpath);
+            if (r == FR_OK) {
+                while ((r = f_readdir(&dir, &info)) == FR_OK && info.fname[0]) {
+                    if (info.fattrib & AM_DIR) print("[dir]  ");
+                    else print("[file] ");
+                    print(info.fname);
+                    print("\n");
+                }
+                FRESULT close_result = f_closedir(&dir);
+                if (r == FR_OK) r = close_result;
+            }
+        }
+    } else if (cat) {
+        if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+            int is_dir = 0;
+            delta_ntfs_file_t *file = 0;
+            static char buf[512];
+            if (!delta_ntfs_stat(&vol->ntfs, res.bare, &is_dir, NULL)) {
+                error(FR_NO_PATH);
+                return;
+            }
+            if (is_dir) {
+                output("cat: Is a directory\n", VGA_LIGHTRED);
+                return;
+            }
+            if (!delta_ntfs_open_file(&vol->ntfs, res.bare, &file)) {
+                error(FR_NO_PATH);
+                return;
+            }
+            for (;;) {
+                int n = delta_ntfs_read_file(file, buf, sizeof(buf));
+                if (n < 0) {
+                    delta_ntfs_close_file(file);
+                    output("cat: read error\n", VGA_LIGHTRED);
+                    return;
+                }
+                if (n == 0) break;
+                buf[n] = '\0';
+                print(buf);
+            }
+            delta_ntfs_close_file(file);
+            return;
+        }
+        {
+            FILINFO info;
+            FIL file;
+            static char buf[512];
+            r = f_stat(res.fatpath, &info);
+            if (r != FR_OK) { error(r); return; }
+            if (info.fattrib & AM_DIR) {
+                output("cat: Is a directory\n", VGA_LIGHTRED);
+                return;
+            }
+            r = f_open(&file, res.fatpath, FA_READ);
+            if (r == FR_OK) {
+                UINT n = 0;
+                do {
+                    r = f_read(&file, buf, sizeof(buf) - 1, &n);
+                    if (r == FR_OK && n) {
+                        buf[n] = '\0';
+                        print(buf);
+                    }
+                } while (r == FR_OK && n > 0);
+                FRESULT close_result = f_close(&file);
+                if (r == FR_OK) r = close_result;
+            }
+        }
+    } else if (same(command, "mkdir")) {
+        r = f_mkdir(res.fatpath);
+    } else if (same(command, "touch")) {
+        FIL file;
+        r = f_open(&file, res.fatpath, FA_WRITE | FA_OPEN_ALWAYS);
+        if (r == FR_OK) r = f_close(&file);
+    } else if (recursive) {
+        char copy[FS_PATH_CAP];
+        memcpy(copy, res.fatpath, strlen(res.fatpath) + 1);
+        r = remove_tree(copy, 0);
+    } else {
+        FILINFO info;
+        r = f_stat(res.fatpath, &info);
+        if (r == FR_OK && (info.fattrib & AM_DIR)) {
+            print("rm: directory requires rm -rf\n");
+            return;
+        }
+        if (r == FR_OK) r = f_unlink(res.fatpath);
+    }
+    if (r != FR_OK) error(r);
+}
+
+int fs_change_dir(const char *path)
+{
+    resolved_t res;
+    FRESULT r = resolve_path(path && *path ? path : "/", &res, 1);
+    if (r == FR_OK) r = check_bare_directory(res.vol_idx, res.bare);
+    if (r != FR_OK) {
+        print("cd: ");
+        print(path && *path ? path : "/");
+        print(": ");
+        error(r);
+        return 0;
+    }
+    cur_vol_idx = res.vol_idx;
+    cur_drive = res.drive;
+    cur_slot = res.slot_display;
+    memcpy(cur_dir, res.bare, strlen(res.bare) + 1);
+    return 1;
+}
+
+const char *fs_get_cur_dir(void)
+{
+    return cur_dir; /* bare path, no drive prefix */
+}
+
+unsigned fs_get_cur_drive(void)
+{
+    return cur_drive;
+}
+
+unsigned fs_get_cur_slot(void)
+{
+    return cur_slot;
+}
+
+void fs_invalidate_drive(unsigned drive)
+{
+    unsigned i;
+    int was_current = 0;
+    if (drive >= BLOCK_DRIVE_COUNT) return;
+    if (cur_vol_idx >= 0 && volume_tab[cur_vol_idx].used &&
+        volume_tab[cur_vol_idx].drive == drive)
+        was_current = 1;
+    for (i = 0; i < FS_MAX_VOLUMES; ++i) {
+        fs_volume_t *vol = &volume_tab[i];
+        if (!vol->used || vol->drive != drive) continue;
+        if (vol->fat_mounted && vol->fat_logical >= 0) {
+            char p[3];
+            p[0] = (char)('0' + vol->fat_logical);
+            p[1] = ':';
+            p[2] = '\0';
+            (void)f_mount(NULL, p, 0);
+        }
+        if (vol->fat_logical >= 0) {
+            delta_fatmap_physical[vol->fat_logical] = -1;
+            delta_fatmap_offset[vol->fat_logical] = 0;
+        }
+        if (vol->ntfs_mounted) delta_ntfs_unmount(&vol->ntfs);
+        memset(vol, 0, sizeof(*vol));
+        vol->fat_logical = -1;
+    }
+    auto_volume[drive] = -1;
+    part_table_valid[drive] = 0;
+    memset(&part_tables[drive], 0, sizeof(part_tables[drive]));
+    if (was_current) {
+        cur_vol_idx = -1;
+        cur_slot = 0;
+        cur_dir[0] = '/';
+        cur_dir[1] = '\0';
+        /* cur_drive (physical) intentionally unchanged */
+    }
+}
+
+void fs_format_cur_locator(char *buffer, unsigned capacity)
+{
+    unsigned len = 0;
+    if (!buffer || !capacity) return;
+    buffer[0] = '\0';
+    append_uint(buffer, capacity, &len, cur_drive);
+    if (cur_slot) {
+        append_text(buffer, capacity, &len, "p");
+        append_uint(buffer, capacity, &len, cur_slot);
+    }
+    append_text(buffer, capacity, &len, ":");
+    append_text(buffer, capacity, &len, cur_dir);
+}
+
+
+
