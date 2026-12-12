@@ -7,6 +7,7 @@
 #include "acpi.h"
 #include "rtc.h"
 #include "printk.h"
+#include "vmem.h"
 #include "rtc_format.h"
 #include "status.h"
 #include "version.h"
@@ -97,6 +98,7 @@ static void shell_help(void) {
     dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
     dbg_print("  dmesg        - Show the early kernel log (printk ring)\n");
+    dbg_print("  vmem         - Show virtual memory / paging status (1.2.2)\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
     vga_print("- Shut down the system\n");
@@ -179,6 +181,27 @@ static void shell_dmesg(void) {
     klog_dump(shell_dmesg_emit);
     if (dmesg_last_char != '\n')
         shell_dmesg_emit('\n');
+}
+
+/* Статус виртуальной памяти (TODO 1.2.2): включён ли paging и сколько
+ * страниц замаплено в ядре. Форматируем через ksnprintf, печатаем как
+ * весь shell-вывод — на экран и в serial. */
+static void shell_vmem(void) {
+    char buf[160];
+    vm_space_t *sp = vmem_current_space();
+
+    if (sp && vmem_paging_enabled()) {
+        ksnprintf(buf, sizeof(buf),
+                  "vmem: paging on (4 KiB pages), pd=0x%x, mapped=%u pages\n",
+                  vmem_kernel_pd_phys(), vm_mapped_pages(sp));
+    } else if (sp) {
+        ksnprintf(buf, sizeof(buf),
+                  "vmem: page tables built (pd=0x%x) but paging off\n",
+                  vmem_kernel_pd_phys());
+    } else {
+        ksnprintf(buf, sizeof(buf), "vmem: unavailable (paging off)\n");
+    }
+    dbg_print(buf);
 }
 
 static void copy_string(char *dest, const char *src) {
@@ -395,6 +418,8 @@ static void shell_execute(const char* cmd) {
         shell_date(cmd + 5);
     } else if (str_eq(cmd, "dmesg")) {
         shell_dmesg();
+    } else if (str_eq(cmd, "vmem")) {
+        shell_vmem();
     } else if (str_eq(cmd, "power off")) {
         out("Powering off...\n", VGA_YELLOW);
         acpi_poweroff();

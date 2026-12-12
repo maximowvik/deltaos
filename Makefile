@@ -166,7 +166,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) \
                   $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o \
                   $(PRINTK_O) \
-                  $(KERNEL_DIR)/physmem.o
+                  $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
 $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
@@ -203,7 +203,7 @@ $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
 $(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/idt_asm.o: $(SRC_DIR)/kernel/idt_asm.S | $(KERNEL_DIR)
@@ -216,6 +216,9 @@ $(PRINTK_O): $(PRINTK_C) $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/physmem.o: $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/vmem.o: $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # NB: cfdisk больше не часть ядра — это отдельная ELF-программа,
@@ -254,7 +257,7 @@ $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/fi
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -294,6 +297,15 @@ $(BUILD_DIR)/physmem-test: $(SRC_DIR)/tests/test_physmem.c $(SRC_DIR)/kernel/phy
 
 test-physmem-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_physmem_qemu.py
+
+test-vmem: $(BUILD_DIR)/vmem-test
+	$<
+
+$(BUILD_DIR)/vmem-test: $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c -o $@
+
+test-vmem-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_vmem_qemu.py
 
 test-rtc-format-gnu: $(BUILD_DIR)/rtc-format-gnu-helper
 	$(PYTHON) $(SRC_DIR)/tests/rtc_format_gnu.py $<
@@ -407,11 +419,11 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -594,6 +606,8 @@ help:
 	@echo "  test-printk-qemu  - Проверка printk-баннера в debugcon под QEMU"
 	@echo "  test-physmem      - Host-тест физического аллокатора (bitmap)"
 	@echo "  test-physmem-qemu - Проверка инициализации физ. памяти в QEMU (маркеры GMAPKCY)"
+	@echo "  test-vmem         - Host-тесты виртуальной памяти и CoW (пункт 1.2.2)"
+	@echo "  test-vmem-qemu    - Проверка включения paging в QEMU (маркеры GMAPKCYV)"
 	@echo "  clean             - Удалить артефакты сборки"
 	@echo "  help              - Эта справка"
 	@echo ""

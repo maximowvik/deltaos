@@ -15,6 +15,7 @@
 #include "idt.h"
 #include "printk.h"
 #include "syscall.h"
+#include "vmem.h"
 
 extern void syscall_entry(void);
 
@@ -582,14 +583,22 @@ void idt_exception_handler(uint32_t vector, uint32_t err_code, uint32_t *regs)
     }
     if (vector == 14) { /* page fault: адрес в CR2 */
         uint32_t cr2;
+        vm_space_t *space;
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        /* CoW (пункт 1.2.2): запись в общую read-only страницу может
+         * разрешиться копированием/возвратом writable — тогда просто
+         * возвращаемся, и прерванная инструкция выполнится снова. */
+        space = vmem_current_space();
+        if (space && vm_handle_page_fault(space, cr2, err_code))
+            return;
         klog_print(KLOG_EMERG, "![exc] vector=0x%x err=0x%x cr2=0x%x\n",
                    vector, err_code, cr2);
     } else {
         klog_print(KLOG_EMERG, "![exc] vector=0x%x err=0x%x\n",
                    vector, err_code);
     }
-    /* Исключение — фатально для этой ОС без paging/восстановления. */
+    /* Исключение — фатально: восстановить его можно только для
+     * CoW-записи выше, остальные причины ядру обрабатывать нечем. */
     for (;;) {
         __asm__ volatile("cli; hlt");
     }

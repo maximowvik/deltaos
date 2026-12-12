@@ -30,6 +30,14 @@
   таблица по `MEMMAP_ADDR` 0x6000), bitmap-аллокатор страниц от 1 MiB,
   метка `Y` в debugcon при успешной инициализации.
 
+## Пункт 1.2.2 «Виртуальная память»
+
+- [Virtual memory / paging / CoW](1.2.2-vmem.md) — `kernel/vmem.c`;
+  двухуровневые таблицы 4 KiB без железа (хост-тестируемо), полная
+  identity-карта 4 GiB + CR3/CR0.PG|WP в ядре, refcount'ы кадров, метка `V` в debugcon
+  после `Y` (`v` — paging недоступен), обработчик #PF разрешает только
+  CoW-записи, команда shell `vmem`.
+
 ## Общий контракт boot_info
 
 Загрузчик любого пути оставляет `boot_info_t` (`boot/bootinfo.h`)
@@ -46,7 +54,10 @@
 
 Отладочные метки debugcon (порт `0xE9`), порядок при загрузке:
 UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физическая
-память инициализирована (`N` — отказ). Ошибка загрузчика — метка `!`.
+память инициализирована (`N` — отказ), `V` — виртуальная память:
+таблицы identity-карты построены, CR3 загружен, paging 4 KiB включён
+и проба (в т.ч. CoW page fault) пройдена; `v` — paging недоступен,
+ядро работает без него. Ошибка загрузчика — метка `!`.
 
 ## Тесты загрузки
 
@@ -61,6 +72,8 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-printk-qemu` | `tests/test_printk_qemu.py` | printk-баннер и boot_info в debugcon после `K`/`C` |
 | `make test-physmem` | `tests/test_physmem.c` | host: bitmap-аллокатор (alloc/free, дыры карты, исчерпание) |
 | `make test-physmem-qemu` | `tests/test_physmem_qemu.py` | маркеры `GMAPKCY` на HDD- и ISO-путях |
+| `make test-vmem` | `tests/test_vmem.c` | host: таблицы страниц, map/unmap, CoW/fork, откаты при NOMEM |
+| `make test-vmem-qemu` | `tests/test_vmem_qemu.py` | маркеры `GMAPKCYV` и строка `[vmem] paging on` на HDD- и ISO-путях |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

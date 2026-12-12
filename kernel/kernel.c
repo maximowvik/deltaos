@@ -12,6 +12,7 @@
 #include "version.h"
 #include "panic.h"
 #include "physmem.h"
+#include "vmem.h"
 #include "printk.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
@@ -102,6 +103,31 @@ int main(void)
         } else {
             print_string("Physical memory unavailable\n", VGA_RED,
                          COLOR_DEFAULT);
+        }
+    }
+
+    /* Виртуальная память (TODO 1.2.2): строит таблицы страниц поверх
+     * physmem, identity-картит низкую память/RAM/framebuffer и включает
+     * paging 4 KiB; внутри — пробные map и CoW page fault. Метка 'V'
+     * в debugcon — paging работает, 'v' — ядро живёт без него. */
+    {
+        bool vm_ok = vmem_init();
+
+        __asm__ volatile("outb %0, %1" : :
+                         "a"((uint8_t)(vm_ok ? 'V' : 'v')),
+                         "Nd"((uint16_t)0xE9));
+        if (vm_ok) {
+            print_string("Virtual memory: paging on (4 KiB pages)\n",
+                         VGA_CYAN, COLOR_DEFAULT);
+            klog_print(KLOG_INFO,
+                       "[vmem] paging on: pd=0x%x mapped=%u pages\n",
+                       vmem_kernel_pd_phys(),
+                       vm_mapped_pages(vmem_current_space()));
+        } else {
+            print_string("Virtual memory unavailable (paging off)\n",
+                         VGA_RED, COLOR_DEFAULT);
+            klog_print(KLOG_WARNING,
+                       "[vmem] paging unavailable, running without it\n");
         }
     }
 
