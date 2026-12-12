@@ -11,6 +11,8 @@
 #include "status.h"
 #include "version.h"
 #include "panic.h"
+#include "physmem.h"
+#include "printk.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 
@@ -23,6 +25,23 @@ int main(void)
     /* Полная IDT (исключения + int 0x80) — до любого кода, который
      * может сгенерировать исключение. Прерывания при этом не включаем (sti): poll-ядро обходится без IRQ. */
     idt_init();
+
+    /* Ранний printk/klog (пункт 1.1.4 TODO): debugcon работает уже сейчас,
+     * до VGA, и переживает будущие падения в журнале (shell `dmesg`). */
+    klog_init();
+    klog_print(KLOG_INFO, "[boot] DeltaOS %s (early printk ready)\n",
+               DELTA_OS_VERSION);
+    if (info->magic == BOOTINFO_MAGIC) {
+        klog_print(KLOG_INFO,
+                   "[boot] boot_info ok: total_memory=%u fb=%ux%u@%u "
+                   "fb_addr=0x%x rsdp=0x%x\n",
+                   info->total_memory, info->fb.width, info->fb.height,
+                   info->fb.bpp, info->fb.addr, info->rsdp_addr);
+    } else {
+        klog_print(KLOG_WARNING,
+                   "[boot] boot_info magic invalid (0x%x), text mode assumed\n",
+                   info->magic);
+    }
 
     /* Если загрузчик смог включить VBE-режим — работаем в графике 800x600x256 */
     if (info->magic == BOOTINFO_MAGIC &&
@@ -55,6 +74,35 @@ int main(void)
     {
         print_string("DeltaOS v" DELTA_OS_VERSION " - VGA text mode 80x25\n",
                      VGA_YELLOW, COLOR_DEFAULT);
+    }
+
+    /* Физическая память (TODO 1.2.1): bitmap-аллокатор по карте памяти
+     * загрузчика. Метка 'Y' в debugcon — аллокатор готов и пробная
+     * страница выделяется/освобождается; 'N' — карте нет/памяти нет. */
+    {
+        bool mem_ok = physmem_init();
+        uint32_t probe = 0;
+
+        if (mem_ok) {
+            probe = alloc_page();
+            if (probe != 0)
+                free_page(probe);
+            else
+                mem_ok = false;
+        }
+        __asm__ volatile("outb %0, %1" : :
+                         "a"((uint8_t)(mem_ok ? 'Y' : 'N')),
+                         "Nd"((uint16_t)0xE9));
+        if (mem_ok) {
+            print_string("Physical memory: ", VGA_CYAN, COLOR_DEFAULT);
+            print_dec(physmem_total_pages(), VGA_CYAN, COLOR_DEFAULT);
+            print_string(" pages (free ", VGA_CYAN, COLOR_DEFAULT);
+            print_dec(physmem_free_pages(), VGA_CYAN, COLOR_DEFAULT);
+            print_string(")\n", VGA_CYAN, COLOR_DEFAULT);
+        } else {
+            print_string("Physical memory unavailable\n", VGA_RED,
+                         COLOR_DEFAULT);
+        }
     }
 
     keyboard_init();

@@ -6,6 +6,7 @@
 #include "interrupts.h"
 #include "acpi.h"
 #include "rtc.h"
+#include "printk.h"
 #include "rtc_format.h"
 #include "status.h"
 #include "version.h"
@@ -95,6 +96,7 @@ static void shell_help(void) {
     dbg_print("  pwd          - Show current directory\n");
     dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
+    dbg_print("  dmesg        - Show the early kernel log (printk ring)\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
     vga_print("- Shut down the system\n");
@@ -155,6 +157,28 @@ static void shell_date(const char *arg) {
     }
     dbg_print(text);
     dbg_print("\n");
+}
+
+/* Emit для klog_dump(): символ — на экран и в serial, как весь shell-вывод.
+ * Последний символ запоминаем, чтобы после дампа закрыть строку, если
+ * журнал не закончился переводом строки. */
+static char dmesg_last_char = '\0';
+static void shell_dmesg_emit(char c) {
+    dmesg_last_char = c;
+    vga_put_char(c);
+    serial_out((u8)c);
+}
+
+static void shell_dmesg(void) {
+    if (klog_len() == 0) {
+        dbg_print("dmesg: kernel log is empty\n");
+        return;
+    }
+    dbg_print("--- kernel log ---\n");
+    dmesg_last_char = '\0';
+    klog_dump(shell_dmesg_emit);
+    if (dmesg_last_char != '\n')
+        shell_dmesg_emit('\n');
 }
 
 static void copy_string(char *dest, const char *src) {
@@ -369,6 +393,8 @@ static void shell_execute(const char* cmd) {
     } else if (cmd[0] == 'd' && cmd[1] == 'a' && cmd[2] == 't' && cmd[3] == 'e' &&
                (cmd[4] == ' ' || cmd[4] == '\t')) {
         shell_date(cmd + 5);
+    } else if (str_eq(cmd, "dmesg")) {
+        shell_dmesg();
     } else if (str_eq(cmd, "power off")) {
         out("Powering off...\n", VGA_YELLOW);
         acpi_poweroff();

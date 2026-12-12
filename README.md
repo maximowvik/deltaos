@@ -160,14 +160,14 @@ make run-uefi
 make clean
 ```
 
-> Все образы собираются в каталог `os/` (каталог внесён в `.gitignore`).
+> Все образы собираются в каталог `distr/` (каталог внесён в `.gitignore`).
 
 ### 3.3 Доступные цели `make`
 
 | Цель | Описание |
 |:-----|:---------|
-| `all`, `build`, `image` | Собрать загрузочный образ FAT32-диска (`os/simple_disk.img`) |
-| `iso` | Собрать загрузочный ISO (`os/deltaos.iso`) |
+| `all`, `build`, `image` | Собрать загрузочный образ FAT32-диска (`distr/simple_disk.img`) |
+| `iso` | Собрать загрузочный ISO (`distr/deltaos.iso`) |
 | `run`, `qemu` | Собрать и запустить в QEMU (GTK) |
 | `run-headless` | Запуск без дисплея с `debugcon` в stdio |
 | `run-iso` / `run-iso-headless` | Запуск ISO в QEMU как CD-ROM |
@@ -180,6 +180,7 @@ make clean
 | `test-status` | Проверка панели и даты в QEMU |
 | `test-fs` / `test-fs-qemu` | Тесты файловой системы |
 | `test-panic` | Тест функции паники ядра |
+| `test-printk` / `test-printk-qemu` | Host- и QEMU-тесты раннего printk/klog (пункт 1.1.4) |
 | `clean` | Удалить артефакты сборки |
 | `help` | Справка по целям Makefile |
 
@@ -191,7 +192,7 @@ make clean
 deltaos/
 ├── Makefile              # Сборка образа, ядра, программ, тестов
 ├── README.md             # Этот файл
-├── .gitignore            # Игнорирует каталог os/ (сборка)
+├── .gitignore            # Игнорирует каталог distr/ (сборка) и артефакты
 ├── boot/                 # Загрузчик (BIOS Legacy + UEFI + ISO)
 │   ├── mbr.asm           # Master Boot Record
 │   ├── vbr.asm           # Volume Boot Record (FAT32)
@@ -214,6 +215,7 @@ deltaos/
 │   ├── rtc_format.c, rtc_format.h            # Форматирование времени RTC
 │   ├── status.c, status.h                    # Статус-панель ядра
 │   ├── panic.c, panic.h                      # Обработка критических ошибок
+│   ├── printk.c, printk.h                    # Ранний printk/klog в debugcon, журнал (1.1.4)
 │   ├── elf.c, elf.h            # Загрузка пользовательских ELF-программ
 │   └── version.h
 ├── drivers/              # Драйверы (видео, ввод, файловая система)
@@ -240,7 +242,7 @@ deltaos/
 │   ├── test_fs_qemu.py
 │   ├── test_status_qemu.py
 │   └── test_panic.c
-├── os/                   # Сборочная директория (игнорируется git)
+├── distr/                # Сборочная директория (игнорируется git)
 │   ├── simple_disk.img # Загрузочный образ BIOS-диска (FAT32)
 │   ├── deltaos.iso     # Загрузочный ISO-образ
 │   ├── esp.img         # ESP-образ для UEFI

@@ -8,6 +8,25 @@
 /* Физический адрес, по которому загрузчик оставляет boot_info_t */
 #define BOOT_INFO_ADDR 0x5000
 
+/* Физический адрес, по которому загрузчик оставляет нормализованную карту
+ * памяти (mem_region_t[memmap_count]) для физического аллокатора ядра
+ * (TODO 1.2.1). Должно совпадать с MEMMAP_ADDR в boot/vbe.asm. */
+#define MEMMAP_ADDR 0x6000u
+#define MEMMAP_MAX_ENTRIES 128u
+#define MEMMAP_VERSION 1u
+
+/* Типы записей карты памяти (совместимы с E820 type 1 = usable). */
+#define MEM_REGION_USABLE   1u /* обычная RAM, доступна аллокатору */
+#define MEM_REGION_RESERVED 2u /* всё прочее: занято/ACPI/MMIO/дыры */
+
+/* Нормализованная запись карты памяти: загрузчик переводит сюда E820
+ * (BIOS) и UEFI memory map; адреса/длины обрезаются до 32 бит. */
+typedef struct mem_region {
+    uint32_t base;
+    uint32_t length;
+    uint32_t type; /* MEM_REGION_* */
+} mem_region_t;
+
 typedef struct fb_info {
     uint32_t addr;   /* линейный framebuffer (LFB), физический адрес */
     uint32_t width;  /* пикселей */
@@ -35,6 +54,12 @@ typedef struct boot_info {
      * bpp=8, поле не используется). Добавляется в хвост структуры,
      * чтобы не сдвигать офсеты полей VBE-пути в boot/vbe.asm. */
     uint32_t fb_format;
+    /* Карта памяти для физического аллокатора (TODO 1.2.1): загрузчик
+     * кладёт mem_region_t[memmap_count] по адресу MEMMAP_ADDR и заполняет
+     * эти поля хвостом структуры (офсеты 76/80/84, sizeof = 88). */
+    uint32_t memmap_addr;    /* MEMMAP_ADDR при валидной карте, иначе 0 */
+    uint32_t memmap_count;   /* число записей mem_region_t */
+    uint32_t memmap_version; /* MEMMAP_VERSION */
 } boot_info_t;
 
 /* Значения fb_format: dword пикселя в линейном framebuffer */

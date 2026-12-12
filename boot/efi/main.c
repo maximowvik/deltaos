@@ -115,7 +115,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     efi_file_info_t *info = (efi_file_info_t *)info_buf;
     efi_u64 info_size, kernel_size, kernel_pages;
     efi_physical_address_t kernel_phys = 0;
-    efi_u64 map_size, map_key, desc_size;
+    efi_u64 map_size, map_key, desc_size, map_used = 0;
     efi_u32 desc_version;
     efi_memory_descriptor_t *map = 0;
     efi_u64 total_memory = 0;
@@ -228,6 +228,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
         status = bs->get_memory_map(&sz, map, &map_key, &desc_size, &desc_version);
         if (EFI_ERROR(status))
             die("GetMemoryMap failed", status);
+        map_used = sz; /* фактический размер карты для копии в memmap */
 
         total_memory = 0;
         for (p = (unsigned char *)map, remain = sz; remain >= desc_size;
@@ -247,6 +248,45 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
         /* InvalidParameter: карта изменилась, пробуем ещё раз. */
     }
     dbg_char('X');
+
+    /* Нормализованная карта памяти для физического аллокатора ядра
+     * (TODO 1.2.1): mem_region_t[] по MEMMAP_ADDR. Usable — только
+     * EFI_CONVENTIONAL_MEMORY; остальное (ACPI, GOP, рантайм, дыры)
+     * ядро обязано считать занятым. Карта ещё валидна после EBS,
+     * память identity-mapped, адреса линейные. */
+    {
+        mem_region_t *slots = (mem_region_t *)(efi_u64)MEMMAP_ADDR;
+        unsigned char *p;
+        efi_u64 remain;
+        unsigned n = 0;
+
+        for (p = (unsigned char *)map, remain = map_used; remain >= desc_size;
+             p += desc_size, remain -= desc_size) {
+            efi_memory_descriptor_t *d = (efi_memory_descriptor_t *)p;
+            efi_u64 base = d->physical_start;
+            efi_u64 len = d->number_of_pages * 0x1000ULL;
+
+            if (n >= MEMMAP_MAX_ENTRIES)
+                break;
+            if (base >= 0x100000000ULL)
+                continue; /* выше 4 GiB 32-битному ядру не нужно */
+            if (len > 0x100000000ULL - base)
+                len = 0x100000000ULL - base;
+            slots[n].base = (efi_u32)base;
+            slots[n].length = (efi_u32)len;
+            slots[n].type = (d->type == EFI_CONVENTIONAL_MEMORY) ?
+                            MEM_REGION_USABLE : MEM_REGION_RESERVED;
+            n++;
+        }
+        boot_info->memmap_addr = MEMMAP_ADDR;
+        boot_info->memmap_count = n;
+        boot_info->memmap_version = MEMMAP_VERSION;
+    }
+
+    /* Диапазон образа ядра — как на BIOS-пути (kernel_mem_start/end). */
+    boot_info->kernel_mem_start = KERNEL_ADDR_PHYS;
+    boot_info->kernel_mem_end =
+        KERNEL_ADDR_PHYS + (efi_u32)((kernel_size + 0xFFFu) & ~0xFFFu);
 
     /* После ExitBootServices Boot Services недоступны: только прямая
      * работа с памятью. Если ядро читалось не по 0x10000 — копируем.

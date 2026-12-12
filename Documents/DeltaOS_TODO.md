@@ -47,14 +47,63 @@
 - [x] **1.1.3.T2** Host-тест: panic('') и panic с переводом строки  
 
 
+- [x] **1.1.4** Ранний вывод ядра и журнал сообщений (early printk / klog)
+
+  - [x] **1.1.4.1** Форматирующее ядро `kernel/printk.{h,c}`: `kvsnprintf()`/`ksnprintf()`
+    без libc и кучи (конверсии `%c %s %d %i %u %x %X %p %%`, флаги `-`/`0`,
+    ширина, модификаторы длины `l`/`ll`/`z` для чисел; семантика возврата и
+    усечения — как у snprintf; неизвестные конверсии выводятся буквально)
+  - [x] **1.1.4.2** Ранний вывод в debugcon (порт `0xE9`): `kputc()`/`kputs()`/`kprintk()`
+    через заменяемый backend `klog_putchar()` (по умолчанию — `outb`, работает до
+    VGA); уровни `KLOG_EMERG`..`KLOG_DEBUG` и фильтр `klog_print()`/`klog_set_min_level()`
+  - [x] **1.1.4.3** Кольцевой журнал klog в BSS (4 КиБ, перезапись старых байт):
+    `klog_init()`/`klog_len()`/`klog_copy()`/`klog_dump()`/`klog_dropped()` и
+    команда shell `dmesg` для просмотра журнала
+  - [x] **1.1.4.4** Интеграция в ядро: `panic()` и обработчик исключений IDT — через
+    printk (без собственных `dbg_putc`/`dbg_hex32`); `kernel.c` в начале `main()`
+    логирует баннер и сводку `boot_info` (magic, total_memory, framebuffer, RSDP)
+
+### Тесты по пункту 1.1.4
+
+- [x] **1.1.4.T1** Host-тест форматтера (tests/printk_test.c): конверсии, ширина,
+  zero-pad, left-justify, усечение, NULL-строки, INT_MIN, неизвестные спецификаторы
+- [x] **1.1.4.T2** Host-тест журнала и уровней: захват backend'а, фильтр по уровню,
+  кольцевой буфер при переполнении (порядок, счётчик потерянного), copy/dump
+- [x] **1.1.4.T3** Host-регрессия panic() (tests/test_panic.c): линковка настоящих
+  `panic.c`+`printk.c` с подменой backend/halt, в т.ч. panic(NULL)
+- [x] **1.1.4.T4** QEMU-тест debugcon: после маркеров `K`/`C` в выводе есть баннер
+  printk и сводка boot_info (tests/test_printk_qemu.py, `make test-printk-qemu`)
+
+
 ### 1.2 Упpaвлeние памятью (3 недели)
 
-- [ ] **1.2.1** Физичecкая пaмять  
-    
-  - [ ] Peaлизовать dеtectіon памяти (через UEFI)  
-  - [ ] Написать physical memοry allоcator (bitmap)  
-  - [ ] Pеализовать функции аlloc\_page(), free\_page()  
-  - [ ] Дοбaвить тесты аллoкaтoра
+- [x] **1.2.1** Физическая память
+
+  - [x] Расширить протокол загрузки: `mem_region_t` и поля `memmap_addr/count/version`
+    в хвосте `boot_info_t` (офсеты 76/80/84, sizeof 88; нормализованная карта —
+    по `MEMMAP_ADDR` 0x6000, до 128 записей, type 1 = usable RAM)
+  - [x] UEFI: сохранять нормализованную карту памяти из `GetMemoryMap` по
+    `MEMMAP_ADDR` (usable — только `EFI_CONVENTIONAL_MEMORY`) и заполнять
+    `kernel_mem_start/end` (`boot/efi/main.c`)
+  - [x] Legacy BIOS: сохранять E820-записи таблицей `mem_region_t` по
+    `MEMMAP_ADDR` (`boot/biosinfo.asm`, паритет с UEFI)
+  - [x] Bitmap-аллокатор `kernel/physmem.{h,c}`: ядро `physmem_init_regions()`
+    без обращений к железу (хост-тестируемо); управляется память от 1 MiB,
+    bitmap кладётся в конец верхнего usable-региона, образ ядра и сам bitmap
+    резервируются
+  - [x] `physmem_init()` из `boot_info` (fallback по `total_memory`, если карты нет)
+  - [x] `alloc_page()`/`free_page()` и `alloc_pages()`/`free_pages()` + статистика
+    (total/free/used страниц)
+  - [x] Подключение в `kernel/kernel.c`: инициализация при старте, пробная
+    аллокация/освобождение, метка `Y` в debugcon, статистика страниц на консоли
+
+### Тесты по пункту 1.2.1
+
+- [x] **1.2.1.T1** Host-тест аллокатора (tests/test_physmem.c, `make test-physmem`):
+  alloc/free и переиспользование, дыры/reserved-регионы карты, исчерпание,
+  двойной и мусорный free, переинициализация, малый буфер bitmap
+- [x] **1.2.1.T2** QEMU-тест загрузки (tests/test_physmem_qemu.py,
+  `make test-physmem-qemu`): маркеры `GMAPKCY` на FAT32-HDD и ISO-путях
 
 
 - [ ] **1.2.2** Βиртуaльнaя пaмять  

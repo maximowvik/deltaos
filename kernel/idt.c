@@ -6,12 +6,14 @@
  * fault. Теперь idt_init() ставит все 256 векторов: исключения
  * уходят в общий обработчик ниже, 0x80 — в syscall_entry.
  *
- * Обработчик исключений не зависит от VGA: пишет только в debugcon
- * (порт 0xE9, как ранние метки загрузчика/ядра) и останавливает CPU.
+ * Обработчик исключений не зависит от VGA: пишет только в ранний printk
+ * (пункт 1.1.4 TODO: debugcon 0xE9 + журнал klog, без фильтра уровня,
+ * чтобы сбой не потерялся при поднятом пороге) и останавливает CPU.
  * Для IRQ (векторы >= 32) просто логирует номер и делает iret —
  * ядро по-прежнему опрашивает устройства поллингом (IF=0). */
 
 #include "idt.h"
+#include "printk.h"
 #include "syscall.h"
 
 extern void syscall_entry(void);
@@ -548,21 +550,6 @@ static struct {
     uint32_t base;
 } __attribute__((packed)) idtr;
 
-static void dbg_putc(char c)
-{
-    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)c), "Nd"((uint16_t)0xE9));
-}
-
-static void dbg_hex32(uint32_t v)
-{
-    static const char hex[] = "0123456789ABCDEF";
-    int i;
-    dbg_putc('0');
-    dbg_putc('x');
-    for (i = 28; i >= 0; i -= 4)
-        dbg_putc(hex[(v >> i) & 0xF]);
-}
-
 static void idt_set_gate(unsigned i, void *handler)
 {
     uint32_t h = (uint32_t)(uintptr_t)handler;
@@ -587,26 +574,21 @@ void idt_init(void)
 void idt_exception_handler(uint32_t vector, uint32_t err_code, uint32_t *regs)
 {
     (void)regs;
-    dbg_putc('!');
-    dbg_putc('[');
+    /* KLOG_EMERG: исключения логируются всегда, фильтр не должен их есть. */
     if (vector >= 32) {
         /* IRQ/прочее: ядро работает поллингом, просто фиксируем факт. */
-        dbg_hex32(vector);
-        dbg_putc(']');
-        dbg_putc('\n');
+        klog_print(KLOG_EMERG, "![exc] vector=0x%x]\n", vector);
         return;
     }
-    dbg_hex32(vector);
-    dbg_putc(' ');
-    dbg_hex32(err_code);
     if (vector == 14) { /* page fault: адрес в CR2 */
         uint32_t cr2;
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-        dbg_putc(' ');
-        dbg_hex32(cr2);
+        klog_print(KLOG_EMERG, "![exc] vector=0x%x err=0x%x cr2=0x%x\n",
+                   vector, err_code, cr2);
+    } else {
+        klog_print(KLOG_EMERG, "![exc] vector=0x%x err=0x%x\n",
+                   vector, err_code);
     }
-    dbg_putc(']');
-    dbg_putc('\n');
     /* Исключение — фатально для этой ОС без paging/восстановления. */
     for (;;) {
         __asm__ volatile("cli; hlt");

@@ -15,7 +15,7 @@ ifeq ($(MAKEFILE_DIR),)
 MAKEFILE_DIR := /
 endif
 SRC_DIR      := $(MAKEFILE_DIR)
-BUILD_DIR    := $(MAKEFILE_DIR)/os
+BUILD_DIR    := $(MAKEFILE_DIR)/distr
 BOOT_DIR     := $(BUILD_DIR)/boot
 KERNEL_DIR   := $(BUILD_DIR)/kernel
 # Пользовательские программы лежат в programs/ рядом с Makefile (не в
@@ -108,6 +108,7 @@ INTERRUPTS_C   := $(SRC_DIR)/drivers/interrupts.c
 ACPI_C         := $(SRC_DIR)/drivers/acpi.c
 RTC_C          := $(SRC_DIR)/drivers/rtc.c
 RTC_FORMAT_C   := $(SRC_DIR)/kernel/rtc_format.c
+PRINTK_C       := $(SRC_DIR)/kernel/printk.c
 STATUS_C       := $(SRC_DIR)/kernel/status.c
 PS2_C          := $(SRC_DIR)/drivers/input/keyboard/ps2.c
 KB_C           := $(SRC_DIR)/drivers/input/keyboard/keyboard.c
@@ -125,6 +126,7 @@ INTERRUPTS_O   := $(KERNEL_DIR)/interrupts.o
 ACPI_O         := $(KERNEL_DIR)/acpi.o
 RTC_O          := $(KERNEL_DIR)/rtc.o
 RTC_FORMAT_O   := $(KERNEL_DIR)/rtc_format.o
+PRINTK_O       := $(KERNEL_DIR)/printk.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 PS2_O          := $(KERNEL_DIR)/ps2.o
 KB_O           := $(KERNEL_DIR)/keyboard.o
@@ -162,7 +164,9 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
-                  $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o
+                  $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o \
+                  $(PRINTK_O) \
+                  $(KERNEL_DIR)/physmem.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
 $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
@@ -199,13 +203,19 @@ $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
 $(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/idt_asm.o: $(SRC_DIR)/kernel/idt_asm.S | $(KERNEL_DIR)
 	$(CC) -m32 -c $< -o $@
 
-$(KERNEL_DIR)/panic.o: $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/panic.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/panic.o: $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(PRINTK_O): $(PRINTK_C) $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/physmem.o: $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # NB: cfdisk больше не часть ядра — это отдельная ELF-программа,
@@ -244,7 +254,7 @@ $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/fi
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -261,9 +271,29 @@ test-uefi:
 test-legacy:
 	$(PYTHON) $(SRC_DIR)/tests/test_legacy_qemu.py
 
-test-panic:
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_panic.c -o tests/test-panic
-	./tests/test-panic
+test-panic: $(BUILD_DIR)/panic-test
+	$<
+
+$(BUILD_DIR)/panic-test: $(SRC_DIR)/tests/test_panic.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_panic.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c -o $@
+
+test-printk: $(BUILD_DIR)/printk-test
+	$<
+
+$(BUILD_DIR)/printk-test: $(SRC_DIR)/tests/printk_test.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/printk.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/printk_test.c $(SRC_DIR)/kernel/printk.c -o $@
+
+test-printk-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_printk_qemu.py
+
+test-physmem: $(BUILD_DIR)/physmem-test
+	$<
+
+$(BUILD_DIR)/physmem-test: $(SRC_DIR)/tests/test_physmem.c $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_physmem.c $(SRC_DIR)/kernel/physmem.c -o $@
+
+test-physmem-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_physmem_qemu.py
 
 test-rtc-format-gnu: $(BUILD_DIR)/rtc-format-gnu-helper
 	$(PYTHON) $(SRC_DIR)/tests/rtc_format_gnu.py $<
@@ -314,7 +344,7 @@ run-headless: $(DISK_IMG)
 
 # ISO-образ и запуск с него (BIOS, CD-ROM). Работает из любого каталога:
 #   make -f /path/to/deltaos/Makefile iso
-# путь к готовому образу при этом — $(MAKEFILE_DIR)/os/deltaos.iso
+# путь к готовому образу при этом — $(MAKEFILE_DIR)/distr/deltaos.iso
 # (переопределяется: make iso ISO_IMG=/tmp/deltaos.iso).
 iso: $(ISO_IMG)
 
@@ -377,11 +407,11 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h | $(KERNEL_DIR)
+$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -560,6 +590,10 @@ help:
 	@echo "  test-uefi         - Проверка загрузки UEFI/OVMF в QEMU"
 	@echo "  test-legacy       - Проверка legacy BIOS-загрузки (FAT32 HDD и ISO, E820/RSDP)"
 	@echo "  test-status       - Проверка панели и date в QEMU"
+	@echo "  test-printk       - Host-тесты раннего printk/klog (пункт 1.1.4)"
+	@echo "  test-printk-qemu  - Проверка printk-баннера в debugcon под QEMU"
+	@echo "  test-physmem      - Host-тест физического аллокатора (bitmap)"
+	@echo "  test-physmem-qemu - Проверка инициализации физ. памяти в QEMU (маркеры GMAPKCY)"
 	@echo "  clean             - Удалить артефакты сборки"
 	@echo "  help              - Эта справка"
 	@echo ""
