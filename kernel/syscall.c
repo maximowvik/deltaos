@@ -17,6 +17,7 @@
 #include "input/keyboard/ps2.h"
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/fs.h"
+#include "drivers/input/keyboard/keyboard.h"
 #include <stdint.h>
 
 extern void syscall_entry(void);
@@ -125,6 +126,28 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_BLOCK_LETTER:
         ret = (uint32_t)(uint8_t)block_letter(a1);
         break;
+    case SYS_FILE_READ: {
+        unsigned len = 0;
+        if (a5)
+            *((unsigned *)(uintptr_t)a5) = 0;
+        ret = fs_read_file_full((const char *)(uintptr_t)a1,
+                                (void *)(uintptr_t)a2, a3, &len) ? 1 : 0;
+        if (a5)
+            *((unsigned *)(uintptr_t)a5) = len;
+        break;
+    }
+    case SYS_FILE_WRITE:
+        ret = fs_write_file_full((const char *)(uintptr_t)a1,
+                                 (const void *)(uintptr_t)a2, a3) ? 1 : 0;
+        break;
+    case SYS_GET_MODS: {
+        uint32_t m = 0;
+        if (keyboard_is_ctrl_down()) m |= MOD_CTRL;
+        if (keyboard_is_shift_down()) m |= MOD_SHIFT;
+        if (keyboard_is_caps_lock()) m |= MOD_CAPS;
+        ret = m;
+        break;
+    }
     default:
         break;
     }

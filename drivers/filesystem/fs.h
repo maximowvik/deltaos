@@ -27,4 +27,8 @@ void fs_invalidate_drive(unsigned drive);
  * count. Used by the ELF loader in kernel/elf.c. */
 int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
                       unsigned *out_len);
+/* Write a whole regular file on the current (or prefixed N:/NpM:) volume,
+ * creating/truncating it. Only FAT volumes are writable; NTFS is read-only
+ * here, so an NTFS target returns 0. Returns 1 on success. */
+int fs_write_file_full(const char *path, const void *buffer, unsigned length);
 #endif

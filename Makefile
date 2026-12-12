@@ -282,7 +282,7 @@ $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/fi
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-nano
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -353,6 +353,9 @@ test-fs:
 
 test-fs-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_fs_qemu.py
+
+test-nano:
+	$(PYTHON) $(SRC_DIR)/tests/test_nano_qemu.py
 
 test-rtc: $(BUILD_DIR)/rtc-test
 	$<
@@ -653,6 +656,9 @@ help:
 	@echo "  run-uefi          - Запустить ESP-образ в QEMU под OVMF (GTK)"
 	@echo "  run-uefi-headless - Запуск UEFI без дисплея с debugcon в stdio"
 	@echo "  test-rtc, test-rtc-format, test-rtc-format-gnu, test-fs - Тесты"
+	@echo "  test-fs           - Тесты путей файловой системы (host)"
+	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"
+	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
 	@echo "  test-boot         - Проверка загрузки FAT32 в QEMU"
 	@echo "  test-iso          - Проверка сборки и загрузки ISO в QEMU"
 	@echo "  test-uefi         - Проверка загрузки UEFI/OVMF в QEMU"

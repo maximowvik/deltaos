@@ -1154,6 +1154,37 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
     }
 }
 
+int fs_write_file_full(const char *path, const void *buffer, unsigned length)
+{
+    resolved_t res;
+    fs_volume_t *vol;
+    FRESULT r;
+    FIL file;
+    unsigned written = 0;
+
+    if (!path || !buffer) return 0;
+    r = resolve_path(path, &res, 0);
+    if (r != FR_OK) return 0;
+    vol = &volume_tab[res.vol_idx];
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback)
+        return 0; /* NTFS is read-only in DeltaOS */
+
+    r = f_open(&file, res.fatpath, FA_WRITE | FA_CREATE_ALWAYS);
+    if (r != FR_OK) return 0;
+    while (written < length) {
+        UINT n = 0;
+        unsigned want = length - written;
+        if (want > 4096) want = 4096;
+        r = f_write(&file, (const char *)buffer + written, want, &n);
+        if (r != FR_OK || n == 0) {
+            f_close(&file);
+            return 0;
+        }
+        written += n;
+    }
+    return f_close(&file) == FR_OK;
+}
+
 void fs_format_cur_locator(char *buffer, unsigned capacity)
 {
     unsigned len = 0;

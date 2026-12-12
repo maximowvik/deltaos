@@ -29,6 +29,13 @@
 #define SYS_GET_CUR_DRIVE       16 /* -> shell's current physical drive */
 #define SYS_DRIVE_FOR_LETTER    17 /* (letter) -> slot or -1 */
 #define SYS_BLOCK_LETTER        18 /* (drive) -> 'A'..'Z' or 0 */
+#define SYS_FILE_READ           19 /* (path, buffer, capacity, *out_len) -> 1 ok */
+#define SYS_FILE_WRITE          20 /* (path, buffer, length) -> 1 ok */
+#define SYS_GET_MODS            21 /* -> keyboard modifier flags (MOD_*) */
+
+#define MOD_CTRL   1
+#define MOD_SHIFT  2
+#define MOD_CAPS   4
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>

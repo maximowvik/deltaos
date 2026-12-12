@@ -80,4 +80,22 @@ int keyboard_poll_key(void);
 void fs_invalidate_drive(unsigned drive);
 unsigned fs_get_cur_drive(void);
 
+/* Whole-file I/O on the shell's current volume (paths relative to the
+ * shell's cwd, or "N:/..." / "NpM:/..." with an explicit prefix; see
+ * Documents/PROGRAMS.md §5). fs_file_read copies up to capacity bytes
+ * into buffer and stores the actual byte count in *out_len (may be NULL);
+ * fs_file_write creates/truncates the file. Both return 1 on success.
+ * NTFS targets are read-only and write fails. */
+int fs_file_read(const char *path, void *buffer, unsigned capacity,
+                 unsigned *out_len);
+int fs_file_write(const char *path, const void *buffer, unsigned length);
+
+/* Keyboard modifiers (SYS_GET_MODS). The PS/2 driver returns plain ASCII
+ * for Ctrl+letter, so TUI programs read the modifier state separately to
+ * implement Ctrl shortcuts (like nano's ^O/^X/^G). */
+#define MOD_CTRL   1
+#define MOD_SHIFT  2
+#define MOD_CAPS   4
+unsigned keyboard_mods(void);
+
 #endif /* DELTA_LIBDELTA_H */

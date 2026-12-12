@@ -193,3 +193,20 @@ unsigned fs_get_cur_drive(void)
 {
     return (unsigned)sys_call1(SYS_GET_CUR_DRIVE, 0);
 }
+
+int fs_file_read(const char *path, void *buffer, unsigned capacity,
+                 unsigned *out_len)
+{
+    return sys_call4(SYS_FILE_READ, (uint32_t)path, (uint32_t)buffer,
+                     capacity, (uint32_t)out_len);
+}
+
+int fs_file_write(const char *path, const void *buffer, unsigned length)
+{
+    return sys_call3(SYS_FILE_WRITE, (uint32_t)path, (uint32_t)buffer, length);
+}
+
+unsigned keyboard_mods(void)
+{
+    return (unsigned)sys_call1(SYS_GET_MODS, 0);
+}
