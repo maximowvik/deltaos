@@ -1,10 +1,12 @@
 #ifndef DELTA_LIBDELTA_H
 #define DELTA_LIBDELTA_H
 
-/* User-space shim for DeltaOS programs: exposes the same names the
- * kernel cfdisk used (vga_put_cell, keyboard_poll_key, block_read, ...)
- * on top of the int 0x80 syscall interface (kernel/syscall.h), so the
- * TUI code in cfdisk.c is unchanged from its kernel version.
+/* User-space shim for DeltaOS programs (shared programs/common/,
+ * linked into every program built by the top-level Makefile unless
+ * the program provides its own libdelta.c): exposes VGA, keyboard,
+ * block-device and shell-state services on top of the int 0x80
+ * syscall interface (kernel/syscall.h). The authoritative list of
+ * syscall numbers is kernel/syscall.h; see Documents/PROGRAMS.md.
  * Implementations live in libdelta.c. */
 
 #include <stdint.h>
@@ -14,6 +16,14 @@
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/part.h"
 #include "drivers/filesystem/fatfs/string.h"
+
+/* Entry point a program must define (called by crt0.S with the
+ * drive argument in EBX; return value is ignored, returning from
+ * delta_main() exits via SYS_EXIT). */
+int delta_main(unsigned drive);
+
+/* Terminate the program immediately (SYS_EXIT); does not return. */
+void delta_exit(void);
 
 /* VGA colours (same values as drivers/vga.h). */
 #define VGA_BLACK        0
@@ -58,7 +68,8 @@ void delta_serial_print(const char *s);
 #define vga_print(s)    delta_vga_print(s)
 #define serial_print(s) delta_serial_print(s)
 
-/* Keyboard (syscall). */
+/* Keyboard (syscall). Returns a ps2.h key code (ASCII for a plain
+ * character, KEY_* (0x101..) for extended keys) or 0 when no key. */
 int keyboard_poll_key(void);
 
 /* Block devices and FS cache control are declared in block.h / fs.h;

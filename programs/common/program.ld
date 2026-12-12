@@ -2,7 +2,8 @@
  * Programs are linked at 0x400000 (PROG_BASE in kernel/elf.c); the
  * loader maps PT_LOAD segments there and jumps to the ELF entry
  * point (_start from crt0.S). One flat loadable image is enough:
- * code+rodata first, then data, then BSS (zeroed by the loader). */
+ * code+rodata first, then data, then BSS (zeroed by the loader).
+ * A program may override it with its own program.ld. */
 
 ENTRY(_start)
 

@@ -5,7 +5,7 @@
  * (p_memsz > p_filesz) is zeroed, then control jumps to e_entry on the
  * program stack via elf_run_entry (kernel/syscall_asm.S). There is no
  * paging and no ring separation yet: segments keep their link
- * addresses, so programs link at PROG_BASE (programs/cfdisk/program.ld)
+
  * and talk to the kernel through int 0x80 (kernel/syscall.c).
  *
  * The previous kernel/elf.c in this repository was never linked into
@@ -115,6 +115,10 @@ int elf_load_and_run(const char *path, unsigned int arg)
         uint8_t *dst;
         const uint8_t *src;
         if (ph->p_type != PT_LOAD) continue;
+        /* Empty segment (e.g. a program with no .data/.bss gets a
+         * zero-length RW PT_LOAD at vaddr 0 from the linker): it maps
+         * no bytes, so skip it before the load-area bounds check. */
+        if (ph->p_memsz == 0 && ph->p_filesz == 0) continue;
         if (ph->p_filesz > ph->p_memsz ||
             ph->p_offset > file_len ||
             ph->p_filesz > file_len - ph->p_offset) {

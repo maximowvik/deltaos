@@ -1,7 +1,8 @@
-/* libdelta: user-space implementations of the kernel service names used
- * by cfdisk.c, each a thin wrapper over int 0x80 (see kernel/syscall.h).
- * The same-named block_* functions satisfy drivers/filesystem/part.c,
- * which is linked into this program unchanged. */
+/* libdelta: user-space implementations of the kernel service names
+ * used by DeltaOS programs, each a thin wrapper over int 0x80
+ * (see kernel/syscall.h). The same-named block_* functions satisfy
+ * reused kernel sources (e.g. drivers/filesystem/part.c) linked
+ * into a program unchanged. See Documents/PROGRAMS.md. */
 #include "libdelta.h"
 
 static inline int sys_call1(int nr, uint32_t a1)
@@ -54,6 +55,12 @@ static inline int sys_call5(int nr, uint32_t a1, uint32_t a2, uint32_t a3,
                      : "a"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4), "D"(a5)
                      : "memory");
     return ret;
+}
+
+void delta_exit(void)
+{
+    (void)sys_call1(SYS_EXIT, 0);
+    for (;;) { } /* SYS_EXIT never returns; hang if it somehow does */
 }
 
 void vga_put_cell(int x, int y, char c, unsigned short fg_color,
@@ -144,13 +151,13 @@ int block_phys_write(unsigned drive, uint32_t lba, const void *buffer)
 int block_kind(unsigned drive)
 {
     (void)drive;
-    return 0; /* unused by cfdisk/part */
+    return 0; /* unused by user programs / reused kernel sources */
 }
 
 void block_name(unsigned drive, char *buffer, unsigned capacity)
 {
     (void)drive;
-    if (buffer && capacity) buffer[0] = '\0'; /* unused by cfdisk */
+    if (buffer && capacity) buffer[0] = '\0'; /* unused by user programs */
 }
 
 char block_letter(unsigned drive)

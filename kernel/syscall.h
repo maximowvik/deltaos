@@ -8,8 +8,8 @@
  * ring-0 image (no paging), so pointers pass straight through.
  *
  * This header is shared: the kernel implements the calls in
- * kernel/syscall.c and user programs include it via the libdelta shim
- * (programs/cfdisk/libdelta.h). Keep the numbers in sync here only. */
+ * kernel/syscall.c and user programs include it via the libdelta shim.
+ * Keep the numbers in sync here only. */
 
 #define SYS_EXIT                1  /* terminate the program, return to shell */
 #define SYS_PUT_CELL            2  /* (x, y, char, fg, bg) */

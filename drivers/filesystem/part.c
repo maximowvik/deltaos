@@ -216,7 +216,7 @@ int part_read_table(unsigned drive, part_table_t *table)
     }
 
     /* Sane-looking MBR entries win over a boot-sector signature at 0:
-     * cfdisk/fdisk can convert a superfloppy by writing entries into the
+     * fdisk can convert a superfloppy by writing entries into the
      * (unused) tail of its boot sector, and mkfs.fat/NTFS leave that area
      * zeroed, so a plain whole-disk filesystem has no entries here. */
     {

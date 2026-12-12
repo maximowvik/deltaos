@@ -1,0 +1,6 @@
+# Extra sources linked into cfdisk in addition to programs/cfdisk/*.c
+# (see Documents/PROGRAMS.md). One path per line, relative to the
+# repository root; '#' comments and blank lines are ignored.
+# Partition-table parser reused unchanged: its block_read/block_write
+# calls are satisfied by the libdelta shim (syscalls) in user space.
+drivers/filesystem/part.c

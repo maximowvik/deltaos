@@ -79,7 +79,7 @@
 | `ld`, `objcopy` | `binutils` | Линковка ядра (скрипт `kernel/kernel.ld`) и конвертация ELF → бинарный образ |
 | `dd`, `truncate` | GNU coreutils | Создание образа диска и запись загрузочных секторов |
 | `mkfs.fat` | `dosfstools` | Форматирование FAT32-раздела образа |
-| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN` и `programs/cfdisk.elf` в образ |
+| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN` и программ из `programs/*.elf` в `/programs/` образа |
 | `qemu-system-i386` | `qemu-system-x86` / `qemu-full` | Запуск в QEMU (цели `run`, `run-headless`) — только для запуска, сборке не нужен |
 
 > ⚠️ Для компиляции с `-m32` нужна 32-битная библиотека `libgcc`: `Makefile` линкует ядро через `$(CC) -m32 -print-libgcc-file-name`. В Debian/Ubuntu для этого требуется пакет `gcc-multilib`.
@@ -227,10 +227,11 @@ deltaos/
 │   ├── input/keyboard/ps2.c, keyboard.c      # PS/2 клавиатура
 │   ├── filesystem/     # VFS, FAT32 (ff.c), NTFS (GRUB shim), block, part
 │   └── ...
-├── programs/             # Пользовательские ELF-программы
-│   ├── cfdisk/         # cfdisk — редактор разделов
-│   ├── cfdisk.elf      # Собранная ELF-программа cfdisk
-│   └── program.ld      # Скрипт линковки (адрес 0x400000)
+├── programs/             # Пользовательские ELF-программы (см. Documents/PROGRAMS.md)
+│   ├── common/         # Общие crt0.S, program.ld (0x400000), libdelta.*
+│   ├── hello/          # hello — минимальная программа-пример
+│   ├── cfdisk/         # cfdisk — редактор разделов (+ extra_sources.txt)
+│   └── *.elf           # Собранные из исходников или готовые ELF-программы
 ├── tools/                # Вспомогательные инструменты
 │   ├── make_iso.py     # Сборка ISO без xorriso
 │   └── test_rtc.c
@@ -260,6 +261,7 @@ deltaos/
 |:---------|:---------|
 | [`Documents/DeltaOS_Design_Document.md`](Documents/DeltaOS_Design_Document.md) | Полный дизайн-документ DeltaOS: архитектура, ядро, файловая система, сеть, безопасность, графика, пользовательское пространство, пакетный менеджер, дорожная карта |
 | [`Documents/DeltaOS_TODO.md`](Documents/DeltaOS_TODO.md) | Список задач (TODO) по фазам разработки с чеклистами |
+| [`Documents/PROGRAMS.md`](Documents/PROGRAMS.md) | Разработка пользовательских программ для DeltaOS: контракт загрузки, сисколлы `int 0x80`, `libdelta` и унифицированная сборка программ через Makefile |
 
 ---
 

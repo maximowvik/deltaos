@@ -1,5 +1,5 @@
 /* Kernel block layer: device registry over the IDE, AHCI, floppy and
- * software-RAID drivers. The filesystem layer and cfdisk see one flat
+ * software-RAID drivers. The filesystem layer sees one flat
  * array of logical drives; this file owns slot assignment and the DOS
  * drive letters (see block.h). */
 #include "ata.h"

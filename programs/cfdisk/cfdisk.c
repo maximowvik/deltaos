@@ -19,11 +19,14 @@
  * (part_mbr_*) are linked in from drivers/filesystem/part.c, which talks
  * to the shim's block_read()/block_write() like it does in the kernel.
  *
- * Build: see the "Programs: cfdisk" rules in the top-level Makefile
- * (output: programs/cfdisk.elf, copied to /programs/cfdisk.elf on the
- * FAT32 disk image). Run in DeltaOS: cd programs, then ./cfdisk.elf
- * (a bare drive number may follow, e.g. ./cfdisk.elf 1; default is the
- * shell's current drive). */
+ * Build: the top-level Makefile discovers this directory, builds
+ * programs/cfdisk.elf with the shared programs/common/ objects and
+ * copies it to /programs/cfdisk.elf on the FAT32 disk image (extra
+ * sources: extra_sources.txt next to this file; see
+ * Documents/PROGRAMS.md). Run in DeltaOS: cd programs, then
+ * ./cfdisk.elf (a bare drive number may follow, e.g. ./cfdisk.elf 1;
+ * default is the shell's current drive). Entry: delta_main() below
+ * forwards to cfdisk_main(). */
 #include "libdelta.h"
 
 /* Print to both VGA and serial (used for early error messages before
@@ -1549,4 +1552,13 @@ done:
     vga_cursor_set_visibility(1);
     vga_clear_screen();
     shown_valid = 0;
+}
+
+/* Unified DeltaOS entry point (programs/common/crt0.S): the shell
+ * passes the chosen drive in EBX; crt0 turns our return into
+ * SYS_EXIT. See Documents/PROGRAMS.md. */
+int delta_main(unsigned drive)
+{
+    cfdisk_main(drive);
+    return 0;
 }

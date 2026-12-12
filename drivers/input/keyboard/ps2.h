@@ -10,7 +10,7 @@ char keyboard_poll_one(void);
  * 0 means "no complete key yet" (no data, a break code, a modifier, or
  * the first byte of an extended sequence). Unlike keyboard_poll_one(),
  * keyboard_poll_key() does not push into the character buffer: the
- * caller consumes the returned key code itself (used by cfdisk). */
+ * caller consumes the returned key code itself (used by TUI programs). */
 #define KEY_UP    0x101
 #define KEY_DOWN  0x102
 #define KEY_LEFT  0x103

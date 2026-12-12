@@ -93,7 +93,6 @@ static void shell_help(void) {
     dbg_print("  cd [path]    - Change directory (cd - returns to previous)\n");
     dbg_print("  drives/lsblk - List IDE drives and their partitions (FAT/NTFS)\n");
     dbg_print("  mkfs [-t fat32|exfat] vol - Format volume, e.g. mkfs -t exfat 1p1:\n");
-    dbg_print("  cfdisk [dev] - Partition editor (runs /programs/cfdisk.elf)\n");
     dbg_print("  pwd          - Show current directory\n");
     dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
@@ -264,7 +263,7 @@ static void shell_cd(const char *arg) {
     }
 }
 
-/* Parse a device argument for cfdisk / ELF programs: a bare drive
+/* Parse a device argument for ELF programs: a bare drive
  * number (historical shell numbering 0..15) or a DOS letter ("C",
  * "C:"). Returns 1 (drive_out set), 0 (bad syntax / empty) or -1
  * (well-formed but no such device). */
@@ -299,15 +298,7 @@ static int parse_drive_arg(const char *arg, unsigned *drive_out)
     return 1;
 }
 
-/* Run /programs/cfdisk.elf. The boot disk is drive 0's auto volume, so
- * try that locator first, then the current volume, then cwd-relative. */
-static int run_cfdisk(unsigned drive)
-{
-    if (elf_load_and_run("0:/programs/cfdisk.elf", drive) == 0) return 1;
-    if (elf_load_and_run("/programs/cfdisk.elf", drive) == 0) return 1;
-    if (elf_load_and_run("programs/cfdisk.elf", drive) == 0) return 1;
-    return 0;
-}
+
 
 /* "<path>.elf [device]" / "./<name>.elf [device]": run an ELF program
  * given by path (relative to cwd, like cat), falling back to
@@ -453,23 +444,6 @@ static void shell_execute(const char* cmd) {
         shell_clear();
     } else if (str_eq(cmd, "help")) {
         shell_help();
-    } else if (str_eq(cmd, "cfdisk")) {
-        /* cfdisk is a separate ELF program now (programs/cfdisk.elf);
-         * the shell only locates and loads it. */
-        if (!run_cfdisk(fs_get_cur_drive()))
-            out("cfdisk: /programs/cfdisk.elf not found\n", VGA_LIGHTRED);
-    } else if (cmd[0] == 'c' && cmd[1] == 'f' && cmd[2] == 'd' && cmd[3] == 'i' &&
-               cmd[4] == 's' && cmd[5] == 'k' && cmd[6] == ' ') {
-        unsigned drive = 0;
-        int parsed = parse_drive_arg(cmd + 7, &drive);
-        if (parsed == 1) {
-            if (!run_cfdisk(drive))
-                out("cfdisk: /programs/cfdisk.elf not found\n", VGA_LIGHTRED);
-        } else if (parsed < 0) {
-            out("cfdisk: no such device\n", VGA_LIGHTRED);
-        } else {
-            out("cfdisk: usage: cfdisk [drive|letter]\n", VGA_LIGHTRED);
-        }
     } else if (is_elf_command(cmd)) {
         run_elf_command(cmd);
     } else {

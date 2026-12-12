@@ -57,13 +57,13 @@ void scroll_screen(void);
 #define vga_put_char(c) print_char(c, COLOR_DEFAULT, COLOR_DEFAULT)
 #define vga_clear_screen() clear_screen()
 
-/* Write one screen cell directly (used by the cfdisk TUI). Coordinates
+/* Write one screen cell directly (used by TUI programs). Coordinates
  * are absolute screen cells; row 0 is the status bar and is left alone
  * by callers. Out-of-range coordinates are ignored. */
 void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short bg_color);
 
 /* Actual console size in character cells (80x25 in text mode, fewer
- * columns in the 800x600 graphics mode: 66). Used by the cfdisk TUI to
+ * columns in the 800x600 graphics mode: 66). Used by TUI programs to
  * lay out its screens so nothing is clipped off-screen. */
 unsigned vga_screen_cols(void);
 unsigned vga_screen_rows(void);

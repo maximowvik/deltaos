@@ -54,7 +54,7 @@ const char *part_fs_name(int kind);
  * $Volume and are read by the NTFS driver instead. */
 void part_fat_label(unsigned drive, uint32_t start_sector, char *buffer, unsigned capacity);
 
-/* Raw MBR editing helpers used by cfdisk. encode preserves the boot code
+/* Raw MBR editing helpers. encode preserves the boot code
  * area and disk signature, and rewrites only the partition entries. */
 typedef struct {
     int present;

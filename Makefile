@@ -20,13 +20,36 @@ BOOT_DIR     := $(BUILD_DIR)/boot
 KERNEL_DIR   := $(BUILD_DIR)/kernel
 # Пользовательские программы лежат в programs/ рядом с Makefile (не в
 # CURDIR: `make -f .../Makefile` из другого каталога должен собирать их
-# в те же места). cfdisk — отдельная ELF-программа, в ядро не линкуется.
-PROGRAMS_DIR := $(MAKEFILE_DIR)/programs
-CFDISK_DIR   := $(PROGRAMS_DIR)/cfdisk
-CFDISK_ELF   := $(PROGRAMS_DIR)/cfdisk.elf
-CFDISK_OBJS  := $(BUILD_DIR)/programs/cfdisk.o $(BUILD_DIR)/programs/libdelta.o \
-                $(BUILD_DIR)/programs/crt0.o $(BUILD_DIR)/programs/part.o \
-                $(BUILD_DIR)/programs/string.o
+# в те же места). Программы — отдельные ELF, в ядро не линкуются.
+# Унифицированный контракт (подробно — Documents/PROGRAMS.md):
+#   programs/common/      общие crt0.S, program.ld, libdelta.* (не программа)
+#   programs/<name>/      исходники программы: все *.c/*.S/*.s в корне каталога
+#                         + необязательно extra_sources.txt (доп. исходники
+#                         от корня репозитория), program.ld, crt0.S, libdelta.c
+#   programs/<name>.elf   собранная программа ИЛИ готовый ELF, положенный
+#                         вручную; в любом случае копируется на диск в
+#                         /programs/<name>.elf (см. $(DISK_IMG) и $(ALL_PROGRAM_ELFS)).
+PROGRAMS_DIR    := $(MAKEFILE_DIR)/programs
+PROG_COMMON_DIR := $(PROGRAMS_DIR)/common
+PROG_BUILD_DIR  := $(BUILD_DIR)/programs
+CFDISK_ELF      := $(PROGRAMS_DIR)/cfdisk.elf
+
+# --- Автопоиск программ и общие объекты -------------------------------------
+# extra_sources.txt: по одному пути от корня репозитория на строку,
+# строки-комментарии (#...) и пустые строки игнорируются.
+program_extra_raw = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/extra_sources.txt),$(shell sed -e 's/\#.*//' -e '/^[[:space:]]*$$/d' $(PROGRAMS_DIR)/$(1)/extra_sources.txt | tr -d '\r'))
+program_extra_srcs = $(addprefix $(SRC_DIR)/,$(call program_extra_raw,$(1)))
+program_srcs = $(sort $(wildcard $(PROGRAMS_DIR)/$(1)/*.c) $(wildcard $(PROGRAMS_DIR)/$(1)/*.S) $(wildcard $(PROGRAMS_DIR)/$(1)/*.s) $(call program_extra_srcs,$(1)))
+program_objs = $(foreach s,$(call program_srcs,$(1)),$(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(s))).o)
+program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_DIR)/$(1)/program.ld,$(PROG_COMMON_DIR)/program.ld)
+# Общие объекты: crt0 + libdelta + string.c (memcpy/memset/strlen/...),
+# если программа не заменяет их своими crt0.S/libdelta.c/string.c.
+program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
+PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
+PROGRAM_NAMES    := $(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d))))))
+BUILT_PROGRAM_ELFS    := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(PROGRAM_NAMES)))
+PREBUILT_PROGRAM_ELFS := $(sort $(wildcard $(PROGRAMS_DIR)/*.elf))
+ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 
 # Tools
 NASM         := nasm
@@ -54,7 +77,9 @@ LDFLAGS      := -m elf_i386 --gc-sections -T $(SRC_DIR)/kernel/kernel.ld
 
 # Флаги пользовательских ELF-программ (programs/): тот же freestanding
 # набор, но без PIE/PIC — образ линкуется по фиксированному адресу
-# 0x400000 (programs/cfdisk/program.ld) и загружается kernel/elf.c.
+# 0x400000 (programs/common/program.ld, или свой program.ld программы)
+# и загружается kernel/elf.c. Каталог самой программы добавляется
+# через -I в правилах объектов ниже (см. OBJECT_RULE).
 PROG_CFLAGS  := -m32 -ffreestanding -nostdlib -Os \
                 -mno-sse -mno-sse2 -mno-mmx -msoft-float \
                 -fomit-frame-pointer -fno-stack-protector \
@@ -62,7 +87,7 @@ PROG_CFLAGS  := -m32 -ffreestanding -nostdlib -Os \
                 -fcf-protection=none -ffunction-sections -fdata-sections \
                 -Wall -Wextra \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/drivers/filesystem \
-                -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(CFDISK_DIR)
+                -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(PROG_COMMON_DIR)
 
 # Дополнительный образ данных: make run DATA_IMAGE=/path/to/disk.img
 # Запятые внутри -drive нельзя помещать непосредственно в функцию $(if ...).
@@ -221,8 +246,8 @@ $(KERNEL_DIR)/physmem.o: $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h
 $(KERNEL_DIR)/vmem.o: $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# NB: cfdisk больше не часть ядра — это отдельная ELF-программа,
-# см. правила "Programs: cfdisk" ниже (programs/cfdisk.elf).
+# NB: программы из programs/ не часть ядра — это отдельные ELF,
+# см. унифицированные правила "Programs" ниже и Documents/PROGRAMS.md.
 
 $(KERNEL_DIR)/ff.o: $(SRC_DIR)/drivers/filesystem/fatfs/ff.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
@@ -469,7 +494,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(CFDISK_ELF) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating FAT32 disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -486,8 +511,13 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(CFDI
 	    volume="$$img@@$$(( $(FAT32_PART_LBA) * 512 ))"; \
 	    mcopy -i "$$volume" "$(BOOT_BIN)" ::BOOT.BIN; \
 	    mcopy -i "$$volume" "$(KERNEL_BIN)" ::KERNEL.BIN; \
-	    mmd -i "$$volume" ::programs || true; \
-	    mcopy -i "$$volume" "$(CFDISK_ELF)" ::programs/cfdisk.elf; \
+	    if [ -n "$(ALL_PROGRAM_ELFS)" ]; then \
+	        mmd -i "$$volume" ::programs || true; \
+	        for elf in $(ALL_PROGRAM_ELFS); do \
+	            echo "📦 programs: $$elf -> /programs/$$(basename $$elf)"; \
+	            mcopy -i "$$volume" "$$elf" "::programs/$$(basename $$elf)"; \
+	        done; \
+	    fi; \
 	    mv "$$img" "$@"
 	@echo "Образ диска создан: $@"
 
@@ -530,40 +560,66 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "ESP-образ создан: $@"
 
 # =============================================================================
-# Programs: separate user-space ELFs in programs/
+# Programs: separate user-space ELFs in programs/ (унифицированная сборка)
 # =============================================================================
-# cfdisk больше не линкуется в ядро. Makefile собирает его отдельным
-# ELF32-образом (линковка по 0x400000, programs/cfdisk/program.ld) и
-# кладёт результат в programs/cfdisk.elf — в каталог программ рядом с
-# Makefile, откуда он копируется на FAT32-диск в /programs/cfdisk.elf
-# (см. правило $(DISK_IMG)). Внутри DeltaOS программа запускается
-# загрузчиком kernel/elf.c и общается с ядром через int 0x80
-# (kernel/syscall.c): VGA-ячейки, клавиатура, block-устройства.
-# Запуск: `cfdisk [устройство]` или `./cfdisk.elf` из каталога programs.
+# Контракт (полностью — Documents/PROGRAMS.md):
+#   programs/<name>/   все *.c/*.S/*.s в корне каталога = исходники программы;
+#                      необязательно extra_sources.txt (доп. исходники от корня
+#                      репозитория, напр. переиспользовать drivers/.../part.c),
+#                      program.ld/crt0.S/libdelta.c — свои замены общих.
+#   programs/common/   общие crt0.S (вызывает delta_main), program.ld (@0x400000),
+#                      libdelta.* (обёртки над int 0x80) и string.c — линкуются
+#                      в каждую программу, если она не заменила их своими.
+#   programs/<name>.elf  результат сборки; сюда же можно просто положить
+#                      готовый ELF — Makefile скопирует его на диск в
+#                      /programs/<name>.elf без пересборки (правило $(DISK_IMG)).
+# Внутри DeltaOS программа запускается загрузчиком kernel/elf.c, общается
+# с ядром через int 0x80 (kernel/syscall.h) и завершается возвратом из
+# delta_main() или delta_exit(). Запуск из shell: ./<name>.elf [устройство]
+# в каталоге programs или /programs/<name>.elf [устройство] (см. shell.c).
 
-$(CFDISK_ELF): $(CFDISK_OBJS) $(CFDISK_DIR)/program.ld
-	@echo "🔗 Linking programs/cfdisk.elf..."
-	$(LD) -m elf_i386 -T $(CFDISK_DIR)/program.ld --gc-sections $(CFDISK_OBJS) `$(CC) -m32 -print-libgcc-file-name` -o $@
-	@ls -lh $@
+# Правило компиляции одного объектного файла программы $(1) из исходника $(2).
+# .c собирается PROG_CFLAGS с -Iprograms/$(1) -Iprograms/common, .S/.s — просто
+# ассемблером gcc. Базовое имя объекта должно быть уникально в пределах
+# программы (объект: distr/programs/$(1)/<basename>.o).
+define OBJECT_RULE
+$(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h | $(PROG_BUILD_DIR)/$(1)
+	$(if $(filter %.c,$(2)),$(CC) $(PROG_CFLAGS) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) -c $$< -o $$@,$(CC) -m32 -fno-pie -fno-pic -c $$< -o $$@)
+endef
 
-$(BUILD_DIR)/programs/cfdisk.o: $(CFDISK_DIR)/cfdisk.c $(CFDISK_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)/programs
+# Линковка одной программы $(1) -> programs/$(1).elf (+ все её объекты).
+define PROGRAM_TEMPLATE
+$(PROGRAMS_DIR)/$(1).elf: $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(call program_ldscript,$(1))
+	@mkdir -p $$(dir $$@)
+	@echo "🔗 Linking programs/$(1).elf..."
+	$(LD) -m elf_i386 -T $(call program_ldscript,$(1)) --gc-sections $(call program_objs,$(1)) $(call program_common_objs,$(1)) `$(CC) -m32 -print-libgcc-file-name` -o $$@
+	@ls -lh $$@
+$(foreach s,$(call program_srcs,$(1)),$(eval $(call OBJECT_RULE,$(1),$(s))))
+endef
+
+$(foreach p,$(PROGRAM_NAMES),$(eval $(call PROGRAM_TEMPLATE,$(p))))
+
+# Цель-агрегат: собрать все программы (собранные из исходников включаются
+# по $(BUILT_PROGRAM_ELFS), готовые programs/*.elf — как есть).
+.PHONY: programs
+programs: $(ALL_PROGRAM_ELFS)
+	@echo "📦 Программы готовы: $(ALL_PROGRAM_ELFS)"
+
+# Общие объекты из programs/common/ (переиспользуются всеми программами).
+$(PROG_BUILD_DIR)/common/libdelta.o: $(PROG_COMMON_DIR)/libdelta.c $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/programs/libdelta.o: $(CFDISK_DIR)/libdelta.c $(CFDISK_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)/programs
+$(PROG_BUILD_DIR)/common/crt0.o: $(PROG_COMMON_DIR)/crt0.S | $(PROG_BUILD_DIR)/common
+	$(CC) -m32 -fno-pie -fno-pic -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/string.o: $(SRC_DIR)/drivers/filesystem/fatfs/string.c $(SRC_DIR)/drivers/filesystem/fatfs/string.h | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/programs/crt0.o: $(CFDISK_DIR)/crt0.S | $(BUILD_DIR)/programs
-	$(CC) -m32 -fno-pie -c $< -o $@
+$(PROG_BUILD_DIR) $(PROG_BUILD_DIR)/common:
+	@mkdir -p $@
 
-# Парсер таблиц разделов переиспользуется как есть: в программе его
-# block_read/block_write обслуживает libdelta (сисколлы ядра).
-$(BUILD_DIR)/programs/part.o: $(SRC_DIR)/drivers/filesystem/part.c $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/block.h | $(BUILD_DIR)/programs
-	$(CC) $(PROG_CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/programs/string.o: $(SRC_DIR)/drivers/filesystem/fatfs/string.c $(SRC_DIR)/drivers/filesystem/fatfs/string.h | $(BUILD_DIR)/programs
-	$(CC) $(PROG_CFLAGS) -c $< -o $@
-
-$(BUILD_DIR)/programs:
+# Каталоги объектов программ: distr/programs/<name>/
+$(PROG_BUILD_DIR)/%:
 	@mkdir -p $@
 
 # Ensure build directory exists
@@ -576,7 +632,7 @@ $(BUILD_DIR):
 clean:
 	@echo "🧹 Cleaning build artifacts..."
 	@rm -rf $(BUILD_DIR)
-	@rm -f $(CFDISK_ELF)
+	@rm -f $(BUILT_PROGRAM_ELFS)
 
 # =============================================================================
 # Help
@@ -608,7 +664,8 @@ help:
 	@echo "  test-physmem-qemu - Проверка инициализации физ. памяти в QEMU (маркеры GMAPKCY)"
 	@echo "  test-vmem         - Host-тесты виртуальной памяти и CoW (пункт 1.2.2)"
 	@echo "  test-vmem-qemu    - Проверка включения paging в QEMU (маркеры GMAPKCYV)"
-	@echo "  clean             - Удалить артефакты сборки"
+	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"
+	@echo "  clean             - Удалить артефакты сборки (готовые programs/*.elf не трогает)"
 	@echo "  help              - Эта справка"
 	@echo ""
 	@echo "Output:"
@@ -617,4 +674,4 @@ help:
 	@echo "  $(KERNEL_ELF) - Ядро ELF с символами (для отладки)"
 	@echo "  $(ESP_IMG) - ESP-образ FAT32 (BOOTX64.EFI + KERNEL.BIN)"
 	@echo "  $(KERNEL_BIN) - Плоский бинарник ядра"
-	@echo "  $(CFDISK_ELF) - Программа cfdisk (ELF; на диск ставится в /programs/cfdisk.elf)"
+	@echo "  programs/*.elf    - Пользовательские программы (собранные или готовые; на диск - в /programs/)"

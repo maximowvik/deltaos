@@ -743,7 +743,7 @@ static int parse_mkfs_target(const char *arg, unsigned *drive_out,
 /* Keep the MBR partition-type byte in agreement with the filesystem
  * written into the partition: 0x0C (FAT32, LBA) or 0x07 (exFAT/NTFS,
  * IFS). Without this an exFAT volume would keep the FAT32 type that
- * cfdisk created for the still-empty partition. Only used for plain
+ * was created for the still-empty partition. Only used for plain
  * MBR primaries (slots 1..4); GPT entries carry a type GUID instead. */
 static int update_mbr_partition_type(unsigned drive, unsigned slot,
                                      unsigned char type)
@@ -759,7 +759,7 @@ static int update_mbr_partition_type(unsigned drive, unsigned slot,
  * and can write: FAT32 (default) or exFAT (both via FatFs f_mkfs).
  * NTFS is recognised read-only and HFS/ext are not supported at all,
  * so none of them is offered for formatting. The target is a partition
- * locator ("1p1:"; create it first with cfdisk) or a whole disk
+ * locator ("1p1:"; create it first) or a whole disk
  * without a partition table ("1:"), which becomes a superfloppy.
  * Unlike the file commands this deliberately does not mount first:
  * a freshly created partition has no filesystem yet. After f_mkfs the
@@ -820,7 +820,7 @@ static void do_mkfs(const char *argument)
             }
         }
         if (!count) {
-            print("mkfs: no such partition (create it with cfdisk first)\n");
+            print("mkfs: no such partition (create it first)\n");
             return;
         }
     } else {
