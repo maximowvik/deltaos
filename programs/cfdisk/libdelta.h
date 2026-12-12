@@ -1,0 +1,72 @@
+#ifndef DELTA_LIBDELTA_H
+#define DELTA_LIBDELTA_H
+
+/* User-space shim for DeltaOS programs: exposes the same names the
+ * kernel cfdisk used (vga_put_cell, keyboard_poll_key, block_read, ...)
+ * on top of the int 0x80 syscall interface (kernel/syscall.h), so the
+ * TUI code in cfdisk.c is unchanged from its kernel version.
+ * Implementations live in libdelta.c. */
+
+#include <stdint.h>
+#include <stddef.h>
+
+#include "kernel/syscall.h"
+#include "drivers/filesystem/block.h"
+#include "drivers/filesystem/part.h"
+#include "drivers/filesystem/fatfs/string.h"
+
+/* VGA colours (same values as drivers/vga.h). */
+#define VGA_BLACK        0
+#define VGA_BLUE         1
+#define VGA_GREEN        2
+#define VGA_CYAN         3
+#define VGA_RED          4
+#define VGA_MAGENTA      5
+#define VGA_BROWN        6
+#define VGA_LIGHTGRAY    7
+#define VGA_WHITE        7
+#define VGA_DARKGRAY     8
+#define VGA_LIGHTBLUE    9
+#define VGA_LIGHTGREEN   10
+#define VGA_LIGHTCYAN    11
+#define VGA_LIGHTRED     12
+#define VGA_LIGHTMAGENTA 13
+#define VGA_YELLOW       14
+#define VGA_BRIGHTWHITE  15
+
+/* Keyboard extended keys — must match drivers/input/keyboard/ps2.h. */
+#define KEY_UP    0x101
+#define KEY_DOWN  0x102
+#define KEY_LEFT  0x103
+#define KEY_RIGHT 0x104
+#define KEY_HOME  0x105
+#define KEY_END   0x106
+#define KEY_PGUP  0x107
+#define KEY_PGDN  0x108
+#define KEY_INS   0x109
+#define KEY_DEL   0x10A
+
+/* Console (syscalls). vga_print/serial_print keep the kernel names. */
+void vga_put_cell(int x, int y, char c, unsigned short fg_color,
+                  unsigned short bg_color);
+unsigned vga_screen_cols(void);
+unsigned vga_screen_rows(void);
+void vga_cursor_set_visibility(int visible);
+void vga_clear_screen(void);
+void delta_vga_print(const char *s);
+void delta_serial_print(const char *s);
+#define vga_print(s)    delta_vga_print(s)
+#define serial_print(s) delta_serial_print(s)
+
+/* Keyboard (syscall). */
+int keyboard_poll_key(void);
+
+/* Block devices and FS cache control are declared in block.h / fs.h;
+ * the implementations here forward to syscalls, so binaries do not
+ * link the kernel drivers. fs_invalidate_drive() is declared in
+ * drivers/filesystem/fs.h in the kernel; declare it here to avoid
+ * pulling kernel-only headers into the user build. */
+void fs_invalidate_drive(unsigned drive);
+unsigned fs_get_cur_drive(void);
+
+#endif /* DELTA_LIBDELTA_H */

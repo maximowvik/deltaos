@@ -2,6 +2,7 @@
 EXTERN main
 EXTERN _bss_start
 EXTERN _bss_end
+EXTERN _stack_end
 
 global _start
 section .text
@@ -25,8 +26,8 @@ _start:
     mov es, ax
     mov ss, ax
 
-    ; инициализируем стек
-    mov esp, 0x90000
+    ; инициализируем стек (верх стека = _stack_end, растёт вниз)
+    mov esp, _stack_end
     mov ebp, esp
 
     ; Обнуляем BSS (в плоском бинарнике он отсутствует)

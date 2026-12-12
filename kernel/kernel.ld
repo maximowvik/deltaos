@@ -39,10 +39,17 @@ SECTIONS
         *(.bss.*)
         . = ALIGN(4);
         _bss_end = .;
+
+        /* Ядерный стек: 64 KiB. entry.asm ставит ESP = _stack_start
+         * (верх стека; стек растёт вниз от этой точки). */
+        _stack_start = .;
+        . = . + 0x10000; /* 64 KiB стека */
+        _stack_end = .;
     } :data
 
-    /* Должно совпадать с KERNEL_LIMIT (boot/layout.inc), стек выше. */
-    ASSERT(_bss_end <= 0x80000, "Kernel exceeds boot memory limit")
+    /* Должно совпадать с KERNEL_LIMIT (boot/layout.inc), стек выше.
+     * ASSERT — после стека, иначе _stack_start уедет выше _bss_end. */
+    ASSERT(_stack_end <= 0x90000, "Kernel stack exceeds 0x90000")
 
     /* Отбрасываем ненужные секции */
     /DISCARD/ :

@@ -138,6 +138,8 @@ static u8 fb_blend(u8 bg, u8 fg, u8 a)
 }
 
 static int g_gfx = 0;
+static u32 g_fb_bpp = 8;      /* 8 = VBE палитра, 32 = UEFI GOP */
+static u32 g_fb_format = 0;   /* FB_FORMAT_BGR / FB_FORMAT_RGB (bootinfo.h) */
 static volatile u8 *g_fb = 0;
 static u32 g_pitch = 0, g_w = 0, g_h = 0;
 static u32 g_cols = VGA_WIDTH, g_rows = VGA_HEIGHT;
@@ -146,15 +148,35 @@ static u8 g_fg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет �
 static u8 g_bg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет фона */
 static int fb_drawn_x = -1, fb_drawn_y = -1;  /* где нарисован курсор */
 
+/* Индекс палитры -> значение пикселя для текущего backend'а */
+static u32 fb_pixel(u8 idx)
+{
+    if (g_fb_bpp == 32) {
+        u32 r = fb_palette_rgb[idx][0];
+        u32 g = fb_palette_rgb[idx][1];
+        u32 b = fb_palette_rgb[idx][2];
+        /* FB_FORMAT_RGB=1: память R,G,B -> dword 0x00BBGGRR;
+           FB_FORMAT_BGR=0: память B,G,R -> dword 0x00RRGGBB. */
+        return g_fb_format == 1u ? (b << 16) | (g << 8) | r
+                                  : (r << 16) | (g << 8) | b;
+    }
+    return idx;
+}
+
 static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
 {
     for (u32 row = 0; row < h; row++) {
         u32 yy = y + row;
         volatile u8 *line = g_fb + (u32)yy * g_pitch;
+        volatile u32 *line32 = (volatile u32 *)line;
         for (u32 col = 0; col < w; col++) {
             u32 xx = x + col;
-            if (xx < g_w && yy < g_h)
-                line[xx] = c;
+            if (xx < g_w && yy < g_h) {
+                if (g_fb_bpp == 32)
+                    line32[xx] = fb_pixel(c);
+                else
+                    line[xx] = c;
+            }
         }
     }
 }
@@ -174,12 +196,18 @@ static void fb_draw_cell(u32 cx, u32 cy)
 
     for (u32 y = 0; y < FB_CELL_H; y++) {
         volatile u8 *line = g_fb + (u32)(py + y) * g_pitch;
+        volatile u32 *line32 = (volatile u32 *)line;
         const u8 *grow = fbfont_glyphs[gi][y];
         for (u32 x = 0; x < FB_CELL_W; x++) {
             u32 xx = px + x;
+            u8 px_idx;
             if (xx >= g_w || py + y >= g_h)
                 continue;
-            line[xx] = fb_blend(bg, fg, grow[x]);
+            px_idx = fb_blend(bg, fg, grow[x]);
+            if (g_fb_bpp == 32)
+                line32[xx] = fb_pixel(px_idx);
+            else
+                line[xx] = px_idx;
         }
     }
 }
@@ -200,7 +228,7 @@ static void fb_clear(u8 bg, u32 first_row)
 
     if ((g_pitch & 3) == 0) {
         volatile u32 *p = (volatile u32 *)g_fb;
-        u32 v = (u32)bg * 0x01010101u;
+        u32 v = (g_fb_bpp == 32) ? fb_pixel(bg) : (u32)bg * 0x01010101u;
         for (u32 i = first / 4; i < total / 4; i++)
             p[i] = v;
     } else {
@@ -299,10 +327,15 @@ static void fb_put_char(char c, unsigned short fg_color, unsigned short bg_color
 }
 
 void vga_init_framebuffer(unsigned int addr, unsigned int pitch,
-                          unsigned int width, unsigned int height)
+                          unsigned int width, unsigned int height,
+                          unsigned int bpp, unsigned int fb_format)
 {
     if (addr == 0 || width == 0 || height == 0 || pitch == 0)
         return;
+    if (bpp != 8 && bpp != 32)
+        return;
+    g_fb_bpp = bpp;
+    g_fb_format = fb_format;
 
     g_fb = (volatile u8 *)(unsigned long)addr; /* identity-mapped: физ. == виртуальный */
     g_pitch = pitch;
@@ -314,7 +347,9 @@ void vga_init_framebuffer(unsigned int addr, unsigned int pitch,
     if (g_cols > FB_MAX_COLS) g_cols = FB_MAX_COLS;
     if (g_rows > FB_MAX_ROWS) g_rows = FB_MAX_ROWS;
     g_gfx = 1;
-    fb_load_palette(); /* стандартная 256-цветная палитра (BIOS может не прошить её) */
+    if (g_fb_bpp == 8)
+        fb_load_palette(); /* стандартная 256-цветная палитра (BIOS может не прошить её);
+                              для GOP 32bpp палитра не нужна — цвета идут из RGB-таблицы */
 
     fb_drawn_x = fb_drawn_y = -1;
     cursor_x = 0;

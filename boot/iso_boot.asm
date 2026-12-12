@@ -45,6 +45,7 @@ start:
   mov si, entering_to_pm
   call print_info
   call set_vbe_mode    ; пробуем включить 800x600x256 (VBE LFB), как в boot/bootloader.asm
+  call detect_bios_info ; E820/RSDP в boot_info (паритет с UEFI, boot/biosinfo.asm)
   jmp mov_to_pm
 
 .disk_error:
@@ -85,6 +86,7 @@ load_kernel:
 
 ; Установка видеорежима вынесена в общий boot/vbe.asm (HDD и ISO).
 %include "vbe.asm"
+%include "biosinfo.asm"
 
 mov_to_pm:
   ; DEBUG: entering protected mode
@@ -98,6 +100,7 @@ mov_to_pm:
   cli ; отключаем аппаратные прерывания до настройки IDT
 
   lgdt [gdt_descriptor]
+  lidt [idtr_boot]     ; временная IDT до kernel/idt.c (boot/idt.asm)
 
   mov eax, cr0         ; Установить бит PE(Protected Mode)
   or eax, 1
@@ -124,6 +127,8 @@ vbe_set        db 'Enabling 800x600 256-color graphics...', 13, 10, 0
 vbe_fail       db 'VBE 800x600x8 unavailable, using VGA text mode', 13, 10, 0
 
 %include "gdt.asm"
+%define IDT_ENTRIES 32
+%include "idt.asm"
 %include "print.asm"
 %include "disk.asm"
 

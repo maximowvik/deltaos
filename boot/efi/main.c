@@ -1,0 +1,266 @@
+/*
+ * boot/efi/main.c — UEFI-загрузчик DeltaOS (x86-64, прототип BOOTX64.EFI).
+ *
+ * Что делает:
+ *   1. Находит собственный том (ESP, с которого загрузился) через
+ *      LoadedImage и читает \KERNEL.BIN (плоский бинарник ядра).
+ *   2. Запрашивает GOP: физический framebuffer, разрешение и шаг строки.
+ *   3. Кладёт ядро по 0x10000, заполняет boot_info_t по 0x5000
+ *      (magic, GOP framebuffer 32 bpp, RSDP из конфигурационных таблиц),
+ *      как это на BIOS-пути делает boot/vbe.asm.
+ *   4. Снимает memory map, вызывает ExitBootServices и передаёт
+ *      управление uefi_enter_pm32() (boot/efi/pm32.S), который
+ *      переключает CPU в 32-битный protected mode и прыгает в 0x10000.
+ *
+ * Соглашение с ядром — то же, что у BIOS-загрузчика: селекторы
+ * 0x08/0x10, interrupts off, boot_info по 0x5000. Отладочные метки
+ * в debugcon (порт 0xE9): U — вход, F — ядро прочитано, G — GOP,
+ * X — ExitBootServices выполнен, P — PM32, дальше ядро пишет K/C.
+ */
+
+#include "efi.h"
+#include "../../boot/bootinfo.h"
+
+#define KERNEL_ADDR_PHYS 0x10000u
+#define KERNEL_MAX_SIZE  0x70000u /* KERNEL_ADDR..0x80000 (boot/layout.inc) */
+
+static efi_system_table_t *g_st;
+
+static void dbg_char(char c)
+{
+    __asm__ volatile("outb %0, %1" : : "a"((unsigned char)c), "Nd"((unsigned short)0xE9));
+}
+
+static void dbg_str(const char *s)
+{
+    while (*s)
+        dbg_char(*s++);
+}
+
+static void *memcpy_fwd(void *dst, const void *src, efi_u64 n)
+{
+    unsigned char *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    efi_u64 i;
+    for (i = 0; i < n; i++)
+        d[i] = s[i];
+    return dst;
+}
+
+static void *memset_fwd(void *dst, unsigned char v, efi_u64 n)
+{
+    unsigned char *d = (unsigned char *)dst;
+    efi_u64 i;
+    for (i = 0; i < n; i++)
+        d[i] = v;
+    return dst;
+}
+
+/* Печать ASCII-строки через ConOut (UTF-16LE). */
+static void con_print(const char *s)
+{
+    efi_u16 buf[128];
+    unsigned i = 0;
+    if (!g_st || !g_st->con_out || !g_st->con_out->output_string)
+        return;
+    while (s[i] && i < 126) {
+        buf[i] = (efi_u16)(unsigned char)s[i];
+        i++;
+    }
+    buf[i++] = '\r';
+    buf[i++] = '\n';
+    buf[i] = 0;
+    g_st->con_out->output_string(g_st->con_out, buf);
+}
+
+static void die(const char *what, efi_status_t status)
+{
+    dbg_char('!');
+    dbg_str(what);
+    dbg_char('\n');
+    con_print(what);
+    (void)status;
+    for (;;) {
+        __asm__ volatile("hlt");
+    }
+}
+
+/* Формат пикселя GOP в терминах bootinfo.h: dword в кадре = 0x00RRGGBB
+ * для BlueGreenRed и 0x00BBGGRR для RedGreenBlue. */
+static efi_u32 gop_fb_format(const efi_graphics_output_protocol_t *gop)
+{
+    const efi_graphics_output_mode_information_t *info = gop->mode->info;
+    if (info->pixel_format == EFI_PIXEL_BLUE_GREEN_RED_RESERVED)
+        return FB_FORMAT_BGR;
+    if (info->pixel_format == EFI_PIXEL_RED_GREEN_BLUE_RESERVED)
+        return FB_FORMAT_RGB;
+    if (info->pixel_format == EFI_PIXEL_BIT_MASK) {
+        efi_pixel_bitmask_t m = info->pixel_information;
+        if (m.red_mask > m.blue_mask)
+            return FB_FORMAT_BGR;
+        return FB_FORMAT_RGB;
+    }
+    return FB_FORMAT_BGR;
+}
+
+efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
+{
+    efi_boot_services_t *bs;
+    efi_loaded_image_t *loaded;
+    efi_simple_file_system_protocol_t *fs;
+    efi_file_protocol_t *root = 0, *kernel_file = 0;
+    efi_graphics_output_protocol_t *gop = 0;
+    efi_status_t status;
+    unsigned char info_buf[512]; /* EFI_FILE_INFO целиком (с именем файла) */
+    efi_file_info_t *info = (efi_file_info_t *)info_buf;
+    efi_u64 info_size, kernel_size, kernel_pages;
+    efi_physical_address_t kernel_phys = 0;
+    efi_u64 map_size, map_key, desc_size;
+    efi_u32 desc_version;
+    efi_memory_descriptor_t *map = 0;
+    efi_u64 total_memory = 0;
+    boot_info_t *boot_info = (boot_info_t *)(efi_u64)BOOT_INFO_ADDR;
+    unsigned i;
+
+    g_st = system_table;
+    bs = system_table->boot_services;
+
+    dbg_char('U');
+    con_print("DeltaOS UEFI bootloader");
+
+    /* Том, с которого загрузились. */
+    status = bs->handle_protocol(image_handle, &EFI_LOADED_IMAGE_PROTOCOL_GUID,
+                                 (void **)&loaded);
+    if (EFI_ERROR(status))
+        die("LoadedImage protocol missing", status);
+    status = bs->handle_protocol(loaded->device_handle,
+                                 &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, (void **)&fs);
+    if (EFI_ERROR(status))
+        die("SimpleFileSystem protocol missing", status);
+    status = fs->open_volume(fs, &root);
+    if (EFI_ERROR(status))
+        die("Cannot open ESP volume", status);
+
+    status = root->open(root, &kernel_file, (const efi_u16 *)L"\\KERNEL.BIN",
+                        EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR(status))
+        die("KERNEL.BIN not found on ESP", status);
+
+    info_size = sizeof(info_buf);
+    status = kernel_file->get_info(kernel_file, &EFI_FILE_INFO_GUID, &info_size, info);
+    if (EFI_ERROR(status))
+        die("Cannot stat KERNEL.BIN", status);
+    kernel_size = info->file_size;
+    if (kernel_size == 0 || kernel_size > KERNEL_MAX_SIZE)
+        die("KERNEL.BIN size out of range", EFI_LOAD_ERROR);
+
+    kernel_pages = (kernel_size + 0xFFFu) / 0x1000u;
+    status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_CODE, kernel_pages,
+                                &kernel_phys);
+    if (EFI_ERROR(status)) {
+        /* Низкая память занята — читаем куда попало, скопируем после EBS. */
+        kernel_phys = 0;
+        status = bs->allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_CODE,
+                                    kernel_pages, &kernel_phys);
+        if (EFI_ERROR(status))
+            die("Cannot allocate memory for kernel", status);
+    }
+
+    {
+        efi_u64 got = 0;
+        unsigned char *dst = (unsigned char *)(efi_u64)kernel_phys;
+        while (got < kernel_size) {
+            efi_u64 chunk = kernel_size - got;
+            status = kernel_file->read(kernel_file, &chunk, dst + got);
+            if (EFI_ERROR(status) || chunk == 0)
+                die("Cannot read KERNEL.BIN", status);
+            got += chunk;
+        }
+    }
+    kernel_file->close(kernel_file);
+    root->close(root);
+    dbg_char('F');
+
+    /* GOP (не фатально: без него ядро уйдёт в текстовый режим-отказник). */
+    status = bs->locate_protocol(&EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, 0, (void **)&gop);
+    if (!EFI_ERROR(status) && gop && gop->mode && gop->mode->info)
+        dbg_char('G');
+
+    /* boot_info по 0x5000: то же соглашение, что у BIOS/VBE пути. */
+    memset_fwd(boot_info, 0, sizeof(*boot_info));
+    boot_info->magic = BOOTINFO_MAGIC;
+    boot_info->num_cpu = 1;
+    if (gop && gop->mode && gop->mode->info &&
+        gop->mode->frame_buffer_base != 0) {
+        const efi_graphics_output_mode_information_t *gi = gop->mode->info;
+        boot_info->fb.addr = (efi_u32)gop->mode->frame_buffer_base;
+        boot_info->fb.width = gi->horizontal_resolution;
+        boot_info->fb.height = gi->vertical_resolution;
+        boot_info->fb.bpp = 32;
+        boot_info->fb.pitch = gi->pixels_per_scan_line * 4u;
+        boot_info->fb_format = gop_fb_format(gop);
+    }
+    for (i = 0; i < system_table->number_of_table_entries; i++) {
+        if (efi_guid_eq(&system_table->configuration_table[i].vendor_guid,
+                        &EFI_ACPI_20_TABLE_GUID)) {
+            boot_info->rsdp_addr =
+                (efi_u32)(efi_u64)system_table->configuration_table[i].vendor_table;
+            break;
+        }
+    }
+
+    /* Карта памяти: два прохода GetMemoryMap + ExitBootServices с повтором
+     * при InvalidParameter (карта могла измениться между вызовами). */
+    map_size = 0;
+    status = bs->get_memory_map(&map_size, 0, &map_key, &desc_size, &desc_version);
+    if (status != EFI_BUFFER_TOO_SMALL && EFI_ERROR(status))
+        die("GetMemoryMap failed", status);
+    map_size += desc_size * 16u; /* запас на записи, появившиеся при аллокации */
+    status = bs->allocate_pool(EFI_LOADER_DATA, map_size, (void **)&map);
+    if (EFI_ERROR(status))
+        die("Cannot allocate memory map buffer", status);
+
+    for (;;) {
+        efi_u64 sz = map_size;
+        unsigned char *p;
+        efi_u64 remain;
+
+        status = bs->get_memory_map(&sz, map, &map_key, &desc_size, &desc_version);
+        if (EFI_ERROR(status))
+            die("GetMemoryMap failed", status);
+
+        total_memory = 0;
+        for (p = (unsigned char *)map, remain = sz; remain >= desc_size;
+             p += desc_size, remain -= desc_size) {
+            efi_memory_descriptor_t *d = (efi_memory_descriptor_t *)p;
+            if (d->type == EFI_CONVENTIONAL_MEMORY ||
+                d->type == EFI_LOADER_CODE || d->type == EFI_LOADER_DATA ||
+                d->type == EFI_BOOT_SERVICES_CODE || d->type == EFI_BOOT_SERVICES_DATA)
+                total_memory += d->number_of_pages * 0x1000ULL;
+        }
+
+        status = bs->exit_boot_services(image_handle, map_key);
+        if (!EFI_ERROR(status))
+            break;
+        if (status != EFI_INVALID_PARAMETER)
+            die("ExitBootServices failed", status);
+        /* InvalidParameter: карта изменилась, пробуем ещё раз. */
+    }
+    dbg_char('X');
+
+    /* После ExitBootServices Boot Services недоступны: только прямая
+     * работа с памятью. Если ядро читалось не по 0x10000 — копируем.
+     * UEFI отображает память identity-mapped, адреса ещё линейные. */
+    if (kernel_phys != KERNEL_ADDR_PHYS)
+        memcpy_fwd((void *)(efi_u64)KERNEL_ADDR_PHYS,
+                   (const void *)(efi_u64)kernel_phys, kernel_size);
+
+    if (total_memory > 0xFFFFFFFFULL)
+        total_memory = 0xFFFFFFFFULL;
+    boot_info->total_memory = (efi_u32)total_memory;
+
+    /* CPU по-прежнему в long mode; дальше pm32.S. Не возвращается. */
+    uefi_enter_pm32();
+    die("uefi_enter_pm32 returned (impossible)", EFI_LOAD_ERROR);
+    return EFI_LOAD_ERROR;
+}

@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Headless QEMU test: in-system formatting (mkfs) and file creation.
+
+Layout (logical drive numbering used by the shell):
+  0  index=0 primary master   boot FAT32 disk (built by make)
+  1  index=2 secondary master 128 MiB blank disk -> cfdisk -> exFAT
+  3  index=3 secondary slave   64 MiB blank disk -> cfdisk -> FAT32
+
+Checks: a partition created with cfdisk on a blank disk can be
+formatted from inside DeltaOS (`mkfs -t exfat 1p1:`, `mkfs 3p1:` for
+the FAT32 default), the volume is then recognised by `drives`, `cd`
+into it works and files/directories can be created there; unknown
+filesystem types (-t ntfs) and missing partitions are refused. The
+guest-written boot sectors are verified on the host images too.
+
+Run from any directory: python3 tests/test_mkfs_qemu.py
+"""
+
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_status_qemu as T
+
+ROOT = T.ROOT
+SCALE = T.SCALE
+SECTOR = 512
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def run(args, **kwargs):
+    result = subprocess.run(args, capture_output=True, text=True,
+                            timeout=120 * SCALE, **kwargs)
+    check(result.returncode == 0,
+          f"{' '.join(map(str, args[:3]))}... failed: {result.stderr.strip()}")
+    return result
+
+
+def cfdisk_create_partition(guest, drive):
+    """Drive cfdisk like the Linux original: n -> ENTER (default size),
+    W -> type "yes" -> ENTER, q quits back to the shell prompt."""
+    for ch in f"cfdisk {drive}":
+        guest.key("spc" if ch == " " else ch)
+        guest.wait_for(re.escape(ch.encode()))
+        time.sleep(0.09 * SCALE)
+    guest.key("ret")
+    guest.wait_for(b"\n")
+    time.sleep(0.6 * SCALE)
+    guest.key("n")
+    time.sleep(0.4 * SCALE)
+    guest.key("ret")            # accept the default partition size
+    time.sleep(0.4 * SCALE)
+    guest.key("w", shifted=True)  # W: write the partition table
+    time.sleep(0.4 * SCALE)
+    for ch in "yes":
+        guest.key(ch)
+        time.sleep(0.15 * SCALE)
+    guest.key("ret")            # confirm with "yes"
+    time.sleep(0.4 * SCALE)
+    guest.key("q")
+    guest.wait_for(re.escape(T.PROMPT), seconds=30)
+    time.sleep(0.2 * SCALE)
+
+
+def partition_boot_sector(image):
+    with open(image, "rb") as f:
+        mbr = f.read(SECTOR)
+    check(mbr[510] == 0x55 and mbr[511] == 0xAA, f"{image}: no MBR signature")
+    start, count = struct.unpack_from("<II", mbr, 446 + 8)
+    check(start > 0 and count > 0, f"{image}: empty first partition")
+    with open(image, "rb") as f:
+        f.seek(start * SECTOR)
+        return f.read(SECTOR)
+
+
+def scenario(directory):
+    build = directory / "build"
+    run(["make", f"BUILD_DIR={build}", "all"], cwd=ROOT)
+    boot = build / "simple_disk.img"
+    check(boot.exists(), "boot image was not built")
+
+    # Drive 1 (secondary master): 128 MiB blank, formatted exFAT below.
+    exfat_disk = directory / "exfat.img"
+    run(["truncate", "-s", "128M", str(exfat_disk)])
+    # Drive 3 (secondary slave): 64 MiB blank, formatted FAT32 below.
+    fat32_disk = directory / "fat32.img"
+    run(["truncate", "-s", "64M", str(fat32_disk)])
+
+    serial = directory / "serial.log"
+    qmp_path = directory / "qmp.sock"
+    command = [T.QEMU, "-machine", "pc,accel=tcg", "-m", "256", "-vga", "std",
+               "-display", "none", "-monitor", "none", "-no-reboot",
+               "-drive", f"file={boot},format=raw,if=ide,index=0",
+               "-drive", f"file={exfat_disk},format=raw,if=ide,index=2",
+               "-drive", f"file={fat32_disk},format=raw,if=ide,index=3",
+               "-boot", "order=c",
+               "-serial", f"file:{serial}",
+               "-qmp", f"unix:{qmp_path},server=on,wait=off"]
+    process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    qmp = None
+    try:
+        qmp = T.QMP(qmp_path, process)
+        guest = T.Guest(qmp, serial, process, directory)
+        guest.wait_for(re.escape(T.PROMPT), seconds=60)
+        print("Booted and reached shell", flush=True)
+
+        # Partition both blank disks with cfdisk (no filesystem yet).
+        cfdisk_create_partition(guest, 1)
+        cfdisk_create_partition(guest, 3)
+
+        # Unsupported types and missing partitions are refused by name.
+        out = guest.type_command("mkfs -t ntfs 1p1:")
+        check(b"unsupported" in out, f"mkfs -t ntfs not refused: {out!r}")
+        out = guest.type_command("mkfs 1p9:")
+        check(b"no such partition" in out, f"mkfs 1p9: not refused: {out!r}")
+
+        # Format drive 1's partition as exFAT, drive 3's as FAT32 (default).
+        out = guest.type_command("mkfs -t exfat 1p1:")
+        check(b"formatted as exFAT" in out, f"exFAT mkfs failed: {out!r}")
+        out = guest.type_command("mkfs 3p1:")
+        check(b"formatted as FAT32" in out, f"FAT32 mkfs failed: {out!r}")
+
+        out = guest.type_command("drives")
+        check(b"1p1" in out and b"exFAT" in out,
+              f"drives missing exFAT volume 1p1: {out!r}")
+        check(b"3p1" in out and b"FAT32" in out,
+              f"drives missing FAT32 volume 3p1: {out!r}")
+
+        # Move onto the exFAT disk and create files/a directory there.
+        guest.type_command("cd 1p1:/")
+        out = guest.type_command("pwd")
+        check(out == b"1p1:/\n", f"pwd on exFAT volume: {out!r}")
+        guest.type_command("touch HELLO.TXT")
+        guest.type_command("mkdir DOCS")
+        out = guest.type_command("ls")
+        check(b"HELLO.TXT" in out, f"ls on exFAT missing HELLO.TXT: {out!r}")
+        check(b"DOCS" in out, f"ls on exFAT missing DOCS dir: {out!r}")
+
+        # Same on the FAT32 disk.
+        guest.type_command("cd 3p1:/")
+        out = guest.type_command("pwd")
+        check(out == b"3p1:/\n", f"pwd on FAT32 volume: {out!r}")
+        guest.type_command("touch README.TXT")
+        out = guest.type_command("ls")
+        check(b"README.TXT" in out, f"ls on FAT32 missing README.TXT: {out!r}")
+        guest.type_command("cd 0:/")
+    finally:
+        if qmp is not None:
+            qmp.close()
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+    # The guest-written boot sectors must identify the new filesystems,
+    # and mkfs must have set the matching MBR partition type byte.
+    with open(exfat_disk, "rb") as f:
+        check(f.read(SECTOR)[446 + 4] == 0x07,
+              "exFAT partition type byte is not 0x07")
+    with open(fat32_disk, "rb") as f:
+        check(f.read(SECTOR)[446 + 4] == 0x0C,
+              "FAT32 partition type byte is not 0x0C")
+    sector = partition_boot_sector(exfat_disk)
+    check(sector[3:11] == b"EXFAT   ",
+          f"exFAT boot sector OEM field: {sector[3:11]!r}")
+    sector = partition_boot_sector(fat32_disk)
+    check(sector[82:90] == b"FAT32   ",
+          f"FAT32 boot sector fstype field: {sector[82:90]!r}")
+    print("mkfs boot sectors verified on host images", flush=True)
+
+
+def main():
+    temp_base = os.environ.get("TMPDIR")
+    if temp_base is None and Path("/tmp/opencode").is_dir():
+        temp_base = "/tmp/opencode"
+    try:
+        with tempfile.TemporaryDirectory(prefix="deltaos-mkfs-", dir=temp_base) as tmp:
+            scenario(Path(tmp))
+    except (AssertionError, OSError, RuntimeError, TimeoutError,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    print("PASS: mkfs FAT32/exFAT formatting and file creation in QEMU")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

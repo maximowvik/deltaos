@@ -1,161 +1,145 @@
+/* kernel/elf.c — minimal ELF32 loader for user programs (the ELF programs in programs/).
+ *
+ * The whole file is read into a scratch buffer high above the program
+ * area, each PT_LOAD segment is copied to its p_vaddr and the BSS tail
+ * (p_memsz > p_filesz) is zeroed, then control jumps to e_entry on the
+ * program stack via elf_run_entry (kernel/syscall_asm.S). There is no
+ * paging and no ring separation yet: segments keep their link
+ * addresses, so programs link at PROG_BASE (programs/cfdisk/program.ld)
+ * and talk to the kernel through int 0x80 (kernel/syscall.c).
+ *
+ * The previous kernel/elf.c in this repository was never linked into
+ * the kernel and misparsed ELF headers; this replaces it.
+ */
 #include "elf.h"
-#include "syscall.h"
 #include "vga.h"
-#include "shell.h"
-#include "input/keyboard/keyboard.h"
 #include "drivers/filesystem/fs.h"
-#include "drivers/filesystem/block.h"
+#include "drivers/filesystem/fatfs/string.h"
+#include <stddef.h>
+#include <stdint.h>
 
-#define ELF_MAGIC 0x7F454C46
-#define ELF_CLASS_32 0x01
-#define ELF_TYPE_EXEC 0x01
-#define ELF_MACHINE_I386 0x26
+/* Program load area: 0x400000..0x800000. The top 64 KiB are stack. */
+#define PROG_BASE       0x400000u
+#define PROG_STACK_TOP  0x800000u
+#define PROG_LOAD_LIMIT (PROG_STACK_TOP - 0x10000u)
+/* Scratch area for the raw file, well clear of the program area. */
+#define ELF_FILE_BUF    ((void *)(uintptr_t)0x1000000u)
+#define ELF_FILE_CAP    0x200000u /* 2 MiB */
 
-struct elf_header {
-    unsigned char magic[4];
-    unsigned char class;     // 0x01 for 32-bit
-    unsigned char encoding;  // 0x01 for little endian
-    unsigned char version;
-    unsigned char entry_point;
-    unsigned char program_header_offset;
-    unsigned char section_header_offset;
-    unsigned char flags;
-    unsigned char elf_version;
-};
+extern void elf_run_entry(unsigned int entry, unsigned int stack_top,
+                          unsigned int arg);
 
-struct elf_program_header {
-    unsigned char type;        // 1 = PT_LOAD
-    unsigned char flags;       // PF_R | PF_W | PF_E
-    unsigned short entry_offset;
-    unsigned short program_header_offset;
-    unsigned int entry_size;
-    unsigned int entry_table_offset;
-    unsigned int entry_table_size;
-    unsigned int entry_extra_size;
-    unsigned int entry_extra_size2;
-};
+typedef struct {
+    uint8_t e_ident[16];
+    uint16_t e_type;
+    uint16_t e_machine;
+    uint32_t e_version;
+    uint32_t e_entry;
+    uint32_t e_phoff;
+    uint32_t e_shoff;
+    uint32_t e_flags;
+    uint16_t e_ehsize;
+    uint16_t e_phentsize;
+    uint16_t e_phnum;
+    uint16_t e_shentsize;
+    uint16_t e_shnum;
+    uint16_t e_shstrndx;
+} elf32_ehdr_t;
 
-struct elf_section_header {
-    unsigned char name[8];
-    unsigned char flags;
-    unsigned short section_header_index;
-    unsigned short name_index;
-    unsigned short flags;
-    unsigned short section_header_shouldbe;
-    unsigned int section_header_offset;
-    unsigned int section_header_size;
-    unsigned int section_header_offset2;
-    unsigned int section_header_size2;
-};
+typedef struct {
+    uint32_t p_type;
+    uint32_t p_offset;
+    uint32_t p_vaddr;
+    uint32_t p_paddr;
+    uint32_t p_filesz;
+    uint32_t p_memsz;
+    uint32_t p_flags;
+    uint32_t p_align;
+} elf32_phdr_t;
 
-struct elf_phdr_table {
-    unsigned int phdr_offset;
-    unsigned int phdr_count;
-    unsigned int phdr_entry_size;
-};
+#define ELF_ET_EXEC 2u
+#define ELF_EM_386  3u
+#define PT_LOAD     1u
 
-struct elf_shdr_table {
-    unsigned int shdr_offset;
-    unsigned int shdr_count;
-    unsigned int shdr_entry_size;
-    unsigned int shdr_entry_size2;
-};
+static void elf_error(const char *what, const char *path)
+{
+    print_string("elf: ", VGA_LIGHTRED, COLOR_DEFAULT);
+    print_string(what, VGA_LIGHTRED, COLOR_DEFAULT);
+    print_string(": ", VGA_LIGHTRED, COLOR_DEFAULT);
+    print_string(path, VGA_LIGHTRED, COLOR_DEFAULT);
+    print_string("\n", VGA_LIGHTRED, COLOR_DEFAULT);
+}
 
-struct elf_file_header {
-    unsigned char magic[4];
-    unsigned char class;     // 0x01 for 32-bit
-    unsigned char encoding;  // 0x01 for little endian
-    unsigned char version;
-    unsigned short type;       // 2 = EXEC_FILE
-    unsigned short machine;    // 0x26 = i386
-    unsigned int version;
-    unsigned int entry_point;
-    unsigned int program_header_offset;
-    unsigned int section_header_offset;
-    unsigned short flags;
-    unsigned short header_size;
-    unsigned short entry_point2;
-    unsigned int flags2;
-    unsigned int entry_point3;
-    unsigned int program_header_table_offset;
-    unsigned int program_header_table_size;
-    unsigned int section_header_offset;
-    unsigned int section_header_size;
-    unsigned short section_header_entry_size;
-    unsigned short section_header_entry_size2;
-};
+int elf_load_and_run(const char *path, unsigned int arg)
+{
+    elf32_ehdr_t *ehdr;
+    unsigned int file_len = 0;
+    unsigned int i;
+    int entry_ok = 0;
 
-int load_elf(const char *path, void (*entry_point)) {
-    fs_file_t *file = fs_open(path, fs_readonly);
-    if (!file) {
-        vga_print("ELF load: cannot open file\n", VGA_RED, VGA_WHITE);
+    if (!path || !*path) return -1;
+    if (!fs_read_file_full(path, ELF_FILE_BUF, ELF_FILE_CAP, &file_len)) {
+        elf_error("cannot open or read file", path);
+        return -1;
+    }
+    if (file_len < sizeof(elf32_ehdr_t)) {
+        elf_error("file too small for an ELF header", path);
+        return -1;
+    }
+    ehdr = (elf32_ehdr_t *)ELF_FILE_BUF;
+    if (ehdr->e_ident[0] != 0x7F || ehdr->e_ident[1] != 'E' ||
+        ehdr->e_ident[2] != 'L' || ehdr->e_ident[3] != 'F' ||
+        ehdr->e_ident[4] != 1 /* ELFCLASS32 */ ||
+        ehdr->e_ident[5] != 1 /* ELFDATA2LSB */) {
+        elf_error("not a 32-bit little-endian ELF file", path);
+        return -1;
+    }
+    if (ehdr->e_type != ELF_ET_EXEC || ehdr->e_machine != ELF_EM_386) {
+        elf_error("unsupported ELF type or machine", path);
+        return -1;
+    }
+    if (ehdr->e_phentsize != sizeof(elf32_phdr_t) || !ehdr->e_phnum ||
+        ehdr->e_phnum > 32 ||
+        ehdr->e_phoff > file_len ||
+        (unsigned int)ehdr->e_phnum * sizeof(elf32_phdr_t) >
+            file_len - ehdr->e_phoff) {
+        elf_error("bad program header table", path);
         return -1;
     }
 
-    // Read ELF header
-    unsigned char buffer[52];
-    if (fs_read(file, buffer, 52) != 52) {
-        vga_print("ELF load: cannot read ELF header\n", VGA_RED, VGA_WHITE);
-        fs_close(file);
-        return -1;
-    }
-
-    if (buffer[0] != ELF_MAGIC || 
-        (buffer[3] & 0x01) != 1 ||  // ELF_CLASS_32
-        (buffer[4] & 0x01) != 1) {   // little endian
-        vga_print("ELF load: invalid ELF format\n", VGA_RED, VGA_WHITE);
-        fs_close(file);
-        return -1;
-    }
-
-    struct elf_file_header *file_hdr = (struct elf_file_header*)buffer;
-    if (file_hdr->section_header_size != 64) {
-        vga_print("ELF load: unsupported section header size\n", VGA_RED, VGA_WHITE);
-        fs_close(file);
-        return -1;
-    }
-
-    // Read program headers
-    unsigned char phdr_buf[56];
-    if (fs_lseek(file, file_hdr->program_header_offset, fs_seek_set) != 0 ||
-        fs_read(file, buffer, 56) != 56) {
-        vga_print("ELF load: cannot read program headers\n", VGA_RED, VGA_WHITE);
-        fs_close(file);
-        return -1;
-    }
-
-    struct elf_phdr_table *phdr_tbl = (struct elf_phdr_table*)buffer;
-    struct elf_program_header *phdr_table = (struct elf_program_header*)(buffer + phdr_tbl->phdr_entry_size * phdr_tbl->phdr_count);
-
-    // Find loadable code/data segments
-    unsigned int load_addr = 0x10000;  // Start at kernel load address
-    for (int i = 0; i < phdr_tbl->phdr_count; i++) {
-        unsigned int type = phdr_table[i].type;
-        if (type == 1) {  // PT_LOAD
-            unsigned int vaddr = (unsigned int)phdr_table[i].entry_offset;
-            unsigned int paddr = (unsigned int)phdr_table[i].entry_size;
-            unsigned int size = (unsigned int)phdr_table[i].entry_size;
-            unsigned int flags = phdr_table[i].flags;
-
-            // Align to page boundary
-            unsigned int aligned_vaddr = (vaddr & ~0xFFF) + (vaddr & 0xFFF);
-            unsigned int aligned_paddr = (paddr & ~0xFFF) + (vaddr & 0xFFF);
-            unsigned int aligned_size = ((size + 0xFFF) & ~0xFFF);
-
-            // Load segment
-            if (fs_read_at(file, (void*)aligned_paddr, (void*)aligned_vaddr, aligned_size) != 0) {
-                vga_print("ELF load: cannot load segment\n", VGA_RED, VGA_WHITE);
-                fs_close(file);
-                return -1;
-            }
+    for (i = 0; i < ehdr->e_phnum; ++i) {
+        const elf32_phdr_t *ph =
+            (const elf32_phdr_t *)((const uint8_t *)ELF_FILE_BUF +
+                                   ehdr->e_phoff +
+                                   i * sizeof(elf32_phdr_t));
+        uint8_t *dst;
+        const uint8_t *src;
+        if (ph->p_type != PT_LOAD) continue;
+        if (ph->p_filesz > ph->p_memsz ||
+            ph->p_offset > file_len ||
+            ph->p_filesz > file_len - ph->p_offset) {
+            elf_error("segment extends past end of file", path);
+            return -1;
         }
+        if (ph->p_vaddr < PROG_BASE || ph->p_vaddr > PROG_LOAD_LIMIT ||
+            ph->p_memsz > PROG_LOAD_LIMIT - ph->p_vaddr) {
+            elf_error("segment outside the program load area", path);
+            return -1;
+        }
+        dst = (uint8_t *)(uintptr_t)ph->p_vaddr;
+        src = (const uint8_t *)ELF_FILE_BUF + ph->p_offset;
+        memcpy(dst, src, ph->p_filesz);
+        if (ph->p_memsz > ph->p_filesz)
+            memset(dst + ph->p_filesz, 0, ph->p_memsz - ph->p_filesz);
+        if (ehdr->e_entry >= ph->p_vaddr &&
+            ehdr->e_entry < ph->p_vaddr + ph->p_filesz)
+            entry_ok = 1;
+    }
+    if (!entry_ok) {
+        elf_error("entry point is not inside any loaded segment", path);
+        return -1;
     }
 
-    // Call entry point
-    if (entry_point) {
-        entry_point();
-    }
-
-    fs_close(file);
+    elf_run_entry(ehdr->e_entry, PROG_STACK_TOP, arg);
     return 0;
 }

@@ -31,6 +31,14 @@ typedef struct boot_info {
     uint32_t tables_phys;
     uint32_t rsdp_addr;
     uint32_t sdp_phys;
+    /* Формат пикселя 32-битного framebuffer (UEFI GOP; для BIOS/VBE
+     * bpp=8, поле не используется). Добавляется в хвост структуры,
+     * чтобы не сдвигать офсеты полей VBE-пути в boot/vbe.asm. */
+    uint32_t fb_format;
 } boot_info_t;
+
+/* Значения fb_format: dword пикселя в линейном framebuffer */
+#define FB_FORMAT_BGR 0u /* 0x00RRGGBB (память: B,G,R — GOP PixelBlueGreenRedReserved) */
+#define FB_FORMAT_RGB 1u /* 0x00BBGGRR (память: R,G,B — GOP PixelRedGreenBlueReserved) */
 
 #endif /* BOOT_BOOTINFO_H */

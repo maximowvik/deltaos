@@ -27,6 +27,7 @@
 static FATFS fat_volumes[FF_VOLUMES];
 int delta_fatmap_physical[FF_VOLUMES] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 uint32_t delta_fatmap_offset[FF_VOLUMES];
+uint32_t delta_fatmap_size[FF_VOLUMES];
 
 typedef struct {
     int used;
@@ -225,6 +226,26 @@ static int volume_is_fat(const fs_volume_t *vol)
            vol->kind == FSK_FAT32 || vol->kind == FSK_EXFAT;
 }
 
+/* Give a volume a free FatFs logical drive and publish the
+ * (physical, offset, size) mapping the diskio layer needs. The size
+ * bounds all FatFs I/O to this volume, so reads/writes (and f_mkfs)
+ * cannot spill past the end of the partition into the next one. */
+static int assign_fat_logical(fs_volume_t *vol)
+{
+    unsigned i;
+    if (vol->fat_logical >= 0) return 1;
+    for (i = 0; i < FF_VOLUMES; ++i) {
+        if (delta_fatmap_physical[i] < 0) {
+            delta_fatmap_physical[i] = (int)vol->drive;
+            delta_fatmap_offset[i] = vol->start;
+            delta_fatmap_size[i] = vol->count;
+            vol->fat_logical = (int)i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static FRESULT ensure_mounted(int vol_idx)
 {
     fs_volume_t *vol = &volume_tab[vol_idx];
@@ -239,18 +260,7 @@ static FRESULT ensure_mounted(int vol_idx)
     }
     if (!volume_is_fat(vol)) return FR_NO_FILESYSTEM;
     if (vol->fat_mounted) return FR_OK;
-    if (vol->fat_logical < 0) {
-        unsigned i;
-        for (i = 0; i < FF_VOLUMES; ++i) {
-            if (delta_fatmap_physical[i] < 0) {
-                delta_fatmap_physical[i] = (int)vol->drive;
-                delta_fatmap_offset[i] = vol->start;
-                vol->fat_logical = (int)i;
-                break;
-            }
-        }
-        if (vol->fat_logical < 0) return FR_NOT_ENABLED;
-    }
+    if (!assign_fat_logical(vol)) return FR_NOT_ENABLED;
     {
         char path[3];
         FRESULT r;
@@ -684,6 +694,194 @@ void fs_set_output(void (*writer)(const char *, unsigned short))
     output_writer = writer;
 }
 
+/* Case-insensitive compare against a lowercase literal. */
+static int same_lower(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (ca != cb) return 0;
+        ++a; ++b;
+    }
+    return *a == *b;
+}
+
+/* Parse an mkfs target: "<drive>p<slot>", "<drive>:" or "<drive>",
+ * each with an optional trailing ":/" (e.g. "1p1:", "1p1:/", "1:").
+ * Slot 0 means the whole disk. Returns 1 on success. */
+static int parse_mkfs_target(const char *arg, unsigned *drive_out,
+                             unsigned *slot_out)
+{
+    unsigned drive = 0, slot = 0;
+    int digits = 0;
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    while (*arg >= '0' && *arg <= '9') {
+        drive = drive * 10 + (unsigned)(*arg++ - '0');
+        ++digits;
+        if (drive > 99) return 0;
+    }
+    if (!digits) return 0;
+    if (*arg == 'p' || *arg == 'P') {
+        int sdigits = 0;
+        ++arg;
+        while (*arg >= '0' && *arg <= '9') {
+            slot = slot * 10 + (unsigned)(*arg++ - '0');
+            ++sdigits;
+            if (slot > 128) return 0;
+        }
+        if (!sdigits || !slot) return 0;
+    }
+    if (*arg == ':') ++arg;
+    if (*arg == '/') ++arg;
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (*arg) return 0;
+    *drive_out = drive;
+    *slot_out = slot;
+    return 1;
+}
+
+/* Keep the MBR partition-type byte in agreement with the filesystem
+ * written into the partition: 0x0C (FAT32, LBA) or 0x07 (exFAT/NTFS,
+ * IFS). Without this an exFAT volume would keep the FAT32 type that
+ * cfdisk created for the still-empty partition. Only used for plain
+ * MBR primaries (slots 1..4); GPT entries carry a type GUID instead. */
+static int update_mbr_partition_type(unsigned drive, unsigned slot,
+                                     unsigned char type)
+{
+    static unsigned char sector[512];
+    if (slot < 1 || slot > 4) return 0;
+    if (!block_read(drive, 0, sector)) return 0;
+    sector[446 + (slot - 1) * 16 + 4] = type;
+    return block_write(drive, 0, sector);
+}
+
+/* mkfs: format one volume with a filesystem the system knows natively
+ * and can write: FAT32 (default) or exFAT (both via FatFs f_mkfs).
+ * NTFS is recognised read-only and HFS/ext are not supported at all,
+ * so none of them is offered for formatting. The target is a partition
+ * locator ("1p1:"; create it first with cfdisk) or a whole disk
+ * without a partition table ("1:"), which becomes a superfloppy.
+ * Unlike the file commands this deliberately does not mount first:
+ * a freshly created partition has no filesystem yet. After f_mkfs the
+ * drive's cached volumes are dropped, so the next cd/ls re-probes the
+ * volume and sees the new FAT32/exFAT filesystem. */
+static void do_mkfs(const char *argument)
+{
+    static unsigned char work[512]; /* one sector: FF_MAX_SS == 512 */
+    const char *arg = argument ? argument : "";
+    int exfat = 0;
+    unsigned drive = 0, slot = 0;
+    uint32_t start = 0, count = 0;
+    const part_table_t *table;
+    int vol_idx;
+    fs_volume_t *vol;
+    MKFS_PARM parm;
+    FRESULT r;
+    char path[3];
+
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (arg[0] == '-' && arg[1] == 't' && (arg[2] == ' ' || arg[2] == '\t')) {
+        char fstype[16];
+        unsigned n = 0;
+        arg += 2;
+        while (*arg == ' ' || *arg == '\t') ++arg;
+        while (*arg && *arg != ' ' && *arg != '\t') {
+            if (n + 1 < sizeof(fstype)) fstype[n++] = *arg;
+            ++arg;
+        }
+        fstype[n] = '\0';
+        if (same_lower(fstype, "exfat")) exfat = 1;
+        else if (same_lower(fstype, "fat32")) exfat = 0;
+        else {
+            print("mkfs: unsupported filesystem (writable modern types: fat32, exfat)\n");
+            return;
+        }
+    }
+    if (!parse_mkfs_target(arg, &drive, &slot)) {
+        print("mkfs: usage: mkfs [-t fat32|exfat] <NpM:|N:>\n");
+        return;
+    }
+    if (drive >= BLOCK_DRIVE_COUNT || !block_present(drive)) {
+        print("mkfs: no such drive\n");
+        return;
+    }
+    table = get_table(drive);
+    if (!table) {
+        print("mkfs: no such drive\n");
+        return;
+    }
+    if (slot) {
+        unsigned i;
+        for (i = 0; i < table->count; ++i) {
+            if (table->parts[i].slot == slot) {
+                start = table->parts[i].start;
+                count = table->parts[i].count;
+                break;
+            }
+        }
+        if (!count) {
+            print("mkfs: no such partition (create it with cfdisk first)\n");
+            return;
+        }
+    } else {
+        if (table->count || table->is_gpt) {
+            print("mkfs: drive has a partition table; format a partition (NpM:)\n");
+            return;
+        }
+        start = 0;
+        count = block_sector_count(drive);
+    }
+    if (!count) {
+        print("mkfs: empty volume\n");
+        return;
+    }
+
+    vol_idx = create_volume(drive, start, slot, count,
+                            exfat ? FSK_EXFAT : FSK_FAT32, 0);
+    if (vol_idx < 0) {
+        print("mkfs: too many volumes\n");
+        return;
+    }
+    vol = &volume_tab[vol_idx];
+    vol->kind = exfat ? FSK_EXFAT : FSK_FAT32;
+    vol->auto_fallback = 0;
+    if (!assign_fat_logical(vol)) {
+        print("mkfs: too many volumes\n");
+        return;
+    }
+    path[0] = (char)('0' + vol->fat_logical);
+    path[1] = ':';
+    path[2] = '\0';
+    if (vol->fat_mounted) {
+        (void)f_mount(NULL, path, 0);
+        vol->fat_mounted = 0;
+    }
+    memset(&parm, 0, sizeof(parm));
+    /* FM_SFD: the FatFs logical drive already maps to the partition
+     * itself (superfloppy view), so f_mkfs must write the boot sector
+     * at its sector 0 instead of creating a nested MBR inside it. */
+    parm.fmt = (exfat ? FM_EXFAT : FM_FAT32) | FM_SFD;
+    parm.n_fat = exfat ? 1 : 2;
+    parm.align = 0;
+    parm.n_root = 0;
+    parm.au_size = 0;
+    r = f_mkfs(path, &parm, work, sizeof(work));
+    if (r != FR_OK) {
+        print("mkfs: formatting failed: ");
+        error(r);
+        return;
+    }
+    if (slot && !table->is_gpt &&
+        !update_mbr_partition_type(drive, slot, exfat ? 0x07 : 0x0C)) {
+        print("mkfs: warning: could not update the partition type\n");
+    }
+    print("mkfs: volume formatted as ");
+    print(exfat ? "exFAT\n" : "FAT32\n");
+    /* Drop every cached view of this drive (old volume kind, mounts,
+     * cwd inside it); the next access re-probes the new filesystem. */
+    fs_invalidate_drive(drive);
+}
+
 void fs_command(const char *command, const char *argument)
 {
     int list = same(command, "ls");
@@ -695,6 +893,7 @@ void fs_command(const char *command, const char *argument)
 
     if (same(command, "drives")) { print_drives(0); return; }
     if (same(command, "lsblk")) { print_drives(1); return; }
+    if (same(command, "mkfs")) { do_mkfs(argument); return; }
 
     if (!argument || !*argument) {
         if (!list) { print("Missing path.\n"); return; }
@@ -872,6 +1071,7 @@ void fs_invalidate_drive(unsigned drive)
         if (vol->fat_logical >= 0) {
             delta_fatmap_physical[vol->fat_logical] = -1;
             delta_fatmap_offset[vol->fat_logical] = 0;
+            delta_fatmap_size[vol->fat_logical] = 0;
         }
         if (vol->ntfs_mounted) delta_ntfs_unmount(&vol->ntfs);
         memset(vol, 0, sizeof(*vol));
@@ -886,6 +1086,71 @@ void fs_invalidate_drive(unsigned drive)
         cur_dir[0] = '/';
         cur_dir[1] = '\0';
         /* cur_drive (physical) intentionally unchanged */
+    }
+}
+
+int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
+                      unsigned *out_len)
+{
+    resolved_t res;
+    fs_volume_t *vol;
+    FRESULT r;
+
+    if (!path || !buffer || !capacity) return 0;
+    if (out_len) *out_len = 0;
+    r = resolve_path(path, &res, 0);
+    if (r != FR_OK) return 0;
+    vol = &volume_tab[res.vol_idx];
+
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+        int is_dir = 0;
+        uint64_t size = 0;
+        delta_ntfs_file_t *file = 0;
+        unsigned total = 0;
+        if (!delta_ntfs_stat(&vol->ntfs, res.bare, &is_dir, &size) || is_dir)
+            return 0;
+        if (size > capacity) return 0;
+        if (!delta_ntfs_open_file(&vol->ntfs, res.bare, &file)) return 0;
+        for (;;) {
+            int n;
+            if (total >= capacity) break;
+            n = delta_ntfs_read_file(file, (char *)buffer + total,
+                                     capacity - total);
+            if (n < 0) {
+                delta_ntfs_close_file(file);
+                return 0;
+            }
+            if (n == 0) break;
+            total += (unsigned)n;
+        }
+        delta_ntfs_close_file(file);
+        if (out_len) *out_len = total;
+        return 1;
+    }
+
+    {
+        FILINFO info;
+        FIL file;
+        unsigned total = 0;
+        r = f_stat(res.fatpath, &info);
+        if (r != FR_OK || (info.fattrib & AM_DIR)) return 0;
+        if (info.fsize > capacity) return 0;
+        r = f_open(&file, res.fatpath, FA_READ);
+        if (r != FR_OK) return 0;
+        while (total < info.fsize) {
+            UINT n = 0;
+            unsigned want = (unsigned)info.fsize - total;
+            if (want > 4096) want = 4096;
+            r = f_read(&file, (char *)buffer + total, want, &n);
+            if (r != FR_OK || n == 0) {
+                f_close(&file);
+                return 0;
+            }
+            total += n;
+        }
+        f_close(&file);
+        if (out_len) *out_len = total;
+        return 1;
     }
 }
 

@@ -1,22 +1,47 @@
-; boot/idt.asm - Minimal IDT for the bootloader (16-bit real mode, 32-bit protected mode)
-; IDT at 0x9000, 256 entries (2048 bytes). Each entry 8 bytes: offset_low(2), selector(2), flags(1), always0(1), offset_high(2).
-; All vectors point to 0x10000 (kernel load address) for simplicity.
+; boot/idt.asm — минимальная IDT для BIOS-загрузчиков (пункт 1.1.2 TODO).
+;
+; Включаемый файл: ожидает, что в загружающем его .asm уже включён
+; boot/gdt.asm (CODE_SEG) или что селектор кода равен 0x08. Все 256
+; векторов ведут в idt_hang_stub: в промежутке между переходом в
+; protected mode и установкой полноценной IDT ядром (kernel/idt.c)
+; любое исключение должно предсказуемо останавливать CPU с меткой
+; '!' в debugcon, а не уходить в triple fault по пустому IDTR.
+;
+; IDT_ENTRIES можно переопределить ДО %include (ISO-образ ограничен
+; одним CD-сектором в 2048 байт, туда влезает только IDT на 32 вектора
+; исключений; прерывания при этом всё равно выключены через cli).
+%ifndef IDT_ENTRIES
+  %define IDT_ENTRIES 256
+%endif
 
-org 0x9000
+; Запись IDT (32-битный interrupt gate, 8 байт):
+;   offset+0: dw handler & 0xFFFF
+;   offset+2: dw CODE_SEG (0x08)
+;   offset+4: db 0
+;   offset+5: db 0x8E          ; present, ring 0, 32-bit interrupt gate
+;   offset+6: dw handler >> 16
 
-; IDT descriptor (lidt): limit = 2047 (0x07FF), base = 0x9000
-idtr:
-    dw 0x07FF       ; limit = 2047 (255*8 - 1)
-    dd 0x9000       ; base address
+BITS 32
+idt_hang_stub:
+  mov dx, 0xE9
+  mov al, '!'
+  out dx, al
+  cli
+.hang:
+  hlt
+  jmp .hang
+BITS 16
 
-; Fill IDT table with 256 entries (256 * 8 bytes = 2048 bytes)
-; Vector 0 (divide error): offset = 0x10000, selector = code segment (0x08), flags = 0x80 (interrupt)
-; Other vectors: offset = 0x10000, selector = 0x08, flags = 0x80, always0 = 0
+idt_boot:
+  ; Старшая половина offset всегда 0: оба загрузчика лежат ниже 64 КиБ
+  ; (BOOT.BIN на 0x8000, ISO-boot на 0x7C00), idt_hang_stub там же.
+  %rep IDT_ENTRIES
+    dw idt_hang_stub
+    dw CODE_SEG
+    db 0, 0x8E
+    dw 0
+  %endrep
 
-; Fill vector 0 (divide error)
-db 0, 0, 0x08, 0x80, 0, 0, 0, 0x10000, 0, 0, 0x10000, 0, 0
-
-; Fill vectors 1-255 (common handler)
-repeat 255
-    db 0, 0, 0x08, 0x80, 0, 0, 0, 0x10000, 0, 0, 0x10000, 0, 0
-endrepeat
+idtr_boot:
+  dw IDT_ENTRIES * 8 - 1
+  dd idt_boot

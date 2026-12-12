@@ -3,6 +3,21 @@
 #include "block.h"
 #include "fatmap.h"
 
+/* Sectors of this volume: from its offset to the end of the physical
+ * drive, bounded by the partition size when the mapping carries one
+ * (delta_fatmap_size, set by fs.c). This is what keeps FatFs — in
+ * particular f_mkfs — inside the partition. */
+static uint32_t volume_limit(BYTE drive, uint32_t total)
+{
+    uint32_t offset = delta_fatmap_offset[drive];
+    uint32_t avail, size;
+    if (offset >= total) return 0;
+    avail = total - offset;
+    size = delta_fatmap_size[drive];
+    if (size && size < avail) avail = size;
+    return avail;
+}
+
 static int translate(BYTE drive, uint32_t sector, unsigned drive_out[1], uint32_t *phys_sector)
 {
     int physical;
@@ -37,7 +52,11 @@ static DRESULT check_range(BYTE drive, const void *buffer, uint32_t sector, UINT
     total = block_sector_count(physical);
     if (!total) return RES_NOTRDY;
     if (!buffer || !count) return RES_PARERR;
-    if (first >= total || count > total - first) return RES_PARERR;
+    {
+        uint32_t limit = volume_limit(drive, total);
+        if (first >= total || sector >= limit || count > limit - sector)
+            return RES_PARERR;
+    }
     *physical_out = physical;
     *sector_out = first;
     return RES_OK;
@@ -75,9 +94,7 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *buffer)
     if (!total) return RES_NOTRDY;
     if (cmd == CTRL_SYNC) return RES_OK; /* each ATA write flushes the device */
     if (cmd == GET_SECTOR_COUNT && buffer) {
-        uint64_t volume_sectors = total - delta_fatmap_offset[drive];
-        if (volume_sectors > 0xffffffffULL) volume_sectors = 0xffffffffULL;
-        *(LBA_t *)buffer = (LBA_t)volume_sectors;
+        *(LBA_t *)buffer = (LBA_t)volume_limit(drive, total);
         return RES_OK;
     }
     if (cmd == GET_SECTOR_SIZE && buffer) { *(WORD *)buffer = 512; return RES_OK; }

@@ -1,0 +1,15 @@
+#ifndef KERNEL_IDT_H
+#define KERNEL_IDT_H
+
+#include <stdint.h>
+
+/* Установить полную IDT: исключения 0..31 — в стабы idt_asm.S,
+ * IRQ/прочие векторы — туда же (обработчик логирует и делает iret),
+ * вектор 0x80 — syscall_entry. Вызывать самой первой в main(),
+ * до включения прерываний где-либо. */
+void idt_init(void);
+
+/* Вызывается из idt_common_stub: regs — кадр pushal (EDI первым). */
+void idt_exception_handler(uint32_t vector, uint32_t err_code, uint32_t *regs);
+
+#endif

@@ -6,7 +6,7 @@
 ; Физические адреса служебных структур (ниже VBR 0x7C00).
 VBE_INFO_ADDR  equ 0x5200   ; VBE Controller Information Block (512 байт)
 MODE_INFO_ADDR equ 0x5400   ; VBE Mode Information Block (256 байт)
-BOOTINFO_ADDR  equ 0x5000   ; boot_info_t (sizeof = 72, см. boot/bootinfo.h)
+BOOTINFO_ADDR  equ 0x5000   ; boot_info_t (sizeof = 76, см. boot/bootinfo.h)
 
 ; ----------------------------------------------------------------------------
 ; Устанавливает видеорежим VBE 0x4103 (800x600, 256 цветов, линейный
@@ -14,11 +14,11 @@ BOOTINFO_ADDR  equ 0x5000   ; boot_info_t (sizeof = 72, см. boot/bootinfo.h)
 ; обнуляет magic в boot_info — ядро тогда работает в текстовой консоли.
 ; ----------------------------------------------------------------------------
 set_vbe_mode:
-  ; boot_info: 72 байта нулей (sizeof(boot_info_t))
+  ; boot_info: 76 байт нулей (sizeof(boot_info_t), fb_format в хвосте)
   xor ax, ax
   mov es, ax
   mov di, BOOTINFO_ADDR
-  mov cx, 72
+  mov cx, 76
   rep stosb
 
   mov si, vbe_set

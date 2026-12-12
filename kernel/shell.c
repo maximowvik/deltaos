@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "drivers/filesystem/fs.h"
-#include "cfdisk.h"
+#include "drivers/filesystem/block.h"
+#include "elf.h"
 #include "vga.h"
 #include "interrupts.h"
 #include "acpi.h"
@@ -89,7 +90,8 @@ static void shell_help(void) {
     dbg_print("  ls [path], mkdir path, touch path, cat file\n  rm file, rm -rf path\n");
     dbg_print("  cd [path]    - Change directory (cd - returns to previous)\n");
     dbg_print("  drives/lsblk - List IDE drives and their partitions (FAT/NTFS)\n");
-    dbg_print("  cfdisk [drv] - Partition editor for a drive (default: current)\n");
+    dbg_print("  mkfs [-t fat32|exfat] vol - Format volume, e.g. mkfs -t exfat 1p1:\n");
+    dbg_print("  cfdisk [dev] - Partition editor (runs /programs/cfdisk.elf)\n");
     dbg_print("  pwd          - Show current directory\n");
     dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
@@ -215,6 +217,114 @@ static void shell_cd(const char *arg) {
     }
 }
 
+/* Parse a device argument for cfdisk / ELF programs: a bare drive
+ * number (historical shell numbering 0..15) or a DOS letter ("C",
+ * "C:"). Returns 1 (drive_out set), 0 (bad syntax / empty) or -1
+ * (well-formed but no such device). */
+static int parse_drive_arg(const char *arg, unsigned *drive_out)
+{
+    unsigned drive = 0;
+    int digits = 0;
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (!*arg) return 0;
+    if ((*arg >= 'A' && *arg <= 'Z') || (*arg >= 'a' && *arg <= 'z')) {
+        char letter = *arg++;
+        int slot;
+        if (*arg == ':') ++arg;
+        while (*arg == ' ' || *arg == '\t') ++arg;
+        if (*arg) return 0;
+        if (letter >= 'a' && letter <= 'z')
+            letter = (char)(letter - 'a' + 'A');
+        slot = block_drive_for_letter(letter);
+        if (slot < 0) return -1;
+        *drive_out = (unsigned)slot;
+        return 1;
+    }
+    while (*arg >= '0' && *arg <= '9') {
+        drive = drive * 10 + (unsigned)(*arg++ - '0');
+        ++digits;
+        if (drive > 1000) return -1;
+    }
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (!digits || *arg) return 0;
+    if (drive >= BLOCK_DRIVE_COUNT) return -1;
+    *drive_out = drive;
+    return 1;
+}
+
+/* Run /programs/cfdisk.elf. The boot disk is drive 0's auto volume, so
+ * try that locator first, then the current volume, then cwd-relative. */
+static int run_cfdisk(unsigned drive)
+{
+    if (elf_load_and_run("0:/programs/cfdisk.elf", drive) == 0) return 1;
+    if (elf_load_and_run("/programs/cfdisk.elf", drive) == 0) return 1;
+    if (elf_load_and_run("programs/cfdisk.elf", drive) == 0) return 1;
+    return 0;
+}
+
+/* "<path>.elf [device]" / "./<name>.elf [device]": run an ELF program
+ * given by path (relative to cwd, like cat), falling back to
+ * /programs/<basename> on the current volume. */
+static void run_elf_command(const char *cmd)
+{
+    char path[96];
+    unsigned drive = fs_get_cur_drive();
+    unsigned n = 0;
+    const char *p = cmd;
+    const char *base;
+    int parsed;
+
+    while (*p && *p != ' ' && *p != '\t') {
+        if (n + 1 < sizeof(path)) path[n++] = *p;
+        ++p;
+    }
+    path[n] = '\0';
+    if (*p) {
+        parsed = parse_drive_arg(p, &drive);
+        if (parsed == 0) {
+            out("usage: <program.elf> [drive|letter]\n", VGA_LIGHTRED);
+            return;
+        }
+        if (parsed < 0) {
+            out("exec: no such device\n", VGA_LIGHTRED);
+            return;
+        }
+    }
+    if (elf_load_and_run(path, drive) == 0) return;
+    /* Fall back to /programs/<basename> (boot disk locator, then the
+     * current volume). */
+    base = path;
+    for (p = path; *p; ++p)
+        if (*p == '/') base = p + 1;
+    {
+        static const char *const prefixes[2] = { "0:/programs/", "/programs/" };
+        unsigned k;
+        for (k = 0; k < 2; ++k) {
+            char alt[96];
+            unsigned m = 0;
+            const char *pre = prefixes[k];
+            while (*pre) alt[m++] = *pre++;
+            while (*base && m + 1 < sizeof(alt)) alt[m++] = *base++;
+            alt[m] = '\0';
+            if (elf_load_and_run(alt, drive) == 0) return;
+        }
+    }
+    out("exec: cannot run ", VGA_LIGHTRED);
+    out(path, VGA_LIGHTRED);
+    out("\n", VGA_LIGHTRED);
+}
+
+/* True when the first token of cmd looks like an ELF program name:
+ * "./foo", "foo.elf" or "/path/foo.elf". */
+static int is_elf_command(const char *cmd)
+{
+    unsigned n = 0;
+    while (cmd[n] && cmd[n] != ' ' && cmd[n] != '\t') ++n;
+    if (n >= 2 && cmd[0] == '.' && cmd[1] == '/') return 1;
+    return n >= 4 && cmd[n - 4] == '.' && cmd[n - 3] == 'e' &&
+           cmd[n - 2] == 'l' && cmd[n - 1] == 'f';
+}
+
 static void shell_execute(const char* cmd) {
     if (cmd[0] == '\0') {
         return;
@@ -228,6 +338,11 @@ static void shell_execute(const char* cmd) {
         fs_command("mkdir", cmd + 6);
     } else if (cmd[0] == 't' && cmd[1] == 'o' && cmd[2] == 'u' && cmd[3] == 'c' && cmd[4] == 'h' && cmd[5] == ' ') {
         fs_command("touch", cmd + 6);
+    } else if (cmd[0] == 'm' && cmd[1] == 'k' && cmd[2] == 'f' && cmd[3] == 's' &&
+               (cmd[4] == ' ' || cmd[4] == '\t')) {
+        fs_command("mkfs", cmd + 5);
+    } else if (str_eq(cmd, "mkfs")) {
+        fs_command("mkfs", "");
     } else if (cmd[0] == 'r' && cmd[1] == 'm' && cmd[2] == ' ') {
         const char *arg = cmd + 3;
         if (arg[0] == '-' && arg[1] == 'r' && arg[2] == 'f' && arg[3] == ' ')
@@ -246,22 +361,6 @@ static void shell_execute(const char* cmd) {
         fs_command("drives", "");
     } else if (str_eq(cmd, "lsblk")) {
         fs_command("lsblk", "");
-    } else if (str_eq(cmd, "cfdisk")) {
-        cfdisk_main(fs_get_cur_drive());
-    } else if (cmd[0] == 'c' && cmd[1] == 'f' && cmd[2] == 'd' && cmd[3] == 'i' &&
-               cmd[4] == 's' && cmd[5] == 'k' && cmd[6] == ' ') {
-        const char *arg = cmd + 7;
-        unsigned drive = 0;
-        int ok = 1;
-        while (*arg == ' ' || *arg == '\t') ++arg;
-        if (!*arg) ok = 0;
-        while (*arg && ok) {
-            if (*arg < '0' || *arg > '9') { ok = 0; break; }
-            drive = drive * 10 + (unsigned)(*arg++ - '0');
-            if (drive > 3) ok = 0;
-        }
-        if (ok) cfdisk_main(drive);
-        else dbg_print("cfdisk: usage: cfdisk [drive 0-3]\n");
     } else if (str_eq(cmd, "pwd")) {
         print_cur_dir();
         dbg_print("\n");
@@ -303,6 +402,25 @@ static void shell_execute(const char* cmd) {
         shell_clear();
     } else if (str_eq(cmd, "help")) {
         shell_help();
+    } else if (str_eq(cmd, "cfdisk")) {
+        /* cfdisk is a separate ELF program now (programs/cfdisk.elf);
+         * the shell only locates and loads it. */
+        if (!run_cfdisk(fs_get_cur_drive()))
+            out("cfdisk: /programs/cfdisk.elf not found\n", VGA_LIGHTRED);
+    } else if (cmd[0] == 'c' && cmd[1] == 'f' && cmd[2] == 'd' && cmd[3] == 'i' &&
+               cmd[4] == 's' && cmd[5] == 'k' && cmd[6] == ' ') {
+        unsigned drive = 0;
+        int parsed = parse_drive_arg(cmd + 7, &drive);
+        if (parsed == 1) {
+            if (!run_cfdisk(drive))
+                out("cfdisk: /programs/cfdisk.elf not found\n", VGA_LIGHTRED);
+        } else if (parsed < 0) {
+            out("cfdisk: no such device\n", VGA_LIGHTRED);
+        } else {
+            out("cfdisk: usage: cfdisk [drive|letter]\n", VGA_LIGHTRED);
+        }
+    } else if (is_elf_command(cmd)) {
+        run_elf_command(cmd);
     } else {
         print_string("Unknown command: ", VGA_LIGHTRED, COLOR_DEFAULT);
         serial_print("Unknown command: ");

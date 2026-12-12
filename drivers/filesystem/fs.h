@@ -21,4 +21,10 @@ void fs_format_cur_locator(char *buffer, unsigned capacity);
 /* Drop every cached volume/table for a physical drive (after cfdisk
  * rewrote its partition table) and reset the cwd if it was on it. */
 void fs_invalidate_drive(unsigned drive);
+/* Read one whole regular file (FAT or read-only NTFS) into buffer.
+ * Returns 1 on success; fails when the file is missing, is a directory
+ * or is larger than capacity. *out_len (when given) receives the byte
+ * count. Used by the ELF loader in kernel/elf.c. */
+int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
+                      unsigned *out_len);
 #endif
