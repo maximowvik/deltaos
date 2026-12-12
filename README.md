@@ -2,7 +2,7 @@
 
 [![Build](https://img.shields.io/badge/build-Makefile-blue.svg)](Makefile)
 [![Arch](https://img.shields.io/badge/arch-x86_32-green.svg)](kernel/)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+![License](https://img.shields.io/badge/license-MIT-green.svg)
 [![QEMU](https://img.shields.io/badge/tested-QEMU-yellow.svg)](https://www.qemu.org/)
 
 **Автор:** Виктор Максимов (@maximowvik)  
@@ -24,7 +24,7 @@
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF
 - 🐧 **Ядро (32-bit, freestanding):** планировщик-заглушка, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
-- 💾 **Файловые системы:** FAT32 (чтение/запись на диск-образ), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
+- 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 клавиатура, оболочка (`shell.c`) с командами
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
@@ -65,19 +65,72 @@
 
 ## 3. Быстрый старт
 
-### 3.1 Требования для сборки
+### 3.1 Необходимые инструменты для сборки и запуска
 
-| Инструмент | Назначение |
-|:-----------|:-----------|
-| `nasm` | Ассемблер загрузчика и entry-точки ядра |
-| `gcc` (с `-m32`) | Компилятор ядра и программ |
-| `ld` | Линковка ядра (скрипт `kernel/kernel.ld`) |
-| `objcopy` | Конвертация ELF → бинарный образ |
-| `dd`, `mkfs.fat`, `mcopy`, `mmd` | Создание FAT32-образа диска |
-| `qemu-system-i386` | Запуск под QEMU (BIOS/Legacy) |
-| `qemu-system-x86_64` + `OVMF.fd` | Запуск под UEFI |
-| `python3` | Сборка ISO (`tools/make_iso.py`) |
-| `clang` + `lld-link` | Сборка UEFI-загрузчика (`BOOTX64.EFI`) |
+Сборка и запуск предполагают **Linux** и QEMU. Инструменты делятся на обязательные (без них не собирается даже обычный BIOS-образ), нужные только для ISO и тестов, и опциональные — только для UEFI-целей (`uefi`, `run-uefi`).
+
+#### 3.1.1 Обязательные инструменты (сборка образа диска и запуск BIOS)
+
+| Команда | Пакет | Назначение |
+|:--------|:------|:-----------|
+| `make` | `make` | Запуск сборки по `Makefile` |
+| `nasm` | `nasm` | Ассемблер загрузчика и точки входа ядра |
+| `gcc` (с `-m32`) | `gcc` | Компилятор ядра и программ |
+| `ld`, `objcopy` | `binutils` | Линковка ядра (скрипт `kernel/kernel.ld`) и конвертация ELF → бинарный образ |
+| `dd`, `truncate` | GNU coreutils | Создание образа диска и запись загрузочных секторов |
+| `mkfs.fat` | `dosfstools` | Форматирование FAT32-раздела образа |
+| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN` и `programs/cfdisk.elf` в образ |
+| `qemu-system-i386` | `qemu-system-x86` / `qemu-full` | Запуск в QEMU (цели `run`, `run-headless`) — только для запуска, сборке не нужен |
+
+> ⚠️ Для компиляции с `-m32` нужна 32-битная библиотека `libgcc`: `Makefile` линкует ядро через `$(CC) -m32 -print-libgcc-file-name`. В Debian/Ubuntu для этого требуется пакет `gcc-multilib`.
+
+#### 3.1.2 Инструменты для ISO и тестов
+
+| Команда | Назначение |
+|:--------|:-----------|
+| `python3` | Сборка ISO (`tools/make_iso.py`) и QEMU-тесты из `tests/`. `xorriso`/`genisoimage` **не требуются** — ISO пишет сам скрипт |
+
+Headless-запуск (`run-headless`, `test-fs-qemu` и т.д.) использует `-display none -debugcon stdio`, поэтому графический дисплей не нужен.
+
+#### 3.1.3 Только для UEFI (опционально)
+
+Требуются лишь для целей `uefi`, `run-uefi`, `test-uefi`; без них BIOS- и ISO-образы собираются как обычно.
+
+| Команда / файл | Назначение |
+|:---------------|:-----------|
+| `clang` | Компиляция UEFI-загрузчика (`boot/efi/main.c`, таргет x86_64-windows) |
+| `lld-link` | Линковка `BOOTX64.EFI` (`/SUBSYSTEM:EFI_APPLICATION`) |
+| `qemu-system-x86_64` | Запуск UEFI под QEMU/OVMF |
+| Прошивка OVMF (`OVMF*.fd`) | UEFI-прошивка; по умолчанию ожидается `/usr/share/ovmf/x64/OVMF.4m.fd`, переопределяется так: `make run-uefi OVMF_FD=/path/to/OVMF.fd` |
+
+#### 3.1.4 Проверка установки
+
+```bash
+# Обязательные инструменты
+for t in make nasm gcc ld objcopy dd mkfs.fat mcopy mmd python3 qemu-system-i386; do
+    command -v "$t" >/dev/null || echo "ОТСУТСТВУЕТ: $t"
+done
+
+# 32-битный libgcc (должен существовать)
+gcc -m32 -print-libgcc-file-name
+
+# Опционально для UEFI
+for t in clang lld-link qemu-system-x86_64; do
+    command -v "$t" >/dev/null || echo "ОТСУТСТВУЕТ (UEFI): $t"
+done
+ls /usr/share/ovmf/x64/OVMF.4m.fd   # или укажите свой OVMF_FD=
+```
+
+Примеры установки:
+
+```bash
+# Arch Linux
+sudo pacman -S base-devel nasm dosfstools mtools python qemu-full clang lld ovmf
+
+# Debian / Ubuntu
+sudo apt install build-essential gcc-multilib nasm dosfstools mtools \
+    python3 qemu-system-x86 clang lld ovmf
+```
 
 ### 3.2 Сборка и запуск
 
@@ -107,7 +160,7 @@ make run-uefi
 make clean
 ```
 
-> Все образы собираются в каталог `os/` (добавлен в `.gitignore`).
+> Все образы собираются в каталог `os/` (каталог внесён в `.gitignore`).
 
 ### 3.3 Доступные цели `make`
 
@@ -158,19 +211,17 @@ deltaos/
 │   ├── shell.h
 │   ├── syscall.c, syscall.h, syscall_asm.S   # Системные вызовы (int 0x80)
 │   ├── idt.c, idt.h, idt_asm.S               # Таблица дескрипторов прерываний
-│   ├── vga.c             # VGA-текстовый вывод
-│   ├── acpi.c            # ACPI (RSDP, события питания)
-│   ├── rtc.c, rtc.h      # Real-Time Clock
 │   ├── rtc_format.c, rtc_format.h            # Форматирование времени RTC
 │   ├── status.c, status.h                    # Статус-панель ядра
 │   ├── panic.c, panic.h                      # Обработка критических ошибок
 │   ├── elf.c, elf.h            # Загрузка пользовательских ELF-программ
-│   ├── fs.c, part.c, block.c, ff.c ...       # Драйверы ФС (FAT32/NTFS)
-│   ├── ata.c, ahci.c, pci.c, floppy.c, raid.c # Блочные устройства
 │   └── version.h
 ├── drivers/              # Драйверы (видео, ввод, файловая система)
-│   ├── vga.c
-│   ├── interrupts.c
+│   ├── vga.c, vga.h      # VGA-текстовый вывод
+│   ├── interrupts.c, interrupts.h            # Обработчики прерываний
+│   ├── acpi.c, acpi.h    # ACPI (RSDP, события питания)
+│   ├── rtc.c, rtc.h      # Real-Time Clock
+│   ├── ata.c, ahci.c, pci.c, floppy.c        # Блочные устройства
 │   ├── input/keyboard/ps2.c, keyboard.c      # PS/2 клавиатура
 │   ├── filesystem/     # VFS, FAT32 (ff.c), NTFS (GRUB shim), block, part
 │   └── ...
@@ -206,7 +257,7 @@ deltaos/
 | Документ | Описание |
 |:---------|:---------|
 | [`Documents/DeltaOS_Design_Document.md`](Documents/DeltaOS_Design_Document.md) | Полный дизайн-документ DeltaOS: архитектура, ядро, файловая система, сеть, безопасность, графика, пользовательское пространство, пакетный менеджер, дорожная карта |
-| [`Documents/DeltaOS_TODO.md`](Documents/DeltaOS_TODO.md) | Список задач (ТОDO) по фазам разработки с чеклистами |
+| [`Documents/DeltaOS_TODO.md`](Documents/DeltaOS_TODO.md) | Список задач (TODO) по фазам разработки с чеклистами |
 
 ---
 
@@ -223,7 +274,7 @@ deltaos/
 | 5 | Userland | Кастомный GNOME Shell, приложения, инсталлятор |
 | 6 | Доп. системы | Пакетный менеджер, обновления, питание, логирование |
 | 7 | Персонализация | Темы, иконки, локализация, доступность |
-| 8 | Тестирование | Security audit,ベンчмарки, исправление багов |
+| 8 | Тестирование | Security audit, бенчмарки, исправление багов |
 
 Итого: примерно 16 месяцев до первого стабильного релиза.
 
@@ -231,8 +282,7 @@ deltaos/
 
 ## 7. Лицензия
 
-Проект распространяется под лицензией **MIT**.  
-Подробности — в файле `LICENSE` (добавьте файл при необходимости).
+Проект распространяется под лицензией **MIT**.
 
 ---
 
