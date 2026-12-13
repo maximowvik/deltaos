@@ -239,6 +239,9 @@ typedef struct {
     efi_u64 physical_size;
 } efi_file_info_t;
 
+/* EFI_GRAPHICS_PIXEL_FORMAT (UEFI spec, Graphics Output Protocol):
+ * значения именно такие — прошивка возвращает их в Mode->Info->PixelFormat.
+ * Перестановка 0/1 меняет местами красный и синий каналы на экране. */
 enum {
     EFI_PIXEL_RED_GREEN_BLUE_RESERVED = 0,
     EFI_PIXEL_BLUE_GREEN_RED_RESERVED = 1,

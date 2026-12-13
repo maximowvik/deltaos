@@ -44,12 +44,17 @@ KERNEL_SECTOR = BOOT_IMAGE_SECTOR + 1  # boot image занимает ровно 
 KERNEL_LBA_MAGIC = 0xDEADBE01
 KERNEL_SECTORS_MAGIC = 0xDEADBE02
 
+# Платформа EFI в заголовке секции El Torito; образ --efi-image кладётся
+# сразу за KERNEL.BIN (LBA зависит от размера ядра, считается в build_iso).
+EFI_PLATFORM = 0xEF
+
 # KERNEL_LIMIT - KERNEL_ADDR из boot/layout.inc: выше ядро не должно лезть.
 KERNEL_MAX_BYTES = 0x80000 - 0x10000
 
 BOOT_CATALOG_NAME = b"BOOT.CAT;1"
 BOOT_IMAGE_NAME = b"ISOBOOT.BIN;1"
 KERNEL_NAME = b"KERNEL.BIN;1"
+EFI_NAME = b"EFI.IMG;1"
 
 
 def both16(value):
@@ -183,8 +188,13 @@ def terminator_descriptor():
     return bytes(desc)
 
 
-def boot_catalog(boot_image_lba, boot_image_size):
-    """Validation entry + default boot entry (no-emulation, платформа x86)."""
+def boot_catalog(boot_image_lba, boot_image_size,
+                 efi_image_lba=None, efi_image_size=None):
+    """Validation entry + default boot entry (no-emulation, платформа x86).
+
+    Если задан EFI-образ — следом пишется секция EFI (заголовок 0x90 +
+    одна bootable no-emulation запись на ESP-образ), иначе каталог
+    заканчивается default-записью, как раньше (чистый BIOS ISO)."""
     catalog = bytearray(SECTOR)
 
     validation = bytearray(32)
@@ -206,6 +216,27 @@ def boot_catalog(boot_image_lba, boot_image_size):
     struct.pack_into("<H", entry, 6, load_sectors_512)
     struct.pack_into("<I", entry, 8, boot_image_lba)
     catalog[32:64] = entry
+
+    if efi_image_lba is not None:
+        # Заголовок секции: последняя секция (0x90), платформа EFI,
+        # одна запись; хвост 28..31 — как у validation entry.
+        section = bytearray(32)
+        section[0] = 0x90
+        section[1] = EFI_PLATFORM
+        struct.pack_into("<H", section, 4, 1)
+        section[30:32] = b"\x55\xaa"
+        words = struct.unpack("<16H", bytes(section))
+        struct.pack_into("<H", section, 28, (-sum(words)) & 0xFFFF)
+        catalog[64:96] = section
+
+        efi_entry = bytearray(32)
+        efi_entry[0] = 0x88  # bootable
+        efi_entry[1] = 0  # no emulation: прошивка монтирует образ как FAT-том
+        struct.pack_into("<H", efi_entry, 2, 0)
+        struct.pack_into("<H", efi_entry, 6,
+                         (efi_image_size + 511) // 512)
+        struct.pack_into("<I", efi_entry, 8, efi_image_lba)
+        catalog[96:128] = efi_entry
     return bytes(catalog)
 
 
@@ -233,7 +264,7 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors):
     return bytes(image)
 
 
-def build_iso(kernel, boot_image, volume_id):
+def build_iso(kernel, boot_image, volume_id, efi_image=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -249,10 +280,27 @@ def build_iso(kernel, boot_image, volume_id):
             f"boot-образ ({len(boot_image)} байт) больше одного CD-сектора ({SECTOR})"
         )
 
+    efi_lba = None
+    efi_sectors = 0
+    if efi_image is not None:
+        if not efi_image or len(efi_image) % 512 != 0:
+            raise ValueError(
+                "EFI-образ должен быть непустым и кратен 512 байтам"
+            )
+        if len(efi_image) // 512 > 0xFFFF:
+            raise ValueError(
+                "EFI-образ больше 32 МиБ: поле числа секторов El Torito "
+                "16-битное, образ не влезет в boot-запись"
+            )
+        efi_sectors = (len(efi_image) + SECTOR - 1) // SECTOR
+
     when = build_timestamp()
     date7 = recording_date(when)
     kernel_lba = KERNEL_SECTOR
     total_sectors = kernel_lba + kernel_sectors
+    if efi_image is not None:
+        efi_lba = total_sectors
+        total_sectors += efi_sectors
 
     image = bytearray(total_sectors * SECTOR)
 
@@ -281,16 +329,28 @@ def build_iso(kernel, boot_image, volume_id):
             ),
             directory_record(kernel_lba, len(kernel), 0, KERNEL_NAME, date7),
         ]
+        + (
+            [directory_record(efi_lba, len(efi_image), 0, EFI_NAME, date7)]
+            if efi_image is not None
+            else []
+        )
     )
     put_sector(ROOT_DIR_SECTOR, root_dir)
 
     put_sector(
         BOOT_CATALOG_SECTOR,
-        boot_catalog(BOOT_IMAGE_SECTOR, len(boot_image)),
+        boot_catalog(
+            BOOT_IMAGE_SECTOR,
+            len(boot_image),
+            efi_lba,
+            len(efi_image) if efi_image is not None else None,
+        ),
     )
     patched = patched_boot_image(boot_image, kernel_lba, kernel_sectors)
     put_sector(BOOT_IMAGE_SECTOR, patched)
     put_sector(kernel_lba, kernel)
+    if efi_image is not None:
+        put_sector(efi_lba, efi_image)
     return bytes(image)
 
 
@@ -301,6 +361,12 @@ def main(argv=None):
     parser.add_argument("--kernel", required=True, help="плоский бинарник ядра (KERNEL.BIN)")
     parser.add_argument(
         "--boot-image", required=True, help="El Torito boot image (iso_boot.bin, 2048 байт)"
+    )
+    parser.add_argument(
+        "--efi-image",
+        default=None,
+        help="необязательный ESP-образ (FAT, \\EFI\\BOOT\\BOOTX64.EFI): "
+        "добавляет в каталог El Torito EFI-секцию для загрузки из UEFI",
     )
     parser.add_argument("--output", required=True, help="куда записать .iso")
     parser.add_argument(
@@ -322,11 +388,14 @@ def main(argv=None):
     try:
         kernel = Path(args.kernel).read_bytes()
         boot_image = Path(args.boot_image).read_bytes()
+        efi_image = (
+            Path(args.efi_image).read_bytes() if args.efi_image else None
+        )
     except OSError as exc:
         return fail(str(exc))
 
     try:
-        iso = build_iso(kernel, boot_image, volume_id)
+        iso = build_iso(kernel, boot_image, volume_id, efi_image)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 
@@ -341,7 +410,8 @@ def main(argv=None):
 
     print(
         f"ISO создан: {output} ({len(iso)} байт, "
-        f"kernel LBA {KERNEL_SECTOR}, boot catalog LBA {BOOT_CATALOG_SECTOR})"
+        f"kernel LBA {KERNEL_SECTOR}, boot catalog LBA {BOOT_CATALOG_SECTOR}"
+        f"{', есть EFI-секция El Torito' if efi_image else ''})"
     )
     return 0
 

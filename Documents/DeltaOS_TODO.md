@@ -26,7 +26,7 @@
     - [x] Добавить ACPI RSDP detection в legacy-грузчики (bootloader.asm, iso_boot.asm)
     - [x] Проверить, что kernel читает fb_format от legacy-пути (VBE bpp=8)
     - [x] Добавить/расширить тест загрузки legacy (test-boot) на debugcon-метки
-    - [x] Обновить boot/README.md по legacy-пути и полю fb_format
+    - [x] Документация legacy-пути и поля fb_format в Documents/os/1.1.2-legacy-bootloader.md (+ индекс Documents/os/README.md)
     - [x] Собрать и прогнать test-boot + test-iso (регрессия UEFI)
   - [x] Рeaлизовaть пepexοд в зaщищенный режим  
   - [x] Настроить GDT (Glоbаl Dеѕсriptor Tablе)  

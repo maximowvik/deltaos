@@ -59,6 +59,7 @@ OBJCOPY      := objcopy
 DD           := dd
 QEMU         := qemu-system-i386
 PYTHON       := python3
+GDB          := gdb
 
 # NASM flags
 NASM_BIN_FLAGS  := -f bin
@@ -168,6 +169,9 @@ BOOT_DRIVE     := -drive 'file=$(DISK_IMG),format=raw,if=ide,index=0' -boot orde
 # для CD — boot/iso_boot.asm, ядро в ISO лежит файлом KERNEL.BIN;1.
 ISO_BOOT_BIN   := $(BUILD_DIR)/iso_boot.bin
 ISO_IMG        := $(BUILD_DIR)/deltaos.iso
+# EFI-секция гибридного ISO: маленький ESP-образ (16 МиБ FAT16) для
+# загрузки с CD из UEFI; собирается только при наличии clang/lld-link.
+ISO_EFI_IMG    := $(BUILD_DIR)/efi_boot.img
 
 # UEFI-образ: ESP (FAT32) с \EFI\BOOT\BOOTX64.EFI и \KERNEL.BIN в корне.
 # Приложение собирается clang/lld-link под x86_64-windows (PE32+ EFI),
@@ -182,6 +186,18 @@ EFI_APP      := $(BUILD_DIR)/BOOTX64.EFI
 ESP_IMG      := $(BUILD_DIR)/esp.img
 EFI_CFLAGS   := --target=x86_64-windows -ffreestanding -fshort-wchar \
                 -mno-red-zone -fno-stack-protector -fno-pic -Wall -Wextra
+
+# Гибридный ISO с EFI-секцией El Torito собирается лишь когда есть
+# clang/lld-link (иначе BOOTX64.EFI не собрать): без них `make iso`
+# остаётся чисто BIOS-образом, как раньше.
+HAVE_EFI_TOOLS := $(shell command -v $(CLANG_EFI) >/dev/null 2>&1 && command -v $(LLD_LINK) >/dev/null 2>&1 && echo yes)
+ifeq ($(HAVE_EFI_TOOLS),yes)
+ISO_EFI_PREREQ := $(ISO_EFI_IMG)
+ISO_EFI_OPT    := --efi-image "$(ISO_EFI_IMG)"
+else
+ISO_EFI_PREREQ :=
+ISO_EFI_OPT    :=
+endif
 
 KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(KERNEL_DIR)/ata.o \
@@ -290,7 +306,7 @@ $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/fi
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-nano
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-nano
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -430,6 +446,14 @@ run-uefi-headless: $(ESP_IMG)
 	    -drive 'file=$(ESP_IMG),format=raw,if=ide,index=0' -boot order=c \
 	    -m 256 -display none -vga std -debugcon stdio $(QEMU_FLAGS_EXTRA)
 
+# Отладка ядра под GDB (пункт 1.1.1 TODO): QEMU с gdbstub (-s -S),
+# символы и подключение к :1234 — в .gdbinit; точка входа — _start.
+run-debug: $(KERNEL_ELF) $(DISK_IMG)
+	@echo "▶️  Starting QEMU with gdbstub (остановлен до 'continue' в GDB)..."
+	@$(QEMU) $(BOOT_DRIVE) $(DATA_DRIVE) -m 256 -display gtk -vga std -s -S &
+	@sleep 1
+	@$(GDB) -q -x $(SRC_DIR)/.gdbinit
+
 # =============================================================================
 # Build rules
 # =============================================================================
@@ -544,10 +568,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -567,7 +591,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 
 # ESP-образ: FAT32 с \EFI\BOOT\BOOTX64.EFI и корневым KERNEL.BIN.
 # OVMF находит fallback-приложение на обычном FAT-диске без BootOrder.
-$(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI ESP image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 64M "$$img"; \
@@ -576,8 +600,35 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	    mmd -i "$$img" ::EFI/BOOT; \
 	    mcopy -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
 	    mcopy -i "$$img" "$(KERNEL_BIN)" ::KERNEL.BIN; \
+	    if [ -n "$(ALL_PROGRAM_ELFS)" ]; then \
+	        mmd -i "$$img" ::programs || true; \
+	        for elf in $(ALL_PROGRAM_ELFS); do \
+	            mcopy -i "$$img" "$$elf" "::programs/$$(basename $$elf)"; \
+	        done; \
+	    fi; \
 	    mv "$$img" "$@"
 	@echo "ESP-образ создан: $@"
+
+# Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
+# от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
+# 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
+$(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+	@echo "📀 Creating small EFI boot image for ISO..."
+	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
+	    : > "$$img"; truncate -s 16M "$$img"; \
+	    mkfs.fat -F 16 "$$img" >/dev/null; \
+	    mmd -i "$$img" ::EFI; \
+	    mmd -i "$$img" ::EFI/BOOT; \
+	    mcopy -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
+	    mcopy -i "$$img" "$(KERNEL_BIN)" ::KERNEL.BIN; \
+	    if [ -n "$(ALL_PROGRAM_ELFS)" ]; then \
+	        mmd -i "$$img" ::programs || true; \
+	        for elf in $(ALL_PROGRAM_ELFS); do \
+	            mcopy -i "$$img" "$$elf" "::programs/$$(basename $$elf)"; \
+	        done; \
+	    fi; \
+	    mv "$$img" "$@"
+	@echo "EFI-образ для ISO создан: $@"
 
 # =============================================================================
 # Programs: separate user-space ELFs in programs/ (унифицированная сборка)
@@ -672,6 +723,7 @@ help:
 	@echo "  uefi              - Создать ESP-образ (UEFI, нужен clang/lld-link + mkfs.fat/mcopy)"
 	@echo "  run-uefi          - Запустить ESP-образ в QEMU под OVMF (GTK)"
 	@echo "  run-uefi-headless - Запуск UEFI без дисплея с debugcon в stdio"
+	@echo "  run-debug         - Отладка ядра под GDB (QEMU -s -S + .gdbinit)"
 	@echo "  test-rtc, test-rtc-format, test-rtc-format-gnu, test-fs - Тесты"
 	@echo "  test-fs           - Тесты путей файловой системы (host)"
 	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"

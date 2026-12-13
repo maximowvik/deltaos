@@ -402,8 +402,13 @@ static void run_elf_command(const char *cmd)
     for (p = path; *p; ++p)
         if (*p == '/') base = p + 1;
     {
-        static const char *const prefixes[2] = { "0:/programs/", "/programs/" };
+        /* Boot-disk locator uses the *current* drive number: on UEFI
+         * boots from SATA that is an AHCI slot (4), not IDE drive 0. */
+        static char boot_prefix[24];
+        const char *const prefixes[2] = { boot_prefix, "/programs/" };
         unsigned k;
+        ksnprintf(boot_prefix, sizeof(boot_prefix), "%u:/programs/",
+                  fs_get_cur_drive());
         for (k = 0; k < 2; ++k) {
             char alt[96];
             unsigned m = 0;

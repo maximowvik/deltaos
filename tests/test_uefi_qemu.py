@@ -139,6 +139,25 @@ def wait_markers(debug_path, process):
     raise TimeoutError(f"UEFI boot markers {MARKERS!r} not seen; debugcon={seen!r}")
 
 
+def wait_prompt(serial_path, process):
+    """Wait until the shell prompt appears on serial: the cyan CPU/RAM/Disk
+    summary is drawn on the GOP console before the first prompt, so a
+    screendump taken right after the boot markers can race ahead of it
+    (AHCI probing happens in between)."""
+    until = deadline(60)
+    seen = b""
+    while time.monotonic() < until:
+        check(process.poll() is None, f"QEMU exited early ({process.returncode})")
+        try:
+            seen = serial_path.read_bytes()
+        except FileNotFoundError:
+            seen = b""
+        if b"deltaos> " in seen:
+            return
+        time.sleep(0.1)
+    raise TimeoutError(f"shell prompt not seen on serial; tail={seen[-500:]!r}")
+
+
 def parse_ppm(path):
     data = path.read_bytes()
     check(data[:2] == b"P6", "screendump is not P6 PPM")
@@ -188,10 +207,11 @@ def run(directory):
     check(esp.is_file(), "esp.img was not created")
 
     debug = directory / "debug.log"
+    serial = directory / "serial.log"
     shot = directory / "shot.ppm"
     qmp_path = directory / "qmp.sock"
     command = [QEMU, "-machine", "q35,accel=tcg", "-m", "256", "-display", "none",
-               "-monitor", "none", "-serial", "none", "-no-reboot", "-snapshot",
+               "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot", "-snapshot",
                "-vga", "std", "-drive", f"file={esp},format=raw,if=ide,index=0",
                "-boot", "order=c", "-debugcon", f"file:{debug}",
                "-qmp", f"unix:{qmp_path},server,nowait"]
@@ -201,6 +221,7 @@ def run(directory):
     try:
         wait_markers(debug, process)
         print(f"PASS: markers {MARKERS.decode()} in debugcon", flush=True)
+        wait_prompt(serial, process)
         qmp = QMP(qmp_path, process)
         qmp.command("screendump", {"filename": str(shot)})
         check_screendump(shot)

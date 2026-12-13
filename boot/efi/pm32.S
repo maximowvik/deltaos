@@ -79,6 +79,19 @@ pm32_entry:
 	orl	$1, %eax
 	movl	%eax, %cr0
 
+	/* Сбросить наследие UEFI long mode: CR4.PAE и EFER.LME. Иначе
+	 * ядро в vmem_init включит paging при PAE=1, CPU прочитает CR3
+	 * как PAE PDPT и упадёт на первом fetch после CR0.PG
+	 * (на BIOS-пути PAE/LME всегда 0). Paging уже выключен, поэтому
+	 * менять CR4/EFER здесь безопасно. */
+	movl	%cr4, %eax
+	andl	$0xffffffdf, %eax	/* PAE (bit 5) = 0 */
+	movl	%eax, %cr4
+	movl	$0xC0000080, %ecx
+	rdmsr
+	andl	$0xfffffeff, %eax	/* LME (bit 8) = 0 */
+	wrmsr
+
 	/* Финальный дальний переход в ядро по 0x10000 (селектор 8). */
 	pushl	$8
 	pushl	$0x10000

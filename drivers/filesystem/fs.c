@@ -471,7 +471,12 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
             volume_tab[cur_vol_idx].drive == cur_drive) {
             vol_idx = cur_vol_idx;
         } else {
-            vol_idx = get_auto_volume(cur_drive, &r);
+            /* No successful cd yet: the current volume is the boot
+             * disk's auto volume (drive 0 on IDE boots, the AHCI slot
+             * when UEFI booted from SATA) rather than literal drive 0. */
+            unsigned want = (cur_vol_idx >= 0 && volume_tab[cur_vol_idx].used)
+                                ? cur_drive : block_boot_slot();
+            vol_idx = get_auto_volume(want, &r);
             if (vol_idx < 0) return r;
         }
         drive = volume_tab[vol_idx].drive;
@@ -1086,7 +1091,10 @@ const char *fs_get_cur_dir(void)
 
 unsigned fs_get_cur_drive(void)
 {
-    return cur_drive;
+    /* Before the first successful cd the current volume is the boot
+     * disk (see resolve_path), which may be an AHCI slot, not drive 0. */
+    if (cur_vol_idx >= 0 && volume_tab[cur_vol_idx].used) return cur_drive;
+    return block_boot_slot();
 }
 
 unsigned fs_get_cur_slot(void)

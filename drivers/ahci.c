@@ -73,18 +73,19 @@ static unsigned char recv_fis[1024] __attribute__((aligned(1024)));
 static unsigned char cmd_table[1024] __attribute__((aligned(1024)));
 static unsigned char bounce[512] __attribute__((aligned(512)));
 
-/* Command header, built byte-wise to avoid bit-field packing surprises:
- * byte0 = CFL(4:0) A(5) W(6) P(7); byte1 = R(0) B(1) C(2) RSVD(3) PMP(7:4). */
+/* Command header (AHCI 1.3.1, 5.2): exactly 32 bytes.
+ * DW0: byte0 = CFL(4:0) A(5) W(6) P(7), byte1 = R(0) B(1) C(2) RSVD(3)
+ * PMP(7:4), PRDTL at bits 31:16 (bytes 2-3).
+ * DW1: PRD byte count (initialised to 0 by software, updated by the HBA).
+ * DW2/DW3: command table base address (low/high). */
 struct cmd_header {
     uint8_t byte0;
     uint8_t byte1;
-    uint8_t reserved3[2];
     uint16_t prdt_length;
-    uint16_t reserved4;
     uint32_t prd_byte_count;
     uint32_t table_base;
     uint32_t table_base_upper;
-    uint32_t reserved5[4];
+    uint32_t reserved[4];
 };
 
 struct prdt_entry {
@@ -157,7 +158,7 @@ static int ahci_command(struct ahci_port *port, uint8_t command,
     hdr->byte0 |= write ? (uint8_t)(1u << 6) : 0; /* W */
     hdr->byte1 = (uint8_t)(1u << 2);              /* C: clear busy */
     hdr->prdt_length = 1;
-    hdr->prd_byte_count = 512;
+    hdr->prd_byte_count = 0; /* DW1 DBC: software writes 0, HBA accumulates */
     hdr->table_base = phys(cmd_table);
     hdr->table_base_upper = 0;
 
@@ -286,10 +287,12 @@ static int identify(struct ahci_port *port)
     for (i = 0; i < 256; ++i)
         words[i] = (uint16_t)(bounce[i * 2] | (bounce[i * 2 + 1] << 8));
     /* Logical sector size: word 106 bit 14 says words 117-118 are valid.
-     * Only 512-byte devices fit the block layer's sector size. */
+     * Only 512-byte devices fit the block layer's sector size. A zero
+     * size means the device did not fill the field (QEMU reports
+     * w106=0x6000 with w117=w118=0); treat that as the legacy 512 bytes. */
     if ((words[106] & 0x4000u) && !(words[106] & 0x8000u)) {
         uint32_t ssize = ((uint32_t)words[118] << 16) | words[117];
-        if (ssize != 1) return 0; /* words, not bytes: 1 word == 512B */
+        if (ssize != 0 && ssize != 1) return 0; /* words: 1 word == 512B */
     }
     if (words[83] & (1u << 10)) { /* LBA48 */
         uint64_t n = (uint64_t)words[100] | ((uint64_t)words[101] << 16) |
@@ -339,6 +342,13 @@ static void init_port(struct ahci_port *port, volatile uint32_t *regs)
         sig = regs[PX_SIG / 4];
         if (sig == 0 && det != 3) return; /* empty port */
     }
+    /* Empty port: no link (PxSSTS.DET != 3). A nonzero signature alone
+     * does not prove a device (QEMU leaves 0xFFFF0101 on unconnected
+     * ports); wait briefly for the link, then skip without IDENTIFY. */
+    for (i = 0; i < 1000000u; ++i) {
+        if ((regs[PX_SSTS / 4] & 0xFu) == 3u) break;
+    }
+    if ((regs[PX_SSTS / 4] & 0xFu) != 3u) return;
     if (sig == SIG_ATAPI) { port->atapi = 1; return; }
 
     /* The spec ATA signature is 0x101, but QEMU's ich9-ahci reports
