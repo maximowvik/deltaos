@@ -32,6 +32,7 @@
 #define SYS_FILE_READ           19 /* (path, buffer, capacity, *out_len) -> 1 ok */
 #define SYS_FILE_WRITE          20 /* (path, buffer, length) -> 1 ok */
 #define SYS_GET_MODS            21 /* -> keyboard modifier flags (MOD_*) */
+#define SYS_GET_ARGS            22 /* (buffer, capacity) -> copies arg string */
 
 #define MOD_CTRL   1
 #define MOD_SHIFT  2

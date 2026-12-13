@@ -9,4 +9,10 @@
  * completion, -1 when loading failed (nothing was executed). */
 int elf_load_and_run(const char *path, unsigned int arg);
 
+/* Command-line tail for the running program (see SYS_GET_ARGS). The
+ * shell stores everything after "<program.elf>" that is not a device
+ * argument here; the program reads it back through the syscall. */
+void elf_set_prog_args(const char *s);
+const char *elf_get_prog_args(void);
+
 #endif

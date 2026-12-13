@@ -1,5 +1,7 @@
 #ifndef DELTA_FS_H
 #define DELTA_FS_H
+
+#include <stdint.h>
 /* 127 path bytes, plus an optional volume prefix and the terminating NUL. */
 #define FS_PATH_CAP 130
 #define FS_DRIVE_COUNT 16 /* mirrors BLOCK_DRIVE_COUNT (block.h): IDE + AHCI + floppy + RAID slots */
@@ -31,4 +33,9 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
  * creating/truncating it. Only FAT volumes are writable; NTFS is read-only
  * here, so an NTFS target returns 0. Returns 1 on success. */
 int fs_write_file_full(const char *path, const void *buffer, unsigned length);
+/* Used/total capacity of the first mounted FAT volume on a present drive
+ * (drives scanned in order, boot disk first). Returns 1 and fills the
+ * outputs on success; NTFS (no free-space query) and empty drives are
+ * skipped. Used by the boot summary and shell. */
+int fs_usage(unsigned *drive, uint64_t *used_bytes, uint64_t *total_bytes);
 #endif

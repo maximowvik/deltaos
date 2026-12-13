@@ -273,6 +273,50 @@ static FRESULT ensure_mounted(int vol_idx)
     }
 }
 
+int fs_usage(unsigned *drive, uint64_t *used_bytes, uint64_t *total_bytes)
+{
+    unsigned d;
+
+    for (d = 0; d < BLOCK_DRIVE_COUNT; ++d) {
+        FRESULT err = FR_OK;
+        int idx;
+        fs_volume_t *vol;
+        FATFS *fs;
+        DWORD nfree = 0;
+        char path[3];
+        uint64_t cluster_bytes;
+        uint64_t total;
+        uint64_t free_bytes;
+
+        if (!block_present(d)) continue;
+        idx = get_auto_volume(d, &err);
+        if (idx < 0) continue;
+        vol = &volume_tab[idx];
+        if (vol->kind == FSK_NTFS && !vol->auto_fallback) continue;
+        if (!volume_is_fat(vol)) continue;
+        if (ensure_mounted(idx) != FR_OK) continue;
+
+        path[0] = (char)('0' + vol->fat_logical);
+        path[1] = ':';
+        path[2] = '\0';
+        fs = &fat_volumes[vol->fat_logical];
+        if (f_getfree(path, &nfree, &fs) != FR_OK) continue;
+
+        cluster_bytes = (uint64_t)fs->csize * 512u;
+        total = (uint64_t)(fs->n_fatent > 2 ? fs->n_fatent - 2 : 0) *
+                cluster_bytes;
+        free_bytes = (uint64_t)nfree * cluster_bytes;
+        if (free_bytes > total) free_bytes = total;
+        if (total == 0) continue;
+
+        if (drive) *drive = d;
+        if (total_bytes) *total_bytes = total;
+        if (used_bytes) *used_bytes = total - free_bytes;
+        return 1;
+    }
+    return 0;
+}
+
 static void build_fat_path(const fs_volume_t *vol, const char *bare, char *out)
 {
     out[0] = (char)('0' + (vol->fat_logical >= 0 ? vol->fat_logical : 0));

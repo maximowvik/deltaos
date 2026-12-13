@@ -210,3 +210,8 @@ unsigned keyboard_mods(void)
 {
     return (unsigned)sys_call1(SYS_GET_MODS, 0);
 }
+
+unsigned delta_prog_args(char *buffer, unsigned capacity)
+{
+    return (unsigned)sys_call2(SYS_GET_ARGS, (uint32_t)buffer, capacity);
+}

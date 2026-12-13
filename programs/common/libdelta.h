@@ -98,4 +98,11 @@ int fs_file_write(const char *path, const void *buffer, unsigned length);
 #define MOD_CAPS   4
 unsigned keyboard_mods(void);
 
+/* The command-line tail passed to the program (everything after
+ * "<program.elf> [device]"), e.g. "./nano.elf /notes.txt" leaves
+ * "/notes.txt" here. Returned as the number of bytes written (not
+ * including the NUL). */
+unsigned delta_prog_args(char *buffer, unsigned capacity);
+#define prog_args(buf, cap) delta_prog_args(buf, cap)
+
 #endif /* DELTA_LIBDELTA_H */

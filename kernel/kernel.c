@@ -13,15 +13,33 @@
 #include "panic.h"
 #include "physmem.h"
 #include "vmem.h"
+#include "heap.h"
 #include "printk.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
+
+/* Мост кучи к физическому аллокатору: paging identity-картит память,
+ * поэтому виртуальный адрес страницы совпадает с физическим. */
+static void *heap_kernel_alloc_pages(void *ud, uint32_t count)
+{
+    uint32_t phys;
+
+    (void)ud;
+    phys = alloc_pages(count);
+    return phys ? (void *)(uintptr_t)phys : NULL;
+}
+
+static void heap_kernel_free_pages(void *ud, void *page, uint32_t count)
+{
+    (void)ud;
+    free_pages((uint32_t)(uintptr_t)page, count);
+}
+
 
 /* Точка входа из kernel/entry.asm (после настройки сегментов и стека) */
 int main(void)
 {
     boot_info_t *info = (boot_info_t *)BOOT_INFO_ADDR;
-    bool graphics = false;
 
     /* Полная IDT (исключения + int 0x80) — до любого кода, который
      * может сгенерировать исключение. Прерывания при этом не включаем (sti): poll-ядро обходится без IRQ. */
@@ -54,28 +72,11 @@ int main(void)
         vga_init_framebuffer(info->fb.addr, info->fb.pitch,
                              info->fb.width, info->fb.height,
                              info->fb.bpp, info->fb_format);
-        graphics = true;
     }
 
     vga_clear_screen();
     vga_cursor_init();
     status_init();
-
-    if (graphics && info->fb.bpp == 32)
-    {
-        print_string("DeltaOS v" DELTA_OS_VERSION " - framebuffer GOP 32bpp (UEFI)\n",
-                     VGA_YELLOW, COLOR_DEFAULT);
-    }
-    else if (graphics)
-    {
-        print_string("DeltaOS v" DELTA_OS_VERSION " - framebuffer 800x600x256 (VBE LFB)\n",
-                     VGA_YELLOW, COLOR_DEFAULT);
-    }
-    else
-    {
-        print_string("DeltaOS v" DELTA_OS_VERSION " - VGA text mode 80x25\n",
-                     VGA_YELLOW, COLOR_DEFAULT);
-    }
 
     /* Физическая память (TODO 1.2.1): bitmap-аллокатор по карте памяти
      * загрузчика. Метка 'Y' в debugcon — аллокатор готов и пробная
@@ -95,11 +96,8 @@ int main(void)
                          "a"((uint8_t)(mem_ok ? 'Y' : 'N')),
                          "Nd"((uint16_t)0xE9));
         if (mem_ok) {
-            print_string("Physical memory: ", VGA_CYAN, COLOR_DEFAULT);
-            print_dec(physmem_total_pages(), VGA_CYAN, COLOR_DEFAULT);
-            print_string(" pages (free ", VGA_CYAN, COLOR_DEFAULT);
-            print_dec(physmem_free_pages(), VGA_CYAN, COLOR_DEFAULT);
-            print_string(")\n", VGA_CYAN, COLOR_DEFAULT);
+            klog_print(KLOG_INFO, "[physmem] %u pages total, %u free\n",
+                       physmem_total_pages(), physmem_free_pages());
         } else {
             print_string("Physical memory unavailable\n", VGA_RED,
                          COLOR_DEFAULT);
@@ -117,8 +115,6 @@ int main(void)
                          "a"((uint8_t)(vm_ok ? 'V' : 'v')),
                          "Nd"((uint16_t)0xE9));
         if (vm_ok) {
-            print_string("Virtual memory: paging on (4 KiB pages)\n",
-                         VGA_CYAN, COLOR_DEFAULT);
             klog_print(KLOG_INFO,
                        "[vmem] paging on: pd=0x%x mapped=%u pages\n",
                        vmem_kernel_pd_phys(),
@@ -131,9 +127,71 @@ int main(void)
         }
     }
 
+    /* Куча ядра (TODO 1.2.3): slab-аллокатор поверх physmem. Метка 'H'
+     * в debugcon — heap готов, kmalloc/kzalloc/krealloc/kfree и
+     * собственный memory pool проходят пробу; 'h' — нет. */
+    {
+        heap_ops_t ops;
+        heap_stats_t stats;
+        bool heap_ok;
+
+        ops.ud = NULL;
+        ops.alloc_pages = heap_kernel_alloc_pages;
+        ops.free_pages = heap_kernel_free_pages;
+        heap_ok = heap_init(&ops);
+
+        if (heap_ok) {
+            char *a = (char *)kmalloc(64);
+            char *b = (char *)kzalloc(300);
+            char *c;
+            kmem_cache_t *pool;
+
+            heap_ok = a && b && b[0] == 0 && b[299] == 0 &&
+                      heap_object_size(a) >= 64 && heap_object_size(b) >= 300;
+            if (heap_ok) {
+                a[0] = 0x5A;
+                c = (char *)krealloc(a, 900);
+                heap_ok = c && c[0] == 0x5A;
+                a = c;
+            }
+            if (a)
+                kfree(a);
+            if (b)
+                kfree(b);
+
+            pool = kmem_cache_create("probe-pool", 48);
+            if (pool) {
+                void *p = kmem_cache_alloc(pool);
+                heap_ok = heap_ok && p != NULL;
+                if (p)
+                    kmem_cache_free(pool, p);
+                kmem_cache_destroy(pool);
+            } else {
+                heap_ok = false;
+            }
+        }
+
+        __asm__ volatile("outb %0, %1" : :
+                         "a"((uint8_t)(heap_ok ? 'H' : 'h')),
+                         "Nd"((uint16_t)0xE9));
+        if (heap_ok) {
+            heap_get_stats(&stats);
+            klog_print(KLOG_INFO,
+                       "[heap] slab allocator on: %u slabs, %u/%u objects, "
+                       "%u/%u bytes\n",
+                       stats.slabs, stats.objects_used, stats.objects_total,
+                       stats.bytes_used, stats.bytes_total);
+        } else {
+            print_string("Kernel heap unavailable\n", VGA_RED,
+                         COLOR_DEFAULT);
+            klog_print(KLOG_WARNING,
+                       "[heap] slab allocator unavailable\n");
+        }
+    }
+
     keyboard_init();
+
     syscall_init(); /* int 0x80 для пользовательских ELF-программ */
     shell_main(); /* не возвращается */
-
     return 0;
 }

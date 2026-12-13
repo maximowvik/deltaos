@@ -1,0 +1,13 @@
+#ifndef KERNEL_CPU_H
+#define KERNEL_CPU_H
+
+/* kernel/cpu.h — определение процессора (TODO 1.2.3, сводка при старте).
+ * CPUID-обёртка без libc: модель из brand string (листья 0x80000002..4),
+ * иначе — вендор из листа 0. На не-x86 хосте отдаёт "unknown". */
+
+#include <stdint.h>
+
+/* Записать модель процессора в buf (с завершающим NUL). */
+void cpu_name(char *buf, uint32_t size);
+
+#endif /* KERNEL_CPU_H */

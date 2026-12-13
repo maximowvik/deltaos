@@ -11,7 +11,7 @@ stage markers of both bootloaders and the kernel:
 
 Then takes a QMP screendump and checks that the kernel actually rendered
 its GOP 32bpp console (dark-blue background distinct colours and the
-yellow banner text), i.e. the framebuffer handed over in boot_info was
+cyan summary text), i.e. the framebuffer handed over in boot_info was
 used instead of the machine being left in the firmware console.
 
 Run from any directory: python3 tests/test_uefi_qemu.py
@@ -168,16 +168,16 @@ def parse_ppm(path):
 def check_screendump(path):
     width, height, raster = parse_ppm(path)
     colours = set()
-    yellow = False
+    cyan = False
     # Sample every 7th pixel: palette text on dark background gives a
-    # handful of colours; the yellow banner must be present.
+    # handful of colours; the cyan CPU/RAM/Disk summary must be present.
     for off in range(0, width * height * 3, 3 * 7):
         r, g, b = raster[off], raster[off + 1], raster[off + 2]
         colours.add((r, g, b))
-        if r > 200 and g > 200 and b < 170:
-            yellow = True
+        if r < 170 and g > 180 and b > 180:
+            cyan = True
     check(len(colours) >= 4, f"screendump looks blank ({len(colours)} colours)")
-    check(yellow, "yellow kernel banner not found on GOP framebuffer")
+    check(cyan, "cyan system summary not found on GOP framebuffer")
 
 
 def run(directory):
@@ -204,7 +204,7 @@ def run(directory):
         qmp = QMP(qmp_path, process)
         qmp.command("screendump", {"filename": str(shot)})
         check_screendump(shot)
-        print("PASS: GOP 32bpp console rendered (yellow banner)", flush=True)
+        print("PASS: GOP 32bpp console rendered (cyan summary)", flush=True)
     finally:
         if qmp is not None:
             qmp.close()

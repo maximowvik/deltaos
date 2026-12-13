@@ -134,6 +134,7 @@ ACPI_C         := $(SRC_DIR)/drivers/acpi.c
 RTC_C          := $(SRC_DIR)/drivers/rtc.c
 RTC_FORMAT_C   := $(SRC_DIR)/kernel/rtc_format.c
 PRINTK_C       := $(SRC_DIR)/kernel/printk.c
+CPU_C          := $(SRC_DIR)/kernel/cpu.c
 STATUS_C       := $(SRC_DIR)/kernel/status.c
 PS2_C          := $(SRC_DIR)/drivers/input/keyboard/ps2.c
 KB_C           := $(SRC_DIR)/drivers/input/keyboard/keyboard.c
@@ -152,6 +153,7 @@ ACPI_O         := $(KERNEL_DIR)/acpi.o
 RTC_O          := $(KERNEL_DIR)/rtc.o
 RTC_FORMAT_O   := $(KERNEL_DIR)/rtc_format.o
 PRINTK_O       := $(KERNEL_DIR)/printk.o
+CPU_O          := $(KERNEL_DIR)/cpu.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 PS2_O          := $(KERNEL_DIR)/ps2.o
 KB_O           := $(KERNEL_DIR)/keyboard.o
@@ -190,8 +192,8 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o \
-                  $(PRINTK_O) \
-                  $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o
+                  $(PRINTK_O) $(CPU_O) \
+                  $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
 $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
@@ -246,6 +248,12 @@ $(KERNEL_DIR)/physmem.o: $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h
 $(KERNEL_DIR)/vmem.o: $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(KERNEL_DIR)/heap.o: $(SRC_DIR)/kernel/heap.c $(SRC_DIR)/kernel/heap.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(CPU_O): $(CPU_C) $(SRC_DIR)/kernel/cpu.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # NB: программы из programs/ не часть ядра — это отдельные ELF,
 # см. унифицированные правила "Programs" ниже и Documents/PROGRAMS.md.
 
@@ -282,7 +290,7 @@ $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/fi
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-nano
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help dirs test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-nano
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -331,6 +339,15 @@ $(BUILD_DIR)/vmem-test: $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c $(
 
 test-vmem-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_vmem_qemu.py
+
+test-heap: $(BUILD_DIR)/heap-test
+	$<
+
+$(BUILD_DIR)/heap-test: $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c $(SRC_DIR)/kernel/heap.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c -o $@
+
+test-heap-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_heap_qemu.py
 
 test-rtc-format-gnu: $(BUILD_DIR)/rtc-format-gnu-helper
 	$(PYTHON) $(SRC_DIR)/tests/rtc_format_gnu.py $<
@@ -447,11 +464,11 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(KERNEL_DIR)
+$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -670,6 +687,8 @@ help:
 	@echo "  test-physmem-qemu - Проверка инициализации физ. памяти в QEMU (маркеры GMAPKCY)"
 	@echo "  test-vmem         - Host-тесты виртуальной памяти и CoW (пункт 1.2.2)"
 	@echo "  test-vmem-qemu    - Проверка включения paging в QEMU (маркеры GMAPKCYV)"
+	@echo "  test-heap         - Host-тесты slab-кучи: kmalloc/kfree, пулы, статистика (пункт 1.2.3)"
+	@echo "  test-heap-qemu    - Проверка инициализации кучи в QEMU (маркеры GMAPKCYVH)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"
 	@echo "  clean             - Удалить артефакты сборки (готовые programs/*.elf не трогает)"
 	@echo "  help              - Эта справка"

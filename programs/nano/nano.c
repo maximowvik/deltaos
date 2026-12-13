@@ -47,6 +47,11 @@ static unsigned      cutsize;
 static unsigned rows, cols;   /* visible screen */
 static unsigned edit_rows;    /* logical rows between title and status */
 
+/* ---- file state --------------------------------------------------------- */
+static char filename[PROMPT_CAP]; /* current file, "" = New Buffer */
+static int  file_dirty;           /* unsaved changes */
+static int  file_exists;          /* file present on disk (not brand-new) */
+
 /* ---- cursor / view ------------------------------------------------------ */
 static unsigned cur_line;     /* 0-based logical line */
 static unsigned cur_col;      /* 0-based column within the line */
@@ -137,12 +142,27 @@ static void draw_title(void)
 {
     char db[80];
     unsigned n = 0, i;
-    static const char *t = " GNU nano 8.2    (DeltaOS port)";
-    for (i = 0; t[i] && n + 1 < sizeof(db); ++i) db[n++] = t[i];
+    static const char *ver = "GNU nano 9.3";
+    /* title bar: "GNU nano 9.3" on the left, filename centred, like nano */
+    for (i = 0; ver[i] && n + 1 < sizeof(db); ++i) db[n++] = ver[i];
     while (n < cols) db[n++] = ' ';
+    {
+        /* centre the filename */
+        const char *name = filename[0] ? filename : "New Buffer";
+        unsigned ln = 0;
+        while (name[ln]) ++ln;
+        if (ln < cols) {
+            unsigned start = (cols - ln) / 2;
+            for (i = 0; i < ln && start + i < cols; ++i)
+                db[start + i] = name[i];
+        }
+    }
     clear_rows(0, 1, TITLE_FG, TITLE_BG);
     blit(0, 0, db, n < cols ? n : cols, TITLE_FG, TITLE_BG);
 }
+
+/* Refresh just the title bar (after the filename changes). */
+static void redraw_title(void) { draw_title(); }
 
 static void draw_edit(void)
 {
@@ -158,52 +178,73 @@ static void draw_edit(void)
     }
 }
 
-static const struct sc { const char *k; const char *l; } bar1[] = {
-    { "^G", "Get Help" }, { "^O", "WriteOut" }, { "^R", "Read File" },
-    { "^W", "Where Is" }, { "^Y", "Prev Page" }, { "^V", "Next Page" },
-    { "^K", "Cut Text" }, { "^C", "Cur Pos" }, { 0, 0 }
-};
-static const struct sc bar2[] = {
-    { "^X", "Exit" }, { "^\\", "Replace" }, { "^U", "Uncut Text" },
-    { "^J", "Justify" }, { "^P", "Prev Line" }, { "^N", "Next Line" },
-    { "^T", "To Spell" }, { 0, 0 }
+/* Shortcut bar, flowing "KEY label" entries across the two bottom rows,
+ * like GNU nano wraps its shortcut list. Entries are standard ASCII only
+ * (the DeltaOS VGA font has no Cyrillic; labels stay English). */
+struct sc { const char *k; const char *l; };
+
+static const struct sc sc_list[] = {
+    { "^G", "Get Help" },     { "^X", "Exit" },
+    { "^O", "WriteOut" },     { "^R", "Read File" },
+    { "^W", "Where Is" },     { "^Y", "Replace" },
+    { "^K", "Cut Text" },     { "^U", "Uncut Text" },
+    { "^T", "To Spell" },     { "^J", "Justify" },
+    { "^C", "Cur Pos" },      { "^_", "To Line" },
+    { 0, 0 }
 };
 
-static void draw_shortcuts(unsigned row, const struct sc *bar)
+/* Render the shortcut list, wrapping onto `row` and `row`+1. */
+static void draw_shortcuts(unsigned row)
 {
-    char line[96];
-    unsigned n = 0, i;
-    line[n++] = ' ';
-    for (i = 0; bar[i].k && n + 1 < sizeof(line) && n < cols; ++i) {
-        const char *k = bar[i].k, *l = bar[i].l;
-        while (*k && n < cols) line[n++] = *k++;
-        line[n++] = ' ';
-        while (*l && n < cols) {
+    char a[80], b[80];
+    unsigned na = 0, nb = 0, i;
+    int second = 0;
+    a[na++] = ' ';
+    for (i = 0; sc_list[i].k; ++i) {
+        const char *k = sc_list[i].k, *l = sc_list[i].l;
+        char tmp[80];
+        unsigned tn = 0;
+        while (*k && tn + 1 < sizeof(tmp)) tmp[tn++] = *k++;
+        tmp[tn++] = ' ';
+        while (*l && tn + 1 < sizeof(tmp)) {
             char c = *l;
-            line[n++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+            tmp[tn++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
             ++l;
         }
-        if (n < cols) line[n++] = ' ';
+        if (tn < sizeof(tmp)) tmp[tn++] = ' ';
+        /* does it fit on the current line? */
+        if (!second && na + tn <= cols) {
+            unsigned j;
+            for (j = 0; j < tn && na < sizeof(a); ++j) a[na++] = tmp[j];
+        } else {
+            second = 1;
+            if (nb + tn > cols) break;        /* drop overflow entries */
+            {
+                unsigned j;
+                for (j = 0; j < tn && nb < sizeof(b); ++j) b[nb++] = tmp[j];
+            }
+        }
     }
-    while (n < cols) line[n++] = ' ';
+    while (na < cols) a[na++] = ' ';
+    a[na] = 0;
     clear_rows(row, 1, SHORT_FG, SHORT_BG);
-    blit(0, row, line, n < cols ? n : cols, SHORT_FG, SHORT_BG);
+    blit(0, row, a, na < cols ? na : cols, SHORT_FG, SHORT_BG);
+    while (nb < cols) b[nb++] = ' ';
+    b[nb] = 0;
+    clear_rows(row + 1, 1, SHORT_FG, SHORT_BG);
+    blit(0, row + 1, b, nb < cols ? nb : cols, SHORT_FG, SHORT_BG);
 }
-
-static const char *g_nano_verline =
-    "GNU nano 8.2 (DeltaOS port)";
 
 static void draw_status(const char *msg)
 {
     char line[96];
     unsigned n = 0, i;
-    if (!msg || !*msg) {
-        for (i = 0; g_nano_verline[i] && n + 1 < sizeof(line) && n < cols; ++i)
-            line[n++] = g_nano_verline[i];
-    } else {
+    if (msg && *msg) {
         for (i = 0; msg[i] && n + 1 < sizeof(line) && n < cols; ++i)
             line[n++] = msg[i];
     }
+    /* otherwise the status row stays blank (like real nano between
+     * messages); the version/filename live in the title bar. */
     while (n < cols) line[n++] = ' ';
     clear_rows(rows - 3, 1, SHORT_FG, SHORT_BG);
     blit(0, rows - 3, line, n < cols ? n : cols, SHORT_FG, SHORT_BG);
@@ -214,8 +255,7 @@ static void screen(void)
     draw_title();
     draw_edit();
     draw_status(0);
-    draw_shortcuts(rows - 2, bar1);
-    draw_shortcuts(rows - 1, bar2);
+    draw_shortcuts(rows - 2);      /* renders rows-2 and rows-1 */
 
     upkeep();
     /* soft cursor: bright cell at the cursor */
@@ -238,6 +278,7 @@ static int insert_bytes(unsigned pos, const unsigned char *src, unsigned len)
     memmove(data + pos + len, data + pos, dsize - pos);
     memcpy(data + pos, src, len);
     dsize += len;
+    file_dirty = 1;
     rebuild_lines();
     return 1;
 }
@@ -248,6 +289,7 @@ static void delete_bytes(unsigned pos, unsigned len)
     if (!len) return;
     memmove(data + pos, data + pos + len, dsize - (pos + len));
     dsize -= len;
+    file_dirty = 1;
     rebuild_lines();
 }
 
@@ -378,18 +420,41 @@ static int prompt(const char *label, const char *deflt, char *out,
 static int load_doc(const char *path)
 {
     unsigned raw_len = 0;
+    unsigned i;
     dsize = 0;
-    if (!path || !*path) { rebuild_lines(); return 1; }
-    if (!fs_file_read(path, data, sizeof(data), &raw_len)) return 0;
+    file_dirty = 0;
+    if (!path || !*path) {
+        filename[0] = '\0';
+        file_exists = 0;
+        rebuild_lines();
+        return 1;
+    }
+    for (i = 0; path[i]; ++i)
+        if (i + 1 < sizeof(filename)) filename[i] = path[i];
+    filename[i < sizeof(filename) ? i : sizeof(filename) - 1] = '\0';
+    if (!fs_file_read(path, data, sizeof(data), &raw_len)) {
+        /* file not present: start an empty new buffer for it */
+        file_exists = 0;
+        rebuild_lines();
+        return 1;
+    }
     dsize = raw_len;
+    file_exists = 1;
     rebuild_lines();
     return 1;
 }
 
 static int save_doc(const char *path)
 {
+    unsigned i;
     if (!path || !*path) return 0;
-    return fs_file_write(path, data, dsize);
+    if (!fs_file_write(path, data, dsize)) return 0;
+    for (i = 0; path[i]; ++i)
+        if (i + 1 < sizeof(filename)) filename[i] = path[i];
+    filename[i < sizeof(filename) ? i : sizeof(filename) - 1] = '\0';
+    file_exists = 1;
+    file_dirty = 0;
+    return 1;
 }
 
 /* ---- help --------------------------------------------------------------- */
@@ -456,8 +521,10 @@ static void cur_pos(void)
 
 static void nano(void)
 {
+    char arg[PROMPT_CAP];
+    unsigned an, i;
     cur_line = 0; cur_col = 0; top = 0; scroll = 0;
-    dsize = 0;
+    dsize = 0; file_dirty = 0; filename[0] = 0; file_exists = 0;
     rebuild_lines();
 
     rows = vga_screen_rows();
@@ -466,6 +533,14 @@ static void nano(void)
     if (cols > 80) cols = 80;
     if (cols < 20) cols = 20;
     edit_rows = rows - 4;   /* rows minus title (1) + status (1) + 2 shortcut rows */
+
+    /* Open the file named on the command line, if any. */
+    an = prog_args(arg, sizeof(arg));
+    (void)an;
+    for (i = 0; arg[i] && arg[i] != ' ' && arg[i] != '\t'; ++i) /* first word */ ;
+    arg[i] = 0;
+    if (arg[0])
+        load_doc(arg);   /* opens existing file, or starts a new buffer for it */
 
     vga_cursor_set_visibility(0);
     screen();
@@ -505,16 +580,20 @@ static void nano(void)
                 screen();
             }
         } else if (ctrl && (key == 'o' || key == 'O')) {
-            char name[PROMPT_CAP] = "";
-            if (prompt("File Name to write: ", name, name, sizeof(name))) {
+            char name[PROMPT_CAP];
+            unsigned i;
+            for (i = 0; filename[i] && i + 1 < sizeof(name); ++i) name[i] = filename[i];
+            name[i] = 0;
+            if (prompt("Write File: ", name, name, sizeof(name))) {
                 draw_status(save_doc(name) ? "Saved" : "Write failed");
+                redraw_title();
             } else {
                 screen();
             }
         } else if (ctrl && (key == 'r' || key == 'R')) {
             char name[PROMPT_CAP] = "";
-            if (prompt("File Name to read: ", name, name, sizeof(name))) {
-                if (load_doc(name)) { cur_line = 0; cur_col = 0; screen(); }
+            if (prompt("Read File: ", name, name, sizeof(name))) {
+                if (load_doc(name)) { cur_line = 0; cur_col = 0; redraw_title(); screen(); }
                 else draw_status("Can't read file");
             } else {
                 screen();

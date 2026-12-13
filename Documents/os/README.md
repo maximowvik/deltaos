@@ -38,6 +38,14 @@
   после `Y` (`v` — paging недоступен), обработчик #PF разрешает только
   CoW-записи, команда shell `vmem`.
 
+## Пункт 1.2.3 «Куча ядра»
+
+- [Kernel heap / slab allocator](1.2.3-heap.md) — `kernel/heap.c`;
+  slab-классы 16–1024 байт по одной странице, крупные аллокации
+  страницами, `kmalloc/kzalloc/krealloc/kfree`, memory pools
+  (`kmem_cache_*`), статистика и команда shell `heap`, метка `H` в
+  debugcon после `V`.
+
 ## Пользовательские программы
 
 - [PROGRAMS.md](../PROGRAMS.md) — руководство разработчика программ:
@@ -82,6 +90,8 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-physmem-qemu` | `tests/test_physmem_qemu.py` | маркеры `GMAPKCY` на HDD- и ISO-путях |
 | `make test-vmem` | `tests/test_vmem.c` | host: таблицы страниц, map/unmap, CoW/fork, откаты при NOMEM |
 | `make test-vmem-qemu` | `tests/test_vmem_qemu.py` | маркеры `GMAPKCYV` и строка `[vmem] paging on` на HDD- и ISO-путях |
+| `make test-heap` | `tests/test_heap.c` | host: классы, переиспользование объектов, крупные аллокации, krealloc, пулы, статистика |
+| `make test-heap-qemu` | `tests/test_heap_qemu.py` | маркеры `GMAPKCYVH` и строка `[heap] slab allocator on` на HDD- и ISO-путях |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

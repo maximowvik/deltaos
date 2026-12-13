@@ -8,6 +8,9 @@
 #include "rtc.h"
 #include "printk.h"
 #include "vmem.h"
+#include "heap.h"
+#include "physmem.h"
+#include "cpu.h"
 #include "rtc_format.h"
 #include "status.h"
 #include "version.h"
@@ -98,6 +101,7 @@ static void shell_help(void) {
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
     dbg_print("  dmesg        - Show the early kernel log (printk ring)\n");
     dbg_print("  vmem         - Show virtual memory / paging status (1.2.2)\n");
+    dbg_print("  heap         - Show kernel slab allocator statistics (1.2.3)\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
     vga_print("- Shut down the system\n");
@@ -203,6 +207,37 @@ static void shell_vmem(void) {
     dbg_print(buf);
 }
 
+/* Статистика кучи ядра (TODO 1.2.3): slab-кэши и крупные аллокации. */
+static void shell_heap(void) {
+    char buf[160];
+    heap_stats_t st;
+    uint32_t i, n;
+
+    if (!heap_ready()) {
+        dbg_print("heap: unavailable (not initialised)\n");
+        return;
+    }
+
+    heap_get_stats(&st);
+    ksnprintf(buf, sizeof(buf),
+              "heap: %u/%u bytes, %u/%u objects, %u slabs, "
+              "%u large (%u bytes)\n",
+              st.bytes_used, st.bytes_total, st.objects_used,
+              st.objects_total, st.slabs, st.large_count, st.large_bytes);
+    dbg_print(buf);
+
+    n = heap_cache_count();
+    for (i = 0; i < n; i++) {
+        kmem_cache_t *c = heap_cache_at(i);
+        if (!c || c->total_objects == 0)
+            continue;
+        ksnprintf(buf, sizeof(buf), "  %-6s %4u B: %u/%u objects, %u slabs\n",
+                  c->name, c->obj_size, c->used_objects,
+                  c->total_objects, c->slab_count);
+        dbg_print(buf);
+    }
+}
+
 static void copy_string(char *dest, const char *src) {
     while ((*dest++ = *src++) != '\0') { }
 }
@@ -300,9 +335,12 @@ static int parse_drive_arg(const char *arg, unsigned *drive_out)
 
 
 
-/* "<path>.elf [device]" / "./<name>.elf [device]": run an ELF program
- * given by path (relative to cwd, like cat), falling back to
- * /programs/<basename> on the current volume. */
+/* "<path>.elf [device] [args...]" / "./<name>.elf [device] [args...]":
+ * run an ELF program given by path (relative to cwd, like cat), falling
+ * back to /programs/<basename> on the current volume. The rest of the
+ * command line (after the optional device argument) is stored as the
+ * program's argument string (SYS_GET_ARGS); id a bare drive number or a
+ * DOS letter ("C", "C:") it selects the drive passed in EBX instead. */
 static void run_elf_command(const char *cmd)
 {
     char path[96];
@@ -317,16 +355,45 @@ static void run_elf_command(const char *cmd)
         ++p;
     }
     path[n] = '\0';
-    if (*p) {
-        parsed = parse_drive_arg(p, &drive);
-        if (parsed == 0) {
-            out("usage: <program.elf> [drive|letter]\n", VGA_LIGHTRED);
-            return;
+    {
+        /* Try to interpret the first argument as a device. If it is one,
+         * consume it as the drive and keep the tail as program args;
+         * otherwise keep the whole tail as args (e.g. a filename). */
+        const char *first = p;
+        unsigned first_end = 0;
+        while (first[first_end] && first[first_end] != ' ' &&
+               first[first_end] != '\t') ++first_end;
+        {
+            char dev[48];
+            unsigned dn = 0;
+            while (dn < first_end && dn + 1 < sizeof(dev)) {
+                dev[dn] = first[dn];
+                ++dn;
+            }
+            dev[dn] = '\0';
+            parsed = parse_drive_arg(dev, &drive);
         }
-        if (parsed < 0) {
+        if (parsed > 0) {
+            p = first + first_end;           /* device consumed */
+        } else if (parsed < 0) {
             out("exec: no such device\n", VGA_LIGHTRED);
             return;
+        } else {
+            /* Not a device argument: treat the whole tail as args and
+             * keep the current drive (a failure to parse a device should
+             * not abort; the program may accept arbitrary text). */
+            drive = fs_get_cur_drive();
         }
+    }
+    {
+        static char args[128];
+        unsigned an = 0;
+        while (*p == ' ' || *p == '\t') ++p;
+        while (*p && an + 1 < sizeof(args)) {
+            args[an++] = *p++;
+        }
+        args[an] = '\0';
+        elf_set_prog_args(args);
     }
     if (elf_load_and_run(path, drive) == 0) return;
     /* Fall back to /programs/<basename> (boot disk locator, then the
@@ -411,6 +478,8 @@ static void shell_execute(const char* cmd) {
         shell_dmesg();
     } else if (str_eq(cmd, "vmem")) {
         shell_vmem();
+    } else if (str_eq(cmd, "heap")) {
+        shell_heap();
     } else if (str_eq(cmd, "power off")) {
         out("Powering off...\n", VGA_YELLOW);
         acpi_poweroff();
@@ -480,21 +549,70 @@ static void shell_handle_char(char c) {
     }
 }
 
+/* Размер в человекочитаемом виде: КиБ до 1 МиБ, дальше МиБ с десятыми. */
+static void shell_size(uint64_t bytes, char *buf, unsigned capacity)
+{
+    uint32_t mib;
+    uint32_t frac;
+
+    if (capacity == 0) return;
+    if (bytes < (1024ull * 1024ull)) {
+        ksnprintf(buf, capacity, "%u KiB", (uint32_t)(bytes >> 10));
+        return;
+    }
+    mib = (uint32_t)(bytes >> 20);
+    frac = (uint32_t)((bytes >> 10) & 0x3FFu) * 10u / 1024u;
+    ksnprintf(buf, capacity, "%u.%u MiB", mib, frac);
+}
+
+/* Короткая сводка перед баннером: процессор, ОЗУ, занято/всего на диске. */
+static void shell_print_summary(void)
+{
+    char cpu[64];
+    char used[24];
+    char total[24];
+    char line[96];
+    uint64_t used_bytes = 0;
+    uint64_t total_bytes = 0;
+    unsigned drive = 0;
+
+    cpu_name(cpu, sizeof(cpu));
+    out("CPU: ", VGA_CYAN);
+    out(cpu[0] ? cpu : "unknown", VGA_LIGHTGRAY);
+    out("\n", VGA_LIGHTGRAY);
+
+    shell_size((uint64_t)physmem_total_pages() * PHYS_PAGE_SIZE,
+               line, sizeof(line));
+    out("RAM: ", VGA_CYAN);
+    out(line, VGA_LIGHTGRAY);
+    out(" installed\n", VGA_LIGHTGRAY);
+
+    if (fs_usage(&drive, &used_bytes, &total_bytes)) {
+        shell_size(used_bytes, used, sizeof(used));
+        shell_size(total_bytes, total, sizeof(total));
+        ksnprintf(line, sizeof(line), "Disk %u: ", drive);
+        out(line, VGA_CYAN);
+        out(used, VGA_LIGHTGRAY);
+        out(" used / ", VGA_LIGHTGRAY);
+        out(total, VGA_LIGHTGRAY);
+        out(" total\n", VGA_LIGHTGRAY);
+    } else {
+        out("Disk: no FAT volume\n", VGA_LIGHTGRAY);
+    }
+}
+
 void shell_main(void) {
+    shell_print_summary();
+    out("\n", VGA_LIGHTGRAY);
     out("DeltaOS Shell v" DELTA_OS_VERSION "\n", VGA_LIGHTCYAN);
     out("Type 'help' for available commands.\n\n", VGA_LIGHTGRAY);
     acpi_init();
     if (acpi_available()) {
-        out("ACPI: found", VGA_LIGHTGREEN);
-        vga_print(" (PM1a_CNT at 0x");
-        serial_print(" (PM1a_CNT at 0x");
-        dbg_print_hex16(acpi_pm1a_cnt_port());
-        vga_print(")\n");
-        serial_print(")\n");
+        klog_print(KLOG_INFO, "[acpi] found, PM1a_CNT at 0x%x\n",
+                   acpi_pm1a_cnt_port());
     } else {
-        out("ACPI: not found\n", VGA_LIGHTRED);
+        klog_print(KLOG_WARNING, "[acpi] not found\n");
     }
-    dbg_print("\n");
     shell_prompt();
 
     fs_set_output(fs_output);

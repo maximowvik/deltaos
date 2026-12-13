@@ -11,7 +11,9 @@
 - `programs/cfdisk/` — полноэкранный редактор разделов, переиспользующий
   ядерный парсер `drivers/filesystem/part.c` через `extra_sources.txt`;
 - `programs/nano/` — текстовый редактор в стиле GNU nano на целых файлах
-  (`SYS_FILE_READ`/`SYS_FILE_WRITE`) с Ctrl-хоткеями через `SYS_GET_MODS`.
+  (`SYS_FILE_READ`/`SYS_FILE_WRITE`) с Ctrl-хоткеями через `SYS_GET_MODS`;
+  имя файла передаётся командной строкой: `./nano.elf /notes.txt`
+  (открывает существующий файл или готовит к созданию новый).
 
 ---
 
@@ -94,10 +96,14 @@ int delta_main(unsigned drive)   /* drive — аргумент от shell, см.
 
 Разбор аргумента в shell (`kernel/shell.c`, `parse_drive_arg`):
 
-- `./hello.elf 1`, `./hello.elf C`, `./hello.elf C:` — голое число или
-  буква DOS-диска;
-- синтаксически неверный аргумент → `usage: <program.elf> [drive|letter]`,
-  несуществующее устройство → `exec: no such device`;
+- первый аргумент после имени программы, если это голое число или буква
+  DOS-диска (`./hello.elf 1`, `./cfdisk.elf C`, `C:`), трактуется как диск;
+- **весь остальной хвост** командной строки shell кладёт в статический
+  буфер, доступный программе через `SYS_GET_ARGS` (обёртка `prog_args()`).
+  Это позволяет передать имя файла: `./nano.elf /notes.txt`;
+- несуществующее устройство → `exec: no such device`;
+- нечисловой аргумент (например, имя файла) больше **не** вызывает
+  `usage`: он интерпретируется как аргумент программы;
 - запуск возможен только для команд вида `./имя`, `имя.elf` или
   `/путь/имя.elf` (функция `is_elf_command`): голое `hello` без `./` и без
   суффикса `.elf` shell не запустит — `PATH` в DeltaOS нет;
@@ -111,6 +117,7 @@ deltaos> cd programs
 deltaos> ./hello.elf
 deltaos> ./cfdisk.elf 1
 deltaos> /programs/cfdisk.elf C
+deltaos> ./nano.elf /notes.txt
 ```
 
 > Команды `cfdisk` без пути/суффикса в shell нет специально: программа
@@ -148,6 +155,7 @@ deltaos> /programs/cfdisk.elf C
 | 19 | `SYS_FILE_READ` | (path, buffer, capacity, *out_len) → 1/0 | Прочитать целый файл (до capacity байт); число байт — в *out_len |
 | 20 | `SYS_FILE_WRITE` | (path, buffer, length) → 1/0 | Записать/пересоздать файл целиком |
 | 21 | `SYS_GET_MODS` | — → flags | Состояние клавиш-модификаторов (`MOD_CTRL`/`MOD_SHIFT`/`MOD_CAPS`): PS/2 не кодирует Ctrl в ASCII, нужно для Ctrl-хоткеев |
+| 22 | `SYS_GET_ARGS` | (buffer, capacity) → len | Строка-хвост командной строки после `<program.elf> [device]`, напр. имя файла для nano |
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Если добавляешь новый сисколл в ядро — см. §9.
@@ -236,6 +244,16 @@ PS/2-драйвер отдаёт для Ctrl+буква **обычный ASCII**
 поэтому полноэкранной программе, где нужны Ctrl-хоткеи (nano: `^O`, `^X`, `^G`),
 следует читать модификатор отдельно: `keyboard_mods()` + `keyboard_poll_key()`
 (см. `programs/nano/nano.c`).
+
+### Аргумент командной строки
+
+```c
+unsigned prog_args(char *buffer, unsigned capacity);
+```
+
+Копирует хвост командной строки (всё после `<программа.elf> [device]`) в
+`buffer`. Например, `./nano.elf /notes.txt` кладёт сюда `/notes.txt`. Это
+удобный способ передать имя файла, адрес, режим и т.п., не трогая ядро.
 
 ### Строковые функции
 

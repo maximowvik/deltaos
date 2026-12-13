@@ -65,8 +65,8 @@ def scenario(directory):
                     time.sleep(0.09 * SCALE)
                 guest.key("ret")
 
-            def launch_nano():
-                type_raw("./nano.elf")
+            def launch_nano(fname=""):
+                type_raw(f"./nano.elf {fname}".rstrip())
                 # after Enter, the shell executes ./nano.elf; wait a moment
                 # for nano to own the screen (no prompt echo in TUI mode).
                 time.sleep(1.0 * SCALE)
@@ -114,9 +114,26 @@ def scenario(directory):
             check(result.startswith(b"\n"),
                   "expected a fresh prompt line after nano ^X exit")
 
-            # ---- round-trip: edit text and Write Out via ^O ----
-            # Launch nano again, then send TUI keystrokes without echo-wait.
-            launch_nano()
+            # ---- feature: open/create a file passed as an argument ----
+            # ./nano.elf newfile.txt should start an empty buffer whose
+            # Write Out (^O) creates the file. Exit ^X should not create it
+            # (nano only writes on ^O) — but the arg itself must no longer
+            # print "usage". We verify it runs by checking we come back to
+            # the prompt, then we do a ^O round-trip in the next step.
+            launch_nano("extern.txt")
+            time.sleep(0.7 * SCALE)
+            qmp.command("send-key", {"keys": [
+                {"type": "qcode", "data": "ctrl"},
+                {"type": "qcode", "data": "x"},
+            ], "hold-time": 50})
+            time.sleep(0.3 * SCALE)
+            res_arg = guest.wait_for(re.escape(PROMPT), seconds=30)
+            print(f"nano opened with arg and ^X-exited: {res_arg!r}", flush=True)
+
+            # ---- round-trip: edit a file given on the command line ----
+            # Open extern.txt via the argument, type text, ^O writes it
+            # straight to that name (no filename prompt when one is set).
+            launch_nano("extern.txt")
             time.sleep(0.9 * SCALE)  # let nano own the screen
 
             def tui_text(text):
@@ -143,10 +160,10 @@ def scenario(directory):
             tui_text("hello")
             guest.key("ret")
             time.sleep(0.2 * SCALE)
-            # ^O -> WriteOut prompt
+            # ^O -> WriteOut prompt (pre-filled with extern.txt from the arg)
             tui_ctrl("o")
-            # type filename HELLO.TXT and Enter
-            tui_text("HELLO.TXT")
+            time.sleep(0.2 * SCALE)
+            # keep the prefilled name: just press Enter
             guest.key("ret")
             time.sleep(0.6 * SCALE)
             # exit ^X
@@ -157,12 +174,12 @@ def scenario(directory):
             # verify the file on the disk image
             out = guest.type_command("ls")
             print(f"ls -> {out!r}", flush=True)
-            check(b"HELLO" in out and b"TXT" in out,
-                  f"HELLO.TXT not seen by ls: {out!r}")
+            check(b"extern" in out.lower() and b".txt" in out.lower(),
+                  f"extern.txt not seen by ls: {out!r}")
             # cat it to confirm content
-            out2 = guest.type_command("cat HELLO.TXT")
+            out2 = guest.type_command("cat extern.TXT")
             print(f"cat -> {out2!r}", flush=True)
-            check(b"hello" in out2, f"cat HELLO.TXT missing 'hello': {out2!r}")
+            check(b"hello" in out2, f"cat extern.txt missing 'hello': {out2!r}")
         finally:
             if qmp is not None:
                 qmp.close()

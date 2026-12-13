@@ -18,6 +18,7 @@
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/input/keyboard/keyboard.h"
+#include "elf.h"
 #include <stdint.h>
 
 extern void syscall_entry(void);
@@ -146,6 +147,20 @@ void syscall_dispatch(struct syscall_regs *regs)
         if (keyboard_is_shift_down()) m |= MOD_SHIFT;
         if (keyboard_is_caps_lock()) m |= MOD_CAPS;
         ret = m;
+        break;
+    }
+    case SYS_GET_ARGS: {
+        const char *s = elf_get_prog_args();
+        char *dst = (char *)(uintptr_t)a1;
+        unsigned cap = a2, i = 0;
+        if (dst && cap) {
+            while (s[i] && i + 1 < cap) {
+                dst[i] = s[i];
+                ++i;
+            }
+            dst[i] = '\0';
+        }
+        ret = i;
         break;
     }
     default:
