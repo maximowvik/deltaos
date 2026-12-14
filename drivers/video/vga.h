@@ -79,6 +79,10 @@ void vga_update_cursor_hw(void);
 /* Backspace support */
 void vga_backspace(void);
 
+/* Save/restore the visible console before/after full-screen TUI programs. */
+void vga_screen_save(void);
+void vga_screen_restore(void);
+
 /* Number printing */
 void print_dec(unsigned int num, unsigned short fg_color, unsigned short bg_color);
 void print_hex(unsigned int num, unsigned short fg_color, unsigned short bg_color);

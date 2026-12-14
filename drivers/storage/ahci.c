@@ -1,5 +1,5 @@
 #include "ahci.h"
-#include "pci.h"
+#include "drivers/bus/pci.h"
 
 /* AHCI driver (polled, no interrupts: the kernel runs with IRQ off).
  *

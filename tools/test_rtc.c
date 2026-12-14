@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include "drivers/rtc.h"
+#include "drivers/rtc/rtc.h"
 #include "drivers/filesystem/fatfs/ff.h"
 
 static uint8_t regs[128];

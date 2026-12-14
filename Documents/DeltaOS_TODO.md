@@ -364,7 +364,7 @@
 - [ ] **1.7.5** Устройства  
 
   - [x] Read-only CD/DVD: ISO9660/Joliet поверх ATAPI (drivers/filesystem/iso9660.c)
-    - [x] ATAPI-детект и пакетные чтения (READ CAPACITY, READ(10)) в drivers/ata.c; регистрация srN в блочном слое без DOS-буквы
+    - [x] ATAPI-детект и пакетные чтения (READ CAPACITY, READ(10)) в drivers/storage/ata.c; регистрация srN в блочном слое без DOS-буквы
     - [x] Пробирование FSK_ISO9660 (CD001), mount/list/stat/read в fs.c; запись и mkfs запрещены
     - [x] Тесты: make test-iso9660 (host), make test-cdrom (QEMU); документация Documents/os/1.7.5-iso9660.md
   - [ ] Реализовать delta\_device\_open/read/write/ioctl()  
@@ -436,7 +436,7 @@
   - [ ] Создать /drivers/net/  
   - [ ] Создать /drivers/gpu/  
   - [ ] Создать /drivers/audio/  
-  - [ ] Создать /drivers/usb/
+  - [x] Создать /drivers/usb/ (UHCI + HID boot-клавиатура)
 
 
 - [ ] **2.3.2** Фοpмaт дpaйвepoв  

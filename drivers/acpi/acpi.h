@@ -1,7 +1,7 @@
 #ifndef ACPI_H
 #define ACPI_H
 
-#include "vga.h"
+#include "drivers/video/vga.h"
 
 typedef unsigned char  u8;
 typedef unsigned short u16;

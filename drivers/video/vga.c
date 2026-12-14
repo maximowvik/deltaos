@@ -1,5 +1,7 @@
+#include <stddef.h>
 #include "vga.h"
-#include "video/fbfont.h"
+#include "fbfont.h"
+#include "kernel/heap.h"
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
@@ -762,4 +764,85 @@ void vga_cursor_set_shape(int top, int bottom) {
 
     vga_crtc_write(0x0A, (u8)top);
     vga_crtc_write(0x0B, (u8)bottom);
+}
+
+/* -------------------------------------------------------------------
+ * Сохранение/восстановление экрана для полноэкранных TUI-программ.
+ * Снимок живёт в куче ядра, чтобы не раздувать .bss (лимит 0x90000).
+ * ------------------------------------------------------------------- */
+
+typedef struct {
+    int gfx;
+    int cursor_x;
+    int cursor_y;
+    u32 cols;
+    u32 rows;
+    unsigned short text[VGA_WIDTH * VGA_HEIGHT];
+    u8 chars[FB_MAX_COLS * FB_MAX_ROWS];
+    u8 fg[FB_MAX_COLS * FB_MAX_ROWS];
+    u8 bg[FB_MAX_COLS * FB_MAX_ROWS];
+} vga_snapshot_t;
+
+static vga_snapshot_t *g_snapshot;
+
+void vga_screen_save(void)
+{
+    u32 cells;
+
+    if (g_snapshot) {
+        kfree(g_snapshot);
+        g_snapshot = NULL;
+    }
+    g_snapshot = (vga_snapshot_t *)kmalloc(sizeof(vga_snapshot_t));
+    if (!g_snapshot)
+        return;
+
+    g_snapshot->gfx = g_gfx;
+    g_snapshot->cursor_x = cursor_x;
+    g_snapshot->cursor_y = cursor_y;
+    g_snapshot->cols = g_gfx ? g_cols : VGA_WIDTH;
+    g_snapshot->rows = g_gfx ? g_rows : VGA_HEIGHT;
+
+    if (g_gfx) {
+        cells = g_cols * g_rows;
+        for (u32 i = 0; i < cells; i++) {
+            g_snapshot->chars[i] = g_chars[i];
+            g_snapshot->fg[i] = g_fg[i];
+            g_snapshot->bg[i] = g_bg[i];
+        }
+    } else {
+        for (u32 i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++)
+            g_snapshot->text[i] = video[i];
+    }
+}
+
+void vga_screen_restore(void)
+{
+    if (!g_snapshot)
+        return;
+
+    if (g_snapshot->gfx && g_gfx) {
+        u32 cells = g_cols * g_rows;
+        if (g_snapshot->cols == g_cols && g_snapshot->rows == g_rows) {
+            for (u32 i = 0; i < cells; i++) {
+                g_chars[i] = g_snapshot->chars[i];
+                g_fg[i] = g_snapshot->fg[i];
+                g_bg[i] = g_snapshot->bg[i];
+            }
+            fb_drawn_x = fb_drawn_y = -1;
+            for (u32 y = 0; y < g_rows; y++)
+                for (u32 x = 0; x < g_cols; x++)
+                    fb_draw_cell(x, y);
+        }
+    } else if (!g_snapshot->gfx && !g_gfx) {
+        for (u32 i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++)
+            video[i] = g_snapshot->text[i];
+    }
+
+    cursor_x = g_snapshot->cursor_x;
+    cursor_y = g_snapshot->cursor_y;
+    vga_update_cursor_hw();
+
+    kfree(g_snapshot);
+    g_snapshot = NULL;
 }

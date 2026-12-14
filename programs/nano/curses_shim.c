@@ -4,6 +4,9 @@
  * ncurses KEY_* values nano expects. */
 void vga_put_cell(int x, int y, char c, unsigned short fg, unsigned short bg);
 unsigned vga_screen_cols(void);
+void delta_set_cursor(int x, int y);
+void delta_screen_save(void);
+void delta_screen_restore(void);
 unsigned vga_screen_rows(void);
 void vga_clear_screen(void);
 void vga_cursor_set_visibility(int visible);
@@ -47,6 +50,7 @@ static void delay_ms(int ms) { volatile unsigned long n; long i; for(i=0;i<(long
 WINDOW *stdscr = NULL;
 WINDOW *curscr = NULL;
 WINDOW *newscr = NULL;
+static WINDOW *input_window = NULL;
 
 int LINES = 0;
 int COLS = 0;
@@ -158,18 +162,20 @@ WINDOW *initscr(void) {
     COLOR_PAIRS = 64;
 
     stdscr = win_alloc(LINES, COLS, 0, 0);
+    input_window = stdscr;
     curscr = win_alloc(LINES, COLS, 0, 0);
     newscr = win_alloc(LINES, COLS, 0, 0);
 
-    /* Clear physical screen */
+    /* Save the shell screen so it can be restored on exit, then clear. */
+    delta_screen_save();
     vga_clear_screen();
 
     return stdscr;
 }
 
 int endwin(void) {
-    /* Restore terminal - for us just clear screen */
-    vga_clear_screen();
+    /* Put the shell screen that was visible before initscr() back. */
+    delta_screen_restore();
     win_free(stdscr);
     win_free(curscr);
     win_free(newscr);
@@ -224,8 +230,14 @@ int halfdelay(int tenths) {
 
 int typeahead(int fd) { return OK; }
 
+static int cursor_visible = 1;
+
 int curs_set(int visibility) {
-    int prev = 1;
+    int prev = cursor_visible;
+    cursor_visible = (visibility != 0);
+    if (cursor_visible && input_window)
+        delta_set_cursor(input_window->begx + input_window->curx,
+                         input_window->begy + input_window->cury);
     vga_cursor_set_visibility(visibility != 0);
     return prev;
 }
@@ -338,6 +350,7 @@ int wclrtobot(WINDOW *win) {
     for (int y = win->cury; y < win->maxy; y++) {
         for (int x = (y == win->cury ? win->curx : 0); x < win->maxx; x++) {
             win->cells[y * win->maxx + x] = win->bkgd_ch;
+            win_flush_cell(win, y, x);
         }
     }
     return OK;
@@ -347,6 +360,9 @@ int wclrtoeol(WINDOW *win) {
     if (!win) return ERR;
     for (int x = win->curx; x < win->maxx; x++) {
         win->cells[win->cury * win->maxx + x] = win->bkgd_ch;
+        /* nano updates lines incrementally without a full refresh, so a
+         * cleared cell must be redrawn immediately (backspace/delete). */
+        win_flush_cell(win, win->cury, x);
     }
     return OK;
 }
@@ -356,6 +372,10 @@ int wmove(WINDOW *win, int y, int x) {
     if (y < 0 || y >= win->maxy || x < 0 || x >= win->maxx) return ERR;
     win->cury = y;
     win->curx = x;
+    /* nano positions the hardware cursor with wmove() before reading a
+     * key (place_the_cursor); the kernel cursor must follow it. */
+    if (win == input_window && cursor_visible)
+        delta_set_cursor(win->begx + x, win->begy + y);
     return OK;
 }
 
@@ -531,6 +551,7 @@ static int delta_key_to_ncurses(int key, unsigned mods) {
 int wgetch(WINDOW *win) {
     if (!win) win = stdscr;
     if (!win) return ERR;
+    input_window = win;
 
     while (1) {
         int keycode = keyboard_poll_key();

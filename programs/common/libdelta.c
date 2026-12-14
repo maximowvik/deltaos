@@ -105,6 +105,11 @@ int keyboard_poll_key(void)
     return sys_call1(SYS_POLL_KEY, 0);
 }
 
+int keyboard_wait_key(void)
+{
+    return sys_call1(SYS_WAIT_KEY, 0);
+}
+
 /* --- block layer (declared in drivers/filesystem/block.h) --- */
 
 void block_init(unsigned boot_kind, unsigned boot_number)
@@ -302,4 +307,19 @@ int fs_mkdir(const char *path)
 int fs_rename(const char *old_path, const char *new_path)
 {
     return sys_call2(SYS_RENAME, (uint32_t)old_path, (uint32_t)new_path);
+}
+
+void delta_set_cursor(int x, int y)
+{
+    (void)sys_call2(SYS_SET_CURSOR, (uint32_t)x, (uint32_t)y);
+}
+
+void delta_screen_save(void)
+{
+    (void)sys_call1(SYS_SCREEN_SAVE, 0);
+}
+
+void delta_screen_restore(void)
+{
+    (void)sys_call1(SYS_SCREEN_RESTORE, 0);
 }

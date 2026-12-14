@@ -26,7 +26,7 @@
 - 🐧 **Ядро (32-bit, freestanding):** планировщик-заглушка, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF (адрес `0x400000`) через `kernel/elf.c`
-- ⌨ **Ввод:** PS/2 клавиатура, оболочка (`shell.c`) с командами
+- ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI), оболочка (`shell.c`) с командами
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
 - 🧪 **Тесты:** загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano
@@ -220,15 +220,16 @@ deltaos/
 │   ├── printk.c, printk.h                    # Ранний printk/klog в debugcon, журнал (1.1.4)
 │   ├── elf.c, elf.h            # Загрузка пользовательских ELF-программ
 │   └── version.h
-├── drivers/              # Драйверы (видео, ввод, файловая система)
-│   ├── vga.c, vga.h      # VGA-текстовый вывод
-│   ├── interrupts.c, interrupts.h            # Обработчики прерываний
-│   ├── acpi.c, acpi.h    # ACPI (RSDP, события питания)
-│   ├── rtc.c, rtc.h      # Real-Time Clock
-│   ├── ata.c, ahci.c, pci.c, floppy.c        # Блочные устройства
-│   ├── input/keyboard/ps2.c, keyboard.c      # PS/2 клавиатура
-│   ├── filesystem/     # VFS, FAT32 (ff.c), NTFS (GRUB shim), block, part
-│   └── ...
+├── drivers/              # Драйверы по подсистемам
+│   ├── video/            # VGA/framebuffer-консоль и шрифт
+│   ├── input/keyboard/   # PS/2 и общий диспетчер клавиатуры
+│   ├── usb/              # UHCI host + USB HID boot-клавиатура
+│   ├── storage/          # ATA/ATAPI, AHCI, floppy
+│   ├── bus/              # PCI
+│   ├── acpi/             # ACPI (RSDP, события питания)
+│   ├── rtc/              # Real-Time Clock
+│   ├── system/           # базовое питание/перезагрузка
+│   └── filesystem/       # VFS, FAT32, NTFS (GRUB shim), block, part
 ├── programs/             # Пользовательские ELF-программы (см. Documents/PROGRAMS.md)
 │   ├── common/         # Общие crt0.S, program.ld (0x400000), libdelta.*
 │   ├── hello/          # hello — минимальная программа-пример

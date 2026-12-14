@@ -17,7 +17,9 @@
 - `programs/syscalltest/` — самопроверка стандартных сисколлов
   (время, память, дескрипторы файлов, каталоги); запускается из shell
   как `./syscalltest.elf` и печатает `SYSCALL TEST: PASS`/`FAIL`.
-  В QEMU её прогоняет `make test-syscall-qemu`.
+  В QEMU её прогоняет `make test-syscall-qemu`;
+- `programs/inputtest/` — проверка ввода из программ через
+  `SYS_READ(0)` и `SYS_WAIT_KEY`; прогоняется `make test-input-qemu`.
 
 ---
 
@@ -172,7 +174,7 @@ deltaos> ./nano.elf /notes.txt
 | 29 | `SYS_MEM_FREE` | (ptr) | Освободить память кучи (`NULL` — no-op) |
 | 30 | `SYS_MEM_REALLOC` | (ptr, size) → ptr/0 | Изменить размер выделения |
 | 31 | `SYS_OPEN` | (path, flags) → fd≥3/-1 | Открыть/создать файл; флаги `SYS_O_*` |
-| 32 | `SYS_READ` | (fd, buffer, count) → bytes/-1 | Чтение из файла; fd 0 не буферизован |
+| 32 | `SYS_READ` | (fd, buffer, count) → bytes/-1 | Чтение: fd 0 — клавиатура (блокирующе, байты/ANSI), ≥3 — файл |
 | 33 | `SYS_WRITE` | (fd, buffer, count) → bytes/-1 | Запись: 1=VGA, 2=serial, ≥3 — файл |
 | 34 | `SYS_CLOSE` | (fd) → 0/-1 | Закрыть; изменённый файл пишется на диск |
 | 35 | `SYS_LSEEK` | (fd, offset, whence) → pos/-1 | Позиционирование (`SYS_SEEK_*`) |
@@ -180,6 +182,10 @@ deltaos> ./nano.elf /notes.txt
 | 37 | `SYS_UNLINK` | (path) → 1/0 | Удалить файл или пустой каталог (FAT) |
 | 38 | `SYS_MKDIR` | (path) → 1/0 | Создать каталог (FAT) |
 | 39 | `SYS_RENAME` | (old, new) → 1/0 | Переименовать в пределах тома (FAT) |
+| 40 | `SYS_SET_CURSOR` | (x, y) | Переместить курсор консоли (в fb — жёлтое подчёркивание) |
+| 41 | `SYS_SCREEN_SAVE` | — | Сохранить экран и позицию курсора (TUI) |
+| 42 | `SYS_SCREEN_RESTORE` | — | Вернуть сохранённый экран и курсор |
+| 43 | `SYS_WAIT_KEY` | — → key | Блокирующее ожидание клавиши (код `ps2.h`, модификаторы — `SYS_GET_MODS`) |
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Если добавляешь новый сисколл в ядро — см. §9.
@@ -205,7 +211,8 @@ void vga_clear_screen(void);
 void vga_cursor_set_visibility(int visible);
 vga_print(s);                     /* только VGA */
 serial_print(s);                  /* только COM1 */
-int keyboard_poll_key(void);      /* 0 — нет клавиши */
+int keyboard_poll_key(void);      /* 0 — нет клавиши (ASCII или KEY_*) */
+int keyboard_wait_key(void);      /* блокирующе ждёт клавишу (ASCII или KEY_*) */
 ```
 
 Примечания:
@@ -269,11 +276,19 @@ int fs_stat(const char *path, unsigned *size, int *is_dir); /* 1/0 */
 int fs_unlink(const char *path);             /* файл или пустой каталог */
 int fs_mkdir(const char *path);
 int fs_rename(const char *old_path, const char *new_path);
+
+void delta_set_cursor(int x, int y);   /* позиция курсора консоли */
+void delta_screen_save(void);           /* TUI: снимок экрана shell */
+void delta_screen_restore(void);        /* TUI: вернуть снимок */
 ```
 
-`fs_write(1, buf, n)` пишет прямо на VGA, `fs_write(2, ...)` — в COM1;
-`fs_read(0, ...)` пока возвращает `-1` (клавиатура опрашивается через
-`keyboard_poll_key`). Открытый файл ограничен 4 MiB.
+`fs_write(1, buf, n)` пишет прямо на VGA, `fs_write(2, ...)` — в COM1.
+`fs_read(0, buf, n)` читает клавиатуру (блокирующе): возвращает байты
+следующего события, расширенные клавиши приходят ANSI-последовательностями
+(`ESC [ A/B/C/D` для стрелок, `ESC [ 3~` для Del и т. п.), Ctrl+буква —
+кодом 1..26; хвост последовательности переносится в следующий `read`.
+Сырой код клавиши без преобразования дают `keyboard_poll_key()` /
+`keyboard_wait_key()`. Открытый файл ограничен 4 MiB.
 
 ```c
 void *delta_alloc(unsigned size);   /* куча ядра, NULL при нехватке */
@@ -300,7 +315,12 @@ unsigned keyboard_mods(void);   /* MOD_CTRL | MOD_SHIFT | MOD_CAPS */
 PS/2-драйвер отдаёт для Ctrl+буква **обычный ASCII** (без кодирования Ctrl),
 поэтому полноэкранной программе, где нужны Ctrl-хоткеи (nano: `^O`, `^X`, `^G`),
 следует читать модификатор отдельно: `keyboard_mods()` + `keyboard_poll_key()`
-(см. `programs/nano/nano.c`).
+(см. `programs/nano/nano.c`). Ввод доступен всем программам через syscall
+(`SYS_POLL_KEY`/`SYS_WAIT_KEY`/`SYS_READ(0)`); события буферизуются в
+ограниченной очереди PS/2-драйвера, а в один момент времени программу
+обслуживает только она (shell ждёт её завершения). Системных привилегий
+между процессами пока нет, поэтому защита «один владелец клавиатуры»
+опирается на модель исполнения, а не на права доступа.
 
 ### Аргумент командной строки
 

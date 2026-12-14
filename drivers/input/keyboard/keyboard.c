@@ -1,4 +1,30 @@
 #include "keyboard.h"
+#include "ps2.h"
+#include "drivers/usb/usb.h"
+
+/* ---- Единый поток событий (PS/2 + USB) --------------------- */
+
+static unsigned g_event_mods;
+
+int keyboard_poll_key(void)
+{
+    int key;
+    unsigned mods;
+
+    if (usb_keyboard_poll_key(&key, &mods)) {
+        g_event_mods = mods;
+        return key;
+    }
+    key = ps2_poll_key();
+    if (key)
+        g_event_mods = ps2_key_mods();
+    return key;
+}
+
+unsigned keyboard_key_mods(void)
+{
+    return g_event_mods;
+}
 
 /* ---- Реестр драйверов -------------------------------------- */
 

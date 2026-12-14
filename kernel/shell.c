@@ -2,10 +2,10 @@
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/block.h"
 #include "elf.h"
-#include "vga.h"
-#include "interrupts.h"
-#include "acpi.h"
-#include "rtc.h"
+#include "drivers/video/vga.h"
+#include "drivers/system/power.h"
+#include "drivers/acpi/acpi.h"
+#include "drivers/rtc/rtc.h"
 #include "printk.h"
 #include "vmem.h"
 #include "exceptions.h"
@@ -17,11 +17,25 @@
 #include "version.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
+#include "drivers/usb/usb.h"
 
-/* Command line buffer */
-static char cmd_line[128];
+/* Command line buffer and 10-entry history (oldest at [0]). */
+#define SHELL_CMD_MAX 128
+#define SHELL_HISTORY_MAX 10
+
+static char cmd_line[SHELL_CMD_MAX];
+static int cmd_len = 0;
 static int cmd_pos = 0;
 static int cmd_overflow = 0;
+
+static char cmd_history[SHELL_HISTORY_MAX][SHELL_CMD_MAX];
+static int cmd_history_count = 0;
+static int cmd_history_pos = -1; /* -1: editing current draft */
+static char cmd_draft[SHELL_CMD_MAX];
+
+static int cmd_origin_x = 0;
+static int cmd_origin_y = 0;
+static int cmd_drawn = 0;
 
 /* Serial COM1 output */
 static inline u8 ser_inb(u16 port) {
@@ -72,6 +86,8 @@ static void dbg_print_hex16(unsigned short v) {
 static void shell_prompt(void) {
     print_string("deltaos> ", VGA_LIGHTGREEN, COLOR_DEFAULT);
     serial_print("deltaos> ");
+    vga_get_cursor(&cmd_origin_x, &cmd_origin_y);
+    cmd_drawn = 0;
 }
 
 static void fs_output(const char *s, unsigned short fg) {
@@ -79,12 +95,130 @@ static void fs_output(const char *s, unsigned short fg) {
     serial_print(s);
 }
 
-static void shell_backspace(void) {
-    if (cmd_pos > 0) {
-        cmd_pos--;
-        cmd_line[cmd_pos] = '\0';
-        vga_backspace();
+static unsigned shell_strlen(const char *s) {
+    unsigned n = 0;
+    while (s && s[n]) ++n;
+    return n;
+}
+
+static void shell_strncpy(char *dst, const char *src, unsigned cap) {
+    unsigned i = 0;
+    if (!dst || cap == 0) return;
+    while (src && src[i] && i + 1 < cap) { dst[i] = src[i]; ++i; }
+    dst[i] = '\0';
+}
+
+/* Redraw the prompt input from its recorded origin and put the VGA cursor
+ * at cmd_pos. Also clears characters left over from a longer line. */
+static void shell_line_draw(void) {
+    int cols = (int)vga_screen_cols();
+    int rows = (int)vga_screen_rows();
+    int i, x, y;
+
+    if (cols <= 0) cols = 80;
+    if (rows <= 0) rows = 25;
+
+    vga_update_cursor(cmd_origin_x, cmd_origin_y);
+    for (i = 0; i < cmd_len; i++)
+        print_char(cmd_line[i], COLOR_DEFAULT, COLOR_DEFAULT);
+    for (i = cmd_len; i < cmd_drawn; i++)
+        print_char(' ', COLOR_DEFAULT, COLOR_DEFAULT);
+    cmd_drawn = cmd_len;
+
+    x = cmd_origin_x + cmd_pos;
+    y = cmd_origin_y + x / cols;
+    x %= cols;
+    if (y >= rows) y = rows - 1;
+    vga_update_cursor(x, y);
+}
+
+static void shell_history_add(const char *line) {
+    int i;
+    if (!line || !line[0]) return;
+    if (cmd_history_count < SHELL_HISTORY_MAX) {
+        shell_strncpy(cmd_history[cmd_history_count], line, SHELL_CMD_MAX);
+        cmd_history_count++;
+    } else {
+        for (i = 1; i < SHELL_HISTORY_MAX; i++)
+            shell_strncpy(cmd_history[i - 1], cmd_history[i], SHELL_CMD_MAX);
+        shell_strncpy(cmd_history[SHELL_HISTORY_MAX - 1], line, SHELL_CMD_MAX);
     }
+}
+
+static void shell_history_load(int index) {
+    const char *src = (index < 0) ? cmd_draft : cmd_history[index];
+    shell_strncpy(cmd_line, src, SHELL_CMD_MAX);
+    cmd_len = (int)shell_strlen(cmd_line);
+    cmd_pos = cmd_len;
+    shell_line_draw();
+}
+
+static void shell_history_up(void) {
+    if (cmd_history_count == 0) return;
+    if (cmd_history_pos < 0) {
+        shell_strncpy(cmd_draft, cmd_line, SHELL_CMD_MAX);
+        cmd_history_pos = cmd_history_count - 1;
+    } else if (cmd_history_pos > 0) {
+        cmd_history_pos--;
+    } else {
+        return;
+    }
+    shell_history_load(cmd_history_pos);
+}
+
+static void shell_history_down(void) {
+    if (cmd_history_pos < 0) return;
+    if (cmd_history_pos + 1 < cmd_history_count) {
+        cmd_history_pos++;
+        shell_history_load(cmd_history_pos);
+    } else {
+        cmd_history_pos = -1;
+        shell_history_load(-1);
+    }
+}
+
+static void shell_cursor_left(void) {
+    if (cmd_pos > 0) { cmd_pos--; shell_line_draw(); }
+}
+
+static void shell_cursor_right(void) {
+    if (cmd_pos < cmd_len) { cmd_pos++; shell_line_draw(); }
+}
+
+static void shell_backspace(void) {
+    int i;
+    if (cmd_pos <= 0) return;
+    for (i = cmd_pos - 1; i < cmd_len; i++)
+        cmd_line[i] = cmd_line[i + 1];
+    cmd_len--;
+    cmd_pos--;
+    cmd_line[cmd_len] = '\0';
+    shell_line_draw();
+}
+
+static void shell_delete_char(void) {
+    int i;
+    if (cmd_pos >= cmd_len) return;
+    for (i = cmd_pos; i < cmd_len; i++)
+        cmd_line[i] = cmd_line[i + 1];
+    cmd_len--;
+    cmd_line[cmd_len] = '\0';
+    shell_line_draw();
+}
+
+static void shell_insert_char(char c) {
+    int i;
+    if (cmd_len >= SHELL_CMD_MAX - 1) {
+        cmd_overflow = 1;
+        return;
+    }
+    for (i = cmd_len; i >= cmd_pos; i--)
+        cmd_line[i + 1] = cmd_line[i];
+    cmd_line[cmd_pos] = c;
+    cmd_len++;
+    cmd_pos++;
+    shell_line_draw();
+    serial_out(c);
 }
 
 static void shell_clear(void) {
@@ -104,6 +238,7 @@ static void shell_help(void) {
     dbg_print("  vmem         - Show virtual memory / paging status (1.2.2)\n");
     dbg_print("  heap         - Show kernel slab allocator statistics (1.2.3)\n");
     dbg_print("  exc          - Show CPU exception statistics (1.3.2)\n");
+    dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
@@ -485,7 +620,15 @@ static void run_elf_command(const char *cmd)
         args[an] = '\0';
         elf_set_prog_args(args);
     }
-    if (elf_load_and_run(path, drive) == 0) return;
+    /* Only try the literal path if it exists: a bare "./name.elf" typed
+     * from the volume root is expected to fall back to /programs without
+     * printing a confusing "cannot open or read" error first. */
+    {
+        uint32_t fsize = 0;
+        int is_dir = 0;
+        if (fs_stat_path(path, &fsize, &is_dir) && !is_dir)
+            if (elf_load_and_run(path, drive) == 0) return;
+    }
     /* Fall back to /programs/<basename> (boot disk locator, then the
      * current volume). */
     base = path;
@@ -577,6 +720,14 @@ static void shell_execute(const char* cmd) {
         shell_heap();
     } else if (str_eq(cmd, "exc")) {
         shell_exc();
+    } else if (str_eq(cmd, "usb")) {
+        char buf[112];
+        int present = usb_keyboard_present();
+        ksnprintf(buf, sizeof(buf),
+                  "USB: controllers=%u keyboard=%s reports=%u keys=%u\n",
+                  (unsigned)usb_controller_count(), present ? "yes" : "no",
+                  usb_keyboard_reports(), usb_keyboard_keystrokes());
+        out(buf, present ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
     } else if (str_eq(cmd, "fault")) {
         shell_fault("");
     } else if (cmd[0] == 'f' && cmd[1] == 'a' && cmd[2] == 'u' && cmd[3] == 'l' &&
@@ -627,28 +778,37 @@ static void shell_execute(const char* cmd) {
     }
 }
 
-/* Handle a single produced character from the keyboard driver. */
-static void shell_handle_char(char c) {
-    if (c == '\n') {
-        cmd_line[cmd_pos] = '\0';
+/* Handle one key from the PS/2 driver (ASCII or KEY_* extended code). */
+static void shell_handle_key(int key) {
+    if (key == '\n' || key == '\r') {
+        cmd_line[cmd_len] = '\0';
         vga_put_char('\n');
         serial_print("\n");
-        if (cmd_overflow) dbg_print("Command too long; not executed.\n");
-        else shell_execute(cmd_line);
+        if (cmd_overflow) {
+            dbg_print("Command too long; not executed.\n");
+        } else {
+            shell_history_add(cmd_line);
+            shell_execute(cmd_line);
+        }
         status_refresh();
+        cmd_len = 0;
         cmd_pos = 0;
         cmd_overflow = 0;
+        cmd_history_pos = -1;
+        cmd_draft[0] = '\0';
         shell_prompt();
-    } else if (c == '\b') {
-        shell_backspace();
-    } else if (c != 0 && cmd_pos < 127) {
-        cmd_line[cmd_pos++] = c;
-        cmd_line[cmd_pos] = '\0';
-        vga_put_char(c);
-        serial_out(c);
-    } else if (c != 0) {
-        cmd_overflow = 1;
+        return;
     }
+    if (key == '\b' || key == 0x7F) { shell_backspace(); return; }
+    if (key == KEY_DEL) { shell_delete_char(); return; }
+    if (key == KEY_LEFT) { shell_cursor_left(); return; }
+    if (key == KEY_RIGHT) { shell_cursor_right(); return; }
+    if (key == KEY_UP) { shell_history_up(); return; }
+    if (key == KEY_DOWN) { shell_history_down(); return; }
+    if (key == KEY_HOME) { cmd_pos = 0; shell_line_draw(); return; }
+    if (key == KEY_END) { cmd_pos = cmd_len; shell_line_draw(); return; }
+    if (key >= 32 && key < 127)
+        shell_insert_char((char)key);
 }
 
 /* Размер в человекочитаемом виде: КиБ до 1 МиБ, дальше МиБ с десятыми. */
@@ -720,10 +880,10 @@ void shell_main(void) {
     fs_set_output(fs_output);
 
     while (1) {
-        /* Poll the PS/2 controller; a non-zero return is a fresh char. */
-        char c = keyboard_poll_one();
-        if (c)
-            shell_handle_char(c);
+        /* Poll the PS/2 controller; extended codes come as KEY_*. */
+        int key = keyboard_poll_key();
+        if (key)
+            shell_handle_key(key);
         status_poll();
     }
 }

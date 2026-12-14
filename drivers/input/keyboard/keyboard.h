@@ -28,6 +28,12 @@ int  keyboard_is_shift_down(void);
 int  keyboard_is_ctrl_down(void);
 int  keyboard_is_caps_lock(void);
 
+/* Unified event API: PS/2 first (it is always present) and USB HID
+ * boot keyboard as an additional source. KEY_* codes and mods match
+ * ps2.h. */
+int  keyboard_poll_key(void);
+unsigned keyboard_key_mods(void);
+
 /* Публичный API */
 int  keyboard_init(void);
 void keyboard_enable(void);

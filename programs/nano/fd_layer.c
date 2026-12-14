@@ -18,6 +18,7 @@
 extern int fs_file_read(const char *path, void *buffer, unsigned capacity,
                         unsigned *out_len);
 extern int fs_file_write(const char *path, const void *buffer, unsigned length);
+extern int fs_stat(const char *path, unsigned *size, int *is_dir);
 extern void delta_vga_print(const char *s);
 extern void delta_serial_print(const char *s);
 extern int errno;
@@ -180,18 +181,26 @@ int open(const char *pathname, int flags, ...) {
     e->path = strdup(pathname);
     if (!e->path) { e->used = 0; errno = ENOMEM; return -1; }
 
-    /* Load existing contents when readable or appending. */
+    /* Load existing contents when readable or appending. Allocate the
+     * exact size reported by SYS_STAT instead of MAX_FILE_BYTES: the nano
+     * arena is 2 MiB, so a 3 MiB probe allocation always failed and every
+     * file opened via a command-line argument came up empty. */
     if (e->can_read || e->append) {
-        unsigned char *buf = malloc(MAX_FILE_BYTES);
-        if (buf) {
-            len = 0;
-            if (fs_file_read(pathname, buf, MAX_FILE_BYTES, &len)) {
-                if (fd_grow(e, len ? len : 1) == 0) {
-                    memcpy(e->data, buf, len);
-                    e->size = len;
+        unsigned fsize = 0;
+        int is_dir = 0;
+        if (fs_stat(pathname, &fsize, &is_dir) && !is_dir &&
+            fsize > 0 && fsize <= MAX_FILE_BYTES) {
+            unsigned char *buf = malloc(fsize);
+            if (buf) {
+                len = 0;
+                if (fs_file_read(pathname, buf, fsize, &len)) {
+                    if (fd_grow(e, len ? len : 1) == 0) {
+                        memcpy(e->data, buf, len);
+                        e->size = len;
+                    }
                 }
+                free(buf);
             }
-            free(buf);
         }
     }
     if ((flags & O_CREAT) && (flags & O_EXCL) && !(flags & O_TRUNC)) {

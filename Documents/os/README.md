@@ -72,10 +72,27 @@
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
-  пакетные чтения в `drivers/ata.c`, регистрация `srN` без DOS-буквы
+  пакетные чтения в `drivers/storage/ata.c`, регистрация `srN` без DOS-буквы
   в блочном слое, проба `FSK_ISO9660` в `part.c`, read-only драйвер
   `drivers/filesystem/iso9660.c` (Joliet при наличии) и интеграция
   томов в `fs.c`; пути вида `1:/...`, запись запрещена везде.
+
+## Драйверы: структура и USB-клавиатура
+
+- Драйверы сгруппированы по подсистемам: `drivers/video/` (VGA и
+  framebuffer), `drivers/input/keyboard/` (PS/2 и единый диспетчер
+  событий), `drivers/usb/` (UHCI и HID boot-клавиатура),
+  `drivers/storage/` (ATA/ATAPI, AHCI, floppy), `drivers/bus/` (PCI),
+  `drivers/acpi/`, `drivers/rtc/`, `drivers/system/` и
+  `drivers/filesystem/`.
+- USB-подсистема работает в polled-режиме: `uhci.c` находит PCI-контроллер
+  UHCI, сбрасывает корневые порты, выполняет control-транзакции для
+  enumeration HID boot-клавиатуры и опрашивает interrupt IN endpoint;
+  `usb_keyboard.c` разбирает 8-байтовый boot-report и передаёт
+  ASCII/`KEY_*` с модификаторами в общий поток `keyboard_poll_key()`.
+  Ядро вызывает `usb_init()` после `keyboard_init()`.
+- Диагностика: команда shell `usb` (`controllers`, `keyboard`, число
+  отчётов и клавиш); тест `make test-usb-qemu`.
 
 ## Пользовательские программы
 
@@ -130,6 +147,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-exceptions-qemu` | `tests/test_exceptions_qemu.py` | QEMU: маркеры `GMAPKCYVEHI`, shell `fault div0|gp|pf` дампит #DE/#GP/#PF-stack-overflow в debugcon |
 | `make test-iso9660` | `tests/test_iso9660.c` | host: ISO9660/Joliet драйвер (mount/list/stat/read, multi-extent, чередование монтов) |
 | `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD приводом 1 (`lsblk`, `ls 1:/`, read-only) и загрузка только с CD |
+| `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, enumeration USB HID boot-клавиатуры и ввод через USB endpoint |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

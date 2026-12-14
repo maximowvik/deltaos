@@ -1,5 +1,5 @@
 #include "ff.h"
-#include "drivers/rtc.h"
+#include "drivers/rtc/rtc.h"
 
 #if !FF_FS_READONLY && !FF_FS_NORTC
 DWORD get_fattime(void)

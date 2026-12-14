@@ -1,7 +1,7 @@
 #include "status.h"
 #include "version.h"
 #include "rtc_format.h"
-#include "vga.h"
+#include "drivers/video/vga.h"
 #include <stdint.h>
 
 #define STATUS_LEFT "DeltaOS " DELTA_OS_VERSION " | Kernel " DELTA_KERNEL_VERSION

@@ -2,7 +2,7 @@
 #define DELTA_RTC_FORMAT_H
 
 #include <stddef.h>
-#include "drivers/rtc.h"
+#include "drivers/rtc/rtc.h"
 
 /* Format a validated Gregorian RTC snapshot, without reading hardware or using
  * libc. On success return the number of bytes written (excluding the NUL).

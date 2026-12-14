@@ -46,7 +46,7 @@
 #define SYS_MEM_FREE            29 /* (ptr) */
 #define SYS_MEM_REALLOC         30 /* (ptr, size) -> pointer or 0 */
 #define SYS_OPEN                31 /* (path, flags) -> fd >= 3 or -1 */
-#define SYS_READ                32 /* (fd, buffer, count) -> bytes or -1 */
+#define SYS_READ                32 /* (fd, buffer, count) -> bytes or -1; fd 0 = keyboard */
 #define SYS_WRITE               33 /* (fd, buffer, count) -> bytes or -1 */
 #define SYS_CLOSE               34 /* (fd) -> 0 or -1 */
 #define SYS_LSEEK               35 /* (fd, offset, whence) -> new offset or -1 */
@@ -54,6 +54,10 @@
 #define SYS_UNLINK              37 /* (path) -> 1 ok (files and empty dirs) */
 #define SYS_MKDIR               38 /* (path) -> 1 ok */
 #define SYS_RENAME              39 /* (old, new) -> 1 ok, same volume */
+#define SYS_SET_CURSOR          40 /* (x, y) -> place console cursor */
+#define SYS_SCREEN_SAVE         41 /* save console contents + cursor */
+#define SYS_SCREEN_RESTORE      42 /* restore saved console contents + cursor */
+#define SYS_WAIT_KEY            43 /* blocking: -> key code (ps2.h), mods via SYS_GET_MODS */
 
 /* SYS_OPEN flags. */
 #define SYS_O_RDONLY   0x0

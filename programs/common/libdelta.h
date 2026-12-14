@@ -25,7 +25,7 @@ int delta_main(unsigned drive);
 /* Terminate the program immediately (SYS_EXIT); does not return. */
 void delta_exit(void);
 
-/* VGA colours (same values as drivers/vga.h). */
+/* VGA colours (same values as drivers/video/vga.h). */
 #define VGA_BLACK        0
 #define VGA_BLUE         1
 #define VGA_GREEN        2
@@ -71,6 +71,10 @@ void delta_serial_print(const char *s);
 /* Keyboard (syscall). Returns a ps2.h key code (ASCII for a plain
  * character, KEY_* (0x101..) for extended keys) or 0 when no key. */
 int keyboard_poll_key(void);
+
+/* Blocking keyboard read: returns a ps2.h key code (ASCII or KEY_*);
+ * modifiers for that key are available via keyboard_mods(). */
+int keyboard_wait_key(void);
 
 /* Block devices and FS cache control are declared in block.h / fs.h;
  * the implementations here forward to syscalls, so binaries do not
@@ -135,5 +139,14 @@ int fs_stat(const char *path, unsigned *size, int *is_dir);
 int fs_unlink(const char *path);
 int fs_mkdir(const char *path);
 int fs_rename(const char *old_path, const char *new_path);
+
+/* Move the console cursor to cell (x, y); an active cursor is drawn as a
+ * yellow underline in the framebuffer backend. Used by TUI programs. */
+void delta_set_cursor(int x, int y);
+
+/* Full-screen (TUI) programs: capture the shell screen before clearing
+ * it and put it back on exit, like the alternate screen in a terminal. */
+void delta_screen_save(void);
+void delta_screen_restore(void);
 
 #endif /* DELTA_LIBDELTA_H */

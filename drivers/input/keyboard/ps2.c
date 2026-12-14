@@ -54,14 +54,45 @@ static unsigned current_mods(void)
 
 #define KEY_RET(value) do { key_mods = current_mods(); return (value); } while (0)
 
-unsigned keyboard_key_mods(void)
+unsigned ps2_key_mods(void)
 {
     return key_mods;
 }
 
-/* Read at most one key event (called repeatedly, polling style):
- * 0 = nothing complete yet, an ASCII char, or a KEY_* code. */
-int keyboard_poll_key(void)
+/* Shared event queue: one syscall or shell poll drains all pending bytes
+ * from the 8042, so keys typed between two polls (or by a fast TUI) are
+ * not lost. Each event carries the modifiers captured at its make code. */
+#define PS2_KEYQ_SIZE 64
+typedef struct {
+    int key;
+    unsigned mods;
+} ps2_key_event_t;
+static ps2_key_event_t keyq[PS2_KEYQ_SIZE];
+static unsigned keyq_head, keyq_tail, keyq_count;
+
+static void keyq_push(int key, unsigned mods)
+{
+    if (keyq_count >= PS2_KEYQ_SIZE)
+        return; /* bounded: drop the newest when the consumer stalls */
+    keyq[keyq_tail].key = key;
+    keyq[keyq_tail].mods = mods;
+    keyq_tail = (keyq_tail + 1) % PS2_KEYQ_SIZE;
+    keyq_count++;
+}
+
+static int keyq_pop(int *key, unsigned *mods)
+{
+    if (keyq_count == 0)
+        return 0;
+    *key = keyq[keyq_head].key;
+    *mods = keyq[keyq_head].mods;
+    keyq_head = (keyq_head + 1) % PS2_KEYQ_SIZE;
+    keyq_count--;
+    return 1;
+}
+
+/* Decode one byte from the controller; 0 means no complete key yet. */
+static int ps2_poll_byte(void)
 {
     uint8_t status = inb(0x64);
     if ((status & 0x01) == 0)
@@ -147,12 +178,36 @@ int keyboard_poll_key(void)
     KEY_RET((unsigned char)c);
 }
 
+/* Read one key event non-blockingly: ASCII char, KEY_* code, or 0. */
+int ps2_poll_key(void)
+{
+    int key;
+    unsigned mods;
+    int pumped = 0;
+
+    if (keyq_pop(&key, &mods)) {
+        key_mods = mods;
+        return key;
+    }
+    while (pumped < PS2_KEYQ_SIZE && (inb(0x64) & 0x01)) {
+        int k = ps2_poll_byte();
+        pumped++;
+        if (k)
+            keyq_push(k, key_mods);
+    }
+    if (keyq_pop(&key, &mods)) {
+        key_mods = mods;
+        return key;
+    }
+    return 0;
+}
+
 /* Historical entry point used by the shell: same translation, but any
  * produced character is also pushed into the keyboard buffer; extended
  * keys are consumed silently (the shell has no use for them). */
 char keyboard_poll_one(void)
 {
-    int k = keyboard_poll_key();
+    int k = ps2_poll_key();
     if (k > 0 && k < 256) {
         keyboard_push_char((char)k);
         return (char)k;

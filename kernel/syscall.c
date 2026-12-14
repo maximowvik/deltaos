@@ -13,14 +13,15 @@
  * the program stack, resuming the kernel in the ELF loader trampoline.
  */
 #include "syscall.h"
-#include "vga.h"
+#include "drivers/video/vga.h"
 #include "input/keyboard/ps2.h"
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/input/keyboard/keyboard.h"
 #include "elf.h"
-#include "rtc.h"
+#include "drivers/rtc/rtc.h"
 #include "heap.h"
+#include "keyinput.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -305,6 +306,52 @@ static int sys_fd_seek(int fd, int32_t offset, uint32_t whence)
     return (int)f->pos;
 }
 
+/* Keyboard stdin for read(0): one call returns the bytes of the next key
+ * event (an arrow key emits ESC [ X and any tail beyond count is kept in
+ * pending for the next read). */
+static char sys_stdin_pending[8];
+static unsigned sys_stdin_pending_pos;
+static unsigned sys_stdin_pending_len;
+
+static int sys_stdin_read(char *dst, uint32_t count)
+{
+    uint32_t got = 0;
+    char seq[8];
+    unsigned n, i;
+
+    if (!dst)
+        return -1;
+    if (count == 0)
+        return 0;
+
+    while (sys_stdin_pending_pos < sys_stdin_pending_len && got < count)
+        dst[got++] = sys_stdin_pending[sys_stdin_pending_pos++];
+    if (sys_stdin_pending_pos < sys_stdin_pending_len)
+        return (int)got;
+    sys_stdin_pending_pos = sys_stdin_pending_len = 0;
+    if (got > 0)
+        return (int)got;
+
+    for (;;) {
+        int key = keyboard_poll_key();
+        if (key == 0)
+            continue;
+        n = keyinput_to_bytes(key, keyboard_key_mods(), seq);
+        if (n == 0)
+            continue;
+        for (i = 0; i < n && got < count; i++)
+            dst[got++] = seq[i];
+        if (i < n) {
+            unsigned j;
+            for (j = 0; i + j < n; j++)
+                sys_stdin_pending[j] = seq[i + j];
+            sys_stdin_pending_pos = 0;
+            sys_stdin_pending_len = n - i;
+        }
+        return (int)got;
+    }
+}
+
 void syscall_dispatch(struct syscall_regs *regs)
 {
     uint32_t a1 = regs->ebx, a2 = regs->ecx, a3 = regs->edx;
@@ -377,12 +424,15 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_FILE_READ: {
         unsigned len = 0;
-        if (a5)
-            *((unsigned *)(uintptr_t)a5) = 0;
+        /* The fourth argument (*out_len) is passed in ESI (a4); the
+         * dispatcher used to read EDI (a5), so every caller saw len=0
+         * even when the bytes had been copied. */
+        if (a4)
+            *((unsigned *)(uintptr_t)a4) = 0;
         ret = fs_read_file_full((const char *)(uintptr_t)a1,
                                 (void *)(uintptr_t)a2, a3, &len) ? 1 : 0;
-        if (a5)
-            *((unsigned *)(uintptr_t)a5) = len;
+        if (a4)
+            *((unsigned *)(uintptr_t)a4) = len;
         break;
     }
     case SYS_FILE_WRITE:
@@ -456,7 +506,7 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_READ:
         if (a1 == 0)
-            ret = (uint32_t)-1; /* no blocking stdin buffer yet */
+            ret = (uint32_t)sys_stdin_read((char *)(uintptr_t)a2, a3);
         else
             ret = (uint32_t)sys_fd_read((int)a1, (void *)(uintptr_t)a2, a3);
         break;
@@ -501,6 +551,26 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = fs_rename_path((const char *)(uintptr_t)a1,
                              (const char *)(uintptr_t)a2) ? 1 : 0;
         break;
+    case SYS_SET_CURSOR:
+        vga_update_cursor((int)a1, (int)a2);
+        ret = 0;
+        break;
+    case SYS_SCREEN_SAVE:
+        vga_screen_save();
+        ret = 0;
+        break;
+    case SYS_SCREEN_RESTORE:
+        vga_screen_restore();
+        ret = 0;
+        break;
+    case SYS_WAIT_KEY: {
+        int k;
+        do {
+            k = keyboard_poll_key();
+        } while (k == 0);
+        ret = (uint32_t)k;
+        break;
+    }
     default:
         break;
     }

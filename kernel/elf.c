@@ -12,7 +12,7 @@
  * the kernel and misparsed ELF headers; this replaces it.
  */
 #include "elf.h"
-#include "vga.h"
+#include "drivers/video/vga.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/fatfs/string.h"
 #include "physmem.h"

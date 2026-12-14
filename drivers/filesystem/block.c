@@ -3,9 +3,9 @@
  * array of logical drives; this file owns slot assignment and the DOS
  * drive letters (see block.h). */
 #include "fatfs/string.h" /* memcpy without libc headers */
-#include "ata.h"
-#include "ahci.h"
-#include "floppy.h"
+#include "drivers/storage/ata.h"
+#include "drivers/storage/ahci.h"
+#include "drivers/storage/floppy.h"
 #include "raid.h"
 #include "block.h"
 

@@ -71,8 +71,28 @@ def scenario(directory):
                 # for nano to own the screen (no prompt echo in TUI mode).
                 time.sleep(1.0 * SCALE)
 
+            # From the volume root ./nano.elf must resolve via the
+            # /programs fallback without printing a misleading
+            # "cannot open or read" error; touch at root must be clean too.
+            touch_out = guest.type_command("touch rootcheck.txt")
+            check(touch_out == b"",
+                  f"touch from root printed an error: {touch_out!r}")
+            launch_nano()
+            time.sleep(0.6 * SCALE)
+            qmp.command("send-key", {"keys": [
+                {"type": "qcode", "data": "ctrl"},
+                {"type": "qcode", "data": "x"},
+            ], "hold-time": 50})
+            guest.wait_for(re.escape(PROMPT), seconds=30)
+            boot_output = (directory / "serial.log").read_bytes()
+            check(b"cannot open or read file: ./nano.elf" not in boot_output,
+                  "fallback printed a misleading ./nano.elf error")
+            check(b"exec: cannot run" not in boot_output,
+                  "fallback did not run /programs/nano.elf")
+
             out = guest.type_command("cd programs")
             print(f"cd programs -> {out!r}", flush=True)
+            pre_screen = guest.screenshot()
             launch_nano()
             print("launched ./nano.elf", flush=True)
 
@@ -113,6 +133,26 @@ def scenario(directory):
             print(f"returned to shell after ^X: {result!r}", flush=True)
             check(result.startswith(b"\n"),
                   "expected a fresh prompt line after nano ^X exit")
+
+            # The shell screen captured before launch must come back after
+            # nano exits (alternate-screen behaviour), not stay cleared.
+            post_screen = guest.screenshot()
+
+            def row_ink(screen, y):
+                ink = 0
+                for x in range(66):
+                    for dy in range(24):
+                        for dx in range(12):
+                            off = ((y * 24 + dy) * 800 + x * 12 + dx) * 3
+                            if sum(screen[off:off + 3]) > 250:
+                                ink += 1
+                return ink
+
+            before = [row_ink(pre_screen, y) for y in range(1, 6)]
+            after = [row_ink(post_screen, y) for y in range(1, 6)]
+            check(before == after,
+                  f"shell screen not restored after nano: {before} != {after}")
+            print("shell screen restored after nano exit", flush=True)
 
             # ---- feature: open/create a file passed as an argument ----
             # ./nano.elf newfile.txt should start an empty buffer whose
@@ -156,8 +196,60 @@ def scenario(directory):
                 ], "hold-time": 50})
                 time.sleep(0.25 * SCALE)
 
-            # type "hello"
+            # type "hello", then verify the visible cursor and that
+            # Backspace redraws the cell it clears (nano updates lines
+            # incrementally, without a full refresh).
             tui_text("hello")
+            time.sleep(0.4 * SCALE)
+
+            def check_edit_state(tag, expect_cursor):
+                shot = guest.screenshot()
+
+                def cell_ink(x, y):
+                    ink = 0
+                    for dy in range(24):
+                        for dx in range(12):
+                            fx, fy = x * 12 + dx, y * 24 + dy
+                            off = (fy * 800 + fx) * 3
+                            if sum(shot[off:off + 3]) > 90:
+                                ink += 1
+                    return ink
+
+                cursors = []
+                for x in range(66):
+                    hit = False
+                    for dy in range(20, 24):
+                        for dx in range(12):
+                            fx, fy = x * 12 + dx, 24 + dy
+                            off = (fy * 800 + fx) * 3
+                            r, g, b = shot[off], shot[off + 1], shot[off + 2]
+                            if r > 200 and g > 200 and b < 170:
+                                hit = True
+                    if hit:
+                        cursors.append(x)
+                check(cursors == [expect_cursor],
+                      f"{tag}: cursor at {cursors}, expected [{expect_cursor}]")
+                return cell_ink
+
+            ink = check_edit_state("after hello", 5)
+            check(all(ink(x, 1) > 5 for x in range(5)),
+                  "typed text is not visible in the edit window")
+            guest.key("backspace")
+            time.sleep(0.5 * SCALE)
+            ink = check_edit_state("after backspace", 4)
+            check(ink(5, 1) == 0,
+                  "backspace left the deleted glyph on screen")
+
+            # Arrow keys move the cursor: Left before the final "l", type y,
+            # then Right to the end and type x => "helylx".
+            guest.key("left")
+            time.sleep(0.3 * SCALE)
+            tui_text("y")
+            guest.key("right")
+            time.sleep(0.3 * SCALE)
+            tui_text("x")
+            time.sleep(0.3 * SCALE)
+
             guest.key("ret")
             time.sleep(0.2 * SCALE)
             # ^O -> WriteOut prompt (pre-filled with extern.txt from the arg)
@@ -179,7 +271,25 @@ def scenario(directory):
             # cat it to confirm content
             out2 = guest.type_command("cat extern.TXT")
             print(f"cat -> {out2!r}", flush=True)
-            check(b"hello" in out2, f"cat extern.txt missing 'hello': {out2!r}")
+            check(b"helylx" in out2,
+                  f"cat extern.txt should contain 'helylx' after arrows: {out2!r}")
+            check(b"hello" not in out2,
+                  f"backspace/arrows left 'hello' in extern.txt: {out2!r}")
+
+            # ---- reopen an existing file through the argument ----
+            # The contents must actually be loaded and rendered, not just
+            # the filename accepted.
+            launch_nano("extern.txt")
+            time.sleep(0.9 * SCALE)
+            ink = check_edit_state("reopened extern.txt", 0)
+            check(all(ink(x, 1) > 5 for x in range(6)),
+                  "reopened file contents are not visible")
+            qmp.command("send-key", {"keys": [
+                {"type": "qcode", "data": "ctrl"},
+                {"type": "qcode", "data": "x"},
+            ], "hold-time": 50})
+            result3 = guest.wait_for(re.escape(PROMPT), seconds=30)
+            print(f"reopened extern.txt and exited: {result3!r}", flush=True)
         finally:
             if qmp is not None:
                 qmp.close()

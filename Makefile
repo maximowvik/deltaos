@@ -129,16 +129,18 @@ FAT32_EXT_FLAGS := -DFAT32_EXT_SECTOR=$(FAT32_EXT_SECTOR) -DFAT32_EXT_SECTORS=$(
 ENTRY_ASM      := $(SRC_DIR)/kernel/entry.asm
 KERNEL_C       := $(SRC_DIR)/kernel/kernel.c
 SHELL_C        := $(SRC_DIR)/kernel/shell.c
-VGA_C          := $(SRC_DIR)/drivers/vga.c
-INTERRUPTS_C   := $(SRC_DIR)/drivers/interrupts.c
-ACPI_C         := $(SRC_DIR)/drivers/acpi.c
-RTC_C          := $(SRC_DIR)/drivers/rtc.c
+VGA_C          := $(SRC_DIR)/drivers/video/vga.c
+POWER_C        := $(SRC_DIR)/drivers/system/power.c
+ACPI_C         := $(SRC_DIR)/drivers/acpi/acpi.c
+RTC_C          := $(SRC_DIR)/drivers/rtc/rtc.c
 RTC_FORMAT_C   := $(SRC_DIR)/kernel/rtc_format.c
 PRINTK_C       := $(SRC_DIR)/kernel/printk.c
 CPU_C          := $(SRC_DIR)/kernel/cpu.c
 STATUS_C       := $(SRC_DIR)/kernel/status.c
 PS2_C          := $(SRC_DIR)/drivers/input/keyboard/ps2.c
 KB_C           := $(SRC_DIR)/drivers/input/keyboard/keyboard.c
+USB_UHCI_C     := $(SRC_DIR)/drivers/usb/uhci.c
+USB_KBD_C      := $(SRC_DIR)/drivers/usb/usb_keyboard.c
 
 # Object files
 MBR_BIN        := $(BUILD_DIR)/mbr.bin
@@ -149,7 +151,7 @@ ENTRY_O        := $(KERNEL_DIR)/entry.o
 KERNEL_O       := $(KERNEL_DIR)/kernel.o
 SHELL_O        := $(KERNEL_DIR)/shell.o
 VGA_O          := $(KERNEL_DIR)/vga.o
-INTERRUPTS_O   := $(KERNEL_DIR)/interrupts.o
+POWER_O        := $(KERNEL_DIR)/power.o
 ACPI_O         := $(KERNEL_DIR)/acpi.o
 RTC_O          := $(KERNEL_DIR)/rtc.o
 RTC_FORMAT_O   := $(KERNEL_DIR)/rtc_format.o
@@ -158,6 +160,8 @@ CPU_O          := $(KERNEL_DIR)/cpu.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 PS2_O          := $(KERNEL_DIR)/ps2.o
 KB_O           := $(KERNEL_DIR)/keyboard.o
+USB_UHCI_O     := $(KERNEL_DIR)/uhci.o
+USB_KBD_O      := $(KERNEL_DIR)/usb_keyboard.o
 
 KERNEL_ELF     := $(KERNEL_DIR)/kernel.elf
 KERNEL_BIN     := $(KERNEL_DIR)/kernel.bin
@@ -199,8 +203,9 @@ ISO_EFI_PREREQ :=
 ISO_EFI_OPT    :=
 endif
 
-KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
-                  $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(KERNEL_DIR)/ata.o \
+KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
+                  $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) \
+                  $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
                   $(KERNEL_DIR)/block.o \
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
@@ -210,7 +215,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) $(K
                   $(KERNEL_DIR)/iso9660.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(CPU_O) \
-                  $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o
+                  $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
 $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
@@ -218,7 +223,7 @@ $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
 $(KERNEL_DIR)/fs.o: $(SRC_DIR)/drivers/filesystem/fs.c $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/fatmap.h $(SRC_DIR)/drivers/filesystem/ntfs/ntfs_delta.h $(SRC_DIR)/drivers/filesystem/iso9660.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
 
-$(KERNEL_DIR)/block.o: $(SRC_DIR)/drivers/filesystem/block.c $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/ata.h $(SRC_DIR)/drivers/ahci.h $(SRC_DIR)/drivers/floppy.h $(SRC_DIR)/drivers/filesystem/raid.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/block.o: $(SRC_DIR)/drivers/filesystem/block.c $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/storage/ata.h $(SRC_DIR)/drivers/storage/ahci.h $(SRC_DIR)/drivers/storage/floppy.h $(SRC_DIR)/drivers/filesystem/raid.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/part.o: $(SRC_DIR)/drivers/filesystem/part.c $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
@@ -238,7 +243,7 @@ $(KERNEL_DIR)/fshelp.o: $(SRC_DIR)/drivers/filesystem/ntfs/fshelp.c $(NTFS_SHIM_
 $(KERNEL_DIR)/grub_shim.o: $(SRC_DIR)/drivers/filesystem/ntfs/shim/grub_shim.c $(SRC_DIR)/drivers/filesystem/block.h $(NTFS_SHIM_H) | $(KERNEL_DIR)
 	$(CC) $(NTFS_CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
@@ -271,6 +276,9 @@ $(KERNEL_DIR)/vmem.o: $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DI
 $(KERNEL_DIR)/heap.o: $(SRC_DIR)/kernel/heap.c $(SRC_DIR)/kernel/heap.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(KERNEL_DIR)/keyinput.o: $(SRC_DIR)/kernel/keyinput.c $(SRC_DIR)/kernel/keyinput.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(KERNEL_DIR)/iso9660.o: $(SRC_DIR)/drivers/filesystem/iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -289,22 +297,22 @@ $(KERNEL_DIR)/ffunicode.o: $(SRC_DIR)/drivers/filesystem/fatfs/ffunicode.c $(SRC
 $(KERNEL_DIR)/diskio.o: $(SRC_DIR)/drivers/filesystem/diskio_delta.c $(SRC_DIR)/drivers/filesystem/fatfs/diskio.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fatmap.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
 
-$(KERNEL_DIR)/fatfs_time.o: $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h $(SRC_DIR)/drivers/rtc.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/fatfs_time.o: $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h $(SRC_DIR)/drivers/rtc/rtc.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
 
 $(KERNEL_DIR)/string.o: $(SRC_DIR)/drivers/filesystem/fatfs/string.c $(SRC_DIR)/drivers/filesystem/fatfs/string.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
 
-$(KERNEL_DIR)/ata.o: $(SRC_DIR)/drivers/ata.c $(SRC_DIR)/drivers/ata.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/ata.o: $(SRC_DIR)/drivers/storage/ata.c $(SRC_DIR)/drivers/storage/ata.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/pci.o: $(SRC_DIR)/drivers/pci.c $(SRC_DIR)/drivers/pci.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/pci.o: $(SRC_DIR)/drivers/bus/pci.c $(SRC_DIR)/drivers/bus/pci.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/ahci.o: $(SRC_DIR)/drivers/ahci.c $(SRC_DIR)/drivers/ahci.h $(SRC_DIR)/drivers/pci.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/ahci.o: $(SRC_DIR)/drivers/storage/ahci.c $(SRC_DIR)/drivers/storage/ahci.h $(SRC_DIR)/drivers/bus/pci.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/floppy.o: $(SRC_DIR)/drivers/floppy.c $(SRC_DIR)/drivers/floppy.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/floppy.o: $(SRC_DIR)/drivers/storage/floppy.c $(SRC_DIR)/drivers/storage/floppy.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/filesystem/raid.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
@@ -322,7 +330,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -384,6 +392,21 @@ test-heap-qemu:
 test-syscall-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_syscall_qemu.py
 
+test-shell-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_shell_qemu.py
+
+test-input-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_input_qemu.py
+
+test-usb-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_usb_keyboard_qemu.py
+
+test-keyinput: $(BUILD_DIR)/keyinput-test
+	$<
+
+$(BUILD_DIR)/keyinput-test: $(SRC_DIR)/tests/test_keyinput.c $(SRC_DIR)/kernel/keyinput.c $(SRC_DIR)/kernel/keyinput.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_keyinput.c $(SRC_DIR)/kernel/keyinput.c -o $@
+
 test-exceptions: $(BUILD_DIR)/exceptions-test
 	$<
 
@@ -405,13 +428,13 @@ test-cdrom:
 test-rtc-format-gnu: $(BUILD_DIR)/rtc-format-gnu-helper
 	$(PYTHON) $(SRC_DIR)/tests/rtc_format_gnu.py $<
 
-$(BUILD_DIR)/rtc-format-gnu-helper: $(SRC_DIR)/tests/rtc_format_gnu_helper.c $(SRC_DIR)/kernel/rtc_format.c $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc.h | $(BUILD_DIR)
+$(BUILD_DIR)/rtc-format-gnu-helper: $(SRC_DIR)/tests/rtc_format_gnu_helper.c $(SRC_DIR)/kernel/rtc_format.c $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc/rtc.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/rtc_format_gnu_helper.c $(SRC_DIR)/kernel/rtc_format.c -o $@
 
 test-rtc-format: $(BUILD_DIR)/rtc-format-test
 	$<
 
-$(BUILD_DIR)/rtc-format-test: $(SRC_DIR)/tests/rtc_format_test.c $(SRC_DIR)/kernel/rtc_format.c $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc.h | $(BUILD_DIR)
+$(BUILD_DIR)/rtc-format-test: $(SRC_DIR)/tests/rtc_format_test.c $(SRC_DIR)/kernel/rtc_format.c $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc/rtc.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/rtc_format_test.c $(SRC_DIR)/kernel/rtc_format.c -o $@
 
 test-status:
@@ -430,8 +453,8 @@ test-nano:
 test-rtc: $(BUILD_DIR)/rtc-test
 	$<
 
-$(BUILD_DIR)/rtc-test: $(SRC_DIR)/tools/test_rtc.c $(SRC_DIR)/drivers/rtc.c $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DRTC_TEST_IO -I$(SRC_DIR) $(SRC_DIR)/tools/test_rtc.c $(SRC_DIR)/drivers/rtc.c $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c -o $@
+$(BUILD_DIR)/rtc-test: $(SRC_DIR)/tools/test_rtc.c $(SRC_DIR)/drivers/rtc/rtc.c $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DRTC_TEST_IO -I$(SRC_DIR) $(SRC_DIR)/tools/test_rtc.c $(SRC_DIR)/drivers/rtc/rtc.c $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c -o $@
 
 # Default target: build everything and create disk image
 all: $(DISK_IMG)
@@ -529,7 +552,7 @@ $(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h 
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
+$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -537,30 +560,38 @@ $(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling vga.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(INTERRUPTS_O): $(INTERRUPTS_C) | $(KERNEL_DIR)
-	@echo "🔨 Compiling interrupts.c..."
+$(POWER_O): $(POWER_C) $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling power.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(ACPI_O): $(ACPI_C) | $(KERNEL_DIR)
+$(ACPI_O): $(ACPI_C) $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling acpi.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(RTC_O): $(RTC_C) $(SRC_DIR)/drivers/rtc.h | $(KERNEL_DIR)
+$(RTC_O): $(RTC_C) $(SRC_DIR)/drivers/rtc/rtc.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling rtc.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(RTC_FORMAT_O): $(RTC_FORMAT_C) $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc.h | $(KERNEL_DIR)
+$(RTC_FORMAT_O): $(RTC_FORMAT_C) $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc/rtc.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(STATUS_O): $(STATUS_C) $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc.h $(SRC_DIR)/drivers/vga.h | $(KERNEL_DIR)
+$(STATUS_O): $(STATUS_C) $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(PS2_O): $(PS2_C) | $(KERNEL_DIR)
 	@echo "🔨 Compiling ps2.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KB_O): $(KB_C) | $(KERNEL_DIR)
+$(KB_O): $(KB_C) $(SRC_DIR)/drivers/input/keyboard/keyboard.h $(SRC_DIR)/drivers/input/keyboard/ps2.h $(SRC_DIR)/drivers/usb/usb.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling keyboard.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(USB_UHCI_O): $(USB_UHCI_C) $(SRC_DIR)/drivers/usb/usb.h $(SRC_DIR)/drivers/usb/usb_keyboard.h $(SRC_DIR)/drivers/bus/pci.h $(SRC_DIR)/kernel/timer.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling uhci.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(USB_KBD_O): $(USB_KBD_C) $(SRC_DIR)/drivers/usb/usb_keyboard.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling usb_keyboard.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Линковка ядра
@@ -781,6 +812,10 @@ help:
 	@echo "  test-heap         - Host-тесты slab-кучи: kmalloc/kfree, пулы, статистика (пункт 1.2.3)"
 	@echo "  test-heap-qemu    - Проверка инициализации кучи в QEMU (маркеры GMAPKCYVH)"
 	@echo "  test-syscall-qemu - Проверка стандартных syscall программой syscalltest.elf в QEMU"
+	@echo "  test-shell-qemu   - Проверка стрелок, Backspace и истории команд shell (10 записей)"
+	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
+	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
+	@echo "  test-usb-qemu     - Проверка UHCI и USB HID boot-клавиатуры в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
 	@echo "  test-exceptions-qemu - Проверка исключений в QEMU (shell fault div0|gp|pf, маркер E)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"

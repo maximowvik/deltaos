@@ -1,7 +1,7 @@
 #include "fs.h"
 #include "fatfs/ff.h"
 #include "fatfs/string.h"
-#include "drivers/vga.h"
+#include "drivers/video/vga.h"
 #include <string.h>
 #include "block.h"
 #include "part.h"
@@ -20,7 +20,7 @@
  *   /path       absolute path on the current volume
  *   path        relative to the current directory on the current volume
  * Physical drives: 0 primary master, 1 secondary master,
- * 2 primary slave, 3 secondary slave (see drivers/ata.h). */
+ * 2 primary slave, 3 secondary slave (see drivers/storage/ata.h). */
 
 #define PATH_LIMIT 128 /* bare path: at most 127 chars + NUL */
 #define MAX_DEPTH 16
