@@ -129,6 +129,9 @@ static int hid_usage_to_key(unsigned usage, unsigned mods)
     case 0x39: /* Caps Lock is a state change, not a character. */
         caps_lock = !caps_lock;
         return 0;
+    case 0x53: /* Num Lock toggles between keypad digits and navigation. */
+        keyboard_toggle_num_lock();
+        return 0;
     case 0x49: return KEY_INS;
     case 0x4A: return KEY_HOME;
     case 0x4B: return KEY_PGUP;
@@ -139,17 +142,24 @@ static int hid_usage_to_key(unsigned usage, unsigned mods)
     case 0x50: return KEY_LEFT;
     case 0x51: return KEY_DOWN;
     case 0x52: return KEY_UP;
-    /* Numeric keypad navigation usages (shared arrow keys / NumLock). */
-    case 0x59: return KEY_END;
-    case 0x5A: return KEY_DOWN;
-    case 0x5B: return KEY_PGDN;
-    case 0x5C: return KEY_LEFT;
-    case 0x5E: return KEY_RIGHT;
-    case 0x5F: return KEY_HOME;
-    case 0x60: return KEY_UP;
-    case 0x61: return KEY_PGUP;
-    case 0x62: return KEY_INS;
-    case 0x63: return KEY_DEL;
+    /* Numeric keypad operators and Enter work regardless of NumLock. */
+    case 0x54: return '/';
+    case 0x55: return '*';
+    case 0x56: return '-';
+    case 0x57: return '+';
+    case 0x58: return '\r';
+    /* Keypad digits / navigation, selected by NumLock state. */
+    case 0x59: return keyboard_is_num_lock() ? '1' : KEY_END;
+    case 0x5A: return keyboard_is_num_lock() ? '2' : KEY_DOWN;
+    case 0x5B: return keyboard_is_num_lock() ? '3' : KEY_PGDN;
+    case 0x5C: return keyboard_is_num_lock() ? '4' : KEY_LEFT;
+    case 0x5D: return '5';
+    case 0x5E: return keyboard_is_num_lock() ? '6' : KEY_RIGHT;
+    case 0x5F: return keyboard_is_num_lock() ? '7' : KEY_HOME;
+    case 0x60: return keyboard_is_num_lock() ? '8' : KEY_UP;
+    case 0x61: return keyboard_is_num_lock() ? '9' : KEY_PGUP;
+    case 0x62: return keyboard_is_num_lock() ? '0' : KEY_INS;
+    case 0x63: return keyboard_is_num_lock() ? '.' : KEY_DEL;
     default:
         break;
     }
