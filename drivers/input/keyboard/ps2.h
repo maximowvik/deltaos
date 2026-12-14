@@ -21,6 +21,18 @@ char keyboard_poll_one(void);
 #define KEY_PGDN  0x108
 #define KEY_INS   0x109
 #define KEY_DEL   0x10A
+#define KEY_F1    0x10B
+#define KEY_F2    0x10C
+#define KEY_F3    0x10D
+#define KEY_F4    0x10E
+#define KEY_F5    0x10F
+#define KEY_F6    0x110
+#define KEY_F7    0x111
+#define KEY_F8    0x112
+#define KEY_F9    0x113
+#define KEY_F10   0x114
+#define KEY_F11   0x115
+#define KEY_F12   0x116
 int ps2_poll_key(void);
 
 /* Modifiers captured when ps2_poll_key() last returned a real key

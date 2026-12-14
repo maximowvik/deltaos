@@ -39,9 +39,9 @@
 
 #define SYS_GET_TIME            23 /* -> Unix time in seconds (local RTC), 0 on error */
 #define SYS_GET_DATETIME        24 /* (struct sys_datetime *) -> 1 ok */
-#define SYS_GETPID              25 /* -> 1 (single process, no scheduler yet) */
+#define SYS_GETPID              25 /* -> current scheduler task id (1-based) */
 #define SYS_SLEEP               26 /* (milliseconds) busy-wait on PIT channel 2 */
-#define SYS_YIELD               27 /* -> 0; no scheduler, kept for compatibility */
+#define SYS_YIELD               27 /* cooperative yield; -> 0 after reschedule */
 #define SYS_MEM_ALLOC           28 /* (size) -> kernel heap pointer or 0 */
 #define SYS_MEM_FREE            29 /* (ptr) */
 #define SYS_MEM_REALLOC         30 /* (ptr, size) -> pointer or 0 */
@@ -58,6 +58,11 @@
 #define SYS_SCREEN_SAVE         41 /* save console contents + cursor */
 #define SYS_SCREEN_RESTORE      42 /* restore saved console contents + cursor */
 #define SYS_WAIT_KEY            43 /* blocking: -> key code (ps2.h), mods via SYS_GET_MODS */
+#define SYS_READ_DIR            44 /* (path, dirents, max) -> entries or -1 */
+#define SYS_MOUSE_STATE         45 /* (struct sys_mouse_info *) -> 1 */
+#define SYS_GET_CWD             46 /* (buffer, capacity) -> length */
+
+#define SYS_DIRENT_NAME         64
 
 /* SYS_OPEN flags. */
 #define SYS_O_RDONLY   0x0
@@ -93,6 +98,20 @@ struct sys_datetime {
     uint8_t minute;
     uint8_t second;
     uint8_t weekday;
+};
+
+struct sys_dirent {
+    char name[SYS_DIRENT_NAME];
+    uint32_t size;
+    uint8_t is_dir;
+    uint8_t reserved[3];
+};
+
+struct sys_mouse_info {
+    int32_t x;
+    int32_t y;
+    uint32_t buttons;
+    uint32_t packets;
 };
 
 /* Saved registers at the int 0x80 entry, in stack order (pushal).

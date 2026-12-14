@@ -142,6 +142,18 @@ static int hid_usage_to_key(unsigned usage, unsigned mods)
     case 0x50: return KEY_LEFT;
     case 0x51: return KEY_DOWN;
     case 0x52: return KEY_UP;
+    case 0x3A: return KEY_F1;
+    case 0x3B: return KEY_F2;
+    case 0x3C: return KEY_F3;
+    case 0x3D: return KEY_F4;
+    case 0x3E: return KEY_F5;
+    case 0x3F: return KEY_F6;
+    case 0x40: return KEY_F7;
+    case 0x41: return KEY_F8;
+    case 0x42: return KEY_F9;
+    case 0x43: return KEY_F10;
+    case 0x44: return KEY_F11;
+    case 0x45: return KEY_F12;
     /* Numeric keypad operators and Enter work regardless of NumLock. */
     case 0x54: return '/';
     case 0x55: return '*';

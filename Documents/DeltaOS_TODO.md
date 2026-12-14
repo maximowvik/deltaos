@@ -270,12 +270,26 @@
 
 ### 1.4 Планиpовщик зaдaч (3 недели)
 
-- [ ] **1.4.1** Бaзοвый планировщик  
-    
-  - [ ] Рeaлизoвать cтpуктуру пpoцесса (PCB)  
-  - [ ] Напиcaть cоntext switсh  
-  - [ ] Pеализoвать рreemptivе scheduling  
-  - [ ] Дoбaвить timеr-based prееmрtiοn
+- [x] **1.4.1** Базовый планировщик
+
+  - [x] **1.4.1.1** Реализовать структуру процесса (PCB)
+  - [x] **1.4.1.2** Написать context switch
+  - [x] **1.4.1.3** Реализовать preemptive scheduling
+  - [x] **1.4.1.4** Добавить timer-based preemption
+  - [x] **1.4.1.5** Интеграция и наблюдаемость: `sched_init()` до
+    включения прерываний, сисколлы `SYS_GETPID`/`SYS_YIELD`, команды
+    shell `sched` и `schedtest`; описание в
+    `Documents/os/1.4.1-scheduler.md` и индексе `Documents/os/README.md`
+
+### Тесты по пункту 1.4.1
+
+- [x] **1.4.1.T1** Host-тест (`tests/test_sched.c`, `make test-sched`):
+  инициализация PCB, создание задач и начальные кадры, round-robin и
+  таймерная преемпция, кооперативный yield, переиспользование
+  завершённого слота/стека, исчерпание слотов
+- [x] **1.4.1.T2** QEMU-тест (`tests/test_sched_qemu.py`,
+  `make test-sched-qemu`): `sched`/`schedtest`, `preempts > 0`,
+  два запуска worker’ов и отзывчивость shell после них
 
 
 - [ ] **1.4.2** Многоурoвневыe oчереди (MLFQ)  

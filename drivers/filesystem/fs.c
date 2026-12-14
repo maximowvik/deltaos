@@ -1446,5 +1446,66 @@ void fs_format_cur_locator(char *buffer, unsigned capacity)
     append_text(buffer, capacity, &len, cur_dir);
 }
 
+typedef struct {
+    fs_list_cb cb;
+    void *ctx;
+} fs_list_adapter_t;
 
+static int ntfs_list_adapter(const char *name, int is_dir, void *ctx)
+{
+    fs_list_adapter_t *a = (fs_list_adapter_t *)ctx;
+    if (!name || !name[0] || same(name, ".") || same(name, "..")) return 0;
+    a->cb(name, 0, is_dir ? 1 : 0, a->ctx);
+    return 0;
+}
 
+static int iso_list_adapter(const char *name, int is_dir, void *ctx)
+{
+    fs_list_adapter_t *a = (fs_list_adapter_t *)ctx;
+    if (!name || !name[0] || same(name, ".") || same(name, "..")) return 0;
+    a->cb(name, 0, is_dir ? 1 : 0, a->ctx);
+    return 0;
+}
+
+int fs_list_dir(const char *path, fs_list_cb cb, void *ctx)
+{
+    resolved_t res;
+    fs_volume_t *vol;
+    FRESULT r;
+
+    if (!path || !cb) return 0;
+    r = resolve_path(path, &res, 0);
+    if (r != FR_OK) return 0;
+    vol = &volume_tab[res.vol_idx];
+
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+        fs_list_adapter_t a;
+        a.cb = cb;
+        a.ctx = ctx;
+        return delta_ntfs_list(&vol->ntfs, res.bare, ntfs_list_adapter, &a) ? 1 : 0;
+    }
+    if (volume_is_iso(vol)) {
+        fs_list_adapter_t a;
+        a.cb = cb;
+        a.ctx = ctx;
+        return delta_iso_list(&vol->iso, res.bare, iso_list_adapter, &a) ? 1 : 0;
+    }
+    if (!volume_is_fat(vol)) return 0;
+
+    {
+        DIR dir;
+        static FILINFO info;
+        r = f_opendir(&dir, res.fatpath);
+        if (r != FR_OK) return 0;
+        while ((r = f_readdir(&dir, &info)) == FR_OK && info.fname[0]) {
+            if (same(info.fname, ".") || same(info.fname, "..")) continue;
+            cb(info.fname, (uint32_t)info.fsize,
+               (info.fattrib & AM_DIR) ? 1 : 0, ctx);
+        }
+        {
+            FRESULT close_result = f_closedir(&dir);
+            if (r == FR_OK) r = close_result;
+        }
+        return r == FR_OK ? 1 : 0;
+    }
+}

@@ -19,6 +19,7 @@
 #include "printk.h"
 #include "pic.h"
 #include "timer.h"
+#include "sched.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -212,6 +213,10 @@ int main(void)
                        "[heap] slab allocator unavailable\n");
         }
     }
+
+    /* Базовый планировщик (пункт 1.4.1): регистрируем boot-контекст как
+     * task 0 (id 1) до включения таймерных прерываний. */
+    sched_init();
 
     /* PIC (пункт 1.3.1 TODO): настраиваем 8259A, включаем IRQ0 (таймер). */
     pic_init();

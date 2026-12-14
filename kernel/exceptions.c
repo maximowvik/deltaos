@@ -24,6 +24,7 @@ static uint32_t g_stack_high;
 static uint32_t g_guard_low;
 static uint32_t g_guard_high;
 static bool g_guard_active;
+static bool g_stack_check_enabled = true;
 
 #if defined(__i386__) && !defined(EXC_HOST_TEST)
 /* В ядре остановка не возвращается: cli + бесконечный hlt. */
@@ -54,6 +55,12 @@ void exc_init(void)
     g_stats.last_err = 0;
     g_stats.last_cr2 = 0;
     g_stats.last_eip = 0;
+    g_stack_check_enabled = true;
+}
+
+void exc_set_stack_check_enabled(int enabled)
+{
+    g_stack_check_enabled = enabled ? true : false;
 }
 
 void exc_set_stack_bounds(uint32_t low, uint32_t high,
@@ -374,7 +381,7 @@ bool exc_stack_check_now(void)
 {
     uint32_t esp;
 
-    if (g_stack_low == 0)
+    if (!g_stack_check_enabled || g_stack_low == 0)
         return true;
     esp = exc_current_esp();
     if (exc_stack_pointer_critical(esp) || !exc_stack_canary_intact()) {

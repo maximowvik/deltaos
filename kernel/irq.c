@@ -3,6 +3,7 @@
 #include "printk.h"
 #include "idt.h"
 #include "exceptions.h"
+#include "sched.h"
 
 #define IRQ_COUNT 16
 
@@ -61,6 +62,7 @@ void irq_dispatch(uint8_t irq)
 void irq0_handler(uint8_t irq)
 {
     extern uint32_t tick_count;
+    (void)irq;
     tick_count++;
     /* Stack-overflow detection (TODO 1.3.2): раз в tick проверяем, что
      * текущий стек не в критической близости к низу и canary цел;
@@ -68,6 +70,10 @@ void irq0_handler(uint8_t irq)
      * exc_init_kernel_stack() проверка — no-op. */
     exc_stack_check_now();
     pic_send_eoi(0);  // Acknowledge the interrupt
+    /* Таймерная преемпция (TODO 1.4.1): уменьшает квант текущей задачи
+     * и при необходимости выставляет sched_switch_esp; фактическое
+     * переключение выполнит idt_common_stub после возврата из handler'а. */
+    sched_tick();
 }
 
 /* Entry point used by idt_exception_handler for IRQ vectors (vector >= 32).

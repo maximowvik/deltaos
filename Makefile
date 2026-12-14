@@ -137,6 +137,8 @@ RTC_FORMAT_C   := $(SRC_DIR)/kernel/rtc_format.c
 PRINTK_C       := $(SRC_DIR)/kernel/printk.c
 CPU_C          := $(SRC_DIR)/kernel/cpu.c
 STATUS_C       := $(SRC_DIR)/kernel/status.c
+SCHED_C        := $(SRC_DIR)/kernel/sched.c
+SCHED_ASM      := $(SRC_DIR)/kernel/sched_asm.S
 PS2_C          := $(SRC_DIR)/drivers/input/keyboard/ps2.c
 KB_C           := $(SRC_DIR)/drivers/input/keyboard/keyboard.c
 USB_UHCI_C     := $(SRC_DIR)/drivers/usb/uhci.c
@@ -159,6 +161,8 @@ RTC_FORMAT_O   := $(KERNEL_DIR)/rtc_format.o
 PRINTK_O       := $(KERNEL_DIR)/printk.o
 CPU_O          := $(KERNEL_DIR)/cpu.o
 STATUS_O       := $(KERNEL_DIR)/status.o
+SCHED_O        := $(KERNEL_DIR)/sched.o
+SCHED_ASM_O    := $(KERNEL_DIR)/sched_asm.o
 PS2_O          := $(KERNEL_DIR)/ps2.o
 KB_O           := $(KERNEL_DIR)/keyboard.o
 USB_UHCI_O     := $(KERNEL_DIR)/uhci.o
@@ -216,7 +220,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL
                   $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(CPU_O) \
+                  $(PRINTK_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -245,7 +249,7 @@ $(KERNEL_DIR)/fshelp.o: $(SRC_DIR)/drivers/filesystem/ntfs/fshelp.c $(NTFS_SHIM_
 $(KERNEL_DIR)/grub_shim.o: $(SRC_DIR)/drivers/filesystem/ntfs/shim/grub_shim.c $(SRC_DIR)/drivers/filesystem/block.h $(NTFS_SHIM_H) | $(KERNEL_DIR)
 	$(CC) $(NTFS_CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
@@ -254,7 +258,7 @@ $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
 $(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/irq.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/idt_asm.o: $(SRC_DIR)/kernel/idt_asm.S | $(KERNEL_DIR)
@@ -286,6 +290,12 @@ $(KERNEL_DIR)/iso9660.o: $(SRC_DIR)/drivers/filesystem/iso9660.c $(SRC_DIR)/driv
 
 $(CPU_O): $(CPU_C) $(SRC_DIR)/kernel/cpu.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(SCHED_O): $(SCHED_C) $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/exceptions.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(SCHED_ASM_O): $(SCHED_ASM) | $(KERNEL_DIR)
+	$(CC) -m32 -c $< -o $@
 
 # NB: программы из programs/ не часть ядра — это отдельные ELF,
 # см. унифицированные правила "Programs" ниже и Documents/PROGRAMS.md.
@@ -320,7 +330,7 @@ $(KERNEL_DIR)/floppy.o: $(SRC_DIR)/drivers/storage/floppy.c $(SRC_DIR)/drivers/s
 $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/filesystem/raid.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/irq.o: $(SRC_DIR)/kernel/irq.c $(SRC_DIR)/kernel/irq.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/irq.o: $(SRC_DIR)/kernel/irq.c $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/timer.o: $(SRC_DIR)/kernel/timer.c $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
@@ -332,7 +342,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -403,11 +413,14 @@ test-input-qemu:
 test-usb-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_usb_keyboard_qemu.py
 
-test-mouse-cursor:
-	$(PYTHON) $(SRC_DIR)/tests/test_mouse_cursor.py
+test-sched: $(BUILD_DIR)/sched-test
+	$<
 
-test-mouse-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_mouse_qemu.py
+$(BUILD_DIR)/sched-test: $(SRC_DIR)/tests/test_sched.c $(SRC_DIR)/kernel/sched.c $(SRC_DIR)/kernel/sched.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DSCHED_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_sched.c $(SRC_DIR)/kernel/sched.c -o $@
+
+test-sched-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_sched_qemu.py
 
 test-keyinput: $(BUILD_DIR)/keyinput-test
 	$<
@@ -556,11 +569,11 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
+$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -828,8 +841,11 @@ help:
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
 	@echo "  test-usb-qemu     - Проверка UHCI, USB-хаба, HID boot-клавиатуры и автоповтора в QEMU"
+	@echo "  test-sched        - Host-тест PCB, кадров и round-robin планировщика (пункт 1.4.1)"
+	@echo "  test-sched-qemu   - Проверка таймерной преемпции и yield в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
 	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"
+	@echo "  test-mc-qemu      - Проверка mc (две панели, мышь, просмотр, выход) в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
 	@echo "  test-exceptions-qemu - Проверка исключений в QEMU (shell fault div0|gp|pf, маркер E)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"

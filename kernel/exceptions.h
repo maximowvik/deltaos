@@ -156,6 +156,11 @@ void exc_init_kernel_stack(void);
  * Границы не заданы (до exc_init_kernel_stack) — true без проверки. */
 bool exc_stack_check_now(void);
 
+/* Разрешить/запретить периодическую проверку стека. Планировщик
+ * отключает её для задач с собственными стеками (у них нет guard-страницы
+ * и canary главного kernel-стека), а при возврате к task 0 включает. */
+void exc_set_stack_check_enabled(int enabled);
+
 /* Текущий ESP (для shell `exc` и отладки). Только __i386__. */
 uint32_t exc_current_esp(void);
 

@@ -14,6 +14,10 @@
   (`SYS_FILE_READ`/`SYS_FILE_WRITE`) с Ctrl-хоткеями через `SYS_GET_MODS`;
   имя файла передаётся командной строкой: `./nano.elf /notes.txt`
   (открывает существующий файл или готовит к созданию новый);
+- `programs/mc/` — двухпанельный файловый менеджер в стиле Midnight
+  Commander: список каталогов (`SYS_READ_DIR`), навигация, просмотр файлов,
+  `mkdir`/удаление, мышь через `SYS_MOUSE_STATE`; запускается как
+  `./mc.elf` или `/programs/mc.elf`;
 - `programs/syscalltest/` — самопроверка стандартных сисколлов
   (время, память, дескрипторы файлов, каталоги); запускается из shell
   как `./syscalltest.elf` и печатает `SYSCALL TEST: PASS`/`FAIL`.
@@ -167,9 +171,9 @@ deltaos> ./nano.elf /notes.txt
 | 22 | `SYS_GET_ARGS` | (buffer, capacity) → len | Строка-хвост командной строки после `<program.elf> [device]`, напр. имя файла для nano |
 | 23 | `SYS_GET_TIME` | — → seconds | Unix-время по локальным часам RTC (0 при ошибке) |
 | 24 | `SYS_GET_DATETIME` | (`struct sys_datetime *`) → 1/0 | Календарная дата/время и день недели (0=вс) |
-| 25 | `SYS_GETPID` | — → 1 | Идентификатор процесса (планировщика пока нет) |
+| 25 | `SYS_GETPID` | — → id | Идентификатор текущей задачи планировщика (task 0/kernel — 1) |
 | 26 | `SYS_SLEEP` | (milliseconds) | Ожидание на PIT channel 2 |
-| 27 | `SYS_YIELD` | — → 0 | Уступить процессор (заглушка без планировщика) |
+| 27 | `SYS_YIELD` | — → 0 | Уступить процессор другой READY-задаче (кооперативный yield, `int 0x81`) |
 | 28 | `SYS_MEM_ALLOC` | (size) → ptr/0 | Выделить память из кучи ядра |
 | 29 | `SYS_MEM_FREE` | (ptr) | Освободить память кучи (`NULL` — no-op) |
 | 30 | `SYS_MEM_REALLOC` | (ptr, size) → ptr/0 | Изменить размер выделения |
@@ -186,6 +190,9 @@ deltaos> ./nano.elf /notes.txt
 | 41 | `SYS_SCREEN_SAVE` | — | Сохранить экран и позицию курсора (TUI) |
 | 42 | `SYS_SCREEN_RESTORE` | — | Вернуть сохранённый экран и курсор |
 | 43 | `SYS_WAIT_KEY` | — → key | Блокирующее ожидание клавиши (код `ps2.h`, модификаторы — `SYS_GET_MODS`) |
+| 44 | `SYS_READ_DIR` | (path, struct sys_dirent *, max_entries) → count/-1 | Перечислить каталог (имя/размер/is_dir) |
+| 45 | `SYS_MOUSE_STATE` | (struct sys_mouse_info *) → 1/0 | Позиция, кнопки и счётчик пакетов PS/2-мыши |
+| 46 | `SYS_GET_CWD` | (buffer, capacity) → len | Текущий каталог shell (абсолютный путь на томе) |
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Если добавляешь новый сисколл в ядро — см. §9.
@@ -213,6 +220,10 @@ vga_print(s);                     /* только VGA */
 serial_print(s);                  /* только COM1 */
 int keyboard_poll_key(void);      /* 0 — нет клавиши (ASCII или KEY_*) */
 int keyboard_wait_key(void);      /* блокирующе ждёт клавишу (ASCII или KEY_*) */
+int delta_read_dir(const char *path, struct sys_dirent *entries,
+                   unsigned max_entries); /* count или -1 */
+int delta_mouse_state(struct sys_mouse_info *out); /* позиция/кнопки PS/2-мыши */
+int delta_get_cwd(char *buffer, unsigned capacity); /* текущий каталог */
 ```
 
 Примечания:
@@ -220,8 +231,9 @@ int keyboard_wait_key(void);      /* блокирующе ждёт клавиш�
 - `vga_put_cell`: координаты в ячейках; строка 0 — статус-бар shell,
   полноэкранные программы её не трогают (см. `cfdisk`);
 - `vga_print`/`serial_print` пишут в разные места — для отладки вызывай обе;
-- коды клавиш: ASCII для обычных символов, `KEY_UP`…`KEY_DEL` (`0x101`…`0x10A`,
-  объявлены в `libdelta.h`) для расширенных; Enter — `'\n'`/`'\r'`, ESC — `27`.
+- коды клавиш: ASCII для обычных символов, `KEY_UP`…`KEY_DEL` (`0x101`…`0x10A`)
+  и `KEY_F1`…`KEY_F12` (`0x10B`…`0x116`), объявлены в `libdelta.h`, для
+  расширенных; Enter — `'\n'`/`'\r'`, ESC — `27`.
 
 ### Блочные устройства
 

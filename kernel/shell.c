@@ -15,6 +15,7 @@
 #include "rtc_format.h"
 #include "status.h"
 #include "version.h"
+#include "sched.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -239,8 +240,9 @@ static void shell_help(void) {
     dbg_print("  vmem         - Show virtual memory / paging status (1.2.2)\n");
     dbg_print("  heap         - Show kernel slab allocator statistics (1.2.3)\n");
     dbg_print("  exc          - Show CPU exception statistics (1.3.2)\n");
+    dbg_print("  sched        - Show scheduler tasks, switches and timer preemptions\n");
+    dbg_print("  schedtest    - Run two kernel workers and check round-robin preemption\n");
     dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
-    dbg_print("  mouse        - Show PS/2 mouse status and cursor position\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
@@ -659,6 +661,78 @@ static void run_elf_command(const char *cmd)
     out("\n", VGA_LIGHTRED);
 }
 
+/* --- Scheduler self-test (TODO 1.4.1) ------------------------------ */
+
+static volatile uint32_t sched_test_a;
+static volatile uint32_t sched_test_b;
+static volatile int sched_test_done_a;
+static volatile int sched_test_done_b;
+
+static void sched_test_worker_a(void *arg)
+{
+    (void)arg;
+    for (uint32_t i = 0; i < 4000000u; i++)
+        sched_test_a++;
+    sched_test_done_a = 1;
+}
+
+static void sched_test_worker_b(void *arg)
+{
+    (void)arg;
+    for (uint32_t i = 0; i < 4000000u; i++)
+        sched_test_b++;
+    sched_test_done_b = 1;
+}
+
+static void shell_sched(void)
+{
+    char buf[192];
+
+    ksnprintf(buf, sizeof(buf),
+              "SCHED: current=%d tasks=%d switches=%u preempts=%u ticks=%u\n",
+              sched_current_id(), sched_task_count(),
+              sched_switch_count(), sched_preempt_count(), sched_ticks());
+    out(buf, VGA_LIGHTCYAN);
+    for (int slot = 0; slot < SCHED_MAX_TASKS; slot++) {
+        const sched_task_t *t = sched_task_at(slot);
+        if (!t || t->state == SCHED_STATE_FREE)
+            continue;
+        ksnprintf(buf, sizeof(buf),
+                  "  slot=%d id=%d name=%s state=%s esp=0x%x q=%u sw=%u ticks=%u\n",
+                  slot, t->id, t->name ? t->name : "-",
+                  sched_state_name(t->state), (unsigned)t->esp,
+                  t->quantum_left, t->switches, t->ticks);
+        out(buf, VGA_LIGHTGRAY);
+    }
+}
+
+static void shell_schedtest(void)
+{
+    uint32_t before = sched_preempt_count();
+    int ida, idb, ok;
+    char buf[192];
+
+    sched_test_a = sched_test_b = 0;
+    sched_test_done_a = sched_test_done_b = 0;
+    ida = sched_create_task("worker-a", sched_test_worker_a, 0);
+    idb = sched_create_task("worker-b", sched_test_worker_b, 0);
+    if (ida < 0 || idb < 0) {
+        out("SCHED TEST: FAIL create\n", VGA_LIGHTRED);
+        return;
+    }
+    while (!sched_test_done_a || !sched_test_done_b)
+        sched_yield();
+
+    ok = sched_test_a > 0 && sched_test_b > 0 &&
+         sched_preempt_count() > before;
+    ksnprintf(buf, sizeof(buf),
+              "SCHED TEST: %s a=%u b=%u switches=%u preempts=%u\n",
+              ok ? "PASS" : "FAIL",
+              (unsigned)sched_test_a, (unsigned)sched_test_b,
+              sched_switch_count(), sched_preempt_count());
+    out(buf, ok ? VGA_LIGHTGREEN : VGA_LIGHTRED);
+}
+
 /* True when the first token of cmd looks like an ELF program name:
  * "./foo", "foo.elf" or "/path/foo.elf". */
 static int is_elf_command(const char *cmd)
@@ -722,6 +796,10 @@ static void shell_execute(const char* cmd) {
         shell_heap();
     } else if (str_eq(cmd, "exc")) {
         shell_exc();
+    } else if (str_eq(cmd, "sched")) {
+        shell_sched();
+    } else if (str_eq(cmd, "schedtest")) {
+        shell_schedtest();
     } else if (str_eq(cmd, "usb")) {
         char buf[112];
         int present = usb_keyboard_present();

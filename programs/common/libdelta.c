@@ -110,6 +110,23 @@ int keyboard_wait_key(void)
     return sys_call1(SYS_WAIT_KEY, 0);
 }
 
+int delta_read_dir(const char *path, struct sys_dirent *entries,
+                    unsigned max_entries)
+{
+    return sys_call3(SYS_READ_DIR, (uint32_t)path, (uint32_t)entries,
+                     max_entries);
+}
+
+int delta_mouse_state(struct sys_mouse_info *out)
+{
+    return sys_call1(SYS_MOUSE_STATE, (uint32_t)out);
+}
+
+int delta_get_cwd(char *buffer, unsigned capacity)
+{
+    return sys_call2(SYS_GET_CWD, (uint32_t)buffer, capacity);
+}
+
 /* --- block layer (declared in drivers/filesystem/block.h) --- */
 
 void block_init(unsigned boot_kind, unsigned boot_number)

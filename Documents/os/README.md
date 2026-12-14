@@ -69,6 +69,16 @@
   стека и критический ESP в timer tick; команды shell `exc` и
   `fault div0|gp|pf`, метка `E` в debugcon после `V`.
 
+## Пункт 1.4.1 «Базовый планировщик»
+
+- [Базовый вытесняющий планировщик](1.4.1-scheduler.md) —
+  `kernel/sched.{h,c}`, `kernel/sched_asm.S`: PCB на 8 слотов,
+  состояния `FREE/READY/RUNNING/TERMINATED`, round-robin с квантом 2 тика,
+  переключение через сохранённый `pushal`-кадр в `idt_common_stub`,
+  таймерная преемпция из IRQ0 (`sched_tick()`), кооперативный yield
+  через `int 0x81` и `SYS_YIELD`, `SYS_GETPID`; команды shell `sched`
+  и `schedtest`, тесты `test-sched` и `test-sched-qemu`.
+
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
@@ -102,6 +112,10 @@
   `tools/svg_to_cursor.py` → `drivers/video/mouse_cursor.h`; программный
   курсор в framebuffer'е (`vga_mouse_*`), команда shell `mouse`, тесты
   `test-mouse-cursor`/`test-mouse-qemu`.
+- [Midnight Commander (mc)](1.7.7-mc.md) — двухпанельный файловый менеджер
+  `programs/mc/mc.c`: каталоги/файлы, просмотрщик, `F1..F10`, мышь через
+  `SYS_MOUSE_STATE`, новые сисколлы `SYS_READ_DIR`/`SYS_GET_CWD`;
+  тест `make test-mc-qemu`.
 
 ## Пользовательские программы
 
@@ -159,6 +173,9 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
+| `make test-mc-qemu` | `tests/test_mc_qemu.py` | QEMU: mc — две панели, выбор мышью, курсор, просмотр файла, F3/ESC/F10 |
+| `make test-sched` | `tests/test_sched.c` | host: PCB, начальные кадры, round-robin, таймерная преемпция, yield, переиспользование слота/стека |
+| `make test-sched-qemu` | `tests/test_sched_qemu.py` | QEMU: `sched`/`schedtest`, таймерная преемпция (`preempts > 0`), yield и отзывчивость shell |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

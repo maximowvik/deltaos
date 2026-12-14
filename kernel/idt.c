@@ -16,6 +16,7 @@
 #include "syscall.h"
 #include "exceptions.h"
 #include "irq.h"
+#include "sched.h"
 
 extern void syscall_entry(void);
 
@@ -576,8 +577,16 @@ void idt_exception_handler(uint32_t vector, uint32_t err_code, uint32_t *regs)
 {
     uint32_t cr2 = 0;
 
+    if (vector == SCHED_YIELD_VECTOR) {
+        /* Кооперативный yield (int 0x81): тот же кадр pushal, что и у
+         * IRQ, поэтому переключение идёт через общий iret-путь. */
+        sched_handle_yield_trap(regs);
+        return;
+    }
     if (vector >= 32 && vector < 48) {
         /* IRQ 0..15: диспетчеризация в kernel/irq.c (пункт 1.3.1). */
+        if (vector == 32)
+            sched_set_irq_frame(regs);
         irq_handler_entry((uint8_t)(vector - 32));
         return;
     }

@@ -17,6 +17,15 @@ idt_common_stub:
 	pushl	%eax			/* arg1: vector */
 	call	idt_exception_handler
 	addl	$12, %esp
+	/* Планировщик мог запросить переключение задач (IRQ0 или int 0x81):
+	 * sched_switch_esp указывает на сохранённый pushal-кадр следующей
+	 * задачи. Переключаем ESP до popal/iret. */
+	movl	sched_switch_esp, %eax
+	testl	%eax, %eax
+	jz	.Lno_sched_switch
+	movl	$0, sched_switch_esp
+	movl	%eax, %esp
+.Lno_sched_switch:
 	popal
 	addl	$8, %esp		/* снять vector+errcode */
 	iret

@@ -42,6 +42,11 @@ int fs_usage(unsigned *drive, uint64_t *used_bytes, uint64_t *total_bytes);
  * *is_dir (either may be NULL). Returns 1 when the path exists. Works
  * on FAT, NTFS and ISO9660 (read-only for the latter two). */
 int fs_stat_path(const char *path, uint32_t *size, int *is_dir);
+/* Enumerate a directory (FAT/exFAT, NTFS, ISO9660).  Calls cb for every
+ * entry except "." and ".."; cb receives name, size (0 for NTFS/ISO),
+ * is_dir flag and the caller context.  Returns 1 on success. */
+typedef void (*fs_list_cb)(const char *name, uint32_t size, int is_dir, void *ctx);
+int fs_list_dir(const char *path, fs_list_cb cb, void *ctx);
 /* Mutations on writable FAT volumes; 1 on success. unlink removes a
  * file or an empty directory, mkdir creates one directory, rename
  * requires both paths on the same volume. */

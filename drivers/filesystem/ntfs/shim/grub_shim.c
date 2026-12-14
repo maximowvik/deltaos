@@ -20,6 +20,9 @@
 #include <grub/lockdown.h>
 #include <stdarg.h>
 #include "drivers/filesystem/block.h"
+#ifndef DELTA_NTFS_HOST
+#include "kernel/heap.h"
+#endif
 
 #ifdef DELTA_NTFS_KERNEL_DEBUG
 #define grub_debug_print kernel_debug_print
@@ -103,8 +106,8 @@ void grub_free(void *ptr) { free(ptr); }
 char *grub_strdup(const char *s) { return strdup(s); }
 
 #else
-/* Static pool allocator. Sits in BSS below the kernel stack limit
- * (kernel.ld asserts _bss_end <= 0x80000; the pool is 192 KiB). */
+/* Heap-backed pool allocator: keeps .bss small enough for the kernel
+ * stack limit while preserving the GRUB driver's allocation contract. */
 #define GRUB_POOL_BYTES (256u * 1024u)
 #define GRUB_POOL_ALIGN 16u
 
@@ -114,15 +117,21 @@ struct grub_block {
 };
 typedef struct grub_block grub_block_t;
 
-static union {
-    grub_block_t align;
-    unsigned char bytes[GRUB_POOL_BYTES];
-} grub_pool;
+static unsigned char *grub_pool_bytes;
 static grub_block_t *grub_free_list;
+static int grub_pool_failed;
 
 static void grub_pool_init(void)
 {
-    grub_free_list = (grub_block_t *)(void *)grub_pool.bytes;
+    if (grub_pool_bytes || grub_pool_failed)
+        return;
+    grub_pool_bytes = (unsigned char *)kmalloc(GRUB_POOL_BYTES);
+    if (!grub_pool_bytes) {
+        grub_pool_failed = 1;
+        grub_free_list = NULL;
+        return;
+    }
+    grub_free_list = (grub_block_t *)(void *)grub_pool_bytes;
     grub_free_list->size = GRUB_POOL_BYTES;
     grub_free_list->next = NULL;
 }
@@ -138,7 +147,8 @@ void *grub_malloc(grub_size_t size)
 {
     grub_block_t *block, *prev = NULL;
     grub_size_t need;
-    if (!grub_free_list) grub_pool_init();
+    if (!grub_free_list && !grub_pool_failed) grub_pool_init();
+    if (!grub_free_list) return NULL;
     need = grub_round_up(size ? size : 1);
     for (block = grub_free_list; block; prev = block, block = block->next) {
         if (block->size >= need) {
@@ -209,8 +219,9 @@ void grub_free(void *ptr)
     if (!ptr) return;
     block = (grub_block_t *)ptr - 1;
     /* Only pool memory may be returned to the pool. */
-    if ((unsigned char *)block < grub_pool.bytes ||
-        (unsigned char *)block >= grub_pool.bytes + GRUB_POOL_BYTES)
+    if (!grub_pool_bytes ||
+        (unsigned char *)block < grub_pool_bytes ||
+        (unsigned char *)block >= grub_pool_bytes + GRUB_POOL_BYTES)
         return;
     grub_insert_free(block);
 }

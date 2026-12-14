@@ -18,10 +18,12 @@
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/input/keyboard/keyboard.h"
+#include "drivers/input/mouse/mouse.h"
 #include "elf.h"
 #include "drivers/rtc/rtc.h"
 #include "heap.h"
 #include "keyinput.h"
+#include "sched.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -352,6 +354,31 @@ static int sys_stdin_read(char *dst, uint32_t count)
     }
 }
 
+typedef struct {
+    struct sys_dirent *entries;
+    unsigned max_entries;
+    unsigned count;
+} sys_dir_ctx_t;
+
+static void sys_read_dir_cb(const char *name, uint32_t size, int is_dir, void *ctx)
+{
+    sys_dir_ctx_t *c = (sys_dir_ctx_t *)ctx;
+    struct sys_dirent *e;
+    unsigned i = 0;
+
+    if (!c || c->count >= c->max_entries) return;
+    e = &c->entries[c->count];
+    sys_memzero(e, sizeof(*e));
+    while (name && name[i] && i + 1 < SYS_DIRENT_NAME) {
+        e->name[i] = name[i];
+        i++;
+    }
+    e->name[i] = '\0';
+    e->size = size;
+    e->is_dir = is_dir ? 1 : 0;
+    c->count++;
+}
+
 void syscall_dispatch(struct syscall_regs *regs)
 {
     uint32_t a1 = regs->ebx, a2 = regs->ecx, a3 = regs->edx;
@@ -482,13 +509,14 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_GETPID:
-        ret = 1;
+        ret = (uint32_t)sched_current_id();
         break;
     case SYS_SLEEP:
         sys_sleep_ms(a1);
         ret = 0;
         break;
     case SYS_YIELD:
+        sched_yield();
         ret = 0;
         break;
     case SYS_MEM_ALLOC:
@@ -569,6 +597,52 @@ void syscall_dispatch(struct syscall_regs *regs)
             k = keyboard_poll_key();
         } while (k == 0);
         ret = (uint32_t)k;
+        break;
+    }
+    case SYS_READ_DIR: {
+        sys_dir_ctx_t ctx;
+        const char *path = (const char *)(uintptr_t)a1;
+        if (!path || !a2 || a3 == 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ctx.entries = (struct sys_dirent *)(uintptr_t)a2;
+        ctx.max_entries = a3;
+        ctx.count = 0;
+        ret = fs_list_dir(path, sys_read_dir_cb, &ctx) ? (uint32_t)ctx.count
+                                                       : (uint32_t)-1;
+        break;
+    }
+    case SYS_MOUSE_STATE: {
+        struct sys_mouse_info *out = (struct sys_mouse_info *)(uintptr_t)a1;
+        int mx = 0, my = 0;
+        unsigned buttons = 0;
+        if (!out) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        mouse_get_state(&mx, &my, &buttons);
+        out->x = mx;
+        out->y = my;
+        out->buttons = buttons;
+        out->packets = mouse_packet_count();
+        ret = 1;
+        break;
+    }
+    case SYS_GET_CWD: {
+        char *buf = (char *)(uintptr_t)a1;
+        const char *cwd = fs_get_cur_dir();
+        uint32_t cap = a2, i = 0;
+        if (!buf || cap == 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        while (cwd && cwd[i] && i + 1 < cap) {
+            buf[i] = cwd[i];
+            i++;
+        }
+        buf[i] = '\0';
+        ret = i;
         break;
     }
     default:

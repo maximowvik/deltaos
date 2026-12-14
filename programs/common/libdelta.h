@@ -55,6 +55,18 @@ void delta_exit(void);
 #define KEY_PGDN  0x108
 #define KEY_INS   0x109
 #define KEY_DEL   0x10A
+#define KEY_F1    0x10B
+#define KEY_F2    0x10C
+#define KEY_F3    0x10D
+#define KEY_F4    0x10E
+#define KEY_F5    0x10F
+#define KEY_F6    0x110
+#define KEY_F7    0x111
+#define KEY_F8    0x112
+#define KEY_F9    0x113
+#define KEY_F10   0x114
+#define KEY_F11   0x115
+#define KEY_F12   0x116
 
 /* Console (syscalls). vga_print/serial_print keep the kernel names. */
 void vga_put_cell(int x, int y, char c, unsigned short fg_color,
@@ -75,6 +87,10 @@ int keyboard_poll_key(void);
 /* Blocking keyboard read: returns a ps2.h key code (ASCII or KEY_*);
  * modifiers for that key are available via keyboard_mods(). */
 int keyboard_wait_key(void);
+int delta_read_dir(const char *path, struct sys_dirent *entries,
+                    unsigned max_entries);
+int delta_mouse_state(struct sys_mouse_info *out);
+int delta_get_cwd(char *buffer, unsigned capacity);
 
 /* Block devices and FS cache control are declared in block.h / fs.h;
  * the implementations here forward to syscalls, so binaries do not

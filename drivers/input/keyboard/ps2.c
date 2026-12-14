@@ -198,6 +198,21 @@ static int ps2_poll_byte(void)
     case 0x53: KEY_RET(keyboard_is_num_lock() ? '.' : KEY_DEL);
     }
 
+    switch (sc) {
+    case 0x3B: KEY_RET(KEY_F1);
+    case 0x3C: KEY_RET(KEY_F2);
+    case 0x3D: KEY_RET(KEY_F3);
+    case 0x3E: KEY_RET(KEY_F4);
+    case 0x3F: KEY_RET(KEY_F5);
+    case 0x40: KEY_RET(KEY_F6);
+    case 0x41: KEY_RET(KEY_F7);
+    case 0x42: KEY_RET(KEY_F8);
+    case 0x43: KEY_RET(KEY_F9);
+    case 0x44: KEY_RET(KEY_F10);
+    case 0x57: KEY_RET(KEY_F11);
+    case 0x58: KEY_RET(KEY_F12);
+    }
+
     char c;
     if (keyboard_is_shift_down())
         c = (sc < 128) ? sc_ascii_shift[sc] : 0;
