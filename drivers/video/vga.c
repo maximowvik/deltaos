@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "vga.h"
 #include "fbfont.h"
+#include "mouse_cursor.h"
 #include "kernel/heap.h"
 
 typedef unsigned char  u8;
@@ -150,6 +151,46 @@ static u8 g_fg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет �
 static u8 g_bg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет фона */
 static int fb_drawn_x = -1, fb_drawn_y = -1;  /* где нарисован курсор */
 
+/* ---- Графический курсор мыши -------------------------------------- */
+/* SVG-исходник assets/cursors/default.svg растеризован в
+ * mouse_cursor.h; здесь хранится фон под курсором, чтобы текст и
+ * прокрутка не затирали его и не оставляли «хвостов» при движении. */
+static int fb_mouse_x = 0, fb_mouse_y = 0;
+static int fb_mouse_visible = 0;
+static int fb_mouse_drawn = 0;
+static int fb_mouse_nest = 0;
+static int fb_mouse_saved_x = 0, fb_mouse_saved_y = 0;
+static u32 *fb_mouse_bg;
+
+static u32 fb_get_raw(u32 x, u32 y)
+{
+    if (x >= g_w || y >= g_h)
+        return 0;
+    volatile u8 *line = g_fb + (u32)y * g_pitch;
+    if (g_fb_bpp == 32)
+        return ((volatile u32 *)line)[x];
+    return line[x];
+}
+
+static void fb_set_raw(u32 x, u32 y, u32 value)
+{
+    if (x >= g_w || y >= g_h)
+        return;
+    volatile u8 *line = g_fb + (u32)y * g_pitch;
+    if (g_fb_bpp == 32)
+        ((volatile u32 *)line)[x] = value;
+    else
+        line[x] = (u8)value;
+}
+
+static u32 fb_pack_rgb(u8 r, u8 g, u8 b)
+{
+    /* Та же раскладка, что и в fb_pixel(): она зависит от fb_format. */
+    if (g_fb_format == 1u)
+        return (u32)r | ((u32)g << 8) | ((u32)b << 16);
+    return (u32)b | ((u32)g << 8) | ((u32)r << 16);
+}
+
 /* Индекс палитры -> значение пикселя для текущего backend'а */
 static u32 fb_pixel(u8 idx)
 {
@@ -165,8 +206,109 @@ static u32 fb_pixel(u8 idx)
     return idx;
 }
 
+static void fb_mouse_restore(void)
+{
+    if (!g_gfx || !fb_mouse_drawn || !fb_mouse_bg)
+        return;
+    for (u32 y = 0; y < MOUSE_CURSOR_HEIGHT; y++) {
+        u32 yy = (u32)fb_mouse_saved_y + y;
+        for (u32 x = 0; x < MOUSE_CURSOR_WIDTH; x++) {
+            u32 xx = (u32)fb_mouse_saved_x + x;
+            if (xx < g_w && yy < g_h)
+                fb_set_raw(xx, yy, fb_mouse_bg[y * MOUSE_CURSOR_WIDTH + x]);
+        }
+    }
+    fb_mouse_drawn = 0;
+}
+
+static void fb_mouse_paint_pixel(u32 x, u32 y, u32 raw_bg, u8 alpha, u8 color)
+{
+    if (alpha == 0) {
+        fb_set_raw(x, y, raw_bg);
+        return;
+    }
+    if (alpha == 255) {
+        fb_set_raw(x, y, fb_pixel(color));
+        return;
+    }
+    if (g_fb_bpp == 32) {
+        u8 br, bg, bb, fr, fg, fb;
+        u32 raw_fg = fb_pixel(color);
+        if (g_fb_format == 1u) {
+            br = (u8)(raw_bg & 0xFF);
+            bg = (u8)((raw_bg >> 8) & 0xFF);
+            bb = (u8)((raw_bg >> 16) & 0xFF);
+            fr = (u8)(raw_fg & 0xFF);
+            fg = (u8)((raw_fg >> 8) & 0xFF);
+            fb = (u8)((raw_fg >> 16) & 0xFF);
+        } else {
+            bb = (u8)(raw_bg & 0xFF);
+            bg = (u8)((raw_bg >> 8) & 0xFF);
+            br = (u8)((raw_bg >> 16) & 0xFF);
+            fb = (u8)(raw_fg & 0xFF);
+            fg = (u8)((raw_fg >> 8) & 0xFF);
+            fr = (u8)((raw_fg >> 16) & 0xFF);
+        }
+        u32 r = ((u32)br * (255 - alpha) + (u32)fr * alpha + 127) / 255;
+        u32 g = ((u32)bg * (255 - alpha) + (u32)fg * alpha + 127) / 255;
+        u32 b = ((u32)bb * (255 - alpha) + (u32)fb * alpha + 127) / 255;
+        fb_set_raw(x, y, fb_pack_rgb((u8)r, (u8)g, (u8)b));
+    } else {
+        u8 bg_idx = (u8)raw_bg;
+        fb_set_raw(x, y, fb_blend(bg_idx, color, alpha));
+    }
+}
+
+static void fb_mouse_paint(void)
+{
+    if (!g_gfx || !fb_mouse_visible || fb_mouse_drawn)
+        return;
+    if (!fb_mouse_bg) {
+        fb_mouse_bg = (u32 *)kmalloc(sizeof(u32) * MOUSE_CURSOR_WIDTH * MOUSE_CURSOR_HEIGHT);
+        if (!fb_mouse_bg)
+            return;
+    }
+
+    fb_mouse_saved_x = fb_mouse_x - MOUSE_CURSOR_HOTSPOT_X;
+    fb_mouse_saved_y = fb_mouse_y - MOUSE_CURSOR_HOTSPOT_Y;
+
+    for (u32 y = 0; y < MOUSE_CURSOR_HEIGHT; y++) {
+        int yy = fb_mouse_saved_y + (int)y;
+        for (u32 x = 0; x < MOUSE_CURSOR_WIDTH; x++) {
+            int xx = fb_mouse_saved_x + (int)x;
+            if (xx < 0 || yy < 0 || (u32)xx >= g_w || (u32)yy >= g_h)
+                continue;
+            u32 raw = fb_get_raw((u32)xx, (u32)yy);
+            fb_mouse_bg[y * MOUSE_CURSOR_WIDTH + x] = raw;
+            fb_mouse_paint_pixel((u32)xx, (u32)yy, raw,
+                                 mouse_cursor_alpha[y][x],
+                                 mouse_cursor_color[y][x]);
+        }
+    }
+    fb_mouse_drawn = 1;
+}
+
+/* Все операции над framebuffer'ом прячут курсор на время рисования,
+ * а затем возвращают его поверх нового содержимого. Вложенные вызовы
+ * (например, fb_scroll -> fb_fill_rect) считаются через nest. */
+static void fb_mouse_hide(void)
+{
+    if (fb_mouse_nest++ == 0)
+        fb_mouse_restore();
+}
+
+static void fb_mouse_show(void)
+{
+    if (fb_mouse_nest > 0)
+        fb_mouse_nest--;
+    if (fb_mouse_nest == 0)
+        fb_mouse_paint();
+}
+
 static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
 {
+    if (g_gfx)
+        fb_mouse_hide();
     for (u32 row = 0; row < h; row++) {
         u32 yy = y + row;
         volatile u8 *line = g_fb + (u32)yy * g_pitch;
@@ -181,6 +323,8 @@ static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
             }
         }
     }
+    if (g_gfx)
+        fb_mouse_show();
 }
 
 static void fb_draw_cell(u32 cx, u32 cy)
@@ -191,6 +335,8 @@ static void fb_draw_cell(u32 cx, u32 cy)
     u8 fg = g_fg[idx], bg = g_bg[idx];
     u32 gi;
 
+    if (g_gfx)
+        fb_mouse_hide();
     if (ch >= FBFONT_FIRST && ch < FBFONT_FIRST + FBFONT_COUNT)
         gi = (u32)(ch - FBFONT_FIRST);
     else
@@ -212,6 +358,8 @@ static void fb_draw_cell(u32 cx, u32 cy)
                 line[xx] = px_idx;
         }
     }
+    if (g_gfx)
+        fb_mouse_show();
 }
 
 /* Перерисовать ячейку; on != 0 — подчёркнуть курсор (нижние 3 пикселя) */
@@ -228,6 +376,8 @@ static void fb_clear(u8 bg, u32 first_row)
     u32 first = g_pitch * FB_CELL_H * first_row;
     u32 total = g_pitch * g_h;
 
+    if (g_gfx)
+        fb_mouse_hide();
     if ((g_pitch & 3) == 0) {
         volatile u32 *p = (volatile u32 *)g_fb;
         u32 v = (g_fb_bpp == 32) ? fb_pixel(bg) : (u32)bg * 0x01010101u;
@@ -243,10 +393,14 @@ static void fb_clear(u8 bg, u32 first_row)
         g_fg[i] = FB_DEFAULT_FG;
         g_bg[i] = FB_DEFAULT_BG;
     }
+    if (g_gfx)
+        fb_mouse_show();
 }
 
 static void fb_scroll(void)
 {
+    if (g_gfx)
+        fb_mouse_hide();
     if (fb_drawn_x >= 0 && fb_drawn_y >= 0 &&
         (u32)fb_drawn_x < g_cols && (u32)fb_drawn_y < g_rows)
         fb_cursor_at((u32)fb_drawn_x, (u32)fb_drawn_y, 0);
@@ -279,6 +433,8 @@ static void fb_scroll(void)
         g_fg[i] = FB_DEFAULT_FG;
         g_bg[i] = FB_DEFAULT_BG;
     }
+    if (g_gfx)
+        fb_mouse_show();
 }
 
 static void fb_newline(void)
@@ -348,6 +504,11 @@ void vga_init_framebuffer(unsigned int addr, unsigned int pitch,
     if (g_cols < 1 || g_rows <= CONSOLE_TOP) return;
     if (g_cols > FB_MAX_COLS) g_cols = FB_MAX_COLS;
     if (g_rows > FB_MAX_ROWS) g_rows = FB_MAX_ROWS;
+    fb_mouse_visible = 0;
+    fb_mouse_drawn = 0;
+    fb_mouse_nest = 0;
+    fb_mouse_x = (int)g_w / 2;
+    fb_mouse_y = (int)g_h / 2;
     g_gfx = 1;
     if (g_fb_bpp == 8)
         fb_load_palette(); /* стандартная 256-цветная палитра (BIOS может не прошить её);
@@ -630,6 +791,50 @@ unsigned vga_screen_cols(void)
 unsigned vga_screen_rows(void)
 {
     return g_gfx ? g_rows : VGA_HEIGHT;
+}
+
+/* ---- Программный курсор мыши (framebuffer) ------------------------- */
+
+int vga_mouse_supported(void)
+{
+    return g_gfx ? 1 : 0;
+}
+
+void vga_mouse_set_pos(int x, int y)
+{
+    if (!g_gfx)
+        return;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if ((u32)x >= g_w) x = (int)g_w - 1;
+    if ((u32)y >= g_h) y = (int)g_h - 1;
+    fb_mouse_hide();
+    fb_mouse_x = x;
+    fb_mouse_y = y;
+    fb_mouse_visible = 1;
+    fb_mouse_show();
+}
+
+void vga_mouse_move(int dx, int dy)
+{
+    if (!g_gfx)
+        return;
+    int nx = fb_mouse_x + dx;
+    int ny = fb_mouse_y + dy;
+    vga_mouse_set_pos(nx, ny);
+}
+
+void vga_mouse_center(void)
+{
+    if (!g_gfx)
+        return;
+    vga_mouse_set_pos((int)g_w / 2, (int)g_h / 2);
+}
+
+void vga_mouse_get_pos(int *x, int *y)
+{
+    if (x) *x = g_gfx ? fb_mouse_x : 0;
+    if (y) *y = g_gfx ? fb_mouse_y : 0;
 }
 
 // Установка курсора в заданные координаты (для корректного вывода)

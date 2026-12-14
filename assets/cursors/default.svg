@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
+     viewBox="0 0 24 24" data-hotspot-x="1" data-hotspot-y="1">
+  <title>DeltaOS mouse pointer</title>
+  <desc>White arrow with a black outline; hotspot at the tip (1, 1).</desc>
+  <polygon points="1,1 1,21.5 6.5,16.5 9.8,23 14.2,21 10.8,15 18.5,15"
+           fill="#000000"/>
+  <polygon points="3,4.2 3,17.8 6.8,14.3 10.2,20.5 12.3,19.5 8.8,13.2 14.7,13.2"
+           fill="#ffffff"/>
+</svg>

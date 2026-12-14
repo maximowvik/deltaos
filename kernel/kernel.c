@@ -21,6 +21,7 @@
 #include "timer.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
+#include "input/mouse/mouse.h"
 #include "drivers/usb/usb.h"
 
 /* Мост кучи к физическому аллокатору: paging identity-картит память,
@@ -223,6 +224,10 @@ int main(void)
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'I'), "Nd"((uint16_t)0xE9));
 
     keyboard_init();
+    if (mouse_init())
+        klog_print(KLOG_INFO, "[mouse] PS/2 mouse ready, cursor centered\n");
+    else
+        klog_print(KLOG_WARNING, "[mouse] PS/2 mouse not detected\n");
     usb_init(); /* UHCI + HID boot keyboard, если контроллер есть */
 
     syscall_init(); /* int 0x80 для пользовательских ELF-программ */

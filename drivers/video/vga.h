@@ -79,6 +79,15 @@ void vga_update_cursor_hw(void);
 /* Backspace support */
 void vga_backspace(void);
 
+/* Mouse pointer overlay in the framebuffer console.  The bitmap is
+ * rasterized from assets/cursors/default.svg at build time; in VGA text
+ * mode these calls are harmless no-ops. */
+int  vga_mouse_supported(void);
+void vga_mouse_set_pos(int x, int y);
+void vga_mouse_move(int dx, int dy);
+void vga_mouse_center(void);
+void vga_mouse_get_pos(int *x, int *y);
+
 /* Save/restore the visible console before/after full-screen TUI programs. */
 void vga_screen_save(void);
 void vga_screen_restore(void);

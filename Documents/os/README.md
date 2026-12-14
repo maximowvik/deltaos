@@ -96,6 +96,12 @@
 - Диагностика: команда shell `usb` (`controllers`, `keyboard`, число
   отчётов/клавиш и `hubs`); тест `make test-usb-qemu` проверяет корневой
   порт, клавиатуру через хаб и автоповтор.
+- [Мышь и графический курсор](1.7.6-mouse.md) — polled-драйвер PS/2
+  auxiliary port `drivers/input/mouse/ps2_mouse.c`, маршрутизация AUX-байтов
+  из `ps2.c`, SVG-исходник `assets/cursors/default.svg` и генератор
+  `tools/svg_to_cursor.py` → `drivers/video/mouse_cursor.h`; программный
+  курсор в framebuffer'е (`vga_mouse_*`), команда shell `mouse`, тесты
+  `test-mouse-cursor`/`test-mouse-qemu`.
 
 ## Пользовательские программы
 
@@ -151,6 +157,8 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-iso9660` | `tests/test_iso9660.c` | host: ISO9660/Joliet драйвер (mount/list/stat/read, multi-extent, чередование монтов) |
 | `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD приводом 1 (`lsblk`, `ls 1:/`, read-only) и загрузка только с CD |
 | `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
+| `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
+| `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

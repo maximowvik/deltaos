@@ -141,6 +141,7 @@ PS2_C          := $(SRC_DIR)/drivers/input/keyboard/ps2.c
 KB_C           := $(SRC_DIR)/drivers/input/keyboard/keyboard.c
 USB_UHCI_C     := $(SRC_DIR)/drivers/usb/uhci.c
 USB_KBD_C      := $(SRC_DIR)/drivers/usb/usb_keyboard.c
+MOUSE_C        := $(SRC_DIR)/drivers/input/mouse/ps2_mouse.c
 
 # Object files
 MBR_BIN        := $(BUILD_DIR)/mbr.bin
@@ -162,6 +163,7 @@ PS2_O          := $(KERNEL_DIR)/ps2.o
 KB_O           := $(KERNEL_DIR)/keyboard.o
 USB_UHCI_O     := $(KERNEL_DIR)/uhci.o
 USB_KBD_O      := $(KERNEL_DIR)/usb_keyboard.o
+MOUSE_O        := $(KERNEL_DIR)/ps2_mouse.o
 
 KERNEL_ELF     := $(KERNEL_DIR)/kernel.elf
 KERNEL_BIN     := $(KERNEL_DIR)/kernel.bin
@@ -204,7 +206,7 @@ ISO_EFI_OPT    :=
 endif
 
 KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
-                  $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) \
+                  $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(MOUSE_O) \
                   $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
                   $(KERNEL_DIR)/block.o \
@@ -330,7 +332,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -400,6 +402,12 @@ test-input-qemu:
 
 test-usb-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_usb_keyboard_qemu.py
+
+test-mouse-cursor:
+	$(PYTHON) $(SRC_DIR)/tests/test_mouse_cursor.py
+
+test-mouse-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_mouse_qemu.py
 
 test-keyinput: $(BUILD_DIR)/keyinput-test
 	$<
@@ -556,7 +564,7 @@ $(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/fil
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h | $(KERNEL_DIR)
+$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/drivers/video/mouse_cursor.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling vga.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -578,8 +586,12 @@ $(RTC_FORMAT_O): $(RTC_FORMAT_C) $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drive
 $(STATUS_O): $(STATUS_C) $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(PS2_O): $(PS2_C) | $(KERNEL_DIR)
+$(PS2_O): $(PS2_C) $(SRC_DIR)/drivers/input/keyboard/ps2.h $(SRC_DIR)/drivers/input/keyboard/keyboard.h $(SRC_DIR)/drivers/input/mouse/mouse.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling ps2.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(MOUSE_O): $(MOUSE_C) $(SRC_DIR)/drivers/input/mouse/mouse.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling ps2_mouse.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KB_O): $(KB_C) $(SRC_DIR)/drivers/input/keyboard/keyboard.h $(SRC_DIR)/drivers/input/keyboard/ps2.h $(SRC_DIR)/drivers/usb/usb.h | $(KERNEL_DIR)
@@ -816,6 +828,8 @@ help:
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
 	@echo "  test-usb-qemu     - Проверка UHCI, USB-хаба, HID boot-клавиатуры и автоповтора в QEMU"
+	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
+	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
 	@echo "  test-exceptions-qemu - Проверка исключений в QEMU (shell fault div0|gp|pf, маркер E)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"

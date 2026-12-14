@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "keyboard.h"
 #include "ps2.h"
+#include "drivers/input/mouse/mouse.h"
 
 /* PS/2 keyboard polling driver.
  * Project runs without an IDT / IRQs, so keys are read by polling
@@ -100,6 +101,12 @@ static int ps2_poll_byte(void)
         return 0; /* no data */
 
     uint8_t sc = inb(0x60);
+    if (status & 0x20) {
+        /* Auxiliary port byte (PS/2 mouse): route it to the mouse decoder
+         * instead of treating it as a keyboard scan code. */
+        ps2_mouse_handle_byte(sc);
+        return 0;
+    }
 
     /* Second byte of an extended (0xE0-prefixed) key: arrows & friends.
      * Break codes (bit 7) just release the key and are ignored. */

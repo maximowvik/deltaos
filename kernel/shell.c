@@ -17,6 +17,7 @@
 #include "version.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
+#include "input/mouse/mouse.h"
 #include "drivers/usb/usb.h"
 
 /* Command line buffer and 10-entry history (oldest at [0]). */
@@ -239,6 +240,7 @@ static void shell_help(void) {
     dbg_print("  heap         - Show kernel slab allocator statistics (1.2.3)\n");
     dbg_print("  exc          - Show CPU exception statistics (1.3.2)\n");
     dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
+    dbg_print("  mouse        - Show PS/2 mouse status and cursor position\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
@@ -729,6 +731,17 @@ static void shell_execute(const char* cmd) {
                   usb_keyboard_reports(), usb_keyboard_keystrokes(),
                   usb_hub_count());
         out(buf, present ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
+    } else if (str_eq(cmd, "mouse")) {
+        char buf[128];
+        int mx = 0, my = 0;
+        unsigned buttons = 0;
+        mouse_get_state(&mx, &my, &buttons);
+        ksnprintf(buf, sizeof(buf),
+                  "Mouse: present=%s graphics=%s x=%d y=%d buttons=%u packets=%u\n",
+                  mouse_present() ? "yes" : "no",
+                  vga_mouse_supported() ? "yes" : "no",
+                  mx, my, buttons, mouse_packet_count());
+        out(buf, mouse_present() ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
     } else if (str_eq(cmd, "fault")) {
         shell_fault("");
     } else if (cmd[0] == 'f' && cmd[1] == 'a' && cmd[2] == 'u' && cmd[3] == 'l' &&
@@ -885,6 +898,7 @@ void shell_main(void) {
         int key = keyboard_poll_key();
         if (key)
             shell_handle_key(key);
+        mouse_poll();
         status_poll();
     }
 }

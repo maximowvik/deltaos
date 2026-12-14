@@ -1,0 +1,23 @@
+#ifndef DRIVERS_INPUT_MOUSE_MOUSE_H
+#define DRIVERS_INPUT_MOUSE_MOUSE_H
+
+#include <stdint.h>
+
+#define MOUSE_BTN_LEFT   0x01u
+#define MOUSE_BTN_RIGHT  0x02u
+#define MOUSE_BTN_MIDDLE 0x04u
+
+/* Polled PS/2 auxiliary-port mouse.  mouse_init() enables the aux port and
+ * data reporting; mouse_poll() drains pending aux bytes.  Keyboard polling
+ * also feeds aux bytes to the same decoder, so movement is not lost when a
+ * caller only polls the unified keyboard API. */
+int  mouse_init(void);
+int  mouse_poll(void);
+int  mouse_present(void);
+unsigned mouse_packet_count(void);
+void mouse_get_state(int *x, int *y, unsigned *buttons);
+
+/* Called by the 8042 keyboard poller when it sees an AUX byte (status bit 5). */
+void ps2_mouse_handle_byte(uint8_t byte);
+
+#endif /* DRIVERS_INPUT_MOUSE_MOUSE_H */
