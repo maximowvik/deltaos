@@ -1,0 +1,65 @@
+#include "pic.h"
+#include <stdint.h>
+
+/* Minimal port I/O */
+static inline void outb(uint16_t port, uint8_t val)
+{
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline uint8_t inb(uint16_t port)
+{
+    uint8_t val;
+    __asm__ volatile("inb %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+void pic_init(void)
+{
+    /* ── Master PIC ────────────────────────────────────────────── */
+    outb(PIC1_COMMAND, ICW1_MASTER); /* ICW1: edge-triggered, cascaded */
+    outb(PIC1_DATA, ICW2_MASTER);    /* ICW2: base = 0x20 (vector 32) */
+    outb(PIC1_DATA, ICW3_MASTER);    /* ICW3: slave on IR2 of master */
+    outb(PIC1_DATA, ICW4_MASTER);    /* ICW4: 8086 mode */
+
+    /* ── Slave PIC ─────────────────────────────────────────────── */
+    outb(PIC2_COMMAND, ICW1_SLAVE);  /* ICW1: edge-triggered, cascaded */
+    outb(PIC2_DATA, ICW2_SLAVE);     /* ICW2: base = 0x28 (vector 40) */
+    outb(PIC2_DATA, ICW3_SLAVE);     /* ICW3: slave ID = 2 → on IR2 of master */
+    outb(PIC2_DATA, ICW4_SLAVE);     /* ICW4: 8086 mode */
+
+    /* ── Disable all IRQs ──────────────────────────────────────── */
+    outb(PIC1_DATA, 0xFF);  /* master mask: all disabled */
+    outb(PIC2_DATA, 0xFF);  /* slave mask: all disabled */
+}
+
+void pic_enable_irq(uint8_t irq)
+{
+    if (irq < 8) {
+        /* IRQ 0..7 → master PIC data port 0x21 */
+        uint8_t mask = inb(PIC1_DATA) & ~(1u << irq);
+        outb(PIC1_DATA, mask);
+    } else {
+        /* IRQ 8..15 → slave PIC data port 0xA1 */
+        uint8_t mask = inb(PIC2_DATA) & ~(1u << (irq - 8));
+        outb(PIC2_DATA, mask);
+    }
+}
+
+void pic_send_eoi(uint8_t irq)
+{
+    if (irq == 0xFF) {
+        outb(PIC1_COMMAND, 0x20);
+        outb(PIC2_COMMAND, 0x20);
+        return;
+    }
+    if (irq < 8) {
+        outb(PIC1_COMMAND, 0x20);
+    } else {
+        /* IRQ 8..15 приходят через каскад master'а на IR2 — EOI
+         * нужен обоим контроллерам, иначе master не примет
+         * следующее прерывание от slave. */
+        outb(PIC2_COMMAND, 0x20);
+        outb(PIC1_COMMAND, 0x20);
+    }
+}

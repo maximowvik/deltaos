@@ -7,10 +7,12 @@
 #include "part.h"
 #include "fatmap.h"
 #include "drivers/filesystem/ntfs/ntfs_delta.h"
+#include "iso9660.h"
 
 /* Filesystem layer: physical IDE drive -> volume (whole disk or one
- * MBR/GPT partition) -> FAT12/16/32, exFAT (FatFs) or NTFS (read-only,
- * GRUB driver in drivers/filesystem/ntfs/). Path prefixes:
+ * MBR/GPT partition) -> FAT12/16/32, exFAT (FatFs), NTFS (read-only,
+ * GRUB driver in drivers/filesystem/ntfs/) or ISO9660 on CD/DVD
+ * (read-only, drivers/filesystem/iso9660.c). Path prefixes:
  *   N:/path     auto volume of physical drive N (first FAT partition,
  *               else first NTFS partition, else whole-disk filesystem;
  *               historical form, N=0 primary master, 1 secondary master)
@@ -41,6 +43,8 @@ typedef struct {
     int fat_mounted;
     delta_ntfs_t ntfs;
     int ntfs_mounted;
+    delta_iso_t iso;
+    int iso_mounted;
     int label_ready;
     char label[32];
 } fs_volume_t;
@@ -226,6 +230,18 @@ static int volume_is_fat(const fs_volume_t *vol)
            vol->kind == FSK_FAT32 || vol->kind == FSK_EXFAT;
 }
 
+static int volume_is_iso(const fs_volume_t *vol)
+{
+    return vol->kind == FSK_ISO9660 && !vol->auto_fallback;
+}
+
+/* NTFS and ISO9660 volumes are read-only. */
+static int volume_is_readonly_fs(const fs_volume_t *vol)
+{
+    return (vol->kind == FSK_NTFS || vol->kind == FSK_ISO9660) &&
+           !vol->auto_fallback;
+}
+
 /* Give a volume a free FatFs logical drive and publish the
  * (physical, offset, size) mapping the diskio layer needs. The size
  * bounds all FatFs I/O to this volume, so reads/writes (and f_mkfs)
@@ -254,6 +270,14 @@ static FRESULT ensure_mounted(int vol_idx)
         if (vol->ntfs_mounted) return FR_OK;
         if (delta_ntfs_mount(&vol->ntfs, vol->drive, vol->start)) {
             vol->ntfs_mounted = 1;
+            return FR_OK;
+        }
+        return FR_NO_FILESYSTEM;
+    }
+    if (volume_is_iso(vol)) {
+        if (vol->iso_mounted) return FR_OK;
+        if (delta_iso_mount(&vol->iso, vol->drive)) {
+            vol->iso_mounted = 1;
             return FR_OK;
         }
         return FR_NO_FILESYSTEM;
@@ -338,6 +362,11 @@ static FRESULT check_bare_directory(int vol_idx, const char *bare)
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         int is_dir = 0;
         if (!delta_ntfs_stat(&vol->ntfs, bare, &is_dir, NULL)) return FR_NO_PATH;
+        return is_dir ? FR_OK : FR_NO_PATH;
+    }
+    if (volume_is_iso(vol)) {
+        int is_dir = 0;
+        if (!delta_iso_stat(&vol->iso, bare, &is_dir, NULL)) return FR_NO_PATH;
         return is_dir ? FR_OK : FR_NO_PATH;
     }
     {
@@ -504,7 +533,8 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
 
     trailing_slash = strlen(segment) > 0 && segment[strlen(segment) - 1] == '/';
     {
-        int allow_space = (volume_tab[vol_idx].kind == FSK_NTFS);
+        int allow_space = (volume_tab[vol_idx].kind == FSK_NTFS ||
+                           volume_tab[vol_idx].kind == FSK_ISO9660);
         p = segment;
         while (*p) {
             const char *start;
@@ -607,6 +637,9 @@ static void volume_label(int vol_idx, char *buf, unsigned capacity)
             vol->label_ready = 1;
         }
         copy_text(buf, capacity, vol->label);
+    } else if (volume_is_iso(vol)) {
+        if (ensure_mounted(vol_idx) == FR_OK)
+            (void)delta_iso_label(&vol->iso, buf, capacity);
     } else if (volume_is_fat(vol)) {
         char tmp[32];
         part_fat_label(vol->drive, vol->start, tmp, sizeof(tmp));
@@ -641,7 +674,8 @@ static void print_drives(int detailed)
         append_text(line, sizeof(line), &len, " ");
         append_text(line, sizeof(line), &len, size);
         if (detailed) {
-            append_text(line, sizeof(line), &len, " disk");
+            append_text(line, sizeof(line), &len,
+                        block_kind(drive) == BLOCK_KIND_ATAPI ? " cdrom" : " disk");
         }
         append_text(line, sizeof(line), &len, "\n");
         print(line);
@@ -735,7 +769,19 @@ static int ntfs_list_cb(const char *name, int is_dir, void *ctx)
 
 static void print_volume_readonly(void)
 {
-    output("Read-only filesystem (NTFS volumes are read-only)\n", VGA_LIGHTRED);
+    output("Read-only filesystem (NTFS and CD/DVD volumes are read-only)\n", VGA_LIGHTRED);
+}
+
+/* ISO9660 names arrive decoded (version suffix stripped, Joliet
+ * folded to ASCII); "." and ".." are already filtered by the driver. */
+static int iso_list_cb(const char *name, int is_dir, void *ctx)
+{
+    (void)ctx;
+    if (!name || !name[0]) return 0;
+    print(is_dir ? "[dir]  " : "[file] ");
+    print(name);
+    print("\n");
+    return 0;
 }
 
 void fs_set_output(void (*writer)(const char *, unsigned short))
@@ -854,6 +900,10 @@ static void do_mkfs(const char *argument)
         print("mkfs: no such drive\n");
         return;
     }
+    if (block_kind(drive) == BLOCK_KIND_ATAPI) {
+        print("mkfs: CD/DVD drives are read-only media\n");
+        return;
+    }
     table = get_table(drive);
     if (!table) {
         print("mkfs: no such drive\n");
@@ -956,7 +1006,7 @@ void fs_command(const char *command, const char *argument)
     if (r != FR_OK) { error(r); return; }
     vol = &volume_tab[res.vol_idx];
 
-    if (vol->kind == FSK_NTFS && !vol->auto_fallback && !list && !cat) {
+    if (volume_is_readonly_fs(vol) && !list && !cat) {
         print_volume_readonly();
         return;
     }
@@ -970,6 +1020,11 @@ void fs_command(const char *command, const char *argument)
             struct ntfs_list_ctx ctx;
             ctx.failed = 0;
             if (!delta_ntfs_list(&vol->ntfs, res.bare, ntfs_list_cb, &ctx))
+                error(FR_NO_PATH);
+            return;
+        }
+        if (volume_is_iso(vol)) {
+            if (!delta_iso_list(&vol->iso, res.bare, iso_list_cb, 0))
                 error(FR_NO_PATH);
             return;
         }
@@ -1017,6 +1072,35 @@ void fs_command(const char *command, const char *argument)
                 print(buf);
             }
             delta_ntfs_close_file(file);
+            return;
+        }
+        if (volume_is_iso(vol)) {
+            int is_dir = 0;
+            static delta_iso_file_t iso_file;
+            static char buf[512];
+            if (!delta_iso_stat(&vol->iso, res.bare, &is_dir, NULL)) {
+                error(FR_NO_PATH);
+                return;
+            }
+            if (is_dir) {
+                output("cat: Is a directory\n", VGA_LIGHTRED);
+                return;
+            }
+            if (!delta_iso_open_file(&vol->iso, res.bare, &iso_file)) {
+                error(FR_NO_PATH);
+                return;
+            }
+            for (;;) {
+                int n = delta_iso_read_file(&iso_file, buf, sizeof(buf));
+                if (n < 0) {
+                    output("cat: read error\n", VGA_LIGHTRED);
+                    return;
+                }
+                if (n == 0) break;
+                buf[n] = '\0';
+                print(buf);
+            }
+            delta_iso_close_file(&iso_file);
             return;
         }
         {
@@ -1180,6 +1264,32 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
         return 1;
     }
 
+    if (volume_is_iso(vol)) {
+        static delta_iso_file_t iso_file;
+        int is_dir = 0;
+        uint64_t size = 0;
+        unsigned total = 0;
+        if (!delta_iso_stat(&vol->iso, res.bare, &is_dir, &size) || is_dir)
+            return 0;
+        if (size > capacity) return 0;
+        if (!delta_iso_open_file(&vol->iso, res.bare, &iso_file)) return 0;
+        for (;;) {
+            int n;
+            if (total >= capacity) break;
+            n = delta_iso_read_file(&iso_file, (char *)buffer + total,
+                                    capacity - total);
+            if (n < 0) {
+                delta_iso_close_file(&iso_file);
+                return 0;
+            }
+            if (n == 0) break;
+            total += (unsigned)n;
+        }
+        delta_iso_close_file(&iso_file);
+        if (out_len) *out_len = total;
+        return 1;
+    }
+
     {
         FILINFO info;
         FIL file;
@@ -1218,8 +1328,8 @@ int fs_write_file_full(const char *path, const void *buffer, unsigned length)
     r = resolve_path(path, &res, 0);
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
-    if (vol->kind == FSK_NTFS && !vol->auto_fallback)
-        return 0; /* NTFS is read-only in DeltaOS */
+    if (volume_is_readonly_fs(vol))
+        return 0; /* NTFS and ISO9660 are read-only in DeltaOS */
 
     r = f_open(&file, res.fatpath, FA_WRITE | FA_CREATE_ALWAYS);
     if (r != FR_OK) return 0;

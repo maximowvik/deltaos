@@ -75,11 +75,28 @@ static int classify_boot_sector(const unsigned char *sec)
     return FSK_NONE;
 }
 
+/* ISO9660 volume descriptor scan on ATAPI units: the first descriptor
+ * sits at byte 32768 (16th 2048-byte block = 512-sector start+64).
+ * Only ATAPI drives are checked, so stray "CD001" bytes inside a hard
+ * disk image cannot misclassify a FAT/NTFS volume. */
+static int probe_iso9660(unsigned drive, uint32_t start_sector)
+{
+    unsigned char sec[512];
+    if (block_kind(drive) != BLOCK_KIND_ATAPI) return FSK_NONE;
+    if (!block_read(drive, start_sector + 64u, sec)) return FSK_NONE;
+    if (sec[0] != 1 && sec[0] != 2) return FSK_NONE; /* PVD or SVD */
+    if (!same_bytes(sec + 1, "CD001", 5)) return FSK_NONE;
+    return FSK_ISO9660;
+}
+
 int part_probe_fs(unsigned drive, uint32_t start_sector)
 {
     unsigned char sec[512];
+    int kind;
     if (!block_read(drive, start_sector, sec)) return FSK_NONE;
-    return classify_boot_sector(sec);
+    kind = classify_boot_sector(sec);
+    if (kind == FSK_NONE) kind = probe_iso9660(drive, start_sector);
+    return kind;
 }
 
 const char *part_fs_name(int kind)
@@ -90,6 +107,7 @@ const char *part_fs_name(int kind)
     case FSK_FAT32: return "FAT32";
     case FSK_EXFAT: return "exFAT";
     case FSK_NTFS: return "NTFS";
+    case FSK_ISO9660: return "ISO9660";
     case FSK_UNKNOWN: return "unknown";
     default: return "none";
     }
@@ -204,6 +222,13 @@ int part_read_table(unsigned drive, part_table_t *table)
     if (!block_present(drive)) return 0;
     if (!block_read(drive, 0, sec)) return 0;
     table->present = 1;
+
+    if (block_kind(drive) == BLOCK_KIND_ATAPI) {
+        /* CD/DVD: no partition-table model here; the whole disc is one
+         * ISO9660 volume (hybrid GPT layouts on data discs are ignored). */
+        table->whole_disk_fs = probe_iso9660(drive, 0) == FSK_ISO9660;
+        return 1;
+    }
 
     if (sec[510] == 0x55 && sec[511] == 0xaa && sec[446 + 4] == 0xee &&
         read_gpt(drive, table))

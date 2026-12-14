@@ -1,0 +1,394 @@
+/* kernel/exceptions.c — обработка CPU-исключений (TODO 1.3.2).
+ *
+ * Переносимое ядро (без asm): классификация PF/GP по кодам ошибок,
+ * проверка границ стека и canary, статистика, дамп регистров в klog,
+ * точка входа exc_dispatch() для idt.c. Собирается на хосте в
+ * tests/test_exceptions.c (подменяются exc_halt и vmem-доступ к CoW).
+ *
+ * Железная ветка (`__i386__`): границы стека из линкерных символов,
+ * снятие guard-страницы под стеком с карты и периодическая проверка
+ * стека из timer tick. Кадр из idt_common_stub: regs[0..7] — pushal
+ * (EDI,ESI,EBP,ESP,EBX,EDX,ECX,EAX), regs[8]=vector, regs[9]=errcode,
+ * regs[10]=eip, regs[11]=cs, regs[12]=eflags. */
+
+#include "exceptions.h"
+#include "printk.h"
+#include "vmem.h"
+
+#define EXC_STACK_CANARY 0x5A3CC0DEu
+#define EXC_PAGE_SIZE    4096u
+
+static exc_stats_t g_stats;
+static uint32_t g_stack_low;
+static uint32_t g_stack_high;
+static uint32_t g_guard_low;
+static uint32_t g_guard_high;
+static bool g_guard_active;
+
+#if defined(__i386__) && !defined(EXC_HOST_TEST)
+/* В ядре остановка не возвращается: cli + бесконечный hlt. */
+__attribute__((weak)) void exc_halt(void)
+{
+    for (;;) {
+        __asm__ volatile("cli; hlt");
+    }
+}
+#else
+/* Хост: слабая версия ничего не делает; тест переопределит сильной. */
+__attribute__((weak)) void exc_halt(void)
+{
+}
+#endif
+
+void exc_init(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < EXC_VECTOR_COUNT; i++)
+        g_stats.per_vector[i] = 0;
+    g_stats.total = 0;
+    g_stats.fatal = 0;
+    g_stats.cow_resolved = 0;
+    g_stats.stack_faults = 0;
+    g_stats.last_vector = 0;
+    g_stats.last_err = 0;
+    g_stats.last_cr2 = 0;
+    g_stats.last_eip = 0;
+}
+
+void exc_set_stack_bounds(uint32_t low, uint32_t high,
+                          uint32_t guard_low, uint32_t guard_high)
+{
+    g_stack_low = low;
+    g_stack_high = high;
+    g_guard_low = guard_low;
+    g_guard_high = guard_high;
+    g_guard_active = false;
+    if (low != 0) {
+        volatile uint32_t *canary = (volatile uint32_t *)(uintptr_t)low;
+        *canary = EXC_STACK_CANARY;
+    }
+}
+
+const char *exception_name(uint32_t vector)
+{
+    switch (vector) {
+    case 0:  return "divide-error";
+    case 1:  return "debug";
+    case 2:  return "non-maskable-interrupt";
+    case 3:  return "breakpoint";
+    case 4:  return "overflow";
+    case 5:  return "bound-range-exceeded";
+    case 6:  return "invalid-opcode";
+    case 7:  return "device-not-available";
+    case 8:  return "double-fault";
+    case 9:  return "coprocessor-segment-overrun";
+    case 10: return "invalid-tss";
+    case 11: return "segment-not-present";
+    case 12: return "stack-segment-fault";
+    case 13: return "general-protection";
+    case 14: return "page-fault";
+    case 15: return "reserved";
+    case 16: return "x87-floating-point-error";
+    case 17: return "alignment-check";
+    case 18: return "machine-check";
+    case 19: return "simd-floating-point-exception";
+    case 20: return "virtualization-exception";
+    case 21: return "control-protection-exception";
+    case 22: return "hv-injection-exception";
+    case 23: return "vmm-communication-exception";
+    case 24: return "security-exception";
+    default: return vector < EXC_VECTOR_COUNT ? "reserved" : "unknown";
+    }
+}
+
+void exc_decode_page_fault(uint32_t err_code, exc_pf_info_t *out)
+{
+    if (!out)
+        return;
+    out->present = (err_code & 0x01u) != 0;
+    out->write = (err_code & 0x02u) != 0;
+    out->user = (err_code & 0x04u) != 0;
+    out->reserved = (err_code & 0x08u) != 0;
+    out->instruction_fetch = (err_code & 0x10u) != 0;
+    out->protection_key = (err_code & 0x20u) != 0;
+    out->shadow_stack = (err_code & 0x40u) != 0;
+}
+
+void exc_decode_segment_error(uint32_t err_code, exc_segment_error_t *out)
+{
+    if (!out)
+        return;
+    out->selector = err_code;
+    out->index = (err_code >> 3) & 0x1FFFu;
+    out->ti = (err_code & 0x04u) != 0;
+    out->external = (err_code & 0x01u) != 0;
+    out->idt = (err_code & 0x02u) != 0;
+}
+
+bool exc_stack_pointer_overflowed(uint32_t esp)
+{
+    if (g_stack_low == 0 || g_stack_high <= g_stack_low)
+        return false;
+    return esp < g_stack_low || esp >= g_stack_high;
+}
+
+bool exc_stack_pointer_critical(uint32_t esp)
+{
+    if (g_stack_low == 0 || g_stack_high <= g_stack_low)
+        return false;
+    return esp < g_stack_low + EXC_STACK_CRITICAL_MARGIN;
+}
+
+bool exc_is_stack_overflow_pf(uint32_t cr2)
+{
+    if (g_guard_high > g_guard_low)
+        return cr2 >= g_guard_low && cr2 < g_guard_high;
+    if (g_stack_low >= EXC_PAGE_SIZE)
+        return cr2 >= g_stack_low - EXC_PAGE_SIZE && cr2 < g_stack_low;
+    return false;
+}
+
+bool exc_stack_canary_intact(void)
+{
+    if (g_stack_low == 0)
+        return true;
+    return *(volatile uint32_t *)(uintptr_t)g_stack_low == EXC_STACK_CANARY;
+}
+
+bool exc_guard_page_active(void)
+{
+    return g_guard_active;
+}
+
+uint32_t exc_stack_guard_address(void)
+{
+    return g_guard_low;
+}
+
+uint32_t exc_stack_low(void)
+{
+    return g_stack_low;
+}
+
+uint32_t exc_stack_high(void)
+{
+    return g_stack_high;
+}
+
+void exc_get_stats(exc_stats_t *out)
+{
+    if (out)
+        *out = g_stats;
+}
+
+static void exc_dump_regs(const uint32_t *frame)
+{
+    uint32_t v[13];
+    uint32_t i;
+
+    for (i = 0; i < 13u; i++)
+        v[i] = frame ? frame[i] : 0;
+
+    klog_print(KLOG_EMERG,
+               "![exc] regs eip=0x%x cs=0x%x eflags=0x%x esp=0x%x ebp=0x%x\n",
+               v[10], v[11], v[12], v[3], v[2]);
+    klog_print(KLOG_EMERG,
+               "![exc] eax=0x%x ebx=0x%x ecx=0x%x edx=0x%x esi=0x%x edi=0x%x\n",
+               v[7], v[4], v[6], v[5], v[1], v[0]);
+}
+
+static exc_result_t exc_fatal(const uint32_t *frame)
+{
+    exc_dump_regs(frame);
+    g_stats.fatal++;
+    exc_halt();
+    return EXC_FATAL; /* на железе недостижимо: halt не возвращается */
+}
+
+static void exc_log_segment_error(const char *tag, uint32_t vector, uint32_t err)
+{
+    exc_segment_error_t seg;
+
+    exc_decode_segment_error(err, &seg);
+    klog_print(KLOG_EMERG,
+               "![exc] %s vector=%u err=0x%x selector=0x%x index=%u ti=%d idt=%d ext=%d\n",
+               tag, vector, err, seg.selector, seg.index,
+               seg.ti ? 1 : 0, seg.idt ? 1 : 0, seg.external ? 1 : 0);
+}
+
+exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
+                          const uint32_t *frame, uint32_t cr2)
+{
+    exc_pf_info_t pf;
+    uint32_t esp = frame ? frame[3] : 0;
+    bool stack_counted = false;
+
+    g_stats.total++;
+    if (vector < EXC_VECTOR_COUNT)
+        g_stats.per_vector[vector]++;
+    g_stats.last_vector = vector;
+    g_stats.last_err = err_code;
+    g_stats.last_cr2 = cr2;
+    g_stats.last_eip = frame ? frame[10] : 0;
+
+    /* Переполнение стека видно и до разбора вектора: кадр уже не умещается. */
+    if (frame && exc_stack_pointer_overflowed(esp)) {
+        g_stats.stack_faults++;
+        stack_counted = true;
+        klog_print(KLOG_EMERG,
+                   "![exc] stack-overflow: esp=0x%x outside stack [0x%x,0x%x)\n",
+                   esp, g_stack_low, g_stack_high);
+    }
+    if (!exc_stack_canary_intact()) {
+        if (!stack_counted) {
+            g_stats.stack_faults++;
+            stack_counted = true;
+        }
+        klog_print(KLOG_EMERG,
+                   "![exc] stack-overflow: stack canary smashed at 0x%x\n",
+                   g_stack_low);
+    }
+
+    if (vector == EXC_VEC_PAGE_FAULT) {
+        exc_decode_page_fault(err_code, &pf);
+        /* Детали PF печатаем только на фатальном пути: разрешённый CoW
+         * (штатная проба vmem при загрузке) не должен шуметь в EMERG. */
+        if (exc_is_stack_overflow_pf(cr2)) {
+            klog_print(KLOG_EMERG,
+                       "![exc] page-fault vector=14 err=0x%x cr2=0x%x present=%d write=%d user=%d instr=%d reserved=%d\n",
+                       err_code, cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
+                       pf.user ? 1 : 0, pf.instruction_fetch ? 1 : 0,
+                       pf.reserved ? 1 : 0);
+            if (!stack_counted)
+                g_stats.stack_faults++;
+            klog_print(KLOG_EMERG,
+                       "![exc] stack-overflow: cr2=0x%x in kernel stack guard page\n",
+                       cr2);
+            return exc_fatal(frame);
+        }
+        /* CoW (1.2.2): запись в общую read-only страницу разрешается
+         * копированием/возвратом writable — iret повторит инструкцию. */
+        {
+            vm_space_t *space = vmem_current_space();
+
+            if (space && vm_handle_page_fault(space, cr2, err_code)) {
+                g_stats.cow_resolved++;
+                return EXC_RESUMED;
+            }
+        }
+        klog_print(KLOG_EMERG,
+                   "![exc] page-fault vector=14 err=0x%x cr2=0x%x present=%d write=%d user=%d instr=%d reserved=%d\n",
+                   err_code, cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
+                   pf.user ? 1 : 0, pf.instruction_fetch ? 1 : 0,
+                   pf.reserved ? 1 : 0);
+        klog_print(KLOG_EMERG, "![exc] page-fault reason=%s\n",
+                   pf.reserved ? "reserved-bit" :
+                   !pf.present ? "not-present" :
+                   pf.instruction_fetch ? "instruction-fetch-protection" :
+                   "protection-violation");
+        return exc_fatal(frame);
+    }
+
+    switch (vector) {
+    case EXC_VEC_DIVIDE_ERROR:
+        klog_print(KLOG_EMERG,
+                   "![exc] divide-error vector=0 err=0x%x (fatal in kernel)\n",
+                   err_code);
+        return exc_fatal(frame);
+    case EXC_VEC_GENERAL_PROT:
+        exc_log_segment_error("general-protection", vector, err_code);
+        return exc_fatal(frame);
+    case EXC_VEC_STACK_FAULT:
+        if (!stack_counted)
+            g_stats.stack_faults++;
+        exc_log_segment_error("stack-segment-fault", vector, err_code);
+        klog_print(KLOG_EMERG,
+                   "![exc] stack-overflow: stack-segment fault (esp=0x%x)\n", esp);
+        return exc_fatal(frame);
+    case EXC_VEC_SEG_NOT_PRESENT:
+        exc_log_segment_error("segment-not-present", vector, err_code);
+        return exc_fatal(frame);
+    case EXC_VEC_INVALID_TSS:
+        exc_log_segment_error("invalid-tss", vector, err_code);
+        return exc_fatal(frame);
+    case EXC_VEC_DOUBLE_FAULT:
+        klog_print(KLOG_EMERG,
+                   "![exc] double-fault vector=8 err=0x%x (stack/frame suspect)\n",
+                   err_code);
+        return exc_fatal(frame);
+    default:
+        klog_print(KLOG_EMERG, "![exc] FATAL vector=%u (%s) err=0x%x\n",
+                   vector, exception_name(vector), err_code);
+        return exc_fatal(frame);
+    }
+}
+
+#if defined(__i386__) && !defined(EXC_HOST_TEST)
+
+extern char _stack_start;
+extern char _stack_end;
+extern char _stack_guard_start;
+
+uint32_t exc_current_esp(void)
+{
+    uint32_t esp;
+
+    __asm__ volatile("mov %%esp, %0" : "=r"(esp));
+    return esp;
+}
+
+void exc_init_kernel_stack(void)
+{
+    uint32_t low = (uint32_t)(uintptr_t)&_stack_start;
+    uint32_t high = (uint32_t)(uintptr_t)&_stack_end;
+    uint32_t guard_low = (uint32_t)(uintptr_t)&_stack_guard_start;
+    vm_space_t *space;
+    uint32_t addr;
+    bool guard_off = true;
+
+    exc_set_stack_bounds(low, high, guard_low, low);
+
+    /* Снять guard-страницу с карты: рост стека в неё даст #PF,
+     * который exc_dispatch распознает как stack-overflow по CR2.
+     * Без paging снимать нечего — останется только canary/ESP-проверки. */
+    space = vmem_current_space();
+    if (space && vmem_paging_enabled()) {
+        for (addr = guard_low; addr < low; addr += EXC_PAGE_SIZE) {
+            if (unmap_memory(space, addr) != VM_OK) {
+                guard_off = false;
+                break;
+            }
+        }
+        g_guard_active = guard_off;
+    } else {
+        guard_off = false;
+    }
+
+    klog_print(KLOG_INFO,
+               "[exc] stack 0x%x-0x%x guard=0x%x(%s) canary=ok\n",
+               low, high, guard_low, g_guard_active ? "on" : "off");
+}
+
+bool exc_stack_check_now(void)
+{
+    uint32_t esp;
+
+    if (g_stack_low == 0)
+        return true;
+    esp = exc_current_esp();
+    if (exc_stack_pointer_critical(esp) || !exc_stack_canary_intact()) {
+        g_stats.stack_faults++;
+        g_stats.last_vector = EXC_VEC_STACK_FAULT;
+        g_stats.last_eip = 0;
+        klog_print(KLOG_EMERG,
+                   "![exc] stack-overflow: esp=0x%x low=0x%x canary=%s (timer check)\n",
+                   esp, g_stack_low,
+                   exc_stack_canary_intact() ? "intact" : "smashed");
+        exc_halt();
+        return false; /* на железе недостижимо */
+    }
+    return true;
+}
+
+#endif /* __i386__ */

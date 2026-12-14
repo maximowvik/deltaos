@@ -199,7 +199,7 @@ ISO_EFI_PREREQ :=
 ISO_EFI_OPT    :=
 endif
 
-KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) \
+KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
                   $(KERNEL_DIR)/block.o \
@@ -207,14 +207,15 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(INTERRUPTS_O) \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
-                  $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o \
+                  $(KERNEL_DIR)/iso9660.o \
+                  $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(CPU_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
 $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
 
-$(KERNEL_DIR)/fs.o: $(SRC_DIR)/drivers/filesystem/fs.c $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/fatmap.h $(SRC_DIR)/drivers/filesystem/ntfs/ntfs_delta.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/fs.o: $(SRC_DIR)/drivers/filesystem/fs.c $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/fatmap.h $(SRC_DIR)/drivers/filesystem/ntfs/ntfs_delta.h $(SRC_DIR)/drivers/filesystem/iso9660.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
 
 $(KERNEL_DIR)/block.o: $(SRC_DIR)/drivers/filesystem/block.c $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/ata.h $(SRC_DIR)/drivers/ahci.h $(SRC_DIR)/drivers/floppy.h $(SRC_DIR)/drivers/filesystem/raid.h | $(KERNEL_DIR)
@@ -246,13 +247,16 @@ $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
 $(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/irq.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/idt_asm.o: $(SRC_DIR)/kernel/idt_asm.S | $(KERNEL_DIR)
 	$(CC) -m32 -c $< -o $@
 
 $(KERNEL_DIR)/panic.o: $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/exceptions.o: $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(PRINTK_O): $(PRINTK_C) $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
@@ -265,6 +269,9 @@ $(KERNEL_DIR)/vmem.o: $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DI
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/heap.o: $(SRC_DIR)/kernel/heap.c $(SRC_DIR)/kernel/heap.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/iso9660.o: $(SRC_DIR)/drivers/filesystem/iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(CPU_O): $(CPU_C) $(SRC_DIR)/kernel/cpu.h | $(KERNEL_DIR)
@@ -303,10 +310,19 @@ $(KERNEL_DIR)/floppy.o: $(SRC_DIR)/drivers/floppy.c $(SRC_DIR)/drivers/floppy.h 
 $(KERNEL_DIR)/raid.o: $(SRC_DIR)/drivers/filesystem/raid.c $(SRC_DIR)/drivers/filesystem/raid.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(KERNEL_DIR)/irq.o: $(SRC_DIR)/kernel/irq.c $(SRC_DIR)/kernel/irq.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/timer.o: $(SRC_DIR)/kernel/timer.c $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-nano
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -364,6 +380,24 @@ $(BUILD_DIR)/heap-test: $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c $(
 
 test-heap-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_heap_qemu.py
+
+test-exceptions: $(BUILD_DIR)/exceptions-test
+	$<
+
+$(BUILD_DIR)/exceptions-test: $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c -o $@
+
+test-exceptions-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_exceptions_qemu.py
+
+test-iso9660: $(BUILD_DIR)/iso9660-test
+	$<
+
+$(BUILD_DIR)/iso9660-test: $(SRC_DIR)/tests/test_iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.h $(SRC_DIR)/drivers/filesystem/block.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.c -o $@
+
+test-cdrom:
+	$(PYTHON) $(SRC_DIR)/tests/test_cdrom_qemu.py
 
 test-rtc-format-gnu: $(BUILD_DIR)/rtc-format-gnu-helper
 	$(PYTHON) $(SRC_DIR)/tests/rtc_format_gnu.py $<
@@ -655,7 +689,7 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Mak
 # программы (объект: distr/programs/$(1)/<basename>.o).
 define OBJECT_RULE
 $(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h | $(PROG_BUILD_DIR)/$(1)
-	$(if $(filter %.c,$(2)),$(CC) $(PROG_CFLAGS) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) -c $$< -o $$@,$(CC) -m32 -fno-pie -fno-pic -c $$< -o $$@)
+	$(if $(filter %.c,$(2)),$(CC) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m32 -fno-pie -fno-pic -c $$< -o $$@)
 endef
 
 # Линковка одной программы $(1) -> programs/$(1).elf (+ все её объекты).
@@ -727,6 +761,8 @@ help:
 	@echo "  test-rtc, test-rtc-format, test-rtc-format-gnu, test-fs - Тесты"
 	@echo "  test-fs           - Тесты путей файловой системы (host)"
 	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"
+	@echo "  test-iso9660      - Host-тест ISO9660/Joliet драйвера CD/DVD (read-only)"
+	@echo "  test-cdrom        - Проверка чтения ISO9660 с CD в QEMU (ls, read-only)"
 	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
 	@echo "  test-boot         - Проверка загрузки FAT32 в QEMU"
 	@echo "  test-iso          - Проверка сборки и загрузки ISO в QEMU"
@@ -741,6 +777,8 @@ help:
 	@echo "  test-vmem-qemu    - Проверка включения paging в QEMU (маркеры GMAPKCYV)"
 	@echo "  test-heap         - Host-тесты slab-кучи: kmalloc/kfree, пулы, статистика (пункт 1.2.3)"
 	@echo "  test-heap-qemu    - Проверка инициализации кучи в QEMU (маркеры GMAPKCYVH)"
+	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
+	@echo "  test-exceptions-qemu - Проверка исключений в QEMU (shell fault div0|gp|pf, маркер E)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"
 	@echo "  clean             - Удалить артефакты сборки (готовые programs/*.elf не трогает)"
 	@echo "  help              - Эта справка"

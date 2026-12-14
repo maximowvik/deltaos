@@ -6,16 +6,16 @@
  * fault. Теперь idt_init() ставит все 256 векторов: исключения
  * уходят в общий обработчик ниже, 0x80 — в syscall_entry.
  *
- * Обработчик исключений не зависит от VGA: пишет только в ранний printk
- * (пункт 1.1.4 TODO: debugcon 0xE9 + журнал klog, без фильтра уровня,
- * чтобы сбой не потерялся при поднятом пороге) и останавливает CPU.
- * Для IRQ (векторы >= 32) просто логирует номер и делает iret —
- * ядро по-прежнему опрашивает устройства поллингом (IF=0). */
+ * Обработчик исключений не зависит от VGA: векторы 0..31 уходят в
+ * kernel/exceptions.c (TODO 1.3.2) — дамп в ранний printk (пункт 1.1.4
+ * TODO: debugcon 0xE9 + журнал klog) и остановка; для IRQ (векторы
+ * 32..47) — диспетчеризация в kernel/irq.c (1.3.1) и iret. */
 
 #include "idt.h"
 #include "printk.h"
 #include "syscall.h"
-#include "vmem.h"
+#include "exceptions.h"
+#include "irq.h"
 
 extern void syscall_entry(void);
 
@@ -574,31 +574,26 @@ void idt_init(void)
 
 void idt_exception_handler(uint32_t vector, uint32_t err_code, uint32_t *regs)
 {
-    (void)regs;
-    /* KLOG_EMERG: исключения логируются всегда, фильтр не должен их есть. */
-    if (vector >= 32) {
-        /* IRQ/прочее: ядро работает поллингом, просто фиксируем факт. */
-        klog_print(KLOG_EMERG, "![exc] vector=0x%x]\n", vector);
+    uint32_t cr2 = 0;
+
+    if (vector >= 32 && vector < 48) {
+        /* IRQ 0..15: диспетчеризация в kernel/irq.c (пункт 1.3.1). */
+        irq_handler_entry((uint8_t)(vector - 32));
         return;
     }
-    if (vector == 14) { /* page fault: адрес в CR2 */
-        uint32_t cr2;
-        vm_space_t *space;
-        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-        /* CoW (пункт 1.2.2): запись в общую read-only страницу может
-         * разрешиться копированием/возвратом writable — тогда просто
-         * возвращаемся, и прерванная инструкция выполнится снова. */
-        space = vmem_current_space();
-        if (space && vm_handle_page_fault(space, cr2, err_code))
-            return;
-        klog_print(KLOG_EMERG, "![exc] vector=0x%x err=0x%x cr2=0x%x\n",
-                   vector, err_code, cr2);
-    } else {
-        klog_print(KLOG_EMERG, "![exc] vector=0x%x err=0x%x\n",
-                   vector, err_code);
+    if (vector >= 48) {
+        /* Прочие векторы выше IRQ (48..255): просто возвращаемся
+         * через iret общего стаба, без логирования и без EOI. */
+        return;
     }
-    /* Исключение — фатально: восстановить его можно только для
-     * CoW-записи выше, остальные причины ядру обрабатывать нечем. */
+    /* Исключения 0..31 — в kernel/exceptions.c (TODO 1.3.2): #PF там же
+     * разрешает CoW-записи (1.2.2) возвратом EXC_RESUMED; всё остальное —
+     * дамп регистров в klog и остановка. CR2 нужен только для #PF. */
+    if (vector == EXC_VEC_PAGE_FAULT)
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    if (exc_dispatch(vector, err_code, regs, cr2) == EXC_RESUMED)
+        return;
+    /* exc_dispatch уже остановил CPU; цикл — страховка на случай возврата. */
     for (;;) {
         __asm__ volatile("cli; hlt");
     }

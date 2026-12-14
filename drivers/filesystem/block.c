@@ -2,6 +2,7 @@
  * software-RAID drivers. The filesystem layer sees one flat
  * array of logical drives; this file owns slot assignment and the DOS
  * drive letters (see block.h). */
+#include "fatfs/string.h" /* memcpy without libc headers */
 #include "ata.h"
 #include "ahci.h"
 #include "floppy.h"
@@ -65,6 +66,21 @@ static int raid_write(unsigned sub, uint32_t lba, const void *buffer)
     return raid_write_sector(sub, lba, buffer);
 }
 
+/* ATAPI units are presented in 512-byte units like every other device:
+ * one 2048-byte packet read serves four consecutive 512-byte sectors.
+ * Single-threaded kernel, so one shared scratch block is enough. */
+static uint8_t atapi_sector_buf[2048];
+
+static int atapi_read512(unsigned sub, uint32_t lba, void *buffer)
+{
+    uint32_t native = lba >> 2;
+    unsigned offset = (lba & 3u) * 512u;
+    if (!ata_atapi_read_blocks(sub, native, 1, atapi_sector_buf))
+        return 0;
+    memcpy(buffer, atapi_sector_buf + offset, 512);
+    return 1;
+}
+
 static int dispatch_read(const struct block_device *dev, uint32_t lba,
                          void *buffer)
 {
@@ -73,6 +89,7 @@ static int dispatch_read(const struct block_device *dev, uint32_t lba,
     case BLOCK_KIND_SATA:   return ahci_read(dev->sub, lba, buffer);
     case BLOCK_KIND_FLOPPY: return floppy_read(dev->sub, lba, buffer);
     case BLOCK_KIND_RAID:   return raid_read(dev->sub, lba, buffer);
+    case BLOCK_KIND_ATAPI:  return atapi_read512(dev->sub, lba, buffer);
     default:                return 0;
     }
 }
@@ -114,7 +131,9 @@ static void assign_letters(void)
         if (!dev->present) continue;
         if (dev->kind == BLOCK_KIND_FLOPPY) {
             dev->letter = (char)('A' + dev->sub);
-        } else if (next_hdd <= 'Z') {
+        } else if (dev->kind != BLOCK_KIND_ATAPI && next_hdd <= 'Z') {
+            /* CD/DVD units stay letterless: addressed by physical
+             * drive number (N:/...), disks keep their DOS letters. */
             dev->letter = next_hdd++;
         }
     }
@@ -160,6 +179,17 @@ void block_init(unsigned kind_in, unsigned number_in)
             dev->sectors = ata_sector_count(drive);
             ata_model(drive, dev->model, sizeof(dev->model));
             set_name_sdx(dev->name, ide_sd_index[drive]);
+        } else if (ata_is_atapi(drive)) {
+            uint32_t blocks = ata_atapi_block_count(drive);
+            if (blocks) {
+                dev->present = 1;
+                dev->kind = BLOCK_KIND_ATAPI;
+                /* 512-byte units, like every other device. */
+                dev->sectors = blocks * 4u;
+                ata_model(drive, dev->model, sizeof(dev->model));
+                dev->name[0] = 's'; dev->name[1] = 'r';
+                dev->name[2] = (char)('0' + drive); dev->name[3] = '\0';
+            }
         }
     }
 
@@ -285,6 +315,9 @@ void block_name(unsigned drive, char *buffer, unsigned capacity)
             buffer[2] = (char)('0' + dev->sub); buffer[3] = '\0';
         } else if (dev->kind == BLOCK_KIND_RAID) {
             copy_text(buffer, capacity, "md?");
+        } else if (dev->kind == BLOCK_KIND_ATAPI) {
+            buffer[0] = 's'; buffer[1] = 'r';
+            buffer[2] = (char)('0' + dev->sub); buffer[3] = '\0';
         }
     }
 }
@@ -325,8 +358,36 @@ unsigned block_boot_slot(void)
     }
     for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
         struct block_device *dev = &devices[drive];
-        if (dev->present && dev->kind != BLOCK_KIND_FLOPPY)
+        if (dev->present && dev->kind != BLOCK_KIND_FLOPPY &&
+            dev->kind != BLOCK_KIND_ATAPI)
+            return drive;
+    }
+    /* Booted from a CD with no hard disk attached: the CD is the
+     * boot (and therefore default) volume. */
+    for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
+        struct block_device *dev = &devices[drive];
+        if (dev->present && dev->kind == BLOCK_KIND_ATAPI)
             return drive;
     }
     return 0;
+}
+
+int block_read2048(unsigned drive, uint32_t lba, void *buffer)
+{
+    uint8_t *bytes = buffer;
+    unsigned i;
+    ensure_init();
+    if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !bytes)
+        return 0;
+    if (devices[drive].kind == BLOCK_KIND_ATAPI) {
+        if (lba >= devices[drive].sectors / 4u) return 0;
+        return ata_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);
+    }
+    for (i = 0; i < 4; ++i) {
+        uint32_t sector = lba * 4u + i;
+        if (sector >= devices[drive].sectors ||
+            !dispatch_read(&devices[drive], sector, bytes + (size_t)i * 512u))
+            return 0;
+    }
+    return 1;
 }

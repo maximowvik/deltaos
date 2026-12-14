@@ -183,22 +183,90 @@
   `[heap] slab allocator on` на FAT32-HDD и ISO-путях; ядерная проба при
   старте проверяет kmalloc/kzalloc/krealloc/kfree и memory pool
 
-### 1.3 Пpepывания и иcключeния (2 недели)
+### 1.3 Прерывания и исключения (2 недели)
 
-- [ ] **1.3.1** Обработчики пpepываний  
+- [x] **1.3.1** Обработчики прерываний  
     
-  - [ ] Написать ISR (Ιnterruрt Servісе Routіnes)  
-  - [ ] Pеализовaть ΙRQ handlerѕ  
-  - [ ] Настроить PIC/APIC  
-  - [ ] Дoбaвить tіmеr іnterruрt
+  - [x] Написать ISR (Interrupt Service Routines): общие
+    assembly-стабы IDT в `kernel/idt_asm.S` ведут все векторы
+    через `idt_common_stub` в `idt_exception_handler`  
+  - [x] Реализовать IRQ handlers: `kernel/irq.{h,c}` — таблица
+    обработчиков на 16 IRQ, `irq_register_handler()`,
+    `irq_dispatch()`, `irq_handler_entry()` и обработчик по
+    умолчанию с EOI и записью в klog; в `kernel/idt.c` векторы
+    `>= 32` диспетчеризируются как IRQ `vector - 32`  
+  - [x] Настроить PIC/APIC: реализован 8259A PIC в
+    `kernel/pic.{h,c}` (master `0x20/0x21`, база векторов
+    `0x20`; slave `0xA0/0xA1`, база `0x28`; каскад на IRQ2;
+    все IRQ после инициализации замаскированы;
+    `pic_enable_irq()`/`pic_send_eoi()`); APIC не задействован  
+  - [x] Добавить timer interrupt: PIT-канал 0 в режиме 3 на
+    ~1000 Гц (`kernel/timer.{h,c}`); обработчик IRQ0 увеличивает
+    `tick_count` и отправляет EOI
+  - [x] Подключение и документация: `pic_init()`/`timer_init()`,
+    `sti` и отладочный маркер `I` в debugcon в `kernel/kernel.c`
+    после инициализации кучи и перед `keyboard_init()`;
+    описание в `Documents/os/1.3.1-interrupts.md` и индексе
+    `Documents/os/README.md`
+
+### Тесты по пункту 1.3.1
+
+- [x] **1.3.1.T1** Host-тест (tests/test_interrupts_host.py,
+  `make test-interrupts-host`): наличие файлов и правил сборки,
+  порты и ICW PIC, настройка PIT, IRQ-диспетчеризация,
+  диспетчеризация векторов `>= 32` в IDT и вызовы
+  `pic_init()`/`timer_init()`/`sti` в `kernel.c`
+- [x] **1.3.1.T2** QEMU-тест (tests/test_interrupts_qemu.py,
+  `make test-interrupts-qemu`): проверка исходной интеграции
+  прерываний и сборка/запуск образа в QEMU; полная цепочка
+  маркеров `GMAPKCYVHI` зависит от прохождения более ранних
+  стадий загрузки ядра (`Y`/`V`/`H`)
 
 
-- [ ] **1.3.2** Обpaбοтка исключений  
-    
-  - [ ] Peaлизoвать раgе fаult handler  
-  - [ ] Ηaпиcaть divіde by zеrο handlеr  
-  - [ ] Добaвить genеrаl prοtесtіоn fault hаndlеr  
-  - [ ] Ρeaлизовать stасk оverflоw dеtесtіоn
+- [x] **1.3.2** Обработка исключений
+
+  - [x] **1.3.2.1** Каркас и диагностика (`kernel/exceptions.{h,c}`, host-тестируемое
+    переносимое ядро без asm): имена векторов 0..31, дамп кадра
+    pushal+CPU (EIP/CS/EFLAGS/ESP/EBP и остальные регистры) в klog на
+    `KLOG_EMERG`, статистика по векторам и последнее исключение;
+    `exc_dispatch()` — точка входа векторов 0..31 из `kernel/idt.c`
+    (IRQ 32..47 по-прежнему в `kernel/irq.c`), возврат/resume — только
+    для разрешимых неисправностей, иначе дамп и `exc_halt()`
+  - [x] **1.3.2.2** Page fault handler (#PF, вектор 14): декодирование
+    кода ошибки (present/write/user/reserved/instruction-fetch/PK/CET),
+    разрешение CoW-записей из 1.2.2 (`vm_handle_page_fault()` → iret
+    повторяет инструкцию, без EMERG-шума), фатальные пути с причиной
+    (not-present / protection / reserved-bit / instruction-fetch) и
+    классификация CR2 в guard-странице стека как stack-overflow
+  - [x] **1.3.2.3** Divide by zero handler (#DE, вектор 0): отдельный
+    фатальный путь с дампом регистров (инструкция не может выполниться
+    повторно в ядре)
+  - [x] **1.3.2.4** General protection fault handler (#GP, вектор 13):
+    декодирование селекторного кода ошибки (селектор, индекс, TI/IDT/EXT);
+    тот же разбор для #SS/#NP/#TS, отдельный путь для #DF, общий
+    именованный фатальный путь для остальных векторов 0..31
+  - [x] **1.3.2.5** Stack overflow detection: guard-страница под стеком
+    (линкер выравнивает низ стека на страницу, `_stack_guard_start`;
+    страница снимается с карты после включения paging), canary-слово
+    по низу стека, проверки ESP (вне стека — в диспетчере исключений,
+    критический запас 8 KiB — в каждом timer tick IRQ0) и #SS
+  - [x] **1.3.2.6** Подключение и наблюдаемость: `exc_init()` после
+    `klog_init()`, `exc_init_kernel_stack()` после vmem в
+    `kernel/kernel.c` (метка `E` в debugcon после `V`, строка
+    `[exc] stack ... guard=...(on/off)`), команды shell `exc`
+    (статистика и стек) и `fault div0|gp|pf` (намеренные исключения
+    для отладки/QEMU-теста); описание в
+    `Documents/os/1.3.2-exceptions.md` и индексе `Documents/os/README.md`
+
+### Тесты по пункту 1.3.2
+
+- [x] **1.3.2.T1** Host-тест (tests/test_exceptions.c, `make test-exceptions`):
+  имена векторов, декодирование #PF/#GP, границы стека/guard/canary,
+  CoW-#PF resumed, фатальные #PF/#DE/#GP/#SS, ESP вне стека, NULL-кадр
+- [x] **1.3.2.T2** QEMU-тест (tests/test_exceptions_qemu.py,
+  `make test-exceptions-qemu`): маркеры `GMAPKCYVEHI` и `[exc] stack ...`
+  при загрузке; shell `fault div0|gp|pf` в отдельных загрузках даёт
+  дампы #DE/#GP/#PF-guard-page в debugcon
 
 ### 1.4 Планиpовщик зaдaч (3 недели)
 
@@ -294,7 +362,11 @@
 
 
 - [ ] **1.7.5** Устройства  
-    
+
+  - [x] Read-only CD/DVD: ISO9660/Joliet поверх ATAPI (drivers/filesystem/iso9660.c)
+    - [x] ATAPI-детект и пакетные чтения (READ CAPACITY, READ(10)) в drivers/ata.c; регистрация srN в блочном слое без DOS-буквы
+    - [x] Пробирование FSK_ISO9660 (CD001), mount/list/stat/read в fs.c; запись и mkfs запрещены
+    - [x] Тесты: make test-iso9660 (host), make test-cdrom (QEMU); документация Documents/os/1.7.5-iso9660.md
   - [ ] Реализовать delta\_device\_open/read/write/ioctl()  
   - [ ] Написать delta\_blockdev\_open/read/write()  
   - [ ] Добавить blockdev\_info\_t  

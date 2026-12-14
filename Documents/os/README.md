@@ -46,6 +46,37 @@
   (`kmem_cache_*`), статистика и команда shell `heap`, метка `H` в
   debugcon после `V`.
 
+## Пункт 1.3.1 «Обработчики прерываний»
+
+- [Interrupts / IRQ / timer](1.3.1-interrupts.md) — `kernel/pic.{h,c}`
+  (8259A PIC: master `0x20`, slave `0x28`, каскад, `pic_enable_irq()`,
+  `pic_send_eoi()`), `kernel/irq.{h,c}` (таблица обработчиков на
+  16 IRQ, `irq_register_handler()`, диспетчеризация векторов
+  IDT `>= 32` как IRQ `vector - 32`), `kernel/timer.{h,c}`
+  (PIT-канал 0, ~1000 Гц, IRQ0, `tick_count`); в `kernel/kernel.c`
+  после кучи выполняются `pic_init()`/`timer_init()`/`sti`,
+  метка `I` в debugcon; APIC не задействован, клавиатура/RTC пока
+  работают опросом, для прочих IRQ — обработчик по умолчанию.
+
+## Пункт 1.3.2 «Обработка исключений»
+
+- [Exceptions / #PF / #DE / #GP / stack overflow](1.3.2-exceptions.md) —
+  `kernel/exceptions.{h,c}`: векторы 0..31 из `kernel/idt.c`
+  диспетчеризируются в `exc_dispatch()`; #PF декодирует код ошибки и
+  разрешает только CoW-записи (1.2.2), #DE/#GP/#SS/#NP/#TS/#DF — дамп
+  регистров в klog и halt; защита стека — guard-страница под ним
+  (`kernel/kernel.ld`, снимается с карты после paging), canary по низу
+  стека и критический ESP в timer tick; команды shell `exc` и
+  `fault div0|gp|pf`, метка `E` в debugcon после `V`.
+
+## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
+
+- [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
+  пакетные чтения в `drivers/ata.c`, регистрация `srN` без DOS-буквы
+  в блочном слое, проба `FSK_ISO9660` в `part.c`, read-only драйвер
+  `drivers/filesystem/iso9660.c` (Joliet при наличии) и интеграция
+  томов в `fs.c`; пути вида `1:/...`, запись запрещена везде.
+
 ## Пользовательские программы
 
 - [PROGRAMS.md](../PROGRAMS.md) — руководство разработчика программ:
@@ -73,7 +104,9 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 память инициализирована (`N` — отказ), `V` — виртуальная память:
 таблицы identity-карты построены, CR3 загружен, paging 4 KiB включён
 и проба (в т.ч. CoW page fault) пройдена; `v` — paging недоступен,
-ядро работает без него. Далее `H` — куча ядра (slab-аллокатор) готова
+ядро работает без него. Далее `E` — исключения и защита стека готовы
+(`kernel/exceptions.c`: границы стека, canary, guard-страница снята с
+карты при включённом paging), затем `H` — куча ядра (slab-аллокатор) готова
 (проба kmalloc/pool), `h` — недоступна. Ошибка загрузчика — метка `!`.
 
 ## Тесты загрузки
@@ -93,6 +126,10 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-vmem-qemu` | `tests/test_vmem_qemu.py` | маркеры `GMAPKCYV` и строка `[vmem] paging on` на HDD- и ISO-путях |
 | `make test-heap` | `tests/test_heap.c` | host: классы, переиспользование объектов, крупные аллокации, krealloc, пулы, статистика |
 | `make test-heap-qemu` | `tests/test_heap_qemu.py` | маркеры `GMAPKCYVH` и строка `[heap] slab allocator on` на HDD- и ISO-путях |
+| `make test-exceptions` | `tests/test_exceptions.c` | host: имена векторов, декодирование #PF/#GP, guard/canary/ESP стека, dispatch CoW-#PF и фатальных исключений |
+| `make test-exceptions-qemu` | `tests/test_exceptions_qemu.py` | QEMU: маркеры `GMAPKCYVEHI`, shell `fault div0|gp|pf` дампит #DE/#GP/#PF-stack-overflow в debugcon |
+| `make test-iso9660` | `tests/test_iso9660.c` | host: ISO9660/Joliet драйвер (mount/list/stat/read, multi-extent, чередование монтов) |
+| `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD приводом 1 (`lsblk`, `ls 1:/`, read-only) и загрузка только с CD |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

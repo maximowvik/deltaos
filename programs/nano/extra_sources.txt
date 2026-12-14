@@ -1,0 +1,16 @@
+programs/nano/vendor/nano/src/browser.c
+programs/nano/vendor/nano/src/chars.c
+programs/nano/vendor/nano/src/color.c
+programs/nano/vendor/nano/src/cut.c
+programs/nano/vendor/nano/src/files.c
+programs/nano/vendor/nano/src/global.c
+programs/nano/vendor/nano/src/help.c
+programs/nano/vendor/nano/src/history.c
+programs/nano/vendor/nano/src/move.c
+programs/nano/vendor/nano/src/nano.c
+programs/nano/vendor/nano/src/prompt.c
+programs/nano/vendor/nano/src/rcfile.c
+programs/nano/vendor/nano/src/search.c
+programs/nano/vendor/nano/src/text.c
+programs/nano/vendor/nano/src/utils.c
+programs/nano/vendor/nano/src/winio.c

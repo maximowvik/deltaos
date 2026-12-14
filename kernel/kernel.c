@@ -14,7 +14,10 @@
 #include "physmem.h"
 #include "vmem.h"
 #include "heap.h"
+#include "exceptions.h"
 #include "printk.h"
+#include "pic.h"
+#include "timer.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 
@@ -48,6 +51,7 @@ int main(void)
     /* Ранний printk/klog (пункт 1.1.4 TODO): debugcon работает уже сейчас,
      * до VGA, и переживает будущие падения в журнале (shell `dmesg`). */
     klog_init();
+    exc_init(); /* статистика исключений (1.3.2); границы стека — ниже, после vmem */
     klog_print(KLOG_INFO, "[boot] DeltaOS %s (early printk ready)\n",
                DELTA_OS_VERSION);
     if (info->magic == BOOTINFO_MAGIC) {
@@ -127,6 +131,17 @@ int main(void)
         }
     }
 
+    /* Обработка исключений и защита стека (TODO 1.3.2): границы стека из
+     * линкерных символов, canary по его низу, guard-страница под ним
+     * снимается с карты (если paging включён выше). Метка 'E' в debugcon. */
+    {
+        exc_init_kernel_stack();
+
+        __asm__ volatile("outb %0, %1" : :
+                         "a"((uint8_t)'E'),
+                         "Nd"((uint16_t)0xE9));
+    }
+
     /* Куча ядра (TODO 1.2.3): slab-аллокатор поверх physmem. Метка 'H'
      * в debugcon — heap готов, kmalloc/kzalloc/krealloc/kfree и
      * собственный memory pool проходят пробу; 'h' — нет. */
@@ -188,6 +203,16 @@ int main(void)
                        "[heap] slab allocator unavailable\n");
         }
     }
+
+    /* PIC (пункт 1.3.1 TODO): настраиваем 8259A, включаем IRQ0 (таймер). */
+    pic_init();
+    timer_init();
+
+    /* Включаем прерывания (sti) — IDT уже инициализирована, обработчики IRQ готовы. */
+    __asm__ volatile("sti");
+
+    /* Отладочный маркер debugcon: 'I' — обработчики прерываний инициализированы */
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'I'), "Nd"((uint16_t)0xE9));
 
     keyboard_init();
 

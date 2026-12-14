@@ -6,7 +6,11 @@
 /* Sector-addressed block devices seen by the filesystem layer.
  * Kernel build: a small registry over the IDE (ATA PIO), AHCI (SATA DMA),
  * floppy (FDC) and software-RAID drivers. Host tests: tests/fs_host_disk.c
- * maps drive 0 onto a disk image file. Sector size is 512 bytes everywhere.
+ * maps drive 0 onto a disk image file. Sector size is 512 bytes everywhere:
+ * ATAPI CD/DVD units (native 2048-byte blocks) are presented in 512-byte
+ * units too (block_read slices one native block), and the ISO9660 driver
+ * uses block_read2048() to fetch native blocks directly. ATAPI units are
+ * read-only (block_write always fails) and get no DOS drive letter.
  *
  * Physical drive slots (the historical IDE numbering comes first):
  *   0..3   IDE: 0 primary master, 1 secondary master, 2 primary slave,
@@ -37,7 +41,8 @@ enum block_kind {
     BLOCK_KIND_IDE,
     BLOCK_KIND_SATA,
     BLOCK_KIND_FLOPPY,
-    BLOCK_KIND_RAID
+    BLOCK_KIND_RAID,
+    BLOCK_KIND_ATAPI /* IDE CD/DVD-ROM, 2048-byte native blocks */
 };
 
 /* Boot media kinds, passed to block_init() from the boot info. */
@@ -55,6 +60,9 @@ int block_present(unsigned drive);
 void block_model(unsigned drive, char *buffer, unsigned capacity);
 int block_read(unsigned drive, uint32_t lba, void *buffer);        /* 1 ok */
 int block_write(unsigned drive, uint32_t lba, const void *buffer);  /* 1 ok */
+/* One native 2048-byte block: a single ATAPI packet read on CD/DVD
+ * units, four 512-byte reads elsewhere (ISO9660 driver; 1 ok). */
+int block_read2048(unsigned drive, uint32_t lba, void *buffer);
 
 /* Physical-only transfer used by the RAID layer (array slots refused). */
 int block_phys_read(unsigned drive, uint32_t lba, void *buffer);

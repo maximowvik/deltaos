@@ -8,6 +8,7 @@
 #include "rtc.h"
 #include "printk.h"
 #include "vmem.h"
+#include "exceptions.h"
 #include "heap.h"
 #include "physmem.h"
 #include "cpu.h"
@@ -102,6 +103,8 @@ static void shell_help(void) {
     dbg_print("  dmesg        - Show the early kernel log (printk ring)\n");
     dbg_print("  vmem         - Show virtual memory / paging status (1.2.2)\n");
     dbg_print("  heap         - Show kernel slab allocator statistics (1.2.3)\n");
+    dbg_print("  exc          - Show CPU exception statistics (1.3.2)\n");
+    dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
     vga_print("- Shut down the system\n");
@@ -235,6 +238,93 @@ static void shell_heap(void) {
                   c->name, c->obj_size, c->used_objects,
                   c->total_objects, c->slab_count);
         dbg_print(buf);
+    }
+}
+
+/* Статистика исключений и состояние защиты стека (TODO 1.3.2). */
+static void shell_exc(void) {
+    char buf[192];
+    exc_stats_t st;
+    uint32_t low = exc_stack_low();
+    uint32_t high = exc_stack_high();
+    uint32_t esp = exc_current_esp();
+
+    exc_get_stats(&st);
+    ksnprintf(buf, sizeof(buf),
+              "exc: total=%u fatal=%u cow-resolved=%u stack-faults=%u\n",
+              st.total, st.fatal, st.cow_resolved, st.stack_faults);
+    dbg_print(buf);
+    ksnprintf(buf, sizeof(buf),
+              "exc: last vector=%u (%s) err=0x%x eip=0x%x cr2=0x%x\n",
+              st.last_vector, exception_name(st.last_vector),
+              st.last_err, st.last_eip, st.last_cr2);
+    dbg_print(buf);
+    if (low && high > low) {
+        uint32_t used = (esp < high && esp >= low) ? (high - esp) : 0;
+
+        ksnprintf(buf, sizeof(buf),
+                  "exc: stack 0x%x-0x%x (%u KiB) esp=0x%x used=%u B "
+                  "canary=%s guard=0x%x(%s)\n",
+                  low, high, (high - low) >> 10, esp, used,
+                  exc_stack_canary_intact() ? "intact" : "SMASHED",
+                  exc_stack_guard_address(),
+                  exc_guard_page_active() ? "on" : "off");
+    } else {
+        ksnprintf(buf, sizeof(buf),
+                  "exc: stack bounds not configured (esp=0x%x)\n", esp);
+    }
+    dbg_print(buf);
+}
+
+/* Намеренная генерация исключения для отладки и QEMU-теста 1.3.2.
+ * Каждое срабатывание фатально (ядро останавливается после дампа),
+ * поэтому QEMU-тест гоняет их в отдельных загрузках. */
+static void shell_fault_div0(void) {
+    volatile uint32_t one = 1;
+    volatile uint32_t zero = 0;
+    volatile uint32_t result = 0;
+
+    __asm__ volatile("xorl %%edx, %%edx\n\t"
+                     "movl %1, %%eax\n\t"
+                     "divl %2\n\t"
+                     "movl %%eax, %0"
+                     : "=m"(result)
+                     : "r"(one), "r"(zero)
+                     : "eax", "edx", "cc");
+    (void)result;
+}
+
+static void shell_fault_gp(void) {
+    /* Селектор за пределами GDT (индекс 0x1FFF, TI=1): mov в DS — #GP. */
+    uint16_t bad_selector = 0xFFFFu;
+
+    __asm__ volatile("movw %0, %%ds" : : "r"(bad_selector) : "memory");
+}
+
+static void shell_fault_pf(void) {
+    volatile uint8_t *guard;
+    volatile uint8_t value;
+
+    if (!exc_guard_page_active() || exc_stack_guard_address() == 0) {
+        dbg_print("fault pf: stack guard page is not active "
+                  "(paging off?)\n");
+        return;
+    }
+    guard = (volatile uint8_t *)(uintptr_t)exc_stack_guard_address();
+    value = *guard; /* #PF: обработчик классифицирует как stack-overflow */
+    (void)value;
+}
+
+static void shell_fault(const char *arg) {
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (str_eq(arg, "div0")) {
+        shell_fault_div0();
+    } else if (str_eq(arg, "gp")) {
+        shell_fault_gp();
+    } else if (str_eq(arg, "pf")) {
+        shell_fault_pf();
+    } else {
+        dbg_print("fault: usage: fault div0|gp|pf (raises a fatal exception)\n");
     }
 }
 
@@ -485,6 +575,13 @@ static void shell_execute(const char* cmd) {
         shell_vmem();
     } else if (str_eq(cmd, "heap")) {
         shell_heap();
+    } else if (str_eq(cmd, "exc")) {
+        shell_exc();
+    } else if (str_eq(cmd, "fault")) {
+        shell_fault("");
+    } else if (cmd[0] == 'f' && cmd[1] == 'a' && cmd[2] == 'u' && cmd[3] == 'l' &&
+               cmd[4] == 't' && (cmd[5] == ' ' || cmd[5] == '\t')) {
+        shell_fault(cmd + 6);
     } else if (str_eq(cmd, "power off")) {
         out("Powering off...\n", VGA_YELLOW);
         acpi_poweroff();
