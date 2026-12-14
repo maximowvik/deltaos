@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""USB UHCI + HID boot keyboard integration test.
+"""USB UHCI, hub and HID boot keyboard integration test.
 
-Builds the disk image into a temporary directory, boots under QEMU with a
-USB keyboard attached to the default PIIX3 UHCI controller, types the
-shell command `usb` through the emulated keyboard and verifies:
-  * the UHCI controller was found and the boot keyboard enumerated;
-  * key events really arrived through the USB interrupt endpoint
-    (the USB counters exclude PS/2 traffic).
+Builds one disk image, then boots it twice under QEMU:
+  * with a keyboard on a root UHCI port;
+  * with a USB hub on port 1 and the keyboard on hub port 1.1.
+
+In both cases the shell `usb` command must confirm that the keyboard was
+enumerated and that key events arrived through the USB interrupt endpoint.
+In the hub case the test also holds 'a' for 850 ms and checks that the
+keyboard auto-repeat generated several additional characters.
 
 Only the Python standard library is used; QMP/serial helpers come from
 test_status_qemu.py. Run from any directory:
@@ -40,21 +42,16 @@ def check(condition, message):
         raise AssertionError(message)
 
 
-def run(directory):
-    build = directory / "build"
-    subprocess.run(["make", f"BUILD_DIR={build}", "all"],
-                   cwd=ROOT, check=True, timeout=300 * SCALE)
-    disk = build / "simple_disk.img"
-    check(disk.is_file(), "simple_disk.img was not created")
-
-    serial = directory / "serial.log"
-    qmp_path = directory / "qmp.sock"
-    qemu_log = directory / "qemu.log"
+def run_case(directory, name, extra_usb, expect_hubs, test_repeat):
+    serial = directory / f"{name}.serial.log"
+    qmp_path = directory / f"{name}.qmp.sock"
+    qemu_log = directory / f"{name}.qemu.log"
+    disk = directory / "build" / "simple_disk.img"
     command = [QEMU, "-machine", "pc,accel=tcg", "-m", "256", "-vga", "std",
                "-display", "none", "-monitor", "none", "-no-reboot",
                "-drive", f"file={disk},format=raw,if=ide,index=0",
-               "-boot", "order=c", "-usb", "-device", "usb-kbd",
-               "-rtc", "base=2026-12-14T10:00:00,clock=vm",
+               "-boot", "order=c", "-usb"] + extra_usb + [
+               "-rtc", "base=2026-12-15T10:00:00,clock=vm",
                "-serial", f"file:{serial}",
                "-qmp", f"unix:{qmp_path},server=on,wait=off"]
     with qemu_log.open("wb") as log:
@@ -68,24 +65,55 @@ def run(directory):
 
             out = guest.type_command("usb")
             match = re.search(
-                rb"USB: controllers=1 keyboard=yes reports=(\d+) keys=(\d+)",
-                out)
+                rb"USB: controllers=1 keyboard=yes reports=(\d+) "
+                rb"keys=(\d+) hubs=(\d+)", out)
             check(match is not None,
-                  f"unexpected `usb` output (USB keyboard not detected): {out!r}")
+                  f"{name}: unexpected `usb` output: {out!r}")
             reports = int(match.group(1))
             keys = int(match.group(2))
+            hubs = int(match.group(3))
             check(reports >= 1,
-                  f"USB interrupt reports were not received: {out!r}")
+                  f"{name}: USB interrupt reports were not received: {out!r}")
             check(keys >= 4,
-                  f"USB key events did not pass through the decoder: {out!r}")
-            print("PASS: USB UHCI boot keyboard enumeration and input",
-                  flush=True)
+                  f"{name}: USB key events did not reach the decoder: {out!r}")
+            check(hubs == expect_hubs,
+                  f"{name}: expected {expect_hubs} hub(s), got {hubs}: {out!r}")
+
+            if test_repeat:
+                qmp.command("send-key", {
+                    "keys": [{"type": "qcode", "data": "a"}],
+                    "hold-time": 850,
+                })
+                time.sleep(1.0 * SCALE)
+                guest.key("ret")
+                repeated = guest.wait_for(PROMPT, seconds=20)
+                m = re.search(rb"Unknown command: (a+)\r?\n", repeated)
+                check(m is not None and len(m.group(1)) >= 2,
+                      f"{name}: auto-repeat did not generate extra keys: "
+                      f"{repeated!r}")
+
+            print(f"PASS: USB {name} enumeration and input"
+                  + (" + auto-repeat" if test_repeat else ""), flush=True)
         finally:
             process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
+
+
+def run(directory):
+    build = directory / "build"
+    subprocess.run(["make", f"BUILD_DIR={build}", "all"],
+                   cwd=ROOT, check=True, timeout=300 * SCALE)
+    check((build / "simple_disk.img").is_file(),
+          "simple_disk.img was not created")
+
+    run_case(directory, "root", ["-device", "usb-kbd"], 0, False)
+    run_case(directory, "hub",
+             ["-device", "usb-hub,bus=usb-bus.0,port=1",
+              "-device", "usb-kbd,bus=usb-bus.0,port=1.1"],
+             1, True)
 
 
 def main():
@@ -97,7 +125,7 @@ def main():
                                          dir=temp_base) as tmp:
             run(Path(tmp))
     except (AssertionError, OSError, RuntimeError, TimeoutError,
-            subprocess.CalledProcessError) as exc:
+            subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         raise SystemExit(1)
     except Exception as exc:

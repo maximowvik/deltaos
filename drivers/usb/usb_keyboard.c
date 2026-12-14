@@ -8,8 +8,12 @@
 
 #include "usb_keyboard.h"
 #include "drivers/input/keyboard/ps2.h"
+#include "drivers/input/keyboard/keyboard.h"
+#include "kernel/timer.h"
 
 #define USB_KBD_QUEUE_SIZE 64
+#define USB_KBD_REPEAT_DELAY_MS 500u
+#define USB_KBD_REPEAT_RATE_MS  100u
 
 #define HID_MOD_LCTRL  0x01
 #define HID_MOD_LSHIFT 0x02
@@ -28,6 +32,10 @@ static int caps_lock;
 static int attached;
 static unsigned report_count;
 static unsigned keystroke_count;
+static unsigned current_mods;
+static unsigned repeat_usage;
+static int repeat_active;
+static uint32_t repeat_next_tick;
 
 /* US QWERTY mapping for HID usage IDs 0x04..0x65. */
 static const char hid_ascii[0x66] = {
@@ -87,6 +95,10 @@ void usb_keyboard_reset(void)
     attached = 0;
     report_count = 0;
     keystroke_count = 0;
+    current_mods = 0;
+    repeat_usage = 0;
+    repeat_active = 0;
+    repeat_next_tick = 0;
 }
 
 void usb_keyboard_attach(void)
@@ -97,6 +109,10 @@ void usb_keyboard_attach(void)
     attached = 1;
     report_count = 0;
     keystroke_count = 0;
+    current_mods = 0;
+    repeat_usage = 0;
+    repeat_active = 0;
+    repeat_next_tick = 0;
 }
 
 int usb_keyboard_ready(void)
@@ -123,6 +139,17 @@ static int hid_usage_to_key(unsigned usage, unsigned mods)
     case 0x50: return KEY_LEFT;
     case 0x51: return KEY_DOWN;
     case 0x52: return KEY_UP;
+    /* Numeric keypad navigation usages (shared arrow keys / NumLock). */
+    case 0x59: return KEY_END;
+    case 0x5A: return KEY_DOWN;
+    case 0x5B: return KEY_PGDN;
+    case 0x5C: return KEY_LEFT;
+    case 0x5E: return KEY_RIGHT;
+    case 0x5F: return KEY_HOME;
+    case 0x60: return KEY_UP;
+    case 0x61: return KEY_PGUP;
+    case 0x62: return KEY_INS;
+    case 0x63: return KEY_DEL;
     default:
         break;
     }
@@ -145,16 +172,12 @@ static int hid_usage_to_key(unsigned usage, unsigned mods)
     return c ? (unsigned char)c : 0;
 }
 
-static void handle_press(unsigned usage, unsigned mods)
+static int handle_press(unsigned usage, unsigned mods)
 {
     /* HID usage 0x01 is ErrorRollOver; 0x00 is "no key". */
     if (usage < 4)
-        return;
-    {
-        int key = hid_usage_to_key(usage, mods);
-        if (key)
-            keyq_push(key, mods);
-    }
+        return 0;
+    return hid_usage_to_key(usage, mods);
 }
 
 void usb_keyboard_report(const uint8_t report[8])
@@ -173,20 +196,66 @@ void usb_keyboard_report(const uint8_t report[8])
         mods |= 2u;
     if (caps_lock)
         mods |= 4u;
+    current_mods = mods;
+
+    /* A released auto-repeat key must stop repeating even if another key
+     * remains held (the report does not say which one is "last"). */
+    for (unsigned i = 0; i < 6; i++) {
+        unsigned old_usage = old_keys[i];
+        int still_down = 0;
+        if (old_usage < 4)
+            continue;
+        for (unsigned j = 0; j < 6; j++)
+            if (report[2 + j] == old_usage)
+                still_down = 1;
+        if (!still_down && old_usage == repeat_usage)
+            repeat_active = 0;
+    }
 
     for (unsigned i = 0; i < 6; i++) {
         unsigned usage = report[2 + i];
         int was_down = 0;
+        int key;
         if (usage < 4)
             continue;
         for (unsigned j = 0; j < 6; j++)
             if (old_keys[j] == usage)
                 was_down = 1;
-        if (!was_down)
-            handle_press(usage, mods);
+        if (was_down)
+            continue;
+        key = handle_press(usage, mods);
+        if (key) {
+            keyq_push(key, mods);
+            if (usage != 0x39) { /* Caps Lock is a toggle, not repeatable. */
+                repeat_usage = usage;
+                repeat_active = 1;
+                repeat_next_tick = timer_get_ticks() + USB_KBD_REPEAT_DELAY_MS;
+            }
+        }
     }
     for (unsigned i = 0; i < 6; i++)
         old_keys[i] = report[2 + i];
+}
+
+void usb_keyboard_poll_repeat(void)
+{
+    uint32_t now;
+    int key;
+
+    if (!attached || !repeat_active)
+        return;
+    if (repeat_usage == 0x39) {
+        repeat_active = 0;
+        return;
+    }
+    now = timer_get_ticks();
+    if ((int32_t)(now - repeat_next_tick) < 0)
+        return;
+
+    key = hid_usage_to_key(repeat_usage, current_mods);
+    if (key)
+        keyq_push(key, current_mods);
+    repeat_next_tick = now + USB_KBD_REPEAT_RATE_MS;
 }
 
 int usb_keyboard_get_key(int *key, unsigned *mods)

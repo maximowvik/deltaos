@@ -6,7 +6,8 @@
  * It runs in polled mode, which matches the rest of the kernel: there is
  * no IRQ handler.
  *
- * Supported device class: HID boot-protocol keyboard on a root port.
+ * Supported device classes: USB hubs (class 9) and HID boot-protocol
+ * keyboards, both on root ports and behind hubs.
  */
 
 #include <stdint.h>
@@ -17,6 +18,7 @@
 #include "drivers/bus/pci.h"
 #include "kernel/timer.h"
 #include "kernel/printk.h"
+#include "kernel/physmem.h"
 
 /* ------------------------------------------------------------------ */
 /* UHCI register definitions (Intel UHCI 1.1 / BSD uhcireg.h)         */
@@ -47,6 +49,28 @@
 #define UHCI_PORTSC_OCI   0x0400
 #define UHCI_PORTSC_OCIC  0x0800
 #define UHCI_PORTSC_SUSP  0x1000
+
+/* USB hub class requests and port status/change bits. */
+#define USB_MAX_HUBS       4
+#define USB_MAX_HUB_PORTS  8
+#define USB_MAX_HUB_DEPTH  2
+#define USB_DEV_NONE       0
+#define USB_DEV_KEYBOARD   1
+#define USB_DEV_HUB        2
+
+#define USB_PORT_STAT_CONNECTION  0x0001u
+#define USB_PORT_STAT_ENABLE      0x0002u
+#define USB_PORT_STAT_RESET       0x0010u
+#define USB_PORT_STAT_POWER       0x0100u
+#define USB_PORT_STAT_LOW_SPEED   0x0200u
+#define USB_PORT_CHANGE_CONNECTION 0x0001u
+#define USB_PORT_CHANGE_RESET      0x0010u
+
+#define USB_PORT_FEAT_ENABLE        1u
+#define USB_PORT_FEAT_RESET         4u
+#define USB_PORT_FEAT_POWER         8u
+#define USB_PORT_FEAT_C_CONNECTION  16u
+#define USB_PORT_FEAT_C_RESET       20u
 
 /* UHCI link-pointer flags */
 #define UHCI_PTR_T   0x00000001u
@@ -137,7 +161,9 @@ static void usb_delay_ms(unsigned ms)
 /* ------------------------------------------------------------------ */
 /* Static DMA memory (identity-mapped physical == virtual)            */
 /* ------------------------------------------------------------------ */
-static uint32_t frame_list[1024] __attribute__((aligned(4096)));
+/* The frame list is one 4 KiB page allocated from physmem; keeping it
+ * off .bss leaves room for the kernel stack below 0x90000. */
+static uint32_t *frame_list;
 static struct uhci_qh ctl_qh __attribute__((aligned(16)));
 static struct uhci_qh kbd_qh __attribute__((aligned(16)));
 static struct uhci_td ctl_tds[40] __attribute__((aligned(16)));
@@ -154,6 +180,29 @@ static unsigned g_kbd_ep;
 static unsigned g_kbd_maxp;
 static unsigned g_kbd_toggle;
 static unsigned g_kbd_low_speed;
+
+struct usb_hub {
+    int present;
+    unsigned addr;
+    unsigned maxp;
+    int low_speed;
+    unsigned nports;
+    unsigned depth;
+    unsigned char port_used[USB_MAX_HUB_PORTS];
+};
+
+static struct usb_hub g_hubs[USB_MAX_HUBS];
+static unsigned g_hub_count;
+static unsigned g_next_addr = 1;
+static uint32_t g_next_hub_poll_tick;
+
+static unsigned usb_alloc_addr(void)
+{
+    unsigned addr = g_next_addr++;
+    if (g_next_addr > 127)
+        g_next_addr = 1;
+    return addr;
+}
 
 static uint32_t td_status_active(int in)
 {
@@ -341,12 +390,99 @@ static int uhci_control_transfer(unsigned addr, unsigned maxp, int low_speed,
 }
 
 /* ------------------------------------------------------------------ */
-/* Enumerate one root-port device; return 1 if a boot keyboard found  */
+/* USB hub class helpers                                             */
 /* ------------------------------------------------------------------ */
-static int uhci_enumerate_port(uint16_t port, unsigned addr)
+static int usb_hub_get_port_status(unsigned addr, unsigned maxp, int low_speed,
+                                   unsigned port, uint16_t *status,
+                                   uint16_t *change)
+{
+    uint8_t req[8] = {0xA3, 0x00, 0, 0, 0, 0, 4, 0};
+    uint8_t buf[4];
+
+    if (!port || port > USB_MAX_HUB_PORTS)
+        return -1;
+    req[4] = (uint8_t)port;
+    if (uhci_control_transfer(addr, maxp, low_speed, req, buf, 4, 1) != 0)
+        return -1;
+    *status = (uint16_t)(buf[0] | ((uint16_t)buf[1] << 8));
+    *change = (uint16_t)(buf[2] | ((uint16_t)buf[3] << 8));
+    return 0;
+}
+
+static int usb_hub_port_feature(unsigned addr, unsigned maxp, int low_speed,
+                                unsigned port, unsigned feature, int set)
+{
+    uint8_t req[8];
+
+    req[0] = 0x23; /* OUT, class, other (port) */
+    req[1] = set ? 0x03 : 0x01;
+    req[2] = (uint8_t)(feature & 0xFFu);
+    req[3] = (uint8_t)(feature >> 8);
+    req[4] = (uint8_t)port;
+    req[5] = 0;
+    req[6] = 0;
+    req[7] = 0;
+    return uhci_control_transfer(addr, maxp, low_speed, req, NULL, 0, 0);
+}
+
+static int usb_hub_get_descriptor(unsigned addr, unsigned maxp, int low_speed,
+                                  uint8_t desc[7])
+{
+    uint8_t req[8] = {0xA0, 0x06, 0x00, 0x29, 0, 0, 7, 0};
+
+    return uhci_control_transfer(addr, maxp, low_speed, req, desc, 7, 1);
+}
+
+static int usb_hub_reset_port(unsigned addr, unsigned maxp, int low_speed,
+                              unsigned port, int *low_speed_out)
+{
+    uint16_t st = 0, ch = 0;
+
+    if (usb_hub_get_port_status(addr, maxp, low_speed, port, &st, &ch) != 0)
+        return 0;
+    if (!(st & USB_PORT_STAT_CONNECTION))
+        return 0;
+
+    (void)usb_hub_port_feature(addr, maxp, low_speed, port,
+                               USB_PORT_FEAT_C_CONNECTION, 0);
+    if (usb_hub_port_feature(addr, maxp, low_speed, port,
+                             USB_PORT_FEAT_RESET, 1) != 0)
+        return 0;
+
+    usb_delay_ms(50);
+    for (unsigned i = 0; i < 100; i++) {
+        if (usb_hub_get_port_status(addr, maxp, low_speed, port, &st, &ch) != 0)
+            return 0;
+        if ((st & USB_PORT_STAT_ENABLE) && (st & USB_PORT_STAT_CONNECTION))
+            break;
+        if (!(st & USB_PORT_STAT_CONNECTION))
+            return 0;
+        usb_delay_ms(2);
+    }
+    if (!(st & USB_PORT_STAT_ENABLE) || !(st & USB_PORT_STAT_CONNECTION))
+        return 0;
+
+    (void)usb_hub_port_feature(addr, maxp, low_speed, port,
+                               USB_PORT_FEAT_C_RESET, 0);
+    (void)usb_hub_port_feature(addr, maxp, low_speed, port,
+                               USB_PORT_FEAT_C_CONNECTION, 0);
+    if (usb_hub_get_port_status(addr, maxp, low_speed, port, &st, &ch) == 0)
+        *low_speed_out = (st & USB_PORT_STAT_LOW_SPEED) != 0;
+    else
+        *low_speed_out = 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Enumerate a device at default address 0; returns USB_DEV_*         */
+/* ------------------------------------------------------------------ */
+static int usb_enumerate_device(unsigned addr, int low_speed,
+                                unsigned *hub_nports_out,
+                                unsigned *dev_maxp_out)
 {
     uint8_t dev[18];
     uint8_t cfg[128];
+    uint8_t hubdesc[7];
     uint8_t req[8];
     unsigned maxp = 8;
     unsigned cfg_len;
@@ -354,19 +490,19 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
     unsigned iface = 0;
     unsigned ep = 0;
     unsigned ep_maxp = 0;
-    unsigned interval = 0;
     int kbd_iface = 0;
-    int found = 0;
-    int low_speed;
+    int hub_iface = 0;
+    int found_kbd = 0;
 
-    low_speed = (inw(port) & UHCI_PORTSC_LS) == 0x10u;
+    if (hub_nports_out)
+        *hub_nports_out = 0;
 
     /* GET_DESCRIPTOR(Device), first 8 bytes, address 0. */
     req[0] = 0x80; req[1] = 0x06; req[2] = 0x00; req[3] = 0x01;
     req[4] = 0; req[5] = 0; req[6] = 8; req[7] = 0;
     if (uhci_control_transfer(0, 8, low_speed, req, dev, 8, 1) != 0) {
         klog_print(KLOG_INFO, "[usb] enum: get device 8 failed\n");
-        return 0;
+        return USB_DEV_NONE;
     }
     if (dev[7] == 8 || dev[7] == 16 || dev[7] == 32 || dev[7] == 64)
         maxp = dev[7];
@@ -376,7 +512,7 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
     req[4] = 0; req[5] = 0; req[6] = 0; req[7] = 0;
     if (uhci_control_transfer(0, maxp, low_speed, req, NULL, 0, 0) != 0) {
         klog_print(KLOG_INFO, "[usb] enum: set address failed\n");
-        return 0;
+        return USB_DEV_NONE;
     }
     usb_delay_ms(10);
 
@@ -385,7 +521,7 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
     req[4] = 0; req[5] = 0; req[6] = 18; req[7] = 0;
     if (uhci_control_transfer(addr, maxp, low_speed, req, dev, 18, 1) != 0) {
         klog_print(KLOG_INFO, "[usb] enum: get device 18 failed\n");
-        return 0;
+        return USB_DEV_NONE;
     }
 
     /* Configuration descriptor header (9 bytes). */
@@ -393,12 +529,12 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
     req[4] = 0; req[5] = 0; req[6] = 9; req[7] = 0;
     if (uhci_control_transfer(addr, maxp, low_speed, req, cfg, 9, 1) != 0) {
         klog_print(KLOG_INFO, "[usb] enum: get config 9 failed\n");
-        return 0;
+        return USB_DEV_NONE;
     }
     total = (unsigned)cfg[2] | ((unsigned)cfg[3] << 8);
     if (total < 9 || total > sizeof(cfg)) {
         klog_print(KLOG_INFO, "[usb] enum: bad config length %u\n", total);
-        return 0;
+        return USB_DEV_NONE;
     }
 
     /* Read the complete configuration descriptor. */
@@ -406,7 +542,7 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
     req[7] = (uint8_t)(total >> 8);
     if (uhci_control_transfer(addr, maxp, low_speed, req, cfg, total, 1) != 0) {
         klog_print(KLOG_INFO, "[usb] enum: get config full failed\n");
-        return 0;
+        return USB_DEV_NONE;
     }
     cfg_len = total;
 
@@ -419,6 +555,7 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
             iface = cfg[off + 2];
             kbd_iface = (cfg[off + 5] == 3 && cfg[off + 6] == 1 &&
                          cfg[off + 7] == 1);
+            hub_iface = (cfg[off + 5] == 9);
         } else if (dtype == 5 && kbd_iface) { /* endpoint */
             unsigned ep_addr = cfg[off + 2];
             unsigned attributes = cfg[off + 3];
@@ -427,18 +564,17 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
                 ep = ep_addr & 0x0Fu;
                 ep_maxp = cfg[off + 4] | ((unsigned)cfg[off + 5] << 8);
                 ep_maxp &= 0x7FFu;
-                interval = cfg[off + 6];
-                found = 1;
-                (void)interval;
+                found_kbd = 1;
                 break;
             }
         }
         off += dlen;
     }
-    if (!found || !ep_maxp) {
-        klog_print(KLOG_INFO, "[usb] enum: no HID boot keyboard iface (found=%d)\n",
-                   found);
-        return 0;
+
+    if (!found_kbd && !hub_iface) {
+        klog_print(KLOG_INFO, "[usb] enum: unsupported interface (kbd=%d hub=%d)\n",
+                   found_kbd, hub_iface);
+        return USB_DEV_NONE;
     }
 
     /* SET_CONFIGURATION */
@@ -446,35 +582,146 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
     req[4] = 0; req[5] = 0; req[6] = 0; req[7] = 0;
     if (uhci_control_transfer(addr, maxp, low_speed, req, NULL, 0, 0) != 0) {
         klog_print(KLOG_INFO, "[usb] enum: set config failed\n");
-        return 0;
+        return USB_DEV_NONE;
     }
 
-    /* HID SET_PROTOCOL(boot) on the keyboard interface. */
-    req[0] = 0x21; req[1] = 0x0B; req[2] = 0; req[3] = 0;
-    req[4] = (uint8_t)iface; req[5] = 0; req[6] = 0; req[7] = 0;
-    (void)uhci_control_transfer(addr, maxp, low_speed, req, NULL, 0, 0);
+    if (found_kbd && ep_maxp) {
+        /* HID SET_PROTOCOL(boot) on the keyboard interface. */
+        req[0] = 0x21; req[1] = 0x0B; req[2] = 0; req[3] = 0;
+        req[4] = (uint8_t)iface; req[5] = 0; req[6] = 0; req[7] = 0;
+        (void)uhci_control_transfer(addr, maxp, low_speed, req, NULL, 0, 0);
 
-    g_kbd_addr = addr;
-    g_kbd_ep = ep;
-    g_kbd_maxp = ep_maxp > 8 ? 8 : ep_maxp;
-    g_kbd_low_speed = (unsigned)low_speed;
-    g_kbd_toggle = 0;
-    g_kbd_attached = 1;
+        g_kbd_addr = addr;
+        g_kbd_ep = ep;
+        g_kbd_maxp = ep_maxp > 8 ? 8 : ep_maxp;
+        g_kbd_low_speed = (unsigned)low_speed;
+        g_kbd_toggle = 0;
+        g_kbd_attached = 1;
 
-    for (unsigned i = 0; i < 8; i++)
-        kbd_buf[i] = 0;
-    kbd_td.link = UHCI_PTR_T;
-    kbd_td.status = td_status_active(1) | (low_speed ? UHCI_TD_LS : 0);
-    kbd_td.token = UHCI_TD_PID_IN | UHCI_SET_DEVADDR(addr) |
-                   UHCI_SET_ENDPT(ep) | UHCI_SET_DT(0) |
-                   uhci_td_len(8);
-    kbd_td.buffer = (uint32_t)(uintptr_t)kbd_buf;
-    barrier();
-    kbd_qh.element = (uint32_t)(uintptr_t)&kbd_td;
-    barrier();
+        for (unsigned i = 0; i < 8; i++)
+            kbd_buf[i] = 0;
+        kbd_td.link = UHCI_PTR_T;
+        kbd_td.status = td_status_active(1) |
+                        (low_speed ? UHCI_TD_LS : 0);
+        kbd_td.token = UHCI_TD_PID_IN | UHCI_SET_DEVADDR(addr) |
+                       UHCI_SET_ENDPT(ep) | UHCI_SET_DT(0) |
+                       uhci_td_len(8);
+        kbd_td.buffer = (uint32_t)(uintptr_t)kbd_buf;
+        barrier();
+        kbd_qh.element = (uint32_t)(uintptr_t)&kbd_td;
+        barrier();
 
-    usb_keyboard_attach();
-    return 1;
+        usb_keyboard_attach();
+        if (dev_maxp_out)
+            *dev_maxp_out = maxp;
+        return USB_DEV_KEYBOARD;
+    }
+
+    if (hub_iface) {
+        unsigned nports;
+        unsigned wait_ms;
+
+        if (usb_hub_get_descriptor(addr, maxp, low_speed, hubdesc) != 0) {
+            klog_print(KLOG_INFO, "[usb] hub: get descriptor failed\n");
+            return USB_DEV_NONE;
+        }
+        nports = hubdesc[2];
+        if (nports == 0 || nports > USB_MAX_HUB_PORTS) {
+            klog_print(KLOG_INFO, "[usb] hub: invalid port count %u\n", nports);
+            return USB_DEV_NONE;
+        }
+        for (unsigned p = 1; p <= nports; p++)
+            (void)usb_hub_port_feature(addr, maxp, low_speed, p,
+                                       USB_PORT_FEAT_POWER, 1);
+        wait_ms = (unsigned)hubdesc[5] * 2u + 10u;
+        if (wait_ms > 500)
+            wait_ms = 500;
+        usb_delay_ms(wait_ms);
+
+        if (dev_maxp_out)
+            *dev_maxp_out = maxp;
+        if (hub_nports_out)
+            *hub_nports_out = nports;
+        return USB_DEV_HUB;
+    }
+    return USB_DEV_NONE;
+}
+
+static void usb_hub_add(unsigned addr, unsigned maxp, int low_speed,
+                        unsigned nports, unsigned depth);
+
+static void usb_hub_scan(struct usb_hub *hub, unsigned depth)
+{
+    if (!hub || !hub->present)
+        return;
+    for (unsigned port = 1; port <= hub->nports; port++) {
+        uint16_t st = 0, ch = 0;
+        int low_speed = 0;
+        unsigned addr, nports = 0, maxp = 0;
+        int kind;
+
+        if (usb_hub_get_port_status(hub->addr, hub->maxp, hub->low_speed,
+                                    port, &st, &ch) != 0)
+            continue;
+        if (!(st & USB_PORT_STAT_CONNECTION)) {
+            hub->port_used[port - 1] = 0;
+            continue;
+        }
+        if (ch & USB_PORT_CHANGE_CONNECTION)
+            (void)usb_hub_port_feature(hub->addr, hub->maxp,
+                                       hub->low_speed, port,
+                                       USB_PORT_FEAT_C_CONNECTION, 0);
+        if (hub->port_used[port - 1])
+            continue;
+
+        if (!usb_hub_reset_port(hub->addr, hub->maxp, hub->low_speed,
+                                port, &low_speed))
+            continue;
+
+        addr = usb_alloc_addr();
+        kind = usb_enumerate_device(addr, low_speed, &nports, &maxp);
+        if (kind == USB_DEV_NONE)
+            continue;
+        hub->port_used[port - 1] = 1;
+        if (kind == USB_DEV_HUB && depth < USB_MAX_HUB_DEPTH)
+            usb_hub_add(addr, maxp, low_speed, nports, depth + 1);
+    }
+}
+
+static void usb_hub_add(unsigned addr, unsigned maxp, int low_speed,
+                        unsigned nports, unsigned depth)
+{
+    struct usb_hub *hub;
+
+    if (g_hub_count >= USB_MAX_HUBS || nports == 0 ||
+        nports > USB_MAX_HUB_PORTS)
+        return;
+    hub = &g_hubs[g_hub_count++];
+    hub->present = 1;
+    hub->addr = addr;
+    hub->maxp = maxp;
+    hub->low_speed = low_speed;
+    hub->nports = nports;
+    hub->depth = depth;
+    for (unsigned i = 0; i < USB_MAX_HUB_PORTS; i++)
+        hub->port_used[i] = 0;
+    klog_print(KLOG_INFO, "[usb] hub addr=%u ports=%u\n", addr, nports);
+    usb_hub_scan(hub, depth);
+}
+
+static void usb_hubs_poll_due(void)
+{
+    uint32_t now;
+
+    if (!g_hub_count)
+        return;
+    now = timer_get_ticks();
+    if ((int32_t)(now - g_next_hub_poll_tick) < 0)
+        return;
+    g_next_hub_poll_tick = now + 250u;
+    for (unsigned i = 0; i < g_hub_count; i++)
+        if (g_hubs[i].present)
+            usb_hub_scan(&g_hubs[i], g_hubs[i].depth);
 }
 
 /* ------------------------------------------------------------------ */
@@ -482,14 +729,21 @@ static int uhci_enumerate_port(uint16_t port, unsigned addr)
 /* ------------------------------------------------------------------ */
 void usb_init(void)
 {
-    uint16_t cmd;
-    int found_kbd = 0;
-
     usb_keyboard_reset();
     g_controller_count = 0;
     g_uhci_ready = 0;
     g_kbd_attached = 0;
     g_kbd_addr = g_kbd_ep = g_kbd_maxp = 0;
+    g_hub_count = 0;
+    g_next_addr = 1;
+    g_next_hub_poll_tick = timer_get_ticks() + 250u;
+
+    if (!frame_list) {
+        uint32_t page = alloc_pages(1);
+        if (!page)
+            return;
+        frame_list = (uint32_t *)(uintptr_t)page;
+    }
 
     pci_enumerate(uhci_pci_found, NULL);
     if (!g_uhci_ready)
@@ -530,6 +784,10 @@ void usb_init(void)
     for (unsigned port = 0; port < 2; port++) {
         uint16_t portreg = (uint16_t)(g_io + (port ? UHCI_PORTSC2 : UHCI_PORTSC1));
         uint16_t ps = inw(portreg);
+        int low_speed;
+        unsigned addr, nports = 0, maxp = 0;
+        int kind;
+
         if (!(ps & UHCI_PORTSC_CCS))
             continue;
         if (!uhci_reset_port(portreg)) {
@@ -537,11 +795,14 @@ void usb_init(void)
                        port + 1, inw(portreg));
             continue;
         }
-        if (!found_kbd && uhci_enumerate_port(portreg, port + 1))
-            found_kbd = 1;
+        low_speed = (inw(portreg) & UHCI_PORTSC_LS) == 0x10u;
+        addr = usb_alloc_addr();
+        kind = usb_enumerate_device(addr, low_speed, &nports, &maxp);
+        if (kind == USB_DEV_HUB && nports)
+            usb_hub_add(addr, maxp, low_speed, nports, 0);
     }
 
-    if (found_kbd) {
+    if (usb_keyboard_ready()) {
         klog_print(KLOG_INFO, "[usb] UHCI keyboard attached\n");
     } else {
         klog_print(KLOG_INFO, "[usb] UHCI controller ready, no boot keyboard\n");
@@ -553,7 +814,10 @@ void usb_poll(void)
     uint32_t status, actual;
     uint8_t report[8];
 
-    if (!g_uhci_ready || !g_kbd_attached)
+    if (!g_uhci_ready)
+        return;
+    usb_hubs_poll_due();
+    if (!g_kbd_attached)
         return;
 
     status = kbd_td.status;
@@ -598,7 +862,13 @@ int usb_keyboard_present(void)
 int usb_keyboard_poll_key(int *key, unsigned *mods)
 {
     usb_poll();
+    usb_keyboard_poll_repeat();
     return usb_keyboard_get_key(key, mods);
+}
+
+unsigned usb_hub_count(void)
+{
+    return (unsigned)g_hub_count;
 }
 
 unsigned usb_keyboard_reports(void)

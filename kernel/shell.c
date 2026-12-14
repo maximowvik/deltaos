@@ -724,9 +724,10 @@ static void shell_execute(const char* cmd) {
         char buf[112];
         int present = usb_keyboard_present();
         ksnprintf(buf, sizeof(buf),
-                  "USB: controllers=%u keyboard=%s reports=%u keys=%u\n",
+                  "USB: controllers=%u keyboard=%s reports=%u keys=%u hubs=%u\n",
                   (unsigned)usb_controller_count(), present ? "yes" : "no",
-                  usb_keyboard_reports(), usb_keyboard_keystrokes());
+                  usb_keyboard_reports(), usb_keyboard_keystrokes(),
+                  usb_hub_count());
         out(buf, present ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
     } else if (str_eq(cmd, "fault")) {
         shell_fault("");

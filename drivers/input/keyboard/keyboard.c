@@ -5,6 +5,7 @@
 /* ---- Единый поток событий (PS/2 + USB) --------------------- */
 
 static unsigned g_event_mods;
+static volatile int g_num_lock = 0;
 
 int keyboard_poll_key(void)
 {
@@ -24,6 +25,21 @@ int keyboard_poll_key(void)
 unsigned keyboard_key_mods(void)
 {
     return g_event_mods;
+}
+
+int keyboard_is_num_lock(void)
+{
+    return g_num_lock;
+}
+
+void keyboard_set_num_lock(int on)
+{
+    g_num_lock = on ? 1 : 0;
+}
+
+void keyboard_toggle_num_lock(void)
+{
+    g_num_lock = !g_num_lock;
 }
 
 /* ---- Реестр драйверов -------------------------------------- */

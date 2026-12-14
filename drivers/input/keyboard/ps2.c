@@ -37,6 +37,7 @@ static const char sc_ascii_shift[128] = {
 /* Set when the previous byte was the 0xE0 extended-key prefix; the
  * next byte is the extended key's own scan code. */
 static int ext_prefix;
+static int numlock_held;
 
 /* Modifiers captured when the last real key was decoded. SYS_GET_MODS
  * returns this value rather than the live keyboard state: a TUI polls a
@@ -145,6 +146,8 @@ static int ps2_poll_byte(void)
             keyboard_set_modifiers(0, keyboard_is_ctrl_down(), keyboard_is_caps_lock());
         else if (mk == 0x1D)          /* ctrl released */
             keyboard_set_modifiers(keyboard_is_shift_down(), 0, keyboard_is_caps_lock());
+        else if (mk == 0x45)          /* num lock released */
+            numlock_held = 0;
         return 0;
     }
 
@@ -161,6 +164,31 @@ static int ps2_poll_byte(void)
         keyboard_set_modifiers(keyboard_is_shift_down(), keyboard_is_ctrl_down(),
                                !keyboard_is_caps_lock());
         return 0;
+    }
+    if (sc == 0x45) {                 /* num lock toggled (ignore auto-repeat) */
+        if (!numlock_held) {
+            numlock_held = 1;
+            keyboard_toggle_num_lock();
+        }
+        return 0;
+    }
+
+    /* Numeric keypad: digits when NumLock is on, navigation when off.
+     * Extended E0-prefixed arrows are handled above and work either way. */
+    switch (sc) {
+    case 0x47: KEY_RET(keyboard_is_num_lock() ? '7' : KEY_HOME);
+    case 0x48: KEY_RET(keyboard_is_num_lock() ? '8' : KEY_UP);
+    case 0x49: KEY_RET(keyboard_is_num_lock() ? '9' : KEY_PGUP);
+    case 0x4A: KEY_RET('-');
+    case 0x4B: KEY_RET(keyboard_is_num_lock() ? '4' : KEY_LEFT);
+    case 0x4C: KEY_RET('5');
+    case 0x4D: KEY_RET(keyboard_is_num_lock() ? '6' : KEY_RIGHT);
+    case 0x4E: KEY_RET('+');
+    case 0x4F: KEY_RET(keyboard_is_num_lock() ? '1' : KEY_END);
+    case 0x50: KEY_RET(keyboard_is_num_lock() ? '2' : KEY_DOWN);
+    case 0x51: KEY_RET(keyboard_is_num_lock() ? '3' : KEY_PGDN);
+    case 0x52: KEY_RET(keyboard_is_num_lock() ? '0' : KEY_INS);
+    case 0x53: KEY_RET(keyboard_is_num_lock() ? '.' : KEY_DEL);
     }
 
     char c;

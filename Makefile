@@ -815,7 +815,7 @@ help:
 	@echo "  test-shell-qemu   - Проверка стрелок, Backspace и истории команд shell (10 записей)"
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
-	@echo "  test-usb-qemu     - Проверка UHCI и USB HID boot-клавиатуры в QEMU"
+	@echo "  test-usb-qemu     - Проверка UHCI, USB-хаба, HID boot-клавиатуры и автоповтора в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
 	@echo "  test-exceptions-qemu - Проверка исключений в QEMU (shell fault div0|gp|pf, маркер E)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"

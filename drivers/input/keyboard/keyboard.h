@@ -33,6 +33,9 @@ int  keyboard_is_caps_lock(void);
  * ps2.h. */
 int  keyboard_poll_key(void);
 unsigned keyboard_key_mods(void);
+int  keyboard_is_num_lock(void);
+void keyboard_set_num_lock(int on);
+void keyboard_toggle_num_lock(void);
 
 /* Публичный API */
 int  keyboard_init(void);

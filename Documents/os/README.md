@@ -81,18 +81,21 @@
 
 - Драйверы сгруппированы по подсистемам: `drivers/video/` (VGA и
   framebuffer), `drivers/input/keyboard/` (PS/2 и единый диспетчер
-  событий), `drivers/usb/` (UHCI и HID boot-клавиатура),
+  событий), `drivers/usb/` (UHCI, USB-хабы и HID boot-клавиатура),
   `drivers/storage/` (ATA/ATAPI, AHCI, floppy), `drivers/bus/` (PCI),
   `drivers/acpi/`, `drivers/rtc/`, `drivers/system/` и
   `drivers/filesystem/`.
 - USB-подсистема работает в polled-режиме: `uhci.c` находит PCI-контроллер
   UHCI, сбрасывает корневые порты, выполняет control-транзакции для
-  enumeration HID boot-клавиатуры и опрашивает interrupt IN endpoint;
-  `usb_keyboard.c` разбирает 8-байтовый boot-report и передаёт
-  ASCII/`KEY_*` с модификаторами в общий поток `keyboard_poll_key()`.
-  Ядро вызывает `usb_init()` после `keyboard_init()`.
+  enumeration устройств, поддерживает USB-хабы (класс 9) с опросом портов
+  и подключает HID boot-клавиатуру как на корневом порту, так и за хабом.
+  `usb_keyboard.c` разбирает 8-байтовый boot-report, передаёт
+  ASCII/`KEY_*` с модификаторами в общий поток `keyboard_poll_key()` и
+  реализует автоповтор удерживаемой клавиши (задержка 500 мс, далее
+  100 мс). Ядро вызывает `usb_init()` после `keyboard_init()`.
 - Диагностика: команда shell `usb` (`controllers`, `keyboard`, число
-  отчётов и клавиш); тест `make test-usb-qemu`.
+  отчётов/клавиш и `hubs`); тест `make test-usb-qemu` проверяет корневой
+  порт, клавиатуру через хаб и автоповтор.
 
 ## Пользовательские программы
 
@@ -147,7 +150,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-exceptions-qemu` | `tests/test_exceptions_qemu.py` | QEMU: маркеры `GMAPKCYVEHI`, shell `fault div0|gp|pf` дампит #DE/#GP/#PF-stack-overflow в debugcon |
 | `make test-iso9660` | `tests/test_iso9660.c` | host: ISO9660/Joliet драйвер (mount/list/stat/read, multi-extent, чередование монтов) |
 | `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD приводом 1 (`lsblk`, `ls 1:/`, read-only) и загрузка только с CD |
-| `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, enumeration USB HID boot-клавиатуры и ввод через USB endpoint |
+| `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.
