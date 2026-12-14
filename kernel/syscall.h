@@ -34,12 +34,62 @@
 #define SYS_GET_MODS            21 /* -> keyboard modifier flags (MOD_*) */
 #define SYS_GET_ARGS            22 /* (buffer, capacity) -> copies arg string */
 
+/* Standard services for general program use (TODO 1.2.4). Numbers are
+ * append-only: never renumber the calls above. */
+
+#define SYS_GET_TIME            23 /* -> Unix time in seconds (local RTC), 0 on error */
+#define SYS_GET_DATETIME        24 /* (struct sys_datetime *) -> 1 ok */
+#define SYS_GETPID              25 /* -> 1 (single process, no scheduler yet) */
+#define SYS_SLEEP               26 /* (milliseconds) busy-wait on PIT channel 2 */
+#define SYS_YIELD               27 /* -> 0; no scheduler, kept for compatibility */
+#define SYS_MEM_ALLOC           28 /* (size) -> kernel heap pointer or 0 */
+#define SYS_MEM_FREE            29 /* (ptr) */
+#define SYS_MEM_REALLOC         30 /* (ptr, size) -> pointer or 0 */
+#define SYS_OPEN                31 /* (path, flags) -> fd >= 3 or -1 */
+#define SYS_READ                32 /* (fd, buffer, count) -> bytes or -1 */
+#define SYS_WRITE               33 /* (fd, buffer, count) -> bytes or -1 */
+#define SYS_CLOSE               34 /* (fd) -> 0 or -1 */
+#define SYS_LSEEK               35 /* (fd, offset, whence) -> new offset or -1 */
+#define SYS_STAT                36 /* (path, *size, *is_dir) -> 1 ok */
+#define SYS_UNLINK              37 /* (path) -> 1 ok (files and empty dirs) */
+#define SYS_MKDIR               38 /* (path) -> 1 ok */
+#define SYS_RENAME              39 /* (old, new) -> 1 ok, same volume */
+
+/* SYS_OPEN flags. */
+#define SYS_O_RDONLY   0x0
+#define SYS_O_WRONLY   0x1
+#define SYS_O_RDWR     0x2
+#define SYS_O_CREAT    0x4
+#define SYS_O_TRUNC    0x8
+#define SYS_O_APPEND   0x10
+
+/* SYS_LSEEK whence. */
+#define SYS_SEEK_SET   0
+#define SYS_SEEK_CUR   1
+#define SYS_SEEK_END   2
+
+/* File descriptors 0/1/2 are the console streams; opening files starts
+ * at fd 3. The kernel keeps at most SYS_MAX_FDS entries. */
+#define SYS_MAX_FDS    16
+
 #define MOD_CTRL   1
 #define MOD_SHIFT  2
 #define MOD_CAPS   4
 
 #ifndef __ASSEMBLER__
 #include <stdint.h>
+
+/* Calendar snapshot returned by SYS_GET_DATETIME. Time is the local RTC
+ * wall clock (the firmware has no timezone); weekday is 0=Sunday. */
+struct sys_datetime {
+    uint16_t year;
+    uint8_t month;
+    uint8_t day;
+    uint8_t hour;
+    uint8_t minute;
+    uint8_t second;
+    uint8_t weekday;
+};
 
 /* Saved registers at the int 0x80 entry, in stack order (pushal).
  * syscall_dispatch() reads arguments from arg1..arg5 and writes the

@@ -43,6 +43,12 @@ uint32_t alloc_pages(uint32_t count);
 /* Освободить count подряд идущих страниц с адреса phys. */
 void free_pages(uint32_t phys, uint32_t count);
 
+/* Пометить диапазон [start, end) занятым (страницы, пересекающиеся с
+ * диапазоном). Нужен до vmem_init()/heap_init(): области фиксированных
+ * адресов (ELF-загрузка, scratch-буфер) не должны попасть в page tables
+ * или slab'ы. Вне управляемого диапазона вызов игнорируется. */
+void physmem_reserve(uint32_t start, uint32_t end);
+
 uint32_t physmem_total_pages(void); /* управляемых страниц от 1 MiB */
 uint32_t physmem_free_pages(void);
 uint32_t physmem_used_pages(void);

@@ -509,7 +509,7 @@ static int delta_key_to_ncurses(int key, unsigned mods) {
     switch (key) {
         case 0x08: return KEY_BACKSPACE;
         case 0x09: return '\t';
-        case 0x0A: return '\n';
+        case 0x0A: return KEY_ENTER; /* prompts and editing both bind Enter */
         case 0x0D: return KEY_ENTER;
         case 0x1B: return 27;
         case 0x7F: return KEY_BACKSPACE;

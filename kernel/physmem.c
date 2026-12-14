@@ -344,6 +344,33 @@ void free_page(uint32_t phys)
     free_pages(phys, 1u);
 }
 
+void physmem_reserve(uint32_t start, uint32_t end)
+{
+    uint32_t first, last, i;
+    uint64_t managed_end;
+
+    if (!g_ready || end <= start)
+        return;
+    managed_end = (uint64_t)PHYS_BASE_ADDR +
+                  (uint64_t)g_total_pages * PHYS_PAGE_SIZE;
+    if (end <= PHYS_BASE_ADDR || (uint64_t)start >= managed_end)
+        return;
+    if (start < PHYS_BASE_ADDR)
+        start = PHYS_BASE_ADDR;
+    first = (start - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE;
+    last = (uint32_t)(((uint64_t)end - PHYS_BASE_ADDR + PHYS_PAGE_SIZE - 1u) /
+                      PHYS_PAGE_SIZE);
+    if (last > g_total_pages)
+        last = g_total_pages;
+    for (i = first; i < last; i++) {
+        if (!page_is_used(i)) {
+            page_set_used(i);
+            if (g_free_pages > 0)
+                g_free_pages--;
+        }
+    }
+}
+
 uint32_t physmem_total_pages(void)
 {
     return g_total_pages;

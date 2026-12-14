@@ -38,6 +38,27 @@ static const char sc_ascii_shift[128] = {
  * next byte is the extended key's own scan code. */
 static int ext_prefix;
 
+/* Modifiers captured when the last real key was decoded. SYS_GET_MODS
+ * returns this value rather than the live keyboard state: a TUI polls a
+ * key and then asks for modifiers, and by that time Ctrl/Shift may
+ * already be released (QMP send-key, fast typists). Latching on the key
+ * make code makes Ctrl+X independent of the polling delay. */
+static unsigned key_mods;
+
+static unsigned current_mods(void)
+{
+    return (keyboard_is_ctrl_down() ? 1u : 0u) |
+           (keyboard_is_shift_down() ? 2u : 0u) |
+           (keyboard_is_caps_lock() ? 4u : 0u);
+}
+
+#define KEY_RET(value) do { key_mods = current_mods(); return (value); } while (0)
+
+unsigned keyboard_key_mods(void)
+{
+    return key_mods;
+}
+
 /* Read at most one key event (called repeatedly, polling style):
  * 0 = nothing complete yet, an ASCII char, or a KEY_* code. */
 int keyboard_poll_key(void)
@@ -56,28 +77,28 @@ int keyboard_poll_key(void)
             return 0;
         switch (sc) {
         /* Scan code set 1 (what a translated 8042 / QEMU PS/2 sends) */
-        case 0x48: return KEY_UP;
-        case 0x50: return KEY_DOWN;
-        case 0x4B: return KEY_LEFT;
-        case 0x4D: return KEY_RIGHT;
-        case 0x47: return KEY_HOME;
-        case 0x4F: return KEY_END;
-        case 0x49: return KEY_PGUP;
-        case 0x51: return KEY_PGDN;
-        case 0x52: return KEY_INS;
-        case 0x53: return KEY_DEL;
+        case 0x48: KEY_RET(KEY_UP);
+        case 0x50: KEY_RET(KEY_DOWN);
+        case 0x4B: KEY_RET(KEY_LEFT);
+        case 0x4D: KEY_RET(KEY_RIGHT);
+        case 0x47: KEY_RET(KEY_HOME);
+        case 0x4F: KEY_RET(KEY_END);
+        case 0x49: KEY_RET(KEY_PGUP);
+        case 0x51: KEY_RET(KEY_PGDN);
+        case 0x52: KEY_RET(KEY_INS);
+        case 0x53: KEY_RET(KEY_DEL);
         /* Scan code set 2 (raw mode on some real keyboards/controllers
          * without translation): same keys, different codes. */
-        case 0x75: return KEY_UP;
-        case 0x72: return KEY_DOWN;
-        case 0x6B: return KEY_LEFT;
-        case 0x74: return KEY_RIGHT;
-        case 0x6C: return KEY_HOME;
-        case 0x69: return KEY_END;
-        case 0x7D: return KEY_PGUP;
-        case 0x7A: return KEY_PGDN;
-        case 0x70: return KEY_INS;
-        case 0x71: return KEY_DEL;
+        case 0x75: KEY_RET(KEY_UP);
+        case 0x72: KEY_RET(KEY_DOWN);
+        case 0x6B: KEY_RET(KEY_LEFT);
+        case 0x74: KEY_RET(KEY_RIGHT);
+        case 0x6C: KEY_RET(KEY_HOME);
+        case 0x69: KEY_RET(KEY_END);
+        case 0x7D: KEY_RET(KEY_PGUP);
+        case 0x7A: KEY_RET(KEY_PGDN);
+        case 0x70: KEY_RET(KEY_INS);
+        case 0x71: KEY_RET(KEY_DEL);
         default:   return 0;
         }
     }
@@ -123,7 +144,7 @@ int keyboard_poll_key(void)
     else if (keyboard_is_caps_lock() && c >= 'A' && c <= 'Z')
         c += 32;
 
-    return (unsigned char)c;
+    KEY_RET((unsigned char)c);
 }
 
 /* Historical entry point used by the shell: same translation, but any

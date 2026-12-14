@@ -15,4 +15,10 @@ int elf_load_and_run(const char *path, unsigned int arg);
 void elf_set_prog_args(const char *s);
 const char *elf_get_prog_args(void);
 
+/* Зарезервировать в physmem область программ (0x400000..0x800000) и
+ * scratch-буфер загрузчика. Вызывать после physmem_init(), но до
+ * vmem_init()/heap_init(): иначе page tables или slab'ы могут попасть
+ * в адреса, куда ELF-загрузчик пишет сегменты и BSS. */
+void elf_reserve_memory(void);
+
 #endif

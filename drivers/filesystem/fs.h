@@ -38,4 +38,14 @@ int fs_write_file_full(const char *path, const void *buffer, unsigned length);
  * outputs on success; NTFS (no free-space query) and empty drives are
  * skipped. Used by the boot summary and shell. */
 int fs_usage(unsigned *drive, uint64_t *used_bytes, uint64_t *total_bytes);
+/* Path metadata on the current or prefixed volume: fills *size and
+ * *is_dir (either may be NULL). Returns 1 when the path exists. Works
+ * on FAT, NTFS and ISO9660 (read-only for the latter two). */
+int fs_stat_path(const char *path, uint32_t *size, int *is_dir);
+/* Mutations on writable FAT volumes; 1 on success. unlink removes a
+ * file or an empty directory, mkdir creates one directory, rename
+ * requires both paths on the same volume. */
+int fs_unlink_path(const char *path);
+int fs_mkdir_path(const char *path);
+int fs_rename_path(const char *old_path, const char *new_path);
 #endif

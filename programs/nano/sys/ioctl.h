@@ -14,4 +14,7 @@ struct winsize {
 #define TIOCLINUX 0x541C
 #define KDGKBMODE 0x4B44
 #define KDSKBMODE 0x4B45
+/* Implemented by programs/nano/fd_layer.c; declared here because winio.c
+ * includes only <sys/ioctl.h> for the Linux modifier query. */
+int ioctl(int fd, unsigned long request, ...);
 #endif

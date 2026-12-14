@@ -215,3 +215,91 @@ unsigned delta_prog_args(char *buffer, unsigned capacity)
 {
     return (unsigned)sys_call2(SYS_GET_ARGS, (uint32_t)buffer, capacity);
 }
+
+uint32_t delta_time(void)
+{
+    return (uint32_t)sys_call1(SYS_GET_TIME, 0);
+}
+
+int delta_datetime(struct sys_datetime *out)
+{
+    return sys_call1(SYS_GET_DATETIME, (uint32_t)out);
+}
+
+int delta_getpid(void)
+{
+    return sys_call1(SYS_GETPID, 0);
+}
+
+void delta_sleep(unsigned milliseconds)
+{
+    (void)sys_call1(SYS_SLEEP, milliseconds);
+}
+
+void delta_yield(void)
+{
+    (void)sys_call1(SYS_YIELD, 0);
+}
+
+void *delta_alloc(unsigned size)
+{
+    return (void *)(uintptr_t)sys_call1(SYS_MEM_ALLOC, size);
+}
+
+void delta_free(void *ptr)
+{
+    (void)sys_call1(SYS_MEM_FREE, (uint32_t)(uintptr_t)ptr);
+}
+
+void *delta_realloc(void *ptr, unsigned size)
+{
+    return (void *)(uintptr_t)sys_call2(SYS_MEM_REALLOC,
+                                        (uint32_t)(uintptr_t)ptr, size);
+}
+
+int fs_open(const char *path, int flags)
+{
+    return sys_call2(SYS_OPEN, (uint32_t)path, (uint32_t)flags);
+}
+
+int fs_read(int fd, void *buffer, unsigned count)
+{
+    return sys_call3(SYS_READ, (uint32_t)fd, (uint32_t)buffer, count);
+}
+
+int fs_write(int fd, const void *buffer, unsigned count)
+{
+    return sys_call3(SYS_WRITE, (uint32_t)fd, (uint32_t)buffer, count);
+}
+
+int fs_close(int fd)
+{
+    return sys_call1(SYS_CLOSE, (uint32_t)fd);
+}
+
+int fs_seek(int fd, int offset, int whence)
+{
+    return sys_call3(SYS_LSEEK, (uint32_t)fd, (uint32_t)offset,
+                     (uint32_t)whence);
+}
+
+int fs_stat(const char *path, unsigned *size, int *is_dir)
+{
+    return sys_call3(SYS_STAT, (uint32_t)path, (uint32_t)size,
+                     (uint32_t)is_dir);
+}
+
+int fs_unlink(const char *path)
+{
+    return sys_call1(SYS_UNLINK, (uint32_t)path);
+}
+
+int fs_mkdir(const char *path)
+{
+    return sys_call1(SYS_MKDIR, (uint32_t)path);
+}
+
+int fs_rename(const char *old_path, const char *new_path)
+{
+    return sys_call2(SYS_RENAME, (uint32_t)old_path, (uint32_t)new_path);
+}

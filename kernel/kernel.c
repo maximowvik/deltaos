@@ -12,6 +12,7 @@
 #include "version.h"
 #include "panic.h"
 #include "physmem.h"
+#include "elf.h"
 #include "vmem.h"
 #include "heap.h"
 #include "exceptions.h"
@@ -107,6 +108,12 @@ int main(void)
                          COLOR_DEFAULT);
         }
     }
+
+    /* Области фиксированных адресов ELF-загрузчика (0x400000..0x800000
+     * и scratch 0x1000000) резервируются до page tables и кучи: иначе
+     * BSS программы затирает страницы таблиц, и обращение к framebuffer
+     * даёт #PF. */
+    elf_reserve_memory();
 
     /* Виртуальная память (TODO 1.2.2): строит таблицы страниц поверх
      * physmem, identity-картит низкую память/RAM/framebuffer и включает

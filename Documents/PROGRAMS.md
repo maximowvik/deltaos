@@ -13,7 +13,11 @@
 - `programs/nano/` — текстовый редактор в стиле GNU nano на целых файлах
   (`SYS_FILE_READ`/`SYS_FILE_WRITE`) с Ctrl-хоткеями через `SYS_GET_MODS`;
   имя файла передаётся командной строкой: `./nano.elf /notes.txt`
-  (открывает существующий файл или готовит к созданию новый).
+  (открывает существующий файл или готовит к созданию новый);
+- `programs/syscalltest/` — самопроверка стандартных сисколлов
+  (время, память, дескрипторы файлов, каталоги); запускается из shell
+  как `./syscalltest.elf` и печатает `SYSCALL TEST: PASS`/`FAIL`.
+  В QEMU её прогоняет `make test-syscall-qemu`.
 
 ---
 
@@ -29,12 +33,15 @@ little-endian), который ядро загружает в память по 
 - привилегий и изоляции пока нет: загрузчик прыгает в программу в том же
   ring 0, без отдельной адресной области; указатели в сисколлах ядро не
   проверяет. Падение программы = зависание/паника всей системы;
-- файловый ввод-вывод ограничен **целыми файлами** (`SYS_FILE_READ`/`SYS_FILE_WRITE`,
-  §5): нельзя открыть файл, позиционироваться внутри него и писать по частям;
-  объём — размером буфера, а не потоком;
-- нет heap, libc, `printf`, потоков, аргументов командной строки в привычном
-  виде (см. §3–§4): память — только статические данные и стек, вывод сделай
-  сам через `libdelta`.
+- файловый ввод-вывод есть в двух видах: целыми файлами
+  (`SYS_FILE_READ`/`SYS_FILE_WRITE`) и через дескрипторы
+  (`SYS_OPEN`/`SYS_READ`/`SYS_WRITE`/`SYS_CLOSE`/`SYS_LSEEK`, §5) — файл
+  при открытии читается в кучу ядра целиком, изменения сбрасываются на
+  диск при `close()`;
+- нет libc, `printf`, потоков и привычного `argv`: вывод и разбор строк —
+  через `libdelta`; память — статические данные, стек и куча ядра
+  (`SYS_MEM_ALLOC`/`SYS_MEM_FREE`/`SYS_MEM_REALLOC`, обёртки `delta_alloc`
+  и т. п.); аргументы — одной строкой через `prog_args()`.
 
 Загружаемая область и лимиты загрузчика (`kernel/elf.c`):
 
@@ -156,6 +163,23 @@ deltaos> ./nano.elf /notes.txt
 | 20 | `SYS_FILE_WRITE` | (path, buffer, length) → 1/0 | Записать/пересоздать файл целиком |
 | 21 | `SYS_GET_MODS` | — → flags | Состояние клавиш-модификаторов (`MOD_CTRL`/`MOD_SHIFT`/`MOD_CAPS`): PS/2 не кодирует Ctrl в ASCII, нужно для Ctrl-хоткеев |
 | 22 | `SYS_GET_ARGS` | (buffer, capacity) → len | Строка-хвост командной строки после `<program.elf> [device]`, напр. имя файла для nano |
+| 23 | `SYS_GET_TIME` | — → seconds | Unix-время по локальным часам RTC (0 при ошибке) |
+| 24 | `SYS_GET_DATETIME` | (`struct sys_datetime *`) → 1/0 | Календарная дата/время и день недели (0=вс) |
+| 25 | `SYS_GETPID` | — → 1 | Идентификатор процесса (планировщика пока нет) |
+| 26 | `SYS_SLEEP` | (milliseconds) | Ожидание на PIT channel 2 |
+| 27 | `SYS_YIELD` | — → 0 | Уступить процессор (заглушка без планировщика) |
+| 28 | `SYS_MEM_ALLOC` | (size) → ptr/0 | Выделить память из кучи ядра |
+| 29 | `SYS_MEM_FREE` | (ptr) | Освободить память кучи (`NULL` — no-op) |
+| 30 | `SYS_MEM_REALLOC` | (ptr, size) → ptr/0 | Изменить размер выделения |
+| 31 | `SYS_OPEN` | (path, flags) → fd≥3/-1 | Открыть/создать файл; флаги `SYS_O_*` |
+| 32 | `SYS_READ` | (fd, buffer, count) → bytes/-1 | Чтение из файла; fd 0 не буферизован |
+| 33 | `SYS_WRITE` | (fd, buffer, count) → bytes/-1 | Запись: 1=VGA, 2=serial, ≥3 — файл |
+| 34 | `SYS_CLOSE` | (fd) → 0/-1 | Закрыть; изменённый файл пишется на диск |
+| 35 | `SYS_LSEEK` | (fd, offset, whence) → pos/-1 | Позиционирование (`SYS_SEEK_*`) |
+| 36 | `SYS_STAT` | (path, *size, *is_dir) → 1/0 | Метаданные пути без открытия |
+| 37 | `SYS_UNLINK` | (path) → 1/0 | Удалить файл или пустой каталог (FAT) |
+| 38 | `SYS_MKDIR` | (path) → 1/0 | Создать каталог (FAT) |
+| 39 | `SYS_RENAME` | (old, new) → 1/0 | Переименовать в пределах тома (FAT) |
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Если добавляешь новый сисколл в ядро — см. §9.
@@ -229,6 +253,39 @@ int fs_file_write(const char *path, const void *buffer, unsigned length);
   `*out_len`; файл больше буфера или является директорией — вернёт 0;
 - `fs_file_write` создаёт файл (или перезаписывает/усекает существующий)
   заданным содержимым целиком; NTFS — только чтение.
+
+### Дескрипторы файлов, память и время
+
+Потоковый интерфейс поверх тех же файлов (файл читается в кучу ядра при
+`fs_open`, изменения сбрасываются на диск при `fs_close`):
+
+```c
+int fs_open(const char *path, int flags);   /* fd ≥ 3 или -1; SYS_O_* */
+int fs_read(int fd, void *buffer, unsigned count);   /* байт или -1 */
+int fs_write(int fd, const void *buffer, unsigned count);
+int fs_close(int fd);                        /* 0/-1; пишет изменённый файл */
+int fs_seek(int fd, int offset, int whence); /* новая позиция или -1 */
+int fs_stat(const char *path, unsigned *size, int *is_dir); /* 1/0 */
+int fs_unlink(const char *path);             /* файл или пустой каталог */
+int fs_mkdir(const char *path);
+int fs_rename(const char *old_path, const char *new_path);
+```
+
+`fs_write(1, buf, n)` пишет прямо на VGA, `fs_write(2, ...)` — в COM1;
+`fs_read(0, ...)` пока возвращает `-1` (клавиатура опрашивается через
+`keyboard_poll_key`). Открытый файл ограничен 4 MiB.
+
+```c
+void *delta_alloc(unsigned size);   /* куча ядра, NULL при нехватке */
+void  delta_free(void *ptr);
+void *delta_realloc(void *ptr, unsigned size);
+
+uint32_t delta_time(void);          /* Unix-время по RTC, 0 при ошибке */
+int delta_datetime(struct sys_datetime *out);  /* weekday: 0=вс */
+int delta_getpid(void);             /* 1 */
+void delta_sleep(unsigned milliseconds);
+void delta_yield(void);
+```
 
 ### Клавиши-модификаторы
 

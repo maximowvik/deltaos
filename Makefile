@@ -82,7 +82,7 @@ LDFLAGS      := -m elf_i386 --gc-sections -T $(SRC_DIR)/kernel/kernel.ld
 # и загружается kernel/elf.c. Каталог самой программы добавляется
 # через -I в правилах объектов ниже (см. OBJECT_RULE).
 PROG_CFLAGS  := -m32 -ffreestanding -nostdlib -Os \
-                -mno-sse -mno-sse2 -mno-mmx -msoft-float \
+                -mno-sse -mno-sse2 -mno-mmx \
                 -fomit-frame-pointer -fno-stack-protector \
                 -fno-asynchronous-unwind-tables -fno-pie -fno-pic \
                 -fcf-protection=none -ffunction-sections -fdata-sections \
@@ -380,6 +380,9 @@ $(BUILD_DIR)/heap-test: $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c $(
 
 test-heap-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_heap_qemu.py
+
+test-syscall-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_syscall_qemu.py
 
 test-exceptions: $(BUILD_DIR)/exceptions-test
 	$<
@@ -777,6 +780,7 @@ help:
 	@echo "  test-vmem-qemu    - Проверка включения paging в QEMU (маркеры GMAPKCYV)"
 	@echo "  test-heap         - Host-тесты slab-кучи: kmalloc/kfree, пулы, статистика (пункт 1.2.3)"
 	@echo "  test-heap-qemu    - Проверка инициализации кучи в QEMU (маркеры GMAPKCYVH)"
+	@echo "  test-syscall-qemu - Проверка стандартных syscall программой syscalltest.elf в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
 	@echo "  test-exceptions-qemu - Проверка исключений в QEMU (shell fault div0|gp|pf, маркер E)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"

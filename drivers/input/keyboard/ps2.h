@@ -23,4 +23,9 @@ char keyboard_poll_one(void);
 #define KEY_DEL   0x10A
 int keyboard_poll_key(void);
 
+/* Modifiers captured when keyboard_poll_key() last returned a real key
+ * (bit 0 Ctrl, bit 1 Shift, bit 2 Caps). Use this right after polling a
+ * key in TUI programs: the live state may have changed by then. */
+unsigned keyboard_key_mods(void);
+
 #endif /* PS2_H */

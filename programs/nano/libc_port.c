@@ -71,7 +71,7 @@ void free(void *ptr) {
     block_t *b, *prev = NULL;
     if (!ptr) return;
     heap_init();
-    b = (block_t *)ptr;
+    b = ((block_t *)ptr) - 1;
     /* walk to find predecessor for coalescing */
     {
         block_t *cur = heap_head;

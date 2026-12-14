@@ -19,6 +19,9 @@
 #include "drivers/filesystem/fs.h"
 #include "drivers/input/keyboard/keyboard.h"
 #include "elf.h"
+#include "rtc.h"
+#include "heap.h"
+#include <stddef.h>
 #include <stdint.h>
 
 extern void syscall_entry(void);
@@ -55,6 +58,251 @@ static void serial_write(const char *s)
  * главное — вызвать idt_init() до запуска пользовательских программ. */
 void syscall_init(void)
 {
+}
+
+
+/* --- Standard services (TODO 1.2.4) --------------------------------- */
+
+#define SYS_FILE_MAX 0x400000u /* 4 MiB per open file */
+
+typedef struct sys_file {
+    int used;
+    int flags;
+    int writable;
+    int dirty;
+    uint32_t size;
+    uint32_t pos;
+    char *data;
+    char path[FS_PATH_CAP];
+} sys_file_t;
+
+static sys_file_t sys_files[SYS_MAX_FDS];
+
+static uint32_t sys_strlen(const char *s)
+{
+    uint32_t n = 0;
+    while (s && s[n]) ++n;
+    return n;
+}
+
+static void sys_strcpy(char *dst, const char *src)
+{
+    while ((*dst++ = *src++) != '\0') { }
+}
+
+static void sys_memzero(void *dst, uint32_t n)
+{
+    uint8_t *p = (uint8_t *)dst;
+    while (n--) *p++ = 0;
+}
+
+static void sys_memcopy(void *dst, const void *src, uint32_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (n--) *d++ = *s++;
+}
+
+static void sys_outb(uint16_t port, uint8_t value)
+{
+    __asm__ volatile("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static uint8_t sys_inb(uint16_t port)
+{
+    uint8_t value;
+    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static void sys_serial_putc(char c)
+{
+    while (!(sys_inb(0x3F8 + 5) & 0x20)) { }
+    sys_outb(0x3F8, (uint8_t)c);
+}
+
+/* PIT channel 2 one-shot; ~1.19 MHz, so N ms needs N*1193 counts.
+ * status.c also uses channel 2, so a sleep briefly disturbs the status
+ * clock; status_poll() re-arms it afterwards. */
+static void sys_sleep_ms(uint32_t ms)
+{
+    while (ms) {
+        uint32_t chunk = ms > 50u ? 50u : ms;
+        uint32_t count = chunk * 1193u;
+        if (count > 65535u) count = 65535u;
+        sys_outb(0x43, 0xB0);
+        sys_outb(0x42, (uint8_t)(count & 0xFF));
+        sys_outb(0x42, (uint8_t)((count >> 8) & 0xFF));
+        while (!(sys_inb(0x61) & 0x20)) { }
+        ms -= chunk;
+    }
+}
+
+/* Days since 1970-01-01 (Howard Hinnant's civil-from-days inverse). */
+static int32_t sys_days_from_civil(int y, unsigned m, unsigned d)
+{
+    int32_t era;
+    unsigned yoe;
+    unsigned doy;
+    unsigned doe;
+    int m2;
+
+    y -= m <= 2u;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = (unsigned)(y - era * 400);
+    m2 = (int)m + (m > 2u ? -3 : 9);
+    doy = (unsigned)((153 * m2 + 2) / 5) + d - 1u;
+    doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097 + (int32_t)doe - 719468;
+}
+
+static int sys_rtc_epoch(uint32_t *out)
+{
+    rtc_datetime_t dt;
+    int32_t days;
+
+    if (!out || !rtc_read_datetime(&dt)) return 0;
+    days = sys_days_from_civil((int)dt.year, dt.month, dt.day);
+    *out = (uint32_t)((int64_t)days * 86400 +
+                      (int64_t)dt.hour * 3600 +
+                      (int64_t)dt.minute * 60 + dt.second);
+    return 1;
+}
+
+static sys_file_t *sys_fd_get(int fd)
+{
+    if (fd < 3 || fd >= SYS_MAX_FDS) return NULL;
+    if (!sys_files[fd].used) return NULL;
+    return &sys_files[fd];
+}
+
+static int sys_fd_open(const char *path, uint32_t flags)
+{
+    int fd = -1;
+    sys_file_t *f = NULL;
+    uint32_t size = 0;
+    uint32_t i;
+    int is_dir = 0;
+    int exists;
+    int writable = (flags & (SYS_O_WRONLY | SYS_O_RDWR)) != 0;
+    char dummy = 0;
+
+    if (!path || sys_strlen(path) >= FS_PATH_CAP) return -1;
+    for (i = 3; i < SYS_MAX_FDS; ++i) {
+        if (!sys_files[i].used) { fd = (int)i; f = &sys_files[fd]; break; }
+    }
+    if (!f) return -1;
+
+    exists = fs_stat_path(path, &size, &is_dir);
+    if (exists && is_dir) return -1;
+    if (!exists && !(flags & SYS_O_CREAT)) return -1;
+    if (!exists || ((flags & SYS_O_TRUNC) && writable)) {
+        if (!fs_write_file_full(path, &dummy, 0)) return -1;
+        size = 0;
+    }
+    if (size > SYS_FILE_MAX) return -1;
+
+    f->data = NULL;
+    if (size) {
+        unsigned got = 0;
+        f->data = (char *)kmalloc(size);
+        if (!f->data) return -1;
+        if (!fs_read_file_full(path, f->data, size, &got)) {
+            kfree(f->data);
+            f->data = NULL;
+            return -1;
+        }
+        size = got;
+    }
+
+    sys_strcpy(f->path, path);
+    f->flags = (int)flags;
+    f->writable = writable;
+    f->dirty = 0;
+    f->size = size;
+    f->pos = (writable && (flags & SYS_O_APPEND)) ? size : 0;
+    f->used = 1;
+    return fd;
+}
+
+static int sys_fd_read(int fd, void *buffer, uint32_t count)
+{
+    sys_file_t *f = sys_fd_get(fd);
+    uint32_t n;
+
+    if (!f || !buffer) return -1;
+    if (f->writable && !(f->flags & SYS_O_RDWR)) return -1;
+    if (f->pos >= f->size) return 0;
+    n = f->size - f->pos;
+    if (n > count) n = count;
+    sys_memcopy(buffer, f->data + f->pos, n);
+    f->pos += n;
+    return (int)n;
+}
+
+static int sys_fd_write(int fd, const void *buffer, uint32_t count)
+{
+    sys_file_t *f = sys_fd_get(fd);
+    uint32_t new_size;
+
+    if (!f || !buffer) return -1;
+    if (!f->writable) return -1;
+    if (count == 0) return 0;
+    if (f->flags & SYS_O_APPEND) f->pos = f->size;
+    if (f->pos > 0xFFFFFFFFu - count) return -1;
+    new_size = f->pos + count;
+    if (new_size > SYS_FILE_MAX) return -1;
+
+    if (!f->data) {
+        f->data = (char *)kmalloc(new_size);
+        if (!f->data) return -1;
+    } else if (new_size > f->size) {
+        char *grown = (char *)krealloc(f->data, new_size);
+        if (!grown) return -1;
+        f->data = grown;
+    }
+
+    if (f->pos > f->size)
+        sys_memzero(f->data + f->size, f->pos - f->size);
+    sys_memcopy(f->data + f->pos, buffer, count);
+    f->pos = new_size;
+    if (new_size > f->size) f->size = new_size;
+    f->dirty = 1;
+    return (int)count;
+}
+
+static int sys_fd_close(int fd)
+{
+    sys_file_t *f = sys_fd_get(fd);
+    char dummy = 0;
+    int ok = 1;
+
+    if (!f) return (fd >= 0 && fd <= 2) ? 0 : -1;
+    if (f->dirty)
+        ok = fs_write_file_full(f->path, f->data ? f->data : &dummy, f->size);
+    kfree(f->data);
+    f->data = NULL;
+    f->used = 0;
+    f->size = 0;
+    f->pos = 0;
+    f->dirty = 0;
+    return ok ? 0 : -1;
+}
+
+static int sys_fd_seek(int fd, int32_t offset, uint32_t whence)
+{
+    sys_file_t *f = sys_fd_get(fd);
+    int64_t base;
+
+    if (!f) return -1;
+    if (whence == SYS_SEEK_SET) base = 0;
+    else if (whence == SYS_SEEK_CUR) base = f->pos;
+    else if (whence == SYS_SEEK_END) base = f->size;
+    else return -1;
+    base += offset;
+    if (base < 0 || base > 0x7FFFFFFF) return -1;
+    f->pos = (uint32_t)base;
+    return (int)f->pos;
 }
 
 void syscall_dispatch(struct syscall_regs *regs)
@@ -141,14 +389,11 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = fs_write_file_full((const char *)(uintptr_t)a1,
                                  (const void *)(uintptr_t)a2, a3) ? 1 : 0;
         break;
-    case SYS_GET_MODS: {
-        uint32_t m = 0;
-        if (keyboard_is_ctrl_down()) m |= MOD_CTRL;
-        if (keyboard_is_shift_down()) m |= MOD_SHIFT;
-        if (keyboard_is_caps_lock()) m |= MOD_CAPS;
-        ret = m;
+    case SYS_GET_MODS:
+        /* Modifiers latched with the last SYS_POLL_KEY result, not the
+         * live state: the key may already be released by now. */
+        ret = keyboard_key_mods();
         break;
-    }
     case SYS_GET_ARGS: {
         const char *s = elf_get_prog_args();
         char *dst = (char *)(uintptr_t)a1;
@@ -163,6 +408,99 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = i;
         break;
     }
+    case SYS_GET_TIME: {
+        uint32_t epoch = 0;
+        ret = sys_rtc_epoch(&epoch) ? epoch : 0;
+        break;
+    }
+    case SYS_GET_DATETIME: {
+        struct sys_datetime *out = (struct sys_datetime *)(uintptr_t)a1;
+        rtc_datetime_t dt;
+        if (!out || !rtc_read_datetime(&dt)) {
+            ret = 0;
+        } else {
+            int32_t days = sys_days_from_civil((int)dt.year, dt.month, dt.day);
+            out->year = dt.year;
+            out->month = dt.month;
+            out->day = dt.day;
+            out->hour = dt.hour;
+            out->minute = dt.minute;
+            out->second = dt.second;
+            out->weekday = (uint8_t)(((days + 4) % 7 + 7) % 7);
+            ret = 1;
+        }
+        break;
+    }
+    case SYS_GETPID:
+        ret = 1;
+        break;
+    case SYS_SLEEP:
+        sys_sleep_ms(a1);
+        ret = 0;
+        break;
+    case SYS_YIELD:
+        ret = 0;
+        break;
+    case SYS_MEM_ALLOC:
+        ret = (uint32_t)(uintptr_t)kmalloc(a1);
+        break;
+    case SYS_MEM_FREE:
+        kfree((void *)(uintptr_t)a1);
+        ret = 0;
+        break;
+    case SYS_MEM_REALLOC:
+        ret = (uint32_t)(uintptr_t)krealloc((void *)(uintptr_t)a1, a2);
+        break;
+    case SYS_OPEN:
+        ret = (uint32_t)sys_fd_open((const char *)(uintptr_t)a1, a2);
+        break;
+    case SYS_READ:
+        if (a1 == 0)
+            ret = (uint32_t)-1; /* no blocking stdin buffer yet */
+        else
+            ret = (uint32_t)sys_fd_read((int)a1, (void *)(uintptr_t)a2, a3);
+        break;
+    case SYS_WRITE:
+        if (a1 == 1 || a1 == 2) {
+            const char *p = (const char *)(uintptr_t)a2;
+            uint32_t n;
+            for (n = 0; n < a3; ++n) {
+                if (a1 == 1)
+                    print_char(p[n], COLOR_DEFAULT, COLOR_DEFAULT);
+                else
+                    sys_serial_putc(p[n]);
+            }
+            ret = a3;
+        } else {
+            ret = (uint32_t)sys_fd_write((int)a1, (const void *)(uintptr_t)a2, a3);
+        }
+        break;
+    case SYS_CLOSE:
+        ret = (uint32_t)sys_fd_close((int)a1);
+        break;
+    case SYS_LSEEK:
+        ret = (uint32_t)sys_fd_seek((int)a1, (int32_t)a2, a3);
+        break;
+    case SYS_STAT: {
+        uint32_t size = 0;
+        int is_dir = 0;
+        ret = fs_stat_path((const char *)(uintptr_t)a1, &size, &is_dir) ? 1 : 0;
+        if (ret) {
+            if (a2) *((uint32_t *)(uintptr_t)a2) = size;
+            if (a3) *((int *)(uintptr_t)a3) = is_dir;
+        }
+        break;
+    }
+    case SYS_UNLINK:
+        ret = fs_unlink_path((const char *)(uintptr_t)a1) ? 1 : 0;
+        break;
+    case SYS_MKDIR:
+        ret = fs_mkdir_path((const char *)(uintptr_t)a1) ? 1 : 0;
+        break;
+    case SYS_RENAME:
+        ret = fs_rename_path((const char *)(uintptr_t)a1,
+                             (const char *)(uintptr_t)a2) ? 1 : 0;
+        break;
     default:
         break;
     }

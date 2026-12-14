@@ -105,4 +105,35 @@ unsigned keyboard_mods(void);
 unsigned delta_prog_args(char *buffer, unsigned capacity);
 #define prog_args(buf, cap) delta_prog_args(buf, cap)
 
+/* Standard services (SYS_GET_TIME..SYS_RENAME in kernel/syscall.h). */
+
+/* Local wall-clock time from the RTC: Unix seconds, 0 on RTC error. */
+uint32_t delta_time(void);
+/* Calendar snapshot; weekday 0=Sunday. Returns 1 on success. */
+int delta_datetime(struct sys_datetime *out);
+int delta_getpid(void);
+void delta_sleep(unsigned milliseconds);
+void delta_yield(void);
+
+/* Kernel heap. delta_alloc returns NULL on failure; delta_free(NULL) is
+ * a no-op. Buffers stay valid for the life of the program. */
+void *delta_alloc(unsigned size);
+void delta_free(void *ptr);
+void *delta_realloc(void *ptr, unsigned size);
+
+/* File descriptors. fd 0/1/2 are console streams (write accepts 1=VGA,
+ * 2=serial; read on 0 is not buffered and returns -1). SYS_O_* flags
+ * and SYS_SEEK_* whence values live in kernel/syscall.h. Opened files
+ * start at fd 3; close() flushes modified contents back to the volume. */
+int fs_open(const char *path, int flags);
+int fs_read(int fd, void *buffer, unsigned count);
+int fs_write(int fd, const void *buffer, unsigned count);
+int fs_close(int fd);
+int fs_seek(int fd, int offset, int whence);
+/* Metadata without opening: 1 when the path exists. */
+int fs_stat(const char *path, unsigned *size, int *is_dir);
+int fs_unlink(const char *path);
+int fs_mkdir(const char *path);
+int fs_rename(const char *old_path, const char *new_path);
+
 #endif /* DELTA_LIBDELTA_H */

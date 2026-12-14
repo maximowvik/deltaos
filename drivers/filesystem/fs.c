@@ -1316,6 +1316,91 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
     }
 }
 
+int fs_stat_path(const char *path, uint32_t *size, int *is_dir)
+{
+    resolved_t res;
+    fs_volume_t *vol;
+    FRESULT r;
+
+    if (!path) return 0;
+    r = resolve_path(path, &res, 0);
+    if (r != FR_OK) return 0;
+    vol = &volume_tab[res.vol_idx];
+
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+        int dir = 0;
+        uint64_t sz = 0;
+        if (!delta_ntfs_stat(&vol->ntfs, res.bare, &dir, &sz)) return 0;
+        if (is_dir) *is_dir = dir;
+        if (size) *size = sz > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sz;
+        return 1;
+    }
+    if (volume_is_iso(vol)) {
+        int dir = 0;
+        uint64_t sz = 0;
+        if (!delta_iso_stat(&vol->iso, res.bare, &dir, &sz)) return 0;
+        if (is_dir) *is_dir = dir;
+        if (size) *size = sz > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sz;
+        return 1;
+    }
+    if (!volume_is_fat(vol)) return 0;
+
+    {
+        FILINFO info;
+        r = f_stat(res.fatpath, &info);
+        if (r != FR_OK) return 0;
+        if (is_dir) *is_dir = (info.fattrib & AM_DIR) ? 1 : 0;
+        if (size) *size = (uint32_t)info.fsize;
+        return 1;
+    }
+}
+
+int fs_unlink_path(const char *path)
+{
+    resolved_t res;
+    fs_volume_t *vol;
+    FRESULT r;
+
+    if (!path) return 0;
+    r = resolve_path(path, &res, 0);
+    if (r != FR_OK) return 0;
+    vol = &volume_tab[res.vol_idx];
+    if (volume_is_readonly_fs(vol) || !volume_is_fat(vol)) return 0;
+    return f_unlink(res.fatpath) == FR_OK;
+}
+
+int fs_mkdir_path(const char *path)
+{
+    resolved_t res;
+    fs_volume_t *vol;
+    FRESULT r;
+
+    if (!path) return 0;
+    r = resolve_path(path, &res, 0);
+    if (r != FR_OK) return 0;
+    vol = &volume_tab[res.vol_idx];
+    if (volume_is_readonly_fs(vol) || !volume_is_fat(vol)) return 0;
+    return f_mkdir(res.fatpath) == FR_OK;
+}
+
+int fs_rename_path(const char *old_path, const char *new_path)
+{
+    resolved_t src;
+    resolved_t dst;
+    fs_volume_t *vol;
+    FRESULT r;
+
+    if (!old_path || !new_path) return 0;
+    r = resolve_path(old_path, &src, 0);
+    if (r != FR_OK) return 0;
+    r = resolve_path(new_path, &dst, 0);
+    if (r != FR_OK) return 0;
+    if (src.vol_idx != dst.vol_idx) return 0;
+    vol = &volume_tab[src.vol_idx];
+    if (volume_is_readonly_fs(vol) || !volume_is_fat(vol)) return 0;
+    return f_rename(src.fatpath, dst.fatpath) == FR_OK;
+}
+
 int fs_write_file_full(const char *path, const void *buffer, unsigned length)
 {
     resolved_t res;

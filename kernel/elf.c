@@ -15,6 +15,7 @@
 #include "vga.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/fatfs/string.h"
+#include "physmem.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -52,6 +53,13 @@ void elf_set_prog_args(const char *s)
 const char *elf_get_prog_args(void)
 {
     return elf_args;
+}
+
+void elf_reserve_memory(void)
+{
+    physmem_reserve(PROG_BASE, PROG_STACK_TOP);
+    physmem_reserve((uint32_t)(uintptr_t)ELF_FILE_BUF,
+                    (uint32_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
 }
 
 typedef struct {
