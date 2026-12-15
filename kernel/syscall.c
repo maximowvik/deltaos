@@ -31,6 +31,7 @@
 #include "thread.h"
 #include "ipc.h"
 #include "driver.h"
+#include "bsod.h"
 #include "shell.h"
 #include "status.h"
 #include <stddef.h>
@@ -1182,6 +1183,10 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_DELTA_DRIVER_UNLOAD:
         ret = driver_unload((int)a1) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_BSOD:
+        bsod_fatal(a1, 0, 0, 0);
+        ret = 0;
         break;
     default:
         break;

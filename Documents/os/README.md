@@ -225,6 +225,19 @@
   `programs/deltatest/` + `programs/msgchild/`; тест
   `make test-deltatest-qemu`.
 
+## Отладка: `/programs/debug`, тесты и синий экран смерти (BSOD)
+
+- [Отладочные программы и BSOD](bsod-debug.md) — все тестовые ELF
+  (`deltafstest`, `deltatest`, `posixtest`, `syscalltest`, `vfstest`,
+  `devtest`, `threads`, `userfork`, `inputtest`, `iptest`, `deltaipctest`,
+  `execchild`, `msgchild`, `bsod`) лежат в `/programs/debug` на HDD, ESP и
+  ISO; `programs/common/testfs.h` выбирает writable-том для файловых
+  проверок и пропускает запись на read-only CD; `kernel/bsod.{h,c}` —
+  полноэкранный BSOD с STOP-кодом, деталями, регистрами и serial-маркером,
+  вызываемый из `panic()`, фатальных исключений и `SYS_BSOD=127`; программа
+  `programs/bsod/` (`/programs/debug/bsod.elf [code]`); тест
+  `make test-bsod-qemu`.
+
 ## Драйверы: структура и USB-клавиатура
 
 - Драйверы сгруппированы по подсистемам: `drivers/video/` (VGA и
@@ -300,7 +313,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | Цель Makefile | Файл теста | Что проверяет |
 |---|---|---|
 | `make test-boot` | `tests/test_boot_fat32_qemu.py` | FAT32: фрагментированные файлы, многокластерный корень |
-| `make test-iso` | `tests/test_iso_qemu.py` | ISO/El Torito грузится с CD до shell; Joliet, `/programs` и запуск программы с CD |
+| `make test-iso` | `tests/test_iso_qemu.py` | ISO/El Torito грузится с CD до shell; Joliet, `/programs` и `/programs/debug`, запуск `deltafstest.elf` и `posixtest.elf` с read-only CD (CD-only и CD+пустой HDD) |
 | `make test-legacy` | `tests/test_legacy_qemu.py` | порядок маркеров `GMAPKC` на HDD- и ISO-путях (E820+RSDP) |
 | `make test-uefi` | `tests/test_uefi_qemu.py` | маркеры `UFGXPKC`, GOP-консоль, GPT-диск по AHCI/SATA и загрузка UEFI ISO с SATA CD (`/programs`, `deltafstest.elf`) |
 | `make test-status` | `tests/test_status_qemu.py` | статус-бар/RTC и shell в QEMU |
@@ -334,7 +347,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-deltaipc` | `tests/test_deltaipc.c` | host: протокол DeltaIPC, сериализация, D-Bus адаптер и реестр имён |
 | `make test-deltaipc-qemu` | `tests/test_deltaipc_qemu.py` | QEMU: `./deltaipctest.elf` (inline, SHM, D-Bus, fork-сценарий), `proc` и `schedtest` |
 | `make test-vfs` | `tests/vfs_host_test.c` | host (FAT16/FAT32): VFS stat/list, типы объектов, `object_info_t`, тома, монтирования, `/dev`-фикстура |
-| `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `./vfstest.elf` (`delta_stat`/`delta_get_type`), `proc` и `schedtest` |
+| `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `/programs/debug/vfstest.elf` (`delta_stat`/`delta_get_type`), `proc` и `schedtest` |
 | `make test-deltafs` | `tests/deltafs_host_test.c` | host: superblock, inode table, CoW on/off, журнал/replay, VFS-адаптер DeltaFS, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями/cwd/рекурсия (279 checks) |
 | `make test-deltafs-qemu` | `tests/test_deltafs_qemu.py` | QEMU: `./deltafstest.elf` (superblock/inode/CoW/journal + файлы/ACL/xattr/crypto + директории/cwd/рекурсия), `proc` и `schedtest` |
 | `make test-devfs` | `tests/devfs_host_test.c` | host: `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 16 слотов, динамические узлы (126 checks) |

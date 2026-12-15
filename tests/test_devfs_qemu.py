@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """QEMU integration test for devices/block devices (TODO 1.7.5):
 boots from the FAT32 HDD with the boot ISO attached as a CD-ROM, runs
-/programs/devtest.elf (VFS /disks and /dev nodes, blockdev_info_t,
+/programs/debug/devtest.elf (VFS /disks and /dev nodes, blockdev_info_t,
 delta_blockdev_* and delta_device_*), then checks process cleanup and
 scheduler health."""
 
@@ -57,7 +57,7 @@ def run(directory):
             qmp = T.QMP(qmp_path, process)
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
-            guest.type_command("cd /programs")
+            guest.type_command("cd /programs/debug")
             out = guest.type_command("./devtest.elf")
             check(b"DEVICE TEST: PASS" in out,
                   f"devtest failed: {out!r}")

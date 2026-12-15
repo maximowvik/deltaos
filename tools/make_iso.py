@@ -332,7 +332,8 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors):
     return bytes(image)
 
 
-def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
+def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
+              debug_programs=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -364,41 +365,59 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
     kernel_lba = KERNEL_SECTOR
     next_sector = kernel_lba + kernel_sectors
 
-    program_entries = []
-    used_plain = set()
-    seen_names = set()
-    for name, data in sorted(programs or [], key=lambda item: item[0]):
-        if not name or name in (".", "..") or "/" in name or "\\" in name:
-            raise ValueError(f"недопустимое имя программы: {name!r}")
-        if name in seen_names:
-            raise ValueError(f"дубликат программы: {name}")
-        try:
-            name.encode("ascii")
-        except UnicodeEncodeError:
-            raise ValueError(f"имя программы не ASCII: {name!r}")
-        seen_names.add(name)
-        program_entries.append((name, data, plain_iso_name(name, used_plain)))
+    def prepare_entries(items, what):
+        entries = []
+        used_plain = set()
+        seen_names = set()
+        for name, data in sorted(items or [], key=lambda item: item[0]):
+            if not name or name in (".", "..") or "/" in name or "\\" in name:
+                raise ValueError(f"недопустимое имя программы: {name!r}")
+            if name in seen_names:
+                raise ValueError(f"дубликат программы ({what}): {name}")
+            try:
+                name.encode("ascii")
+            except UnicodeEncodeError:
+                raise ValueError(f"имя программы не ASCII: {name!r}")
+            seen_names.add(name)
+            entries.append((name, data, plain_iso_name(name, used_plain)))
+        return entries
+
+    app_entries = prepare_entries(programs, "program")
+    debug_entries = prepare_entries(debug_programs, "debug program")
+    has_programs = bool(app_entries or debug_entries)
 
     plain_dir_lba = 0
     plain_dir_size = 0
     joliet_dir_lba = 0
     joliet_dir_size = 0
+    plain_debug_lba = 0
+    plain_debug_size = 0
+    joliet_debug_lba = 0
+    joliet_debug_size = 0
+    app_extents = []
+    debug_extents = []
     data_extents = []
-    if program_entries:
+
+    if has_programs:
         dummy_plain = [
             directory_record(0, SECTOR, 2, b"\x00", date7),
             directory_record(0, SECTOR, 2, b"\x01", date7),
         ] + [
             directory_record(0, len(data), 0, pname, date7)
-            for _, data, pname in program_entries
+            for _, data, pname in app_entries
         ]
         dummy_joliet = [
             directory_record(0, SECTOR, 2, b"\x00\x00", date7),
             directory_record(0, SECTOR, 2, b"\x00\x01", date7),
         ] + [
             directory_record(0, len(data), 0, ucs2be(name), date7)
-            for name, data, _ in program_entries
+            for name, data, _ in app_entries
         ]
+        if debug_entries:
+            dummy_plain.append(directory_record(0, SECTOR, 2, b"DEBUG", date7))
+            dummy_joliet.append(
+                directory_record(0, SECTOR, 2, ucs2be("debug"), date7)
+            )
         plain_dir_sectors = len(pack_directory(dummy_plain)) // SECTOR
         joliet_dir_sectors = len(pack_directory(dummy_joliet)) // SECTOR
         plain_dir_lba = next_sector
@@ -407,9 +426,36 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
         joliet_dir_lba = next_sector
         joliet_dir_size = joliet_dir_sectors * SECTOR
         next_sector += joliet_dir_sectors
-        for _, data, _ in program_entries:
-            data_extents.append(next_sector)
+
+        if debug_entries:
+            dummy_plain_debug = [
+                directory_record(0, SECTOR, 2, b"\x00", date7),
+                directory_record(0, SECTOR, 2, b"\x01", date7),
+            ] + [
+                directory_record(0, len(data), 0, pname, date7)
+                for _, data, pname in debug_entries
+            ]
+            dummy_joliet_debug = [
+                directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+                directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+            ] + [
+                directory_record(0, len(data), 0, ucs2be(name), date7)
+                for name, data, _ in debug_entries
+            ]
+            plain_debug_lba = next_sector
+            plain_debug_size = len(pack_directory(dummy_plain_debug))
+            next_sector += plain_debug_size // SECTOR
+            joliet_debug_lba = next_sector
+            joliet_debug_size = len(pack_directory(dummy_joliet_debug))
+            next_sector += joliet_debug_size // SECTOR
+
+        for _, data, _ in app_entries:
+            app_extents.append(next_sector)
             next_sector += (len(data) + SECTOR - 1) // SECTOR
+        for _, data, _ in debug_entries:
+            debug_extents.append(next_sector)
+            next_sector += (len(data) + SECTOR - 1) // SECTOR
+        data_extents = list(app_extents) + list(debug_extents)
 
     efi_lba = None
     if efi_image is not None:
@@ -444,7 +490,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
             directory_record(efi_lba, len(efi_image), 0, ucs2be("EFI.IMG"),
                              date7)
         )
-    if program_entries:
+    if has_programs:
         root_plain_records.append(
             directory_record(plain_dir_lba, plain_dir_size, 2, b"PROGRAMS",
                              date7)
@@ -460,13 +506,15 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
 
     plain_prog_bytes = b""
     joliet_prog_bytes = b""
-    if program_entries:
+    plain_debug_bytes = b""
+    joliet_debug_bytes = b""
+    if has_programs:
         plain_prog_records = [
             directory_record(plain_dir_lba, plain_dir_size, 2, b"\x00", date7),
             directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
         ] + [
             directory_record(extent, len(data), 0, pname, date7)
-            for (_, data, pname), extent in zip(program_entries, data_extents)
+            for (_, data, pname), extent in zip(app_entries, app_extents)
         ]
         joliet_prog_records = [
             directory_record(joliet_dir_lba, joliet_dir_size, 2, b"\x00\x00",
@@ -475,8 +523,40 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
                              date7),
         ] + [
             directory_record(extent, len(data), 0, ucs2be(name), date7)
-            for (name, data, _), extent in zip(program_entries, data_extents)
+            for (name, data, _), extent in zip(app_entries, app_extents)
         ]
+        if debug_entries:
+            plain_prog_records.append(
+                directory_record(plain_debug_lba, plain_debug_size, 2,
+                                 b"DEBUG", date7)
+            )
+            joliet_prog_records.append(
+                directory_record(joliet_debug_lba, joliet_debug_size, 2,
+                                 ucs2be("debug"), date7)
+            )
+            plain_debug_records = [
+                directory_record(plain_debug_lba, plain_debug_size, 2, b"\x00",
+                                 date7),
+                directory_record(plain_dir_lba, plain_dir_size, 2, b"\x01",
+                                 date7),
+            ] + [
+                directory_record(extent, len(data), 0, pname, date7)
+                for (_, data, pname), extent in zip(debug_entries, debug_extents)
+            ]
+            joliet_debug_records = [
+                directory_record(joliet_debug_lba, joliet_debug_size, 2,
+                                 b"\x00\x00", date7),
+                directory_record(joliet_dir_lba, joliet_dir_size, 2,
+                                 b"\x00\x01", date7),
+            ] + [
+                directory_record(extent, len(data), 0, ucs2be(name), date7)
+                for (name, data, _), extent in zip(debug_entries, debug_extents)
+            ]
+            plain_debug_bytes = pack_directory(plain_debug_records)
+            joliet_debug_bytes = pack_directory(joliet_debug_records)
+            if len(plain_debug_bytes) != plain_debug_size or \
+               len(joliet_debug_bytes) != joliet_debug_size:
+                raise ValueError("размер каталога /programs/debug изменился при сборке")
         plain_prog_bytes = pack_directory(plain_prog_records)
         joliet_prog_bytes = pack_directory(joliet_prog_records)
         if len(plain_prog_bytes) != plain_dir_size or \
@@ -524,10 +604,14 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
     patched = patched_boot_image(boot_image, kernel_lba, kernel_sectors)
     put_sector(BOOT_IMAGE_SECTOR, patched)
     put_sector(kernel_lba, kernel)
-    if program_entries:
+    if has_programs:
         put_sector(plain_dir_lba, plain_prog_bytes)
         put_sector(joliet_dir_lba, joliet_prog_bytes)
-        for (_, data, _), extent in zip(program_entries, data_extents):
+        if debug_entries:
+            put_sector(plain_debug_lba, plain_debug_bytes)
+            put_sector(joliet_debug_lba, joliet_debug_bytes)
+        entries = list(app_entries) + list(debug_entries)
+        for (_, data, _), extent in zip(entries, data_extents):
             put_sector(extent, data)
     if efi_image is not None:
         put_sector(efi_lba, efi_image)
@@ -554,6 +638,12 @@ def main(argv=None):
         action="append",
         default=[],
         help="ELF-программа для /programs/<имя> (можно повторять)",
+    )
+    parser.add_argument(
+        "--debug-program",
+        action="append",
+        default=[],
+        help="тестовая/отладочная ELF-программа для /programs/debug/<имя>",
     )
     parser.add_argument("--output", required=True, help="куда записать .iso")
     parser.add_argument(
@@ -582,11 +672,16 @@ def main(argv=None):
         for program_path in args.program:
             path = Path(program_path)
             programs.append((path.name, path.read_bytes()))
+        debug_programs = []
+        for program_path in args.debug_program:
+            path = Path(program_path)
+            debug_programs.append((path.name, path.read_bytes()))
     except OSError as exc:
         return fail(str(exc))
 
     try:
-        iso = build_iso(kernel, boot_image, volume_id, efi_image, programs)
+        iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
+                        debug_programs)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 
@@ -602,7 +697,8 @@ def main(argv=None):
     print(
         f"ISO создан: {output} ({len(iso)} байт, "
         f"kernel LBA {KERNEL_SECTOR}, boot catalog LBA {BOOT_CATALOG_SECTOR}, "
-        f"программ {len(programs)}"
+        f"программ {len(programs) + len(debug_programs)}"
+        f" (debug {len(debug_programs)})"
         f"{', есть EFI-секция El Torito' if efi_image else ''})"
     )
     return 0

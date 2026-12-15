@@ -2,7 +2,7 @@
 """QEMU integration test for ELF address-space isolation and user fork/exec.
 
 Boots the image, changes to /programs, runs ./userfork.elf (fork isolation,
-wait/exit status, exec of /programs/execchild.elf), and verifies the parent
+wait/exit status, exec of /programs/debug/execchild.elf), and verifies the parent
 shell is healthy afterwards.
 """
 
@@ -55,7 +55,7 @@ def run(directory):
             qmp = T.QMP(qmp_path, process)
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
-            guest.type_command("cd /programs")
+            guest.type_command("cd /programs/debug")
             out = guest.type_command("./userfork.elf")
             check(b"USERFORK TEST: PASS" in out,
                   f"userfork test failed: {out!r}")

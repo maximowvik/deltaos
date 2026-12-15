@@ -145,6 +145,7 @@
 #define SYS_DELTA_CREATE_BLOCKDEV    124 /* (path, dev, mode) -> 0 / -1 */
 #define SYS_DELTA_DRIVER_LOAD        125 /* (path_or_name) -> driver id / -1 */
 #define SYS_DELTA_DRIVER_UNLOAD      126 /* (id) -> 0 / -1 */
+#define SYS_BSOD                     127 /* (uint32_t code) -> does not return */
 
 #define SYS_DIRENT_NAME         64
 

@@ -14,6 +14,7 @@ static int g_host_current_pid = 1;
 #include "thread.h"
 #include "ipc.h"
 #include "syscall.h"
+#include "drivers/filesystem/fs.h"
 
 extern void user_resume_ctx(void);
 
@@ -640,6 +641,12 @@ int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
         return -1;
     if (!proc_find_mut(parent_pid))
         return -1;
+    {
+        uint32_t fsize = 0;
+        int is_dir = 0;
+        if (!fs_stat_path(path, &fsize, &is_dir) || is_dir)
+            return -1;
+    }
     pid = proc_fork(parent_pid);
     if (pid <= 0)
         return -1;
@@ -836,6 +843,12 @@ int proc_user_exec_current(const char *path, unsigned drive,
     if (!p || !p->is_user || !p->vm || !path || !*path ||
         !cr3_out || !frame_out)
         return -1;
+    {
+        uint32_t fsize = 0;
+        int is_dir = 0;
+        if (!fs_stat_path(path, &fsize, &is_dir) || is_dir)
+            return -1;
+    }
     proc_free_old_vm(p);
     nvm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
     if (!nvm)

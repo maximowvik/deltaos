@@ -919,6 +919,12 @@ int delta_driver_unload(int id)
     return sys_call1(SYS_DELTA_DRIVER_UNLOAD, (uint32_t)id) == 0 ? 0 : -1;
 }
 
+void delta_bsod(uint32_t code)
+{
+    (void)sys_call1(SYS_BSOD, code);
+    for (;;) { }
+}
+
 /* Devices and block devices (TODO 1.7.5). */
 static blockdev_info_t g_blockdev_info;
 

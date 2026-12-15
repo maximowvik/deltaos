@@ -13,6 +13,12 @@
 #include "printk.h"
 #include <stdint.h>
 
+#if defined(__i386__)
+extern void bsod_fatal(uint32_t code, const char *detail,
+                       const uint32_t *frame, uint32_t cr2)
+    __attribute__((weak));
+#endif
+
 __attribute__((weak)) void delta_panic_halt(void)
 {
     __asm__ volatile("cli");
@@ -23,5 +29,9 @@ void panic(const char *msg)
 {
     /* kputs(NULL) печатает "(null)": panic(NULL) не разыменовывает msg. */
     kputs(msg);
+#if defined(__i386__)
+    if (bsod_fatal)
+        bsod_fatal(0x00000001u, msg, 0, 0);
+#endif
     delta_panic_halt();
 }

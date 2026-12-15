@@ -84,7 +84,7 @@
 | `ld`, `objcopy` | `binutils` | Линковка ядра (скрипт `kernel/kernel.ld`) и конвертация ELF → бинарный образ |
 | `dd`, `truncate` | GNU coreutils | Создание образа диска и запись загрузочных секторов |
 | `mkfs.fat` | `dosfstools` | Форматирование FAT32-раздела образа |
-| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN` и программ из `programs/*.elf` в `/programs/` образа |
+| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN` и программ из `programs/*.elf` в `/programs/` (приложения) и `/programs/debug/` (тесты) образа |
 | `qemu-system-i386` | `qemu-system-x86` / `qemu-full` | Запуск в QEMU (цели `run`, `run-headless`) — только для запуска, сборке не нужен |
 
 > ⚠️ Для компиляции с `-m32` нужна 32-битная библиотека `libgcc`: `Makefile` линкует ядро через `$(CC) -m32 -print-libgcc-file-name`. В Debian/Ubuntu для этого требуется пакет `gcc-multilib`.
@@ -180,7 +180,7 @@ make clean
 | `uefi` / `run-uefi` | Собрать и запустить ESP-образ под OVMF (UEFI) |
 | `run-uefi-headless` | Запуск UEFI без дисплея |
 | `test-boot` | Проверка загрузки FAT32 в QEMU |
-| `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, запуск программ с CD) |
+| `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, `/programs/debug`, запуск `deltafstest.elf` и `posixtest.elf` с read-only CD) |
 | `test-uefi` | Проверка загрузки UEFI/OVMF |
 | `test-legacy` | Проверка legacy BIOS (FAT32 HDD + ISO, E820/RSDP) |
 | `test-status` | Проверка панели и даты в QEMU |
@@ -190,6 +190,7 @@ make clean
 | `test-devfs` / `test-devfs-qemu` | Host- и QEMU-тесты устройств и блочных устройств (1.7.5): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API |
 | `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |
 | `test-deltatest-qemu` | QEMU-тест DeltaOS-вызовов (1.8.2): `delta_spawn`, `delta_ipc_send`, `delta_create_*`, `delta_driver_load/unload` |
+| `test-bsod-qemu` | QEMU-тест синего экрана смерти (BSOD) и `/programs/debug/bsod.elf` с передачей кода ошибки |
 | `test-nano` | В QEMU: запуск редактора `nano`, отрисовка UI, выход `^X`, запись файла (`distr/simple_disk.img`) |
 | `test-mouse-cursor` / `test-mouse-qemu` | Host-тест генератора SVG-курсора и QEMU-тест PS/2 мыши с курсором |
 | `test-mc-qemu` | QEMU-тест mc: две панели, выбор мышью, курсор, просмотр, выход |
@@ -236,6 +237,7 @@ deltaos/
 │   ├── rtc_format.c, rtc_format.h            # Форматирование времени RTC
 │   ├── status.c, status.h                    # Статус-панель ядра
 │   ├── panic.c, panic.h                      # Обработка критических ошибок
+│   ├── bsod.c, bsod.h                        # Синий экран смерти (BSOD) и STOP-коды
 │   ├── printk.c, printk.h                    # Ранний printk/klog в debugcon, журнал (1.1.4)
 │   ├── elf.c, elf.h            # Загрузка пользовательских ELF-программ
 │   └── version.h
@@ -253,7 +255,8 @@ deltaos/
 │   ├── common/         # Общие crt0.S, program.ld (0x400000), libdelta.*
 │   ├── hello/          # hello — минимальная программа-пример
 │   ├── cfdisk/         # cfdisk — редактор разделов (+ extra_sources.txt)
-│   └── *.elf           # Собранные из исходников или готовые ELF-программы
+│   ├── bsod/           # bsod — debug-программа вызова экрана смерти
+│   └── *.elf           # Собранные ELF; тесты на диске лежат в /programs/debug
 ├── tools/                # Вспомогательные инструменты
 │   ├── make_iso.py     # Сборка ISO без xorriso
 │   └── test_rtc.c
@@ -264,6 +267,7 @@ deltaos/
 │   ├── test_legacy_qemu.py
 │   ├── test_fs_qemu.py
 │   ├── test_status_qemu.py
+│   ├── test_bsod_qemu.py
 │   └── test_panic.c
 ├── distr/                # Сборочная директория (игнорируется git)
 │   ├── simple_disk.img # Загрузочный образ BIOS-диска (FAT32)
@@ -283,7 +287,8 @@ deltaos/
 |:---------|:---------|
 | [`Documents/DeltaOS_Design_Document.md`](Documents/DeltaOS_Design_Document.md) | Полный дизайн-документ DeltaOS: архитектура, ядро, файловая система, сеть, безопасность, графика, пользовательское пространство, пакетный менеджер, дорожная карта |
 | [`Documents/DeltaOS_TODO.md`](Documents/DeltaOS_TODO.md) | Список задач (TODO) по фазам разработки с чеклистами |
-| [`Documents/PROGRAMS.md`](Documents/PROGRAMS.md) | Разработка пользовательских программ для DeltaOS: контракт загрузки, сисколлы `int 0x80`, `libdelta` и унифицированная сборка программ через Makefile |
+| [`Documents/PROGRAMS.md`](Documents/PROGRAMS.md) | Разработка пользовательских программ для DeltaOS: контракт загрузки, сисколлы `int 0x80`, `libdelta`, BSOD и унифицированная сборка программ через Makefile |
+| [`Documents/os/bsod-debug.md`](Documents/os/bsod-debug.md) | Устройство `/programs/debug`, отладочные программы, BSOD и STOP-коды |
 
 ---
 

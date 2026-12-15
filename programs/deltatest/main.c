@@ -1,8 +1,9 @@
 /* deltatest — проверка DeltaOS-специфичных вызовов (TODO 1.8.2):
  * delta_yield, delta_spawn, delta_ipc_send/recv, delta_create_*,
- * delta_driver_load/unload. Запуск: cd /programs && ./deltatest.elf */
+ * delta_driver_load/unload. Запуск: cd /programs/debug && ./deltatest.elf */
 
 #include "libdelta.h"
+#include "testfs.h"
 
 static int fails;
 
@@ -48,11 +49,13 @@ int delta_main(unsigned drive)
     unsigned fsize = 0;
     int is_dir = 0;
     int pid, did;
+    char work[32], path_file[64], path_dir[64];
+    int have_work;
 
     delta_yield();
 
     /* delta_spawn: дочерний ELF получает ppid родителя и код возврата */
-    pid = delta_spawn("/programs/execchild.elf", drive);
+    pid = delta_spawn("/programs/debug/execchild.elf", drive);
     check(pid > 0, "delta_spawn execchild");
     if (pid > 0) {
         status = 0;
@@ -61,7 +64,7 @@ int delta_main(unsigned drive)
     }
 
     /* delta_ipc_send: msgchild шлёт сообщение родителю */
-    pid = delta_spawn("/programs/msgchild.elf", drive);
+    pid = delta_spawn("/programs/debug/msgchild.elf", drive);
     check(pid > 0, "delta_spawn msgchild");
     if (pid > 0) {
         status = 0;
@@ -76,19 +79,27 @@ int delta_main(unsigned drive)
     check(delta_ipc_send(999, 1, "x", 1) < 0, "ipc send unknown pid fails");
 
     /* delta_create_file / delta_create_directory */
-    fs_unlink("dt_file");
-    fs_unlink("dt_dir");
-    check(delta_create_file("dt_file", 0600) == 0, "create file");
-    check(fs_stat("dt_file", &fsize, &is_dir) == 1 && !is_dir,
-          "created file stat");
-    check(delta_create_file("dt_file", 0600) < 0, "create file duplicate fails");
-    check(fs_unlink("dt_file") == 1, "unlink created file");
-    check(delta_create_directory("dt_dir", 0700) == 0, "create directory");
-    check(fs_stat("dt_dir", &fsize, &is_dir) == 1 && is_dir,
-          "created dir stat");
-    check(delta_create_directory("dt_dir", 0700) < 0,
-          "create directory duplicate fails");
-    check(fs_unlink("dt_dir") == 1, "remove created directory");
+    have_work = testfs_find_writable(work, sizeof(work));
+    if (have_work) {
+        testfs_join(path_file, sizeof(path_file), work, "dt_file");
+        testfs_join(path_dir, sizeof(path_dir), work, "dt_dir");
+        fs_unlink(path_file);
+        fs_unlink(path_dir);
+        check(delta_create_file(path_file, 0600) == 0, "create file");
+        check(fs_stat(path_file, &fsize, &is_dir) == 1 && !is_dir,
+              "created file stat");
+        check(delta_create_file(path_file, 0600) < 0,
+              "create file duplicate fails");
+        check(fs_unlink(path_file) == 1, "unlink created file");
+        check(delta_create_directory(path_dir, 0700) == 0, "create directory");
+        check(fs_stat(path_dir, &fsize, &is_dir) == 1 && is_dir,
+              "created dir stat");
+        check(delta_create_directory(path_dir, 0700) < 0,
+              "create directory duplicate fails");
+        check(fs_unlink(path_dir) == 1, "remove created directory");
+    } else {
+        say("NOTE: read-only media: file/dir checks skipped\n");
+    }
 
     /* delta_create_device: динамический /dev-узел */
     check(delta_create_device("/dev/dtdev", DELTA_DEV_ZERO, 0600) == 0,

@@ -2,7 +2,7 @@
 """QEMU integration test for 1.5.2: kernel threads, pthreads, TLS, sync.
 
 Boots the image, runs shell `kthreadtest` (kernel threads with mutex,
-semaphore and TLS) and then `/programs/threads.elf` (pthreads user threads).
+semaphore and TLS) and then `/programs/debug/threads.elf` (pthreads user threads).
 """
 
 import os
@@ -60,7 +60,7 @@ def run(directory):
                   f"kernel thread test failed: {out!r}")
             check(b"FAIL:" not in out, f"kthreadtest reported FAIL: {out!r}")
 
-            guest.type_command("cd /programs")
+            guest.type_command("cd /programs/debug")
             out = guest.type_command("./threads.elf")
             check(b"THREAD TEST: PASS" in out,
                   f"user thread test failed: {out!r}")

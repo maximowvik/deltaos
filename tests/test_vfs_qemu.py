@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """QEMU integration test for VFS and typed objects (TODO 1.7.1):
-boots the image, runs /programs/vfstest.elf (delta_stat/delta_get_type on
+boots the image, runs /programs/debug/vfstest.elf (delta_stat/delta_get_type on
 files, directories, volumes and missing objects), then checks process
 cleanup and scheduler health."""
 
@@ -53,7 +53,7 @@ def run(directory):
             qmp = T.QMP(qmp_path, process)
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
-            guest.type_command("cd /programs")
+            guest.type_command("cd /programs/debug")
             out = guest.type_command("./vfstest.elf")
             check(b"VFS TEST: PASS" in out, f"vfstest failed: {out!r}")
             check(b"FAIL:" not in out, f"vfstest reported failure: {out!r}")

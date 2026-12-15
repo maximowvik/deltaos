@@ -1,5 +1,5 @@
 /* userfork — проверка изоляции адресных пространств, fork/exec/wait.
- * Запуск из shell: cd /programs && ./userfork.elf
+ * Запуск из shell: cd /programs/debug && ./userfork.elf
  * Печатает USERFORK TEST: PASS или FAIL. */
 
 #include "libdelta.h"
@@ -51,7 +51,7 @@ int delta_main(unsigned drive)
     /* Child execs another ELF and exits with its return code. */
     pid = delta_fork();
     if (pid == 0) {
-        int e = delta_exec("/programs/execchild.elf");
+        int e = delta_exec("/programs/debug/execchild.elf");
         return e < 0 ? 77 : 78; /* unreachable on successful exec */
     }
     check(pid > 0, "fork child2");

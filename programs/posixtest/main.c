@@ -1,9 +1,10 @@
 /* posixtest — проверка POSIX-совместимого слоя (TODO 1.8.1):
  * open/close/read/write/lseek, fork/execv/waitpid/exit, mmap/munmap,
- * ioctl. Запуск: cd /programs && ./posixtest.elf. */
+ * ioctl. Запуск: cd /programs/debug && ./posixtest.elf. */
 
 #include "libdelta.h"
 #include "posix.h"
+#include "testfs.h"
 
 static int fails;
 
@@ -50,11 +51,22 @@ int delta_main(unsigned drive)
     unsigned size = 0;
     int is_dir = 0;
     static const char sample[] = "HELLO-MAP";
+    char work[32], tmp_path[64], map_path[64];
+    int have_work;
 
     (void)drive;
 
+    have_work = testfs_find_writable(work, sizeof(work));
+    if (have_work) {
+        testfs_join(tmp_path, sizeof(tmp_path), work, "posixtest.tmp");
+        testfs_join(map_path, sizeof(map_path), work, "posixtest.map");
+    } else {
+        say("NOTE: read-only media: file write/mapping checks skipped\n");
+    }
+
+    if (have_work) {
     /* open/close/read/write/lseek and POSIX flags */
-    fd = open("posixtest.tmp", O_CREAT | O_RDWR | O_TRUNC, 0600);
+    fd = open(tmp_path, O_CREAT | O_RDWR | O_TRUNC, 0600);
     check(fd >= 3, "open O_CREAT|O_RDWR|O_TRUNC");
     if (fd >= 3) {
         check(write(fd, "alpha", 5) == 5, "write file");
@@ -66,10 +78,10 @@ int delta_main(unsigned drive)
         check(close(fd) == 0, "close file");
     }
 
-    check(open("posixtest.tmp", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1,
+    check(open(tmp_path, O_CREAT | O_EXCL | O_WRONLY, 0600) == -1,
           "O_CREAT|O_EXCL existing fails");
 
-    fd = open("posixtest.tmp", O_RDWR | O_APPEND);
+    fd = open(tmp_path, O_RDWR | O_APPEND);
     check(fd >= 3, "open O_APPEND");
     if (fd >= 3) {
         check(lseek(fd, 0, SYS_SEEK_SET) == 0, "append lseek reset");
@@ -77,7 +89,7 @@ int delta_main(unsigned drive)
         check(close(fd) == 0, "close append");
     }
 
-    fd = open("posixtest.tmp", O_RDONLY);
+    fd = open(tmp_path, O_RDONLY);
     check(fd >= 3, "open O_RDONLY");
     if (fd >= 3) {
         avail = 0;
@@ -89,12 +101,13 @@ int delta_main(unsigned drive)
         check(close(fd) == 0, "close readonly");
     }
 
-    fd = open("posixtest.tmp", O_WRONLY | O_TRUNC);
+    fd = open(tmp_path, O_WRONLY | O_TRUNC);
     check(fd >= 3, "open O_TRUNC");
     if (fd >= 3) {
         check(close(fd) == 0, "close truncated");
-        check(fs_stat("posixtest.tmp", &size, &is_dir) == 1 &&
+        check(fs_stat(tmp_path, &size, &is_dir) == 1 &&
               size == 0 && !is_dir, "O_TRUNC empties file");
+    }
     }
 
     /* ioctl on the console descriptor */
@@ -124,12 +137,13 @@ int delta_main(unsigned drive)
           MAP_FAILED, "PROT_NONE rejected");
 
     /* read-only private file mapping */
-    fd = open("posixtest.map", O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    if (have_work) {
+    fd = open(map_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
     check(fd >= 3, "open map source");
     if (fd >= 3) {
         check(write(fd, sample, 9) == 9, "write map source");
         check(close(fd) == 0, "close map source");
-        fd = open("posixtest.map", O_RDONLY);
+        fd = open(map_path, O_RDONLY);
         check(fd >= 3, "open map readonly");
         if (fd >= 3) {
             filemap = (char *)mmap(0, 8192, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -144,7 +158,8 @@ int delta_main(unsigned drive)
             check(close(fd) == 0, "close map readonly");
         }
     }
-    check(fs_unlink("posixtest.map") == 1, "unlink map source");
+    check(fs_unlink(map_path) == 1, "unlink map source");
+    }
 
     /* device descriptor fallback for ioctl (devfs reserves fd >= 3) */
     fd = delta_device_open("/dev/null", SYS_O_RDWR);
@@ -183,7 +198,7 @@ int delta_main(unsigned drive)
     check(execv("posixtest-missing.elf", 0) < 0, "execv missing fails");
     pid = fork();
     if (pid == 0) {
-        execv("/programs/execchild.elf", 0);
+        execv("/programs/debug/execchild.elf", 0);
         _exit(77);
     }
     check(pid > 0, "fork for execv");
@@ -196,7 +211,8 @@ int delta_main(unsigned drive)
     /* POSIX close on console is a no-op success */
     check(close(1) == 0, "close stdout no-op");
 
-    check(fs_unlink("posixtest.tmp") == 1, "unlink temp file");
+    if (have_work)
+        check(fs_unlink(tmp_path) == 1, "unlink temp file");
 
     if (fails) {
         say("POSIX TEST: FAIL\n");

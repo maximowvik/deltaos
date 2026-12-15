@@ -357,7 +357,7 @@
   `getpid >= 2`, `getppid`, `getpgid`, `setpgid` из пользовательского ELF
 - [x] **1.5.1.T4** QEMU-тест (`tests/test_userfork_qemu.py`, `make test-userfork-qemu`):
   `./userfork.elf` — изоляция глобалов после `fork`, `wait`/код возврата,
-  `exec("/programs/execchild.elf")`, очистка таблицы процессов и
+  `exec("/programs/debug/execchild.elf")`, очистка таблицы процессов и
   `schedtest` после возврата в shell
 
 
@@ -432,7 +432,7 @@
 ### Тесты по пункту 1.7.2
 
 - [x] **1.7.2.T1** Host-тест (`tests/deltafs_host_test.c`, `tests/run_deltafs_test.sh`, `make test-deltafs`): superblock/probe/повреждения, inode table и каталоги, чтение/запись 32 KiB, разреженные блоки, CoW on/off, bitmap, журнал PREPARE/DEFER/FULL/replay/sync, VFS-адаптер (98 checks)
-- [x] **1.7.2.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/deltafstest.elf` проверяет superblock, inode table, CoW и journal replay в 32-битном freestanding окружении; очистка `proc` и `schedtest`
+- [x] **1.7.2.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` проверяет superblock, inode table, CoW и journal replay в 32-битном freestanding окружении; очистка `proc` и `schedtest`
 - [x] **1.7.2.T3** Документация: `Documents/os/1.7.2-deltafs.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -446,7 +446,7 @@
 ### Тесты по пункту 1.7.3
 
 - [x] **1.7.3.T1** Host-тест (`tests/deltafs_host_test.c`, `tests/run_deltafs_test.sh`, `make test-deltafs`): open/create/read/write/seek/tell/close, права доступа, truncate вниз/вверх/0, delete закрытого и открытого файла, ACL owner/group/other/mask и fallback, xattr set/get/list/replace/remove/освобождение блока, AES-256 KAT, шифрованный roundtrip, отсутствие открытого текста в образе, NOKAY без ключа, неверный ключ, remount (189 checks)
-- [x] **1.7.3.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/deltafstest.elf` дополнительно проверяет файловые операции, ACL, xattr и AES-256-XTS; очистка `proc` и `schedtest`
+- [x] **1.7.3.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` дополнительно проверяет файловые операции, ACL, xattr и AES-256-XTS; очистка `proc` и `schedtest`
 - [x] **1.7.3.T3** Документация: `Documents/os/1.7.3-files.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -460,7 +460,7 @@
 ### Тесты по пункту 1.7.4
 
 - [x] **1.7.4.T1** Host-тест (`tests/deltafs_host_test.c`, `tests/run_deltafs_test.sh`, `make test-deltafs`): создание/дубликаты/некорректные имена, list/empty, удаление только пустого, cwd и `cd` (`.`/`..`/относительные), `resolve_path`, рекурсивное создание, `walk` и остановка, рекурсивное удаление с открытым файлом, относительное удаление, ремонт cwd и remount (279 checks)
-- [x] **1.7.4.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/deltafstest.elf` дополнительно проверяет каталоги, cwd, рекурсивные создание/удаление и обход (`DELTAFS TEST: PASS ... dir=1`), очистку `proc` и `schedtest`
+- [x] **1.7.4.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` дополнительно проверяет каталоги, cwd, рекурсивные создание/удаление и обход (`DELTAFS TEST: PASS ... dir=1`), очистку `proc` и `schedtest`
 - [x] **1.7.4.T3** Документация: `Documents/os/1.7.4-dirs.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -479,7 +479,7 @@
 ### Тесты по пункту 1.7.5
 
 - [x] **1.7.5.T1** Host-тест (`tests/devfs_host_test.c`, `tests/run_devfs_test.sh`, `make test-devfs`): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 64-bit offset, ioctl, исчерпание 16 слотов (101 checks)
-- [x] **1.7.5.T2** QEMU-тест (`tests/test_devfs_qemu.py`, `make test-devfs-qemu`): `/programs/devtest.elf` проверяет `/disks` (sda/sr1), `/dev`, `blockdev_info_t` и device/blockdev API; `test-iso` проверяет Joliet, `/programs` и запуск `./deltafstest.elf` с CD как без HDD, так и с пустым HDD (primary master HDD, secondary master CD); очистка `proc` и `schedtest`
+- [x] **1.7.5.T2** QEMU-тест (`tests/test_devfs_qemu.py`, `make test-devfs-qemu`): `/programs/debug/devtest.elf` проверяет `/disks` (sda/sr1), `/dev`, `blockdev_info_t` и device/blockdev API; `test-iso` проверяет Joliet, `/programs` и запуск `./deltafstest.elf` с CD как без HDD, так и с пустым HDD (primary master HDD, secondary master CD); очистка `proc` и `schedtest`
 - [x] **1.7.5.T3** Документация: `Documents/os/1.7.5-devices.md` (и `1.7.5-iso9660.md`), индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 ### 1.8 Сиcтeмные вызoвы (1 неделя)
@@ -500,6 +500,13 @@
   - [x] Добавить delta_create_file/directory/device/blockdev()
   - [x] Написать delta_driver_load/unload()
   - [x] Тесты (`test-deltatest-qemu`, host `test-devfs`/`test-ipc`) и документация (`Documents/os/1.8.2-deltaos.md`)
+
+- [x] **Отладочные программы и BSOD**
+
+  - [x] Перенести все тестовые ELF в `/programs/debug/*` (HDD, ESP, ISO)
+  - [x] Исправить файловые проверки на read-only CD (`programs/common/testfs.h`, `test-iso` с `posixtest`)
+  - [x] Добавить информативный BSOD (`kernel/bsod.{h,c}`, `SYS_BSOD=127`) и debug-программу `programs/bsod` (`/programs/debug/bsod.elf`)
+  - [x] Тест `test-bsod-qemu`, обновление `test-*_qemu.py` и документация (`Documents/os/bsod-debug.md`)
 
 ---
 

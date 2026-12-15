@@ -121,9 +121,16 @@ def check_iso_structure(iso_path, kernel_path):
     check(kernel is not None, "KERNEL.BIN;1 not found in ISO root directory")
     check(kernel == kernel_path.read_bytes(), "KERNEL.BIN;1 in ISO differs from built kernel")
     check(programs is not None, "PROGRAMS directory not found in ISO root directory")
-    plain_names = {decode_plain(name) for name, _, _, _ in iter_directory(data, *programs)}
-    check({"SHELL.ELF", "DELTAFST.ELF"}.issubset(plain_names),
-          f"plain /programs lacks shell/deltafstest: {sorted(plain_names)!r}")
+    plain_entries = {decode_plain(name): (extent, size, flags)
+                     for name, extent, size, flags in iter_directory(data, *programs)}
+    check({"SHELL.ELF", "DEBUG"}.issubset(plain_entries.keys()),
+          f"plain /programs lacks shell/debug: {sorted(plain_entries)!r}")
+    dbg_extent, dbg_size, dbg_flags = plain_entries["DEBUG"]
+    check((dbg_flags & 2) != 0, "plain /programs/DEBUG is not a directory")
+    plain_debug_names = {decode_plain(name)
+                         for name, _, _, _ in iter_directory(data, dbg_extent, dbg_size)}
+    check("DELTAFST.ELF" in plain_debug_names,
+          f"plain /programs/debug lacks deltafstest: {sorted(plain_debug_names)!r}")
 
     svd = descriptor(data, 2)
     check(svd is not None and svd[88:91] == b"%/E",
@@ -136,10 +143,16 @@ def check_iso_structure(iso_path, kernel_path):
             joliet_programs = (extent, size)
     check(joliet_programs is not None,
           "programs directory not found in Joliet root directory")
-    joliet_names = {decode_joliet(name)
-                    for name, _, _, _ in iter_directory(data, *joliet_programs)}
-    check({"shell.elf", "deltafstest.elf"}.issubset(joliet_names),
-          f"Joliet /programs lacks shell/deltafstest: {sorted(joliet_names)!r}")
+    joliet_entries = {decode_joliet(name): (extent, size, flags)
+                      for name, extent, size, flags in iter_directory(data, *joliet_programs)}
+    check({"shell.elf", "debug"}.issubset(joliet_entries.keys()),
+          f"Joliet /programs lacks shell/debug: {sorted(joliet_entries)!r}")
+    jdbg_extent, jdbg_size, jdbg_flags = joliet_entries["debug"]
+    check((jdbg_flags & 2) != 0, "Joliet /programs/debug is not a directory")
+    joliet_debug_names = {decode_joliet(name)
+                          for name, _, _, _ in iter_directory(data, jdbg_extent, jdbg_size)}
+    check("deltafstest.elf" in joliet_debug_names,
+          f"Joliet /programs/debug lacks deltafstest: {sorted(joliet_debug_names)!r}")
     print("ISO structure: El Torito catalog, Joliet and /programs verified",
           flush=True)
 
@@ -183,12 +196,19 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
                   f"ISO root listing lacks programs dir: {out!r}")
             guest.type_command("cd programs")
             out = guest.type_command("ls")
-            check(b"shell.elf" in out.lower() and b"deltafstest.elf" in out.lower(),
+            check(b"shell.elf" in out.lower() and b"debug" in out.lower(),
                   f"ISO /programs listing incomplete: {out!r}")
+            guest.type_command("cd debug")
+            out = guest.type_command("ls")
+            check(b"deltafstest.elf" in out.lower(),
+                  f"ISO /programs/debug listing incomplete: {out!r}")
             out = guest.type_command("./deltafstest.elf")
             check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
                   f"running program from ISO failed: {out!r}")
-            print(f"Booted ISO ({tag}): /programs accessible and deltafstest ran from CD",
+            out = guest.type_command("./posixtest.elf")
+            check(b"POSIX TEST: PASS" in out and b"FAIL:" not in out,
+                  f"posixtest from read-only CD failed: {out!r}")
+            print(f"Booted ISO ({tag}): /programs/debug accessible, deltafstest and posixtest ran from CD",
                   flush=True)
         except Exception:
             if serial.exists():

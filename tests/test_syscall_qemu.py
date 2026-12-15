@@ -2,7 +2,7 @@
 """Standard syscalls (TODO 1.2.4) integration test.
 
 Builds the disk image into a temporary BUILD_DIR, boots it under QEMU,
-runs /programs/syscalltest.elf from the shell and checks its verdict.
+runs /programs/debug/syscalltest.elf from the shell and checks its verdict.
 The program exercises time/date, getpid, sleep/yield, the kernel heap and
 the file-descriptor syscalls (open/read/write/seek/close/stat/unlink/
 mkdir/rename) on the boot volume.
@@ -62,7 +62,7 @@ def run(directory):
             qmp = T.QMP(qmp_path, process)
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
-            guest.type_command("cd /programs")
+            guest.type_command("cd /programs/debug")
             guest.type_command("./syscalltest.elf")
             # type_command() consumes the program output while waiting for
             # the prompt, so inspect the whole serial log instead.

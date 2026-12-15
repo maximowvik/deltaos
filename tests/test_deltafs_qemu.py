@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """QEMU integration test for DeltaFS (TODO 1.7.2 + 1.7.3 + 1.7.4): builds the
-image, runs /programs/deltafstest.elf in the freestanding 32-bit guest and
+image, runs /programs/debug/deltafstest.elf in the freestanding 32-bit guest and
 checks superblock, inode table, CoW blocks, journal replay, file operations,
 ACL, xattr, AES-256-XTS encryption and directory operations (cwd, recursive
 create/delete, walk)."""
@@ -52,7 +52,7 @@ def run(directory):
             qmp = T.QMP(qmp_path, process)
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
-            guest.type_command("cd /programs")
+            guest.type_command("cd /programs/debug")
             out = guest.type_command("./deltafstest.elf")
             check(b"DELTAFS TEST: PASS" in out,
                   f"deltafstest failed: {out!r}")

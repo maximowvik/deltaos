@@ -300,6 +300,7 @@ deltaos> ./nano.elf /notes.txt
 | 124 | `SYS_DELTA_CREATE_BLOCKDEV` | `(path, dev, mode) → 0/-1` | Создать `/disks/<name>` RAM-блочное устройство |
 | 125 | `SYS_DELTA_DRIVER_LOAD` | `(path_or_name) → id/-1` | Активировать встроенный драйвер и его узлы |
 | 126 | `SYS_DELTA_DRIVER_UNLOAD` | `(id) → 0/-1` | Выгрузить драйвер (если узлы не открыты) |
+| 127 | `SYS_BSOD` | `(uint32_t code) → не возвращается` | Показать информативный BSOD с кодом и остановить CPU; из программы — `delta_bsod(code)` |
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
@@ -518,6 +519,7 @@ int delta_create_device(const char *path, unsigned dev, unsigned mode);
 int delta_create_blockdev(const char *path, unsigned dev, unsigned mode);
 int delta_driver_load(const char *path_or_name);
 int delta_driver_unload(int id);
+void delta_bsod(uint32_t code);
 ```
 
 `delta_yield()` уже доступен (см. выше). `delta_create_device` принимает
@@ -638,12 +640,14 @@ programs/
 │   ├── program.ld          # линковка по 0x400000 (text/data сегменты)
 │   ├── libdelta.h/.c       # обёртки над int 0x80 (§5)
 │   ├── deltaipc.h/.c       # DeltaIPC: протокол, сериализация, D-Bus (§5)
+│   ├── testfs.h            # helper для тестов: поиск writable-тома и пути
 │   └── (string.c берётся из drivers/filesystem/fatfs/string.c)
 ├── hello/
 │   └── hello.c             # ← программа: все *.c/*.S/*.s в корне этого каталога
 ├── cfdisk/
 │   ├── cfdisk.c
 │   └── extra_sources.txt   # ← доп. исходники (см. ниже)
+├── bsod/                   # debug-программа вызова BSOD с кодом ошибки
 └── *.elf                   # собранные программы ИЛИ готовые ELF вручную
 ```
 
@@ -662,7 +666,9 @@ Makefile сам: найдёт каталог, скомпилирует кажд�
 -nostdlib -Os -mno-sse -mno-mmx -msoft-float -fno-pie`, как у ядра), прилинкует
 общие `crt0.o`/`libdelta.o`/`string.o` из `programs/common/` и положит
 результат в **`programs/<имя>.elf`**. При следующей сборке образа диска
-(`make`) этот файл автоматически попадёт на FAT32-диск в `/programs/<имя>.elf`.
+(`make`) этот файл автоматически попадёт на FAT32-диск: приложения — в
+`/programs/<имя>.elf`, а тестовые/отладочные программы из
+`TEST_PROGRAM_NAMES` (см. Makefile) — в `/programs/debug/<имя>.elf`.
 
 > Базовые имена исходников внутри одной программы должны быть уникальны:
 > объект называется по базе файла (`foo.c` и `sub/foo.c` из `extra_sources`
@@ -722,15 +728,24 @@ Makefile скопирует его в `/programs/<имя>.elf` **без пере
   и каталог `distr/`; готовые ELF, положенные вручную без каталога
   исходников, очистка не трогает;
 - в образ `distr/simple_disk.img` (цель `make`, запуск `make run`) попадают
-  **все** `programs/*.elf`. В ISO (`make iso`) и UEFI-образ (`make uefi`)
-  программы не кладутся — там только загрузчик и ядро.
+  **все** `programs/*.elf`: приложения — в `/programs/`, тесты — в
+  `/programs/debug/`. В ISO (`make iso`) и UEFI-образ (`make uefi`)
+  попадают приложения и всё содержимое `programs/`, включая
+  `/programs/debug/` (см. `tools/make_iso.py` и Makefile).
+- **Тестовые/отладочные программы:** имена в `TEST_PROGRAM_NAMES` Makefile
+  (`deltafstest`, `deltaipctest`, `deltatest`, `devtest`, `execchild`,
+  `inputtest`, `iptest`, `msgchild`, `posixtest`, `syscalltest`, `threads`,
+  `userfork`, `vfstest`, `bsod`) автоматически раскладываются в
+  `/programs/debug/` на диске, ESP и ISO. Для своих тестов используйте
+  `programs/common/testfs.h` (`testfs_find_writable()`), чтобы не падать на
+  read-only CD.
 
 ### 6.6 Цели Makefile
 
 | Команда | Что делает |
 |---|---|
 | `make programs` | Собрать все программы из `programs/` в `programs/*.elf` |
-| `make` (`all`/`build`/`image`) | Ядро + программы + образ FAT32-диска с программами в `/programs/` |
+| `make` (`all`/`build`/`image`) | Ядро + программы + образ FAT32-диска: приложения в `/programs/`, тесты в `/programs/debug/` |
 | `make run` / `make run-headless` | Собрать и запустить образ в QEMU |
 
 Сборка работает из любого каталога: `make -f /path/to/deltaos/Makefile programs`.
@@ -760,6 +775,13 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 - краш программы выглядит как зависание системы (ring 0, §1): сужай
   проблему ранними serial-сообщениями и проверяй указатели/границы
   на совесть, особенно в `block_read`/`block_write`.
+
+- отладочные программы лежат в `/programs/debug/`: запускай из shell
+  `cd /programs/debug && ./<имя>.elf`; для проверки BSOD:
+  `cd /programs/debug && ./bsod.elf 0x00000003` (или свой код в hex/dec).
+  BSOD рисует полноэкранный отчёт, дублирует его в COM1 маркером
+  `DELTAOS_BSOD: code=... name=...` и останавливает CPU; подробности —
+  `Documents/os/bsod-debug.md`.
 
 ---
 
@@ -799,8 +821,9 @@ make run-headless   # без окна; вывод в debugcon — в stdio
    `int delta_main(unsigned drive)`.
 2. Для внешних freestanding-источников добавлен `extra_sources.txt`;
    замены `program.ld`/`crt0.S`/`libdelta.c` — только при необходимости.
-3. `make programs` собирает `programs/<имя>.elf`; `make` кладёт его в
-   `/programs/<имя>.elf` образа (проверить: `mdir -i distr/simple_disk.img@@1048576 ::programs`).
+3. `make programs` собирает `programs/<имя>.elf`; `make` кладёт приложение
+   в `/programs/<имя>.elf` (или тест — в `/programs/debug/<имя>.elf`) образа
+   (проверить: `mdir -i distr/simple_disk.img@@1048576 ::programs` и `::programs/debug`).
 4. В QEMU запускается `./<имя>.elf` (и при желании `./<имя>.elf <диск>`);
    выход по Enter/возврату в shell, курсор восстановлен, статус-бар (строка 0)
    не затёрт.

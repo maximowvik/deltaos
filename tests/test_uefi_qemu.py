@@ -284,8 +284,12 @@ def boot_iso_uefi(iso_path, directory):
               f"UEFI ISO root listing lacks programs: {out!r}")
         guest.type_command("cd programs")
         out = guest.type_command("ls")
-        check(b"shell.elf" in out.lower() and b"deltafstest.elf" in out.lower(),
+        check(b"shell.elf" in out.lower() and b"debug" in out.lower(),
               f"UEFI ISO /programs listing incomplete: {out!r}")
+        guest.type_command("cd debug")
+        out = guest.type_command("ls")
+        check(b"deltafstest.elf" in out.lower(),
+              f"UEFI ISO /programs/debug listing incomplete: {out!r}")
         out = guest.type_command("./deltafstest.elf")
         check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
               f"running program from UEFI ISO failed: {out!r}")

@@ -15,6 +15,12 @@
 #include "printk.h"
 #include "vmem.h"
 
+#if defined(__i386__) && !defined(EXC_HOST_TEST)
+extern void bsod_fatal(uint32_t code, const char *detail,
+                       const uint32_t *frame, uint32_t cr2)
+    __attribute__((weak));
+#endif
+
 #define EXC_STACK_CANARY 0x5A3CC0DEu
 #define EXC_PAGE_SIZE    4096u
 
@@ -209,6 +215,13 @@ static exc_result_t exc_fatal(const uint32_t *frame)
 {
     exc_dump_regs(frame);
     g_stats.fatal++;
+#if defined(__i386__) && !defined(EXC_HOST_TEST)
+    if (bsod_fatal) {
+        uint32_t vector = g_stats.last_vector & 0x1Fu;
+        bsod_fatal(0x00000100u | vector, exception_name(vector),
+                   frame, g_stats.last_cr2);
+    }
+#endif
     exc_halt();
     return EXC_FATAL; /* на железе недостижимо: halt не возвращается */
 }

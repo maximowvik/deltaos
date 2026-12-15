@@ -51,7 +51,7 @@ def run(directory):
             qmp = T.QMP(qmp_path, process)
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
-            guest.type_command("cd /programs")
+            guest.type_command("cd /programs/debug")
             out = guest.type_command("./deltaipctest.elf")
             check(b"DELTAIPC TEST: PASS" in out,
                   f"deltaipctest failed: {out!r}")

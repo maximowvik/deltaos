@@ -50,6 +50,12 @@ PROGRAM_NAMES    := $(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c 
 BUILT_PROGRAM_ELFS    := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(PROGRAM_NAMES)))
 PREBUILT_PROGRAM_ELFS := $(sort $(wildcard $(PROGRAMS_DIR)/*.elf))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
+# Тестовые/отладочные ELF кладутся в /programs/debug, остальные — в /programs.
+TEST_PROGRAM_NAMES := deltafstest deltaipctest deltatest devtest execchild \
+                      inputtest iptest msgchild posixtest syscalltest threads \
+                      userfork vfstest bsod
+TEST_PROGRAM_ELFS := $(sort $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST_PROGRAM_NAMES))))
+APP_PROGRAM_ELFS  := $(filter-out $(TEST_PROGRAM_ELFS),$(ALL_PROGRAM_ELFS))
 
 # Tools
 NASM         := nasm
@@ -135,6 +141,7 @@ ACPI_C         := $(SRC_DIR)/drivers/acpi/acpi.c
 RTC_C          := $(SRC_DIR)/drivers/rtc/rtc.c
 RTC_FORMAT_C   := $(SRC_DIR)/kernel/rtc_format.c
 PRINTK_C       := $(SRC_DIR)/kernel/printk.c
+BSOD_C         := $(SRC_DIR)/kernel/bsod.c
 CPU_C          := $(SRC_DIR)/kernel/cpu.c
 STATUS_C       := $(SRC_DIR)/kernel/status.c
 SCHED_C        := $(SRC_DIR)/kernel/sched.c
@@ -164,6 +171,7 @@ ACPI_O         := $(KERNEL_DIR)/acpi.o
 RTC_O          := $(KERNEL_DIR)/rtc.o
 RTC_FORMAT_O   := $(KERNEL_DIR)/rtc_format.o
 PRINTK_O       := $(KERNEL_DIR)/printk.o
+BSOD_O         := $(KERNEL_DIR)/bsod.o
 CPU_O          := $(KERNEL_DIR)/cpu.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 SCHED_O        := $(KERNEL_DIR)/sched.o
@@ -232,7 +240,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL
                   $(VFS_O) $(DEVFS_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
+                  $(PRINTK_O) $(BSOD_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -289,6 +297,9 @@ $(KERNEL_DIR)/exceptions.o: $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/exc
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(PRINTK_O): $(PRINTK_C) $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BSOD_O): $(BSOD_C) $(SRC_DIR)/kernel/bsod.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/physmem.o: $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
@@ -381,7 +392,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -448,6 +459,9 @@ test-posix-qemu:
 
 test-deltatest-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_deltatest_qemu.py
+
+test-bsod-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_bsod_qemu.py
 
 test-shell-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_shell_qemu.py
@@ -762,11 +776,19 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 	    volume="$$img@@$$(( $(FAT32_PART_LBA) * 512 ))"; \
 	    mcopy -i "$$volume" "$(BOOT_BIN)" ::BOOT.BIN; \
 	    mcopy -i "$$volume" "$(KERNEL_BIN)" ::KERNEL.BIN; \
-	    if [ -n "$(ALL_PROGRAM_ELFS)" ]; then \
+	    if [ -n "$(APP_PROGRAM_ELFS)" ]; then \
 	        mmd -i "$$volume" ::programs || true; \
-	        for elf in $(ALL_PROGRAM_ELFS); do \
+	        for elf in $(APP_PROGRAM_ELFS); do \
 	            echo "📦 programs: $$elf -> /programs/$$(basename $$elf)"; \
 	            mcopy -i "$$volume" "$$elf" "::programs/$$(basename $$elf)"; \
+	        done; \
+	    fi; \
+	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
+	        mmd -i "$$volume" ::programs || true; \
+	        mmd -i "$$volume" ::programs/debug || true; \
+	        for elf in $(TEST_PROGRAM_ELFS); do \
+	            echo "📦 debug: $$elf -> /programs/debug/$$(basename $$elf)"; \
+	            mcopy -i "$$volume" "$$elf" "::programs/debug/$$(basename $$elf)"; \
 	        done; \
 	    fi; \
 	    mv "$$img" "$@"
@@ -778,7 +800,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 $(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(ALL_PROGRAM_ELFS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(ALL_PROGRAM_ELFS),--program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(APP_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -811,10 +833,17 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Makefil
 	    mmd -i "$$img@@1048576" ::EFI/BOOT; \
 	    mcopy -i "$$img@@1048576" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
 	    mcopy -i "$$img@@1048576" "$(KERNEL_BIN)" ::KERNEL.BIN; \
-	    if [ -n "$(ALL_PROGRAM_ELFS)" ]; then \
+	    if [ -n "$(APP_PROGRAM_ELFS)" ]; then \
 	        mmd -i "$$img@@1048576" ::programs || true; \
-	        for elf in $(ALL_PROGRAM_ELFS); do \
+	        for elf in $(APP_PROGRAM_ELFS); do \
 	            mcopy -i "$$img@@1048576" "$$elf" "::programs/$$(basename $$elf)"; \
+	        done; \
+	    fi; \
+	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
+	        mmd -i "$$img@@1048576" ::programs || true; \
+	        mmd -i "$$img@@1048576" ::programs/debug || true; \
+	        for elf in $(TEST_PROGRAM_ELFS); do \
+	            mcopy -i "$$img@@1048576" "$$elf" "::programs/debug/$$(basename $$elf)"; \
 	        done; \
 	    fi; \
 	    mv "$$img" "$@"
@@ -832,10 +861,17 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Mak
 	    mmd -i "$$img" ::EFI/BOOT; \
 	    mcopy -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
 	    mcopy -i "$$img" "$(KERNEL_BIN)" ::KERNEL.BIN; \
-	    if [ -n "$(ALL_PROGRAM_ELFS)" ]; then \
+	    if [ -n "$(APP_PROGRAM_ELFS)" ]; then \
 	        mmd -i "$$img" ::programs || true; \
-	        for elf in $(ALL_PROGRAM_ELFS); do \
+	        for elf in $(APP_PROGRAM_ELFS); do \
 	            mcopy -i "$$img" "$$elf" "::programs/$$(basename $$elf)"; \
+	        done; \
+	    fi; \
+	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
+	        mmd -i "$$img" ::programs || true; \
+	        mmd -i "$$img" ::programs/debug || true; \
+	        for elf in $(TEST_PROGRAM_ELFS); do \
+	            mcopy -i "$$img" "$$elf" "::programs/debug/$$(basename $$elf)"; \
 	        done; \
 	    fi; \
 	    mv "$$img" "$@"
@@ -942,16 +978,16 @@ help:
 	@echo "  test-fs           - Тесты путей файловой системы (host)"
 	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"
 	@echo "  test-vfs          - Host-тест VFS: типы объектов, object_info_t, монтирования"
-	@echo "  test-vfs-qemu     - Проверка VFS и /programs/vfstest.elf в QEMU"
+	@echo "  test-vfs-qemu     - Проверка VFS и /programs/debug/vfstest.elf в QEMU"
 	@echo "  test-deltafs      - Host-тест DeltaFS: суперблок, inode, CoW, журнал, файлы, ACL, xattr, AES-256-XTS, директории"
-	@echo "  test-deltafs-qemu - Проверка DeltaFS (1.7.2–1.7.4) и /programs/deltafstest.elf в QEMU"
+	@echo "  test-deltafs-qemu - Проверка DeltaFS (1.7.2–1.7.4) и /programs/debug/deltafstest.elf в QEMU"
 	@echo "  test-devfs        - Host-тест устройств/блочных устройств (1.7.5): /disks, /dev, blockdev/device API"
-	@echo "  test-devfs-qemu   - Проверка /disks, blockdev/device API и /programs/devtest.elf в QEMU"
+	@echo "  test-devfs-qemu   - Проверка /disks, blockdev/device API и /programs/debug/devtest.elf в QEMU"
 	@echo "  test-iso9660      - Host-тест ISO9660/Joliet драйвера CD/DVD (read-only)"
 	@echo "  test-cdrom        - Проверка чтения ISO9660 с CD в QEMU (ls, read-only)"
 	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
 	@echo "  test-boot         - Проверка загрузки FAT32 в QEMU"
-	@echo "  test-iso          - Проверка сборки и загрузки самодостаточного ISO (Joliet, /programs) в QEMU"
+	@echo "  test-iso          - Проверка ISO (Joliet, /programs и /programs/debug, запуск тестов с CD) в QEMU"
 	@echo "  test-uefi         - Проверка UEFI/OVMF: GPT-диск и SATA CD ISO в QEMU"
 	@echo "  test-legacy       - Проверка legacy BIOS-загрузки (FAT32 HDD и ISO, E820/RSDP)"
 	@echo "  test-status       - Проверка панели и date в QEMU"
@@ -966,6 +1002,7 @@ help:
 	@echo "  test-syscall-qemu - Проверка стандартных syscall программой syscalltest.elf в QEMU"
 	@echo "  test-posix-qemu   - Проверка POSIX-слоя (open/read/write, fork/exec/wait, mmap, ioctl) в QEMU"
 	@echo "  test-deltatest-qemu - Проверка DeltaOS-вызовов 1.8.2 (spawn, ipc_send, create_*, driver_load/unload) в QEMU"
+	@echo "  test-bsod-qemu    - Проверка синего экрана смерти и /programs/debug/bsod.elf в QEMU"
 	@echo "  test-shell-qemu   - Проверка стрелок, Backspace и истории команд shell (10 записей)"
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
@@ -980,9 +1017,9 @@ help:
 	@echo "  test-threads      - Host-тест потоков, TLS, mutex и semaphore"
 	@echo "  test-threads-qemu - Проверка kernel threads и pthreads в QEMU"
 	@echo "  test-ipc          - Host-тест IPC: pipes, signals, shared memory, message queues"
-	@echo "  test-ipc-qemu     - Проверка IPC и /programs/iptest.elf в QEMU"
+	@echo "  test-ipc-qemu     - Проверка IPC и /programs/debug/iptest.elf в QEMU"
 	@echo "  test-deltaipc     - Host-тест DeltaIPC: протокол, сериализация, D-Bus адаптер"
-	@echo "  test-deltaipc-qemu - Проверка DeltaIPC и /programs/deltaipctest.elf в QEMU"
+	@echo "  test-deltaipc-qemu - Проверка DeltaIPC и /programs/debug/deltaipctest.elf в QEMU"
 	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
 	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"

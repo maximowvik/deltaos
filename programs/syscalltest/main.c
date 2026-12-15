@@ -1,15 +1,9 @@
 /* syscalltest — проверка стандартных системных вызовов (TODO 1.2.4).
- * Запуск из shell: cd /programs && ./syscalltest.elf
+ * Запуск из shell: cd /programs/debug && ./syscalltest.elf
  * Печатает SYSCALL TEST: PASS или FAIL и возвращает код ошибки. */
 
 #include "libdelta.h"
-
-static unsigned slen(const char *s)
-{
-    unsigned n = 0;
-    while (s[n]) ++n;
-    return n;
-}
+#include "testfs.h"
 
 static void say(const char *s)
 {
@@ -39,6 +33,8 @@ int delta_main(unsigned drive)
     void *p;
     void *q;
     struct sys_datetime dt;
+    char work[32], p1[64], p2[64], d1[64];
+    int have_work;
 
     (void)drive;
 
@@ -64,27 +60,35 @@ int delta_main(unsigned drive)
         }
     }
 
-    fd = fs_open("syscalltest.tmp", SYS_O_CREAT | SYS_O_RDWR | SYS_O_TRUNC);
-    check(fd >= 3, "open create");
-    if (fd >= 3) {
-        n = fs_write(fd, "hello", 5);
-        check(n == 5, "write");
-        check(fs_seek(fd, 0, SYS_SEEK_SET) == 0, "seek");
-        n = fs_read(fd, buf, 5);
-        check(n == 5 && buf[0] == 'h' && buf[4] == 'o', "read");
-        check(fs_close(fd) == 0, "close");
+    have_work = testfs_find_writable(work, sizeof(work));
+    if (have_work) {
+        testfs_join(p1, sizeof(p1), work, "syscalltest.tmp");
+        testfs_join(p2, sizeof(p2), work, "syscalltest2.tmp");
+        testfs_join(d1, sizeof(d1), work, "syscalltest.dir");
+        fd = fs_open(p1, SYS_O_CREAT | SYS_O_RDWR | SYS_O_TRUNC);
+        check(fd >= 3, "open create");
+        if (fd >= 3) {
+            n = fs_write(fd, "hello", 5);
+            check(n == 5, "write");
+            check(fs_seek(fd, 0, SYS_SEEK_SET) == 0, "seek");
+            n = fs_read(fd, buf, 5);
+            check(n == 5 && buf[0] == 'h' && buf[4] == 'o', "read");
+            check(fs_close(fd) == 0, "close");
+        }
+
+        check(fs_stat(p1, &size, &is_dir) == 1 &&
+              size == 5 && !is_dir, "stat size");
+        check(fs_rename(p1, p2) == 1, "rename");
+        check(fs_stat(p2, &size, &is_dir) == 1, "stat renamed");
+        check(fs_unlink(p2) == 1, "unlink");
+        check(fs_stat(p2, &size, &is_dir) == 0, "stat after unlink");
+
+        check(fs_mkdir(d1) == 1, "mkdir");
+        check(fs_stat(d1, &size, &is_dir) == 1 && is_dir, "stat dir");
+        check(fs_unlink(d1) == 1, "rmdir");
+    } else {
+        say("NOTE: read-only media: file checks skipped\n");
     }
-
-    check(fs_stat("syscalltest.tmp", &size, &is_dir) == 1 &&
-          size == 5 && !is_dir, "stat size");
-    check(fs_rename("syscalltest.tmp", "syscalltest2.tmp") == 1, "rename");
-    check(fs_stat("syscalltest2.tmp", &size, &is_dir) == 1, "stat renamed");
-    check(fs_unlink("syscalltest2.tmp") == 1, "unlink");
-    check(fs_stat("syscalltest2.tmp", &size, &is_dir) == 0, "stat after unlink");
-
-    check(fs_mkdir("syscalltest.dir") == 1, "mkdir");
-    check(fs_stat("syscalltest.dir", &size, &is_dir) == 1 && is_dir, "stat dir");
-    check(fs_unlink("syscalltest.dir") == 1, "rmdir");
 
     delta_sleep(20);
     delta_yield();
