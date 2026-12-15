@@ -130,7 +130,7 @@ static int elf_copy_to_space(vm_space_t *space, uint32_t vaddr,
             chunk = len - off;
         dst = (uint8_t *)(uintptr_t)phys;
         for (uint32_t i = 0; i < chunk; i++)
-            dst[i] = src ? src[i] : 0;
+            dst[i] = src ? src[off + i] : 0;
         off += chunk;
     }
     return 0;
