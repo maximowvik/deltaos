@@ -42,9 +42,9 @@ program_extra_srcs = $(addprefix $(SRC_DIR)/,$(call program_extra_raw,$(1)))
 program_srcs = $(sort $(wildcard $(PROGRAMS_DIR)/$(1)/*.c) $(wildcard $(PROGRAMS_DIR)/$(1)/*.S) $(wildcard $(PROGRAMS_DIR)/$(1)/*.s) $(call program_extra_srcs,$(1)))
 program_objs = $(foreach s,$(call program_srcs,$(1)),$(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(s))).o)
 program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_DIR)/$(1)/program.ld,$(PROG_COMMON_DIR)/program.ld)
-# Общие объекты: crt0 + libdelta + string.c (memcpy/memset/strlen/...),
-# если программа не заменяет их своими crt0.S/libdelta.c/string.c.
-program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
+# Общие объекты: crt0 + libdelta + deltaipc + string.c (memcpy/memset/strlen/...),
+# если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
+program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
 PROGRAM_NAMES    := $(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d))))))
 BUILT_PROGRAM_ELFS    := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(PROGRAM_NAMES)))
@@ -362,7 +362,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-scrollback-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -480,6 +480,15 @@ $(BUILD_DIR)/ipc-test: $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c $(SRC
 
 test-ipc-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_ipc_qemu.py
+
+test-deltaipc: $(BUILD_DIR)/deltaipc-test
+	$<
+
+$(BUILD_DIR)/deltaipc-test: $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
+
+test-deltaipc-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_deltaipc_qemu.py
 
 test-scrollback-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_scrollback_qemu.py
@@ -809,7 +818,7 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Mak
 # ассемблером gcc. Базовое имя объекта должно быть уникально в пределах
 # программы (объект: distr/programs/$(1)/<basename>.o).
 define OBJECT_RULE
-$(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h | $(PROG_BUILD_DIR)/$(1)
+$(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(SRC_DIR)/kernel/syscall.h | $(PROG_BUILD_DIR)/$(1)
 	$(if $(filter %.c,$(2)),$(CC) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m32 -fno-pie -fno-pic -c $$< -o $$@)
 endef
 
@@ -832,7 +841,10 @@ programs: $(ALL_PROGRAM_ELFS)
 	@echo "📦 Программы готовы: $(ALL_PROGRAM_ELFS)"
 
 # Общие объекты из programs/common/ (переиспользуются всеми программами).
-$(PROG_BUILD_DIR)/common/libdelta.o: $(PROG_COMMON_DIR)/libdelta.c $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+$(PROG_BUILD_DIR)/common/libdelta.o: $(PROG_COMMON_DIR)/libdelta.c $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/deltaipc.o: $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/ipc.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
 $(PROG_BUILD_DIR)/common/crt0.o: $(PROG_COMMON_DIR)/crt0.S | $(PROG_BUILD_DIR)/common
@@ -914,6 +926,8 @@ help:
 	@echo "  test-threads-qemu - Проверка kernel threads и pthreads в QEMU"
 	@echo "  test-ipc          - Host-тест IPC: pipes, signals, shared memory, message queues"
 	@echo "  test-ipc-qemu     - Проверка IPC и /programs/iptest.elf в QEMU"
+	@echo "  test-deltaipc     - Host-тест DeltaIPC: протокол, сериализация, D-Bus адаптер"
+	@echo "  test-deltaipc-qemu - Проверка DeltaIPC и /programs/deltaipctest.elf в QEMU"
 	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
 	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"

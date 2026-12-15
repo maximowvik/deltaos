@@ -136,6 +136,17 @@
   программа `programs/iptest/iptest.elf`; тесты `test-ipc` и
   `test-ipc-qemu`.
 
+## Пункт 1.6.2 «DeltaIPC»
+
+- [DeltaIPC: бинарный протокол, сериализация и D-Bus адаптер](1.6.2-deltaipc.md) —
+  `programs/common/deltaipc.{h,c}`: заголовок `DIPC` (16 байт),
+  inline-кадры до 48 байт и SHM-дескриптор для больших тел,
+  `dip_writer_t`/`dip_reader_t` (u8/u16/u32/i32/bool/str/bytes),
+  `dip_dbus_message_t` (CALL/RETURN/SIGNAL/ERROR, path/interface/member,
+  args), реестр имён; транспорт `dip_send`/`dip_recv` поверх MQ и SHM
+  1.6.1 без новых syscall; программа `programs/deltaipctest/`; тесты
+  `test-deltaipc` и `test-deltaipc-qemu`.
+
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
@@ -250,6 +261,8 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-threads-qemu` | `tests/test_threads_qemu.py` | QEMU: `kthreadtest` + `threads.elf` (pthreads/TLS/mutex/semaphore), `proc` и `schedtest` |
 | `make test-ipc` | `tests/test_ipc.c` | host: pipes/EOF, signals, shared memory, message queues и очистка процесса |
 | `make test-ipc-qemu` | `tests/test_ipc_qemu.py` | QEMU: `./iptest.elf` (pipes/signals/shm/mq), очистка `proc` и `schedtest` |
+| `make test-deltaipc` | `tests/test_deltaipc.c` | host: протокол DeltaIPC, сериализация, D-Bus адаптер и реестр имён |
+| `make test-deltaipc-qemu` | `tests/test_deltaipc_qemu.py` | QEMU: `./deltaipctest.elf` (inline, SHM, D-Bus, fork-сценарий), `proc` и `schedtest` |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`

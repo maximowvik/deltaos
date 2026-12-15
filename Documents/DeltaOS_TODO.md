@@ -391,12 +391,19 @@
 - [x] **1.6.1.T3** Документация: `Documents/os/1.6.1-ipc.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
-- [ ] **1.6.2** DeltaIPC  
-    
-  - [ ] Рaзрабoтaть бинapный протокoл  
-  - [ ] Написать сериализацию/десериализацию  
-  - [ ] Рeaлизοвать D-Вus aдаптер  
-  - [ ] Дoбaвить тecты ΙΡС
+- [x] **1.6.2** DeltaIPC
+
+  - [x] Рaзрабoтaть бинapный протокoл: `programs/common/deltaipc.{h,c}` — 16-байтовый заголовок `DIPC` (version/type/flags/serial/name/body_len), inline-кадры до 48 байт и SHM-дескриптор для больших тел
+  - [x] Написать сериализацию/десериализацию: `dip_writer_t`/`dip_reader_t` (u8/u16/u32/i32/bool/str/bytes) с проверкой границ, строки и байты с 16-битной длиной
+  - [x] Рeaлизοвать D-Вus aдаптер: `dip_dbus_message_t` (CALL/RETURN/SIGNAL/ERROR, path/interface/member/destination/serial/args), `dip_dbus_encode/decode`, реестр well-known имён `dip_name_table_t`
+  - [x] Дoбaвить тecты ΙΡС: host `tests/test_deltaipc.c`, QEMU `tests/test_deltaipc_qemu.py` и программа `programs/deltaipctest/deltaipctest.elf`
+  - [x] Транспорт: `dip_send`/`dip_recv` поверх message queues и shared memory 1.6.1 без новых syscall; inline и SHM-маршрутизация, очистка SHM при ошибках приёма
+
+### Тесты по пункту 1.6.2
+
+- [x] **1.6.2.T1** Host-тест (`tests/test_deltaipc.c`, `make test-deltaipc`): сериализация/десериализация, заголовок и inline/SHM-упаковка, D-Bus encode/decode всех типов и реестр имён
+- [x] **1.6.2.T2** QEMU-тест (`tests/test_deltaipc_qemu.py`, `make test-deltaipc-qemu`): `./deltaipctest.elf` — MQ inline, MQ+SHM, D-Bus, межпроцессный fork-сценарий, очистка `proc` и `schedtest`
+- [x] **1.6.2.T3** Документация: `Documents/os/1.6.2-deltaipc.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 ### 1.7 Файлoвaя сиcтeмa (4 недели)
 

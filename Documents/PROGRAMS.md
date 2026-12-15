@@ -28,7 +28,10 @@
   TLS-ключом, join-статусами и семафором; прогоняется
   `make test-threads-qemu`;
 - `programs/iptest/` — тест IPC: pipes, signals, shared memory и message
-  queues; печатает `IPC TEST: PASS`, прогоняется `make test-ipc-qemu`.
+  queues; печатает `IPC TEST: PASS`, прогоняется `make test-ipc-qemu`;
+- `programs/deltaipctest/` — тест DeltaIPC: бинарный протокол,
+  сериализация, D-Bus адаптер, MQ/SHM и fork-сценарий; печатает
+  `DELTAIPC TEST: PASS`, прогоняется `make test-deltaipc-qemu`.
 
 ---
 
@@ -269,6 +272,9 @@ ELF работают в изолированных адресных простр
 IPC: `programs/common/libdelta.h` (`delta_pipe`, `delta_signal`, `delta_kill`,
 `delta_shm_*`, `delta_mq_*`), kernel-API — `kernel/ipc.h` и
 `Documents/os/1.6.1-ipc.md`.
+DeltaIPC: `programs/common/deltaipc.h` (протокол `DIPC`, `dip_writer_t`/
+`dip_reader_t`, `dip_dbus_*`, `dip_send`/`dip_recv`) — см.
+`Documents/os/1.6.2-deltaipc.md`.
 Если добавляешь новый сисколл в ядро — см. §9.
 
 ---
@@ -413,6 +419,36 @@ int delta_mq_destroy(int id);
 syscall; `SIG_DFL`/`SIG_IGN` (`0`/`1`) не вызывают пользовательский
 обработчик. Подробности и лимиты — `Documents/os/1.6.1-ipc.md`.
 
+### DeltaIPC (1.6.2)
+
+`programs/common/deltaipc.{h,c}` линкуется в программы автоматически и
+даёт бинарный протокол поверх message queues и shared memory:
+
+```c
+#include "deltaipc.h"
+
+int dip_send(int mqid, const dip_frame_t *frame, const void *body,
+             uint32_t body_len);
+int dip_recv(int mqid, dip_frame_t *frame, void *body, uint32_t body_cap,
+             uint32_t *body_len_out);
+
+dip_writer_t w; dip_writer_init(&w, buf, cap);
+dip_put_u32(&w, 42); dip_put_str(&w, "text");
+/* чтение: dip_reader_t, dip_get_u32/dip_get_str/dip_get_slice */
+
+dip_dbus_message_t msg;
+dip_dbus_message_init(&msg, DIP_MSG_CALL, name_id, serial,
+                      "/path", "iface", "Member");
+dip_dbus_encode(&msg, &frame, body, sizeof(body), &body_len);
+dip_dbus_decode(&frame, body, body_len, &out);
+```
+
+Заголовок `DIPC` — 16 байт; тела до 48 байт едут inline в MQ (лимит 64
+байта), больше 48 — через SHM-дескриптор. D-Bus адаптер семантический
+(CALL/RETURN/SIGNAL/ERROR + path/interface/member/destination/args) и не
+является wire-совместимым с libdbus. Подробности, лимиты и тесты —
+`Documents/os/1.6.2-deltaipc.md`.
+
 ### Клавиши-модификаторы
 
 ```c
@@ -466,6 +502,7 @@ programs/
 │   ├── crt0.S              # _start -> delta_main(drive) -> SYS_EXIT
 │   ├── program.ld          # линковка по 0x400000 (text/data сегменты)
 │   ├── libdelta.h/.c       # обёртки над int 0x80 (§5)
+│   ├── deltaipc.h/.c       # DeltaIPC: протокол, сериализация, D-Bus (§5)
 │   └── (string.c берётся из drivers/filesystem/fatfs/string.c)
 ├── hello/
 │   └── hello.c             # ← программа: все *.c/*.S/*.s в корне этого каталога
