@@ -26,7 +26,9 @@
   `SYS_READ(0)` и `SYS_WAIT_KEY`; прогоняется `make test-input-qemu`;
 - `programs/threads/` — тест pthreads: три потока с общим мутексом,
   TLS-ключом, join-статусами и семафором; прогоняется
-  `make test-threads-qemu`.
+  `make test-threads-qemu`;
+- `programs/iptest/` — тест IPC: pipes, signals, shared memory и message
+  queues; печатает `IPC TEST: PASS`, прогоняется `make test-ipc-qemu`.
 
 ---
 
@@ -179,7 +181,7 @@ deltaos> ./nano.elf /notes.txt
 | 22 | `SYS_GET_ARGS` | (buffer, capacity) → len | Строка-хвост командной строки после `<program.elf> [device]`, напр. имя файла для nano |
 | 23 | `SYS_GET_TIME` | — → seconds | Unix-время по локальным часам RTC (0 при ошибке) |
 | 24 | `SYS_GET_DATETIME` | (`struct sys_datetime *`) → 1/0 | Календарная дата/время и день недели (0=вс) |
-| 25 | `SYS_GETPID` | — → pid | Идентификатор текущего процесса (init/shell и ELF — 1) |
+| 25 | `SYS_GETPID` | — → pid | Идентификатор текущего процесса (shell/init — 1, дочерние ELF — ≥ 2) |
 | 26 | `SYS_SLEEP` | (milliseconds) | Ожидание на PIT channel 2 |
 | 27 | `SYS_YIELD` | — → 0 | Уступить процессор другой READY-задаче (кооперативный yield, `int 0x81`) |
 | 28 | `SYS_MEM_ALLOC` | (size) → ptr/0 | Выделить память из кучи ядра |
@@ -224,6 +226,35 @@ deltaos> ./nano.elf /notes.txt
 | 79 | `SYS_SEM_TRYWAIT` | (handle) → 0/-1 | Неблокирующее уменьшение счётчика |
 | 80 | `SYS_SEM_POST` | (handle) → 0/-1 | Увеличить счётчик семафора |
 | 81 | `SYS_SEM_DESTROY` | (handle) → 0/-1 | Уничтожить handle семафора |
+| 82 | `SYS_PIPE` | `(int fds[2]) → 0/-1` | Создать pipe (read/write fd) |
+| 83 | `SYS_SIGNAL` | (sig, handler) → 0/-1 | Установить обработчик сигнала |
+| 84 | `SYS_KILL` | (pid, sig) → 0/-1 | Послать сигнал (pid 0 = текущий) |
+| 85 | `SYS_SHM_CREATE` | (key, size) → shmid/-1 | Создать/найти shared memory |
+| 86 | `SYS_SHM_ATTACH` | (shmid) → virt/0 | Замапить сегмент в процесс |
+| 87 | `SYS_SHM_DETACH` | (addr) → 0/-1 | Снять маппинг сегмента |
+| 88 | `SYS_SHM_DESTROY` | (shmid) → 0/-1 | Удалить сегмент |
+| 89 | `SYS_MQ_CREATE` | (key) → mqid/-1 | Создать очередь сообщений |
+| 90 | `SYS_MQ_SEND` | (mqid, type, buf, len) → 0/-1 | Отправить сообщение |
+| 91 | `SYS_MQ_RECV` | (mqid, type, buf, cap) → len/-1 | Принять сообщение (type 0 = любой) |
+| 92 | `SYS_MQ_DESTROY` | (mqid) → 0/-1 | Удалить очередь |
+| 93 | `SYS_GET_CURSOR` | — → packed (x \\| y<<16) | Текущая позиция текстового курсора консоли |
+| 94 | `SYS_SHELL_INIT` | — → 0 | Напечатать сводку/баннер shell, инициализировать ACPI и writer ФС |
+| 95 | `SYS_SHELL_CMD` | (const char *line) → 0 | Выполнить строку команды kernel-бэкендом shell |
+| 96 | `SYS_UI_POLL` | — → wheel delta | Опросить мышь/статус-бар; вернуть и сбросить накопленное колесо мыши |
+| 97 | `SYS_SCROLL` | (lines) → 1/0 | Прокрутить историю консоли (framebuffer); 0 — вернуть «живой» вид |
+
+**Shell как отдельная программа.** Интерактивная оболочка вынесена в
+`programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
+(задача 1, имя `init`) через `proc_start_init_elf("/programs/shell.elf")`.
+Программа решает prompt, редактирование строки, историю (10 записей),
+разбор и запуск команд, а привилегированные команды выполняет kernel-бэкенд
+`kernel/shell.c` (`shell_boot`/`shell_run_command`) через `SYS_SHELL_INIT` и
+`SYS_SHELL_CMD`. Если ELF недоступен (например, CD-only загрузка без
+`/programs`), ядро откатывается на компактный встроенный цикл shell
+(`shell_main`). Колесико PS/2-мыши (IntelliMouse, 4-байтные пакеты)
+прокручивает историю консоли: `SYS_UI_POLL` отдаёт накопленную дельту, а
+`vga_scrollback()` (`SYS_SCROLL`) перерисовывает framebuffer. В shell также
+работают PgUp/PgDn (та же функция прокрутки).
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Kernel-API процессов (`proc_fork`/`proc_exec`/`proc_start`/`proc_wait`/
@@ -235,6 +266,9 @@ ELF работают в изолированных адресных простр
 `programs/common/semaphore.h` (`pthread_create/join/detach`, `pthread_mutex_*`,
 `pthread_getspecific/setspecific`, `sem_*`), kernel-API —
 `Documents/os/1.5.2-threads.md`.
+IPC: `programs/common/libdelta.h` (`delta_pipe`, `delta_signal`, `delta_kill`,
+`delta_shm_*`, `delta_mq_*`), kernel-API — `kernel/ipc.h` и
+`Documents/os/1.6.1-ipc.md`.
 Если добавляешь новый сисколл в ядро — см. §9.
 
 ---
@@ -356,6 +390,28 @@ int delta_getpgid(int pid);         /* группа процесса */
 void delta_sleep(unsigned milliseconds);
 void delta_yield(void);
 ```
+
+### IPC (1.6.1)
+
+```c
+int delta_pipe(int fds[2]);                 /* read fd, write fd или -1 */
+int delta_signal(int sig, void (*handler)(int)); /* IPC_SIGUSR1/SIGUSR2/SIGTERM */
+int delta_kill(int pid, int sig);           /* pid 0 = текущий */
+int delta_shm_create(unsigned key, unsigned size); /* shmid или -1 */
+void *delta_shm_attach(int id);             /* адрес или NULL */
+int delta_shm_detach(void *addr);
+int delta_shm_destroy(int id);
+int delta_mq_create(unsigned key);          /* mqid или -1 */
+int delta_mq_send(int id, unsigned type, const void *data, unsigned len);
+int delta_mq_recv(int id, unsigned type, void *data, unsigned capacity);
+int delta_mq_destroy(int id);
+```
+
+Концы pipe читаются/пишутся через `fs_read()`/`fs_write()`/`fs_close()`.
+`delta_mq_recv` с `type == 0` принимает сообщение любого типа; при пустой
+очереди возвращает `-1`. Сигналы доставляются синхронно на возврате
+syscall; `SIG_DFL`/`SIG_IGN` (`0`/`1`) не вызывают пользовательский
+обработчик. Подробности и лимиты — `Documents/os/1.6.1-ipc.md`.
 
 ### Клавиши-модификаторы
 

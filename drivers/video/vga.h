@@ -92,6 +92,12 @@ void vga_mouse_get_pos(int *x, int *y);
 void vga_screen_save(void);
 void vga_screen_restore(void);
 
+/* Console scrollback (framebuffer backend). vga_scrollback(lines) shifts the
+ * visible console view: positive scrolls up into history (older output),
+ * negative scrolls back down towards live output, and 0 returns to the live
+ * view. Returns 1 when the view changed. Mouse-wheel scrolling uses this. */
+int vga_scrollback(int lines);
+
 /* Number printing */
 void print_dec(unsigned int num, unsigned short fg_color, unsigned short bg_color);
 void print_hex(unsigned int num, unsigned short fg_color, unsigned short bg_color);

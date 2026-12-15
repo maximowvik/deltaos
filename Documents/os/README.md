@@ -123,6 +123,19 @@
   `kthreadtest`; программа `programs/threads/threads.elf`; тесты
   `test-threads` и `test-threads-qemu`.
 
+## Пункт 1.6.1 «Базовые механизмы IPC»
+
+- [IPC: pipes, signals, shared memory, message queues](1.6.1-ipc.md) —
+  `kernel/ipc.{h,c}`: pipes (16 объектов, буфер 512 байт), signals
+  (pending-маска, синхронная доставка на возврате syscall), shared
+  memory (сегменты до 16 страниц, attach-таблица, `VM_PAGE_NO_REF`),
+  message queues (16 очередей по 8 сообщений до 64 байт);
+  `kernel/process.c` — map/unmap shared-страниц в PDE1 и очистка
+  `ipc_process_exit()` при reap; `kernel/vmem.c` — сохранение
+  `NO_REF`-страниц при fork; syscall 82–92; `libdelta` API;
+  программа `programs/iptest/iptest.elf`; тесты `test-ipc` и
+  `test-ipc-qemu`.
+
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
@@ -160,6 +173,14 @@
   `programs/mc/mc.c`: каталоги/файлы, просмотрщик, `F1..F10`, мышь через
   `SYS_MOUSE_STATE`, новые сисколлы `SYS_READ_DIR`/`SYS_GET_CWD`;
   тест `make test-mc-qemu`.
+- **Shell как отдельная программа** — интерактивная оболочка вынесена в
+  `programs/shell/shell.elf` и запускается ядром при старте как pid 1
+  (`proc_start_init_elf`); prompt/редактирование/история и запуск команд в
+  пользовательской программе, привилегированные команды — через
+  `SYS_SHELL_INIT`/`SYS_SHELL_CMD` (`kernel/shell.c`). PS/2-мышь поддерживает
+  IntelliMouse (4-байтные пакеты с колесом), колесо и PgUp/PgDn прокручивают
+  историю консоли (`vga_scrollback`, `SYS_SCROLL`); тест
+  `make test-scrollback-qemu`.
 
 ## Пользовательские программы
 
@@ -227,6 +248,9 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-userfork-qemu` | `tests/test_userfork_qemu.py` | QEMU: изоляция ELF (глобалы после fork), user `fork`/`exec`/`wait`, очистка процессов и `schedtest` |
 | `make test-threads` | `tests/test_threads.c` | host: таблица потоков, kernel threads, TLS, mutex/semaphore и handle-API |
 | `make test-threads-qemu` | `tests/test_threads_qemu.py` | QEMU: `kthreadtest` + `threads.elf` (pthreads/TLS/mutex/semaphore), `proc` и `schedtest` |
+| `make test-ipc` | `tests/test_ipc.c` | host: pipes/EOF, signals, shared memory, message queues и очистка процесса |
+| `make test-ipc-qemu` | `tests/test_ipc_qemu.py` | QEMU: `./iptest.elf` (pipes/signals/shm/mq), очистка `proc` и `schedtest` |
+| `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

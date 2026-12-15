@@ -151,6 +151,18 @@ static u8 g_fg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет �
 static u8 g_bg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет фона */
 static int fb_drawn_x = -1, fb_drawn_y = -1;  /* где нарисован курсор */
 
+/* ---- Прокрутка истории консоли (scrollback) ---------------------- */
+/* Кольцевой буфер строк, ушедших вверх за пределы консоли. Позволяет
+ * колесиком мыши листать старый вывод; при новом выводе вид сбрасывается
+ * на «живой» экран. Работает для framebuffer-консоли. */
+#define SB_LINES 128
+static u8 sb_ch[SB_LINES][FB_MAX_COLS];
+static u8 sb_fg[SB_LINES][FB_MAX_COLS];
+static u8 sb_bg[SB_LINES][FB_MAX_COLS];
+static unsigned sb_start;   /* индекс самой старой строки в кольце */
+static unsigned sb_count;   /* число сохранённых строк */
+static int sb_view;         /* на сколько строк прокручено вверх (0 = live) */
+
 /* ---- Графический курсор мыши -------------------------------------- */
 /* SVG-исходник assets/cursors/default.svg растеризован в
  * mouse_cursor.h; здесь хранится фон под курсором, чтобы текст и
@@ -327,14 +339,13 @@ static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
         fb_mouse_show();
 }
 
-static void fb_draw_cell(u32 cx, u32 cy)
+static void fb_draw_cell_vals(u32 cx, u32 cy, u8 ch, u8 fg, u8 bg)
 {
     u32 px = cx * FB_CELL_W, py = cy * FB_CELL_H;
-    u32 idx = cy * g_cols + cx;
-    u8 ch = g_chars[idx];
-    u8 fg = g_fg[idx], bg = g_bg[idx];
     u32 gi;
 
+    if (cx >= g_cols || cy >= g_rows)
+        return;
     if (g_gfx)
         fb_mouse_hide();
     if (ch >= FBFONT_FIRST && ch < FBFONT_FIRST + FBFONT_COUNT)
@@ -360,6 +371,98 @@ static void fb_draw_cell(u32 cx, u32 cy)
     }
     if (g_gfx)
         fb_mouse_show();
+}
+
+static void fb_draw_cell(u32 cx, u32 cy)
+{
+    u32 idx;
+    if (cx >= g_cols || cy >= g_rows)
+        return;
+    idx = cy * g_cols + cx;
+    fb_draw_cell_vals(cx, cy, g_chars[idx], g_fg[idx], g_bg[idx]);
+}
+
+/* Сохранить верхнюю строку консоли (CONSOLE_TOP) в историю. */
+static void sb_push_line(void)
+{
+    unsigned idx;
+    if (sb_count == SB_LINES) {
+        sb_start = (sb_start + 1) % SB_LINES;
+        sb_count--;
+    }
+    idx = (sb_start + sb_count) % SB_LINES;
+    for (u32 x = 0; x < g_cols; x++) {
+        u32 si = CONSOLE_TOP * g_cols + x;
+        sb_ch[idx][x] = g_chars[si];
+        sb_fg[idx][x] = g_fg[si];
+        sb_bg[idx][x] = g_bg[si];
+    }
+    sb_count++;
+}
+
+/* Перерисовать консольную область с учётом прокрутки. При sb_view == 0
+ * показывается живая сетка, при sb_view > 0 верхние строки берутся из
+ * истории, а нижние — из живой сетки. */
+static void fb_redraw_view(void)
+{
+    int rows_console = (int)g_rows - CONSOLE_TOP;
+
+    fb_drawn_x = fb_drawn_y = -1;
+    if (g_gfx)
+        fb_mouse_hide();
+    for (int r = 0; r < rows_console; r++) {
+        int stream = (int)sb_count - sb_view + r;
+        int sy = CONSOLE_TOP + r;
+        for (u32 x = 0; x < g_cols; x++) {
+            u8 ch = ' ', fg = FB_DEFAULT_FG, bg = FB_DEFAULT_BG;
+            if (stream < (int)sb_count) {
+                if (stream >= 0) {
+                    unsigned idx = (sb_start + (unsigned)stream) % SB_LINES;
+                    ch = sb_ch[idx][x];
+                    fg = sb_fg[idx][x];
+                    bg = sb_bg[idx][x];
+                }
+            } else {
+                int live = stream - (int)sb_count; /* == r - sb_view */
+                if (live >= 0 && live < rows_console) {
+                    u32 si = (u32)(CONSOLE_TOP + live) * g_cols + x;
+                    ch = g_chars[si];
+                    fg = g_fg[si];
+                    bg = g_bg[si];
+                }
+            }
+            fb_draw_cell_vals(x, (u32)sy, ch, fg, bg);
+        }
+    }
+    if (g_gfx)
+        fb_mouse_show();
+    if (sb_view == 0)
+        vga_update_cursor_hw();
+}
+
+int vga_scrollback(int lines)
+{
+    int nv;
+
+    if (!g_gfx)
+        return 0;
+    if (lines == 0) {
+        if (sb_view == 0)
+            return 0;
+        sb_view = 0;
+        fb_redraw_view();
+        return 1;
+    }
+    nv = sb_view + lines;
+    if (nv < 0)
+        nv = 0;
+    if (nv > (int)sb_count)
+        nv = (int)sb_count;
+    if (nv == sb_view)
+        return 0;
+    sb_view = nv;
+    fb_redraw_view();
+    return 1;
 }
 
 /* Перерисовать ячейку; on != 0 — подчёркнуть курсор (нижние 3 пикселя) */
@@ -393,12 +496,17 @@ static void fb_clear(u8 bg, u32 first_row)
         g_fg[i] = FB_DEFAULT_FG;
         g_bg[i] = FB_DEFAULT_BG;
     }
+    sb_view = 0;
+    sb_count = 0;
+    sb_start = 0;
     if (g_gfx)
         fb_mouse_show();
 }
 
 static void fb_scroll(void)
 {
+    sb_push_line();
+    sb_view = 0;
     if (g_gfx)
         fb_mouse_hide();
     if (fb_drawn_x >= 0 && fb_drawn_y >= 0 &&
@@ -450,7 +558,13 @@ static void fb_newline(void)
 
 static void fb_put_char(char c, unsigned short fg_color, unsigned short bg_color)
 {
-    u8 fg = (fg_color == COLOR_DEFAULT) ? FB_DEFAULT_FG : (u8)fg_color;
+    u8 fg;
+    if (sb_view != 0) {
+        sb_view = 0;
+        if (g_gfx)
+            fb_redraw_view();
+    }
+    fg = (fg_color == COLOR_DEFAULT) ? FB_DEFAULT_FG : (u8)fg_color;
     u8 bg = (bg_color == COLOR_DEFAULT) ? FB_DEFAULT_BG : (u8)bg_color;
 
     if (c == '\n') {

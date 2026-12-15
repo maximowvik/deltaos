@@ -65,6 +65,22 @@ elf_kernel_resume:
 	movl	elf_saved_ebp, %ebp
 	ret
 
+	/* Enter an isolated user image directly from kernel boot code
+	 * (used to start the shell as pid 1). frame_esp points to a
+	 * 13-dword pushal+vector+errcode+iret frame in the new address
+	 * space, cr3 is its page directory and space is its vm_space_t. */
+	.globl	elf_enter_user_frame
+elf_enter_user_frame:
+	movl	4(%esp), %edx		/* frame_esp */
+	movl	8(%esp), %eax		/* cr3 */
+	movl	12(%esp), %ecx		/* vm_space */
+	movl	%eax, %cr3
+	movl	%ecx, vmem_current_ptr
+	movl	%edx, %esp
+	popal
+	addl	$8, %esp
+	iret
+
 	.data
 	.globl	elf_saved_esp
 elf_saved_esp:	.long 0

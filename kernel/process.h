@@ -95,6 +95,10 @@ int proc_group_count(int pgid);
 
 /* Isolated user ELF processes (kernel only; host stubs return -1/0). */
 int proc_spawn_elf(const char *path, unsigned drive);
+/* Boot-time helper: load `path` as the image of process pid 1 (init) and
+ * enter it directly on the boot task. Does not return on success; returns
+ * -1 on load error. Used to start the user-space shell at boot. */
+int proc_start_init_elf(const char *path);
 int proc_current_is_user(void);
 int proc_user_fork_current(void *syscall_regs);
 int proc_user_exec_current(const char *path, unsigned drive,
@@ -103,6 +107,10 @@ int proc_user_exec_current(const char *path, unsigned drive,
  * or -1. The initial frame enters `trampoline` with EBX=start, ESI=arg. */
 int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
                             uint32_t trampoline);
+/* Map/unmap shared-memory physical pages into a user process PDE1. */
+int proc_user_map_shared(int pid, const uint32_t *phys, uint32_t pages,
+                         uint32_t *virt_out);
+int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages);
 
 #ifdef PROC_HOST_TEST
 void proc_set_host_current(int pid);

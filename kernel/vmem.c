@@ -498,7 +498,8 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
          * повторная проверка в цикле ниже страхует этот случай. */
         for (j = 0; j < VM_PT_ENTRIES; j++) {
             uint16_t *ref;
-            if (!(ppt->entries[j] & VM_PAGE_PRESENT))
+            if (!(ppt->entries[j] & VM_PAGE_PRESENT) ||
+                (ppt->entries[j] & VM_PAGE_NO_REF))
                 continue;
             ref = ref_ptr(parent, ppt->entries[j] & VM_PAGE_MASK);
             if (ref && *ref == 0xFFFFu) {
@@ -527,6 +528,12 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
             uint16_t *ref;
             if (!(entry & VM_PAGE_PRESENT))
                 continue;
+            /* Shared IPC pages are not CoW-копируемы: ребёнок получает
+             * ту же физическую страницу (NO_REF), не меняя её права. */
+            if (entry & VM_PAGE_NO_REF) {
+                processed = j + 1;
+                continue;
+            }
             ref = ref_ptr(parent, entry & VM_PAGE_MASK);
             if (ref) {
                 if (*ref == 0xFFFFu) {

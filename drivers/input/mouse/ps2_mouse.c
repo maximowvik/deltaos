@@ -81,7 +81,10 @@ static int mouse_write(uint8_t value)
 
 static int g_present;
 static int g_packet_index;
-static uint8_t g_packet[3];
+static int g_packet_size = 3;
+static int g_has_wheel;
+static uint8_t g_packet[4];
+static int g_wheel;
 static unsigned g_buttons;
 static unsigned g_packets;
 static int g_x, g_y;
@@ -99,6 +102,13 @@ static void mouse_process_packet(void)
     g_buttons = flags & 0x07u;
     g_packets++;
 
+    if (g_has_wheel && g_packet_size == 4) {
+        int w = (int)(g_packet[3] & 0x0Fu);
+        if (w >= 8)
+            w -= 16;
+        g_wheel += w;
+    }
+
     /* Overflow reports are discarded, but button changes still register. */
     if (!(flags & 0x40) && !(flags & 0x80))
         vga_mouse_move(dx, -dy);
@@ -115,14 +125,21 @@ void ps2_mouse_handle_byte(uint8_t byte)
             return; /* out of sync; wait for the first byte marker */
         g_packet[0] = byte;
         g_packet_index = 1;
-    } else if (g_packet_index == 1) {
-        g_packet[1] = byte;
-        g_packet_index = 2;
+    } else if (g_packet_index < g_packet_size - 1) {
+        g_packet[g_packet_index] = byte;
+        g_packet_index++;
     } else {
-        g_packet[2] = byte;
+        g_packet[g_packet_index] = byte;
         g_packet_index = 0;
         mouse_process_packet();
     }
+}
+
+int mouse_take_wheel(void)
+{
+    int w = g_wheel;
+    g_wheel = 0;
+    return w;
 }
 
 int mouse_poll(void)
@@ -143,11 +160,57 @@ int mouse_poll(void)
     return got;
 }
 
+/* Read one aux-port byte (device response). Returns 1 on success. */
+static int mouse_read_byte(uint8_t *out)
+{
+    for (unsigned i = 0; i < 100000; i++) {
+        uint8_t status = mouse_inb(0x64);
+        if (status & 0x01) {
+            uint8_t byte = mouse_inb(0x60);
+            if (status & 0x20) {
+                if (out)
+                    *out = byte;
+                return 1;
+            }
+        }
+        mouse_delay();
+    }
+    return 0;
+}
+
+/* Try to switch the device into IntelliMouse mode (4-byte packets with a
+ * wheel byte) using the standard sample-rate knock. Falls back to the
+ * classic 3-byte packet when the device does not acknowledge. */
+static void mouse_detect_wheel(void)
+{
+    uint8_t id = 0;
+
+    g_has_wheel = 0;
+    g_packet_size = 3;
+    if (!mouse_write(0xF3) || !mouse_write(200))
+        return;
+    if (!mouse_write(0xF3) || !mouse_write(100))
+        return;
+    if (!mouse_write(0xF3) || !mouse_write(80))
+        return;
+    if (!mouse_write(0xF2)) /* get device id */
+        return;
+    if (!mouse_read_byte(&id))
+        return;
+    if (id == 3 || id == 4) {
+        g_has_wheel = 1;
+        g_packet_size = 4;
+    }
+}
+
 int mouse_init(void)
 {
     uint8_t config;
     g_present = 0;
     g_packet_index = 0;
+    g_packet_size = 3;
+    g_has_wheel = 0;
+    g_wheel = 0;
     g_buttons = 0;
     g_packets = 0;
     g_x = 0;
@@ -168,6 +231,12 @@ int mouse_init(void)
         return 0;
     if (!ps2_controller_data(config))
         return 0;
+
+    /* Enable the wheel extension if the device supports it, then restore
+     * a normal sample rate. */
+    mouse_detect_wheel();
+    (void)mouse_write(0xF3);
+    (void)mouse_write(100);
 
     /* Enable data reporting (0xF4); ACK proves a mouse is present. */
     if (!mouse_write(0xF4))

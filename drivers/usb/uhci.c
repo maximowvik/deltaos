@@ -153,9 +153,17 @@ static inline void barrier(void)
 
 static void usb_delay_ms(unsigned ms)
 {
+    uint32_t flags;
     uint32_t start = timer_get_ticks();
+    /* The tick counter is advanced by the timer IRQ. When this is reached
+     * from a syscall (e.g. hub polling via SYS_POLL_KEY) interrupts are
+     * masked, so briefly allow them while waiting, restoring the caller's
+     * IF state afterwards. */
+    __asm__ volatile("pushfl\n\tpopl %0" : "=&r"(flags));
+    __asm__ volatile("sti" ::: "memory");
     while ((uint32_t)(timer_get_ticks() - start) < ms)
         __asm__ volatile("pause");
+    __asm__ volatile("pushl %0\n\tpopfl" : : "r"(flags) : "memory", "cc");
 }
 
 /* ------------------------------------------------------------------ */

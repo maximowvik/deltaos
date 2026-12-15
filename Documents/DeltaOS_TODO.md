@@ -376,12 +376,19 @@
 
 ### 1.6 IPC (Inter-Process Communication) (2 недели)
 
-- [ ] **1.6.1** Бaзовые мexaнизмы  
+- [x] **1.6.1** Бaзовые мexaнизмы
     
-  - [ ] Реализовать pipes  
-  - [ ] Написать signals  
-  - [ ] Дoбaвить sharеd memory  
-  - [ ] Реализoвать messagе queues
+  - [x] Реализовать pipes: `kernel/ipc.c` — до 16 pipes с буфером 512 байт и блокирующим yield; syscall `SYS_PIPE=82` и интеграция fd в `syscall.c`
+  - [x] Написать signals: таблица по pid, pending-маска, `SYS_SIGNAL=83`/`SYS_KILL=84`, синхронная доставка обработчика на возврате syscall
+  - [x] Дoбaвить sharеd memory: сегменты до 16 страниц, `SYS_SHM_CREATE/ATTACH/DETACH/DESTROY=85..88`, маппинг PDE1 через `proc_user_map_shared()` и `VM_PAGE_NO_REF`, отложенное освобождение
+  - [x] Реализoвать messagе queues: до 16 очередей по 8 сообщений (64 байта), фильтр по типу, `SYS_MQ_CREATE/SEND/RECV/DESTROY=89..92`
+  - [x] Интеграция и наблюдаемость: `ipc_init()` в `kernel/kernel.c`, `ipc_process_exit()` при reap процесса, `libdelta` API, программа `programs/iptest/iptest.elf`
+
+### Тесты по пункту 1.6.1
+
+- [x] **1.6.1.T1** Host-тест (`tests/test_ipc.c`, `make test-ipc`): pipes/EOF, signals set/send/take/cleanup, shared memory (key lookup, attach, отложенное удаление), message queues (типы, лимиты, очистка владельца)
+- [x] **1.6.1.T2** QEMU-тест (`tests/test_ipc_qemu.py`, `make test-ipc-qemu`): `./iptest.elf` — pipe, signals self/child, shared memory между процессами, message queues, очистка `proc` и `schedtest`
+- [x] **1.6.1.T3** Документация: `Documents/os/1.6.1-ipc.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
 - [ ] **1.6.2** DeltaIPC  

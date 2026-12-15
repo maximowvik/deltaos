@@ -89,6 +89,26 @@
 #define SYS_SEM_POST            80 /* (handle) -> 0/-1 */
 #define SYS_SEM_DESTROY         81 /* (handle) -> 0/-1 */
 
+/* IPC (TODO 1.6.1): pipes, signals, shared memory, message queues. */
+#define SYS_PIPE                82 /* (int fds[2]) -> 0/-1 */
+#define SYS_SIGNAL              83 /* (sig, handler) -> 0/-1 */
+#define SYS_KILL                84 /* (pid, sig) -> 0/-1; pid 0 = current */
+#define SYS_SHM_CREATE          85 /* (key, size) -> shmid/-1 */
+#define SYS_SHM_ATTACH          86 /* (shmid) -> user virtual addr/0 */
+#define SYS_SHM_DETACH          87 /* (addr) -> 0/-1 */
+#define SYS_SHM_DESTROY         88 /* (shmid) -> 0/-1 */
+#define SYS_MQ_CREATE           89 /* (key) -> mqid/-1 */
+#define SYS_MQ_SEND             90 /* (mqid, type, buf, len) -> 0/-1 */
+#define SYS_MQ_RECV             91 /* (mqid, type, buf, cap) -> len/-1 */
+#define SYS_MQ_DESTROY          92 /* (mqid) -> 0/-1 */
+
+/* Interactive shell front-end support (programs/shell/shell.elf). */
+#define SYS_GET_CURSOR          93 /* -> packed cursor (x | y<<16) */
+#define SYS_SHELL_INIT          94 /* — -> print shell banner/summary, init ACPI */
+#define SYS_SHELL_CMD           95 /* (const char *line) -> execute a shell command */
+#define SYS_UI_POLL             96 /* — -> drain mouse/status, return wheel delta */
+#define SYS_SCROLL              97 /* (lines) -> scroll console history; 0 = live */
+
 #define SYS_DIRENT_NAME         64
 
 /* SYS_OPEN flags. */

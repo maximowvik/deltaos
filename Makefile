@@ -142,6 +142,7 @@ SCHED_ASM      := $(SRC_DIR)/kernel/sched_asm.S
 SMP_C          := $(SRC_DIR)/kernel/smp.c
 PROCESS_C      := $(SRC_DIR)/kernel/process.c
 THREAD_C       := $(SRC_DIR)/kernel/thread.c
+IPC_C          := $(SRC_DIR)/kernel/ipc.c
 PS2_C          := $(SRC_DIR)/drivers/input/keyboard/ps2.c
 KB_C           := $(SRC_DIR)/drivers/input/keyboard/keyboard.c
 USB_UHCI_C     := $(SRC_DIR)/drivers/usb/uhci.c
@@ -169,6 +170,7 @@ SCHED_ASM_O    := $(KERNEL_DIR)/sched_asm.o
 SMP_O          := $(KERNEL_DIR)/smp.o
 PROCESS_O      := $(KERNEL_DIR)/process.o
 THREAD_O       := $(KERNEL_DIR)/thread.o
+IPC_O          := $(KERNEL_DIR)/ipc.o
 PS2_O          := $(KERNEL_DIR)/ps2.o
 KB_O           := $(KERNEL_DIR)/keyboard.o
 USB_UHCI_O     := $(KERNEL_DIR)/uhci.o
@@ -226,7 +228,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL
                   $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) \
+                  $(PRINTK_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -255,7 +257,7 @@ $(KERNEL_DIR)/fshelp.o: $(SRC_DIR)/drivers/filesystem/ntfs/fshelp.c $(NTFS_SHIM_
 $(KERNEL_DIR)/grub_shim.o: $(SRC_DIR)/drivers/filesystem/ntfs/shim/grub_shim.c $(SRC_DIR)/drivers/filesystem/block.h $(NTFS_SHIM_H) | $(KERNEL_DIR)
 	$(CC) $(NTFS_CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
@@ -306,10 +308,13 @@ $(SCHED_ASM_O): $(SCHED_ASM) | $(KERNEL_DIR)
 $(SMP_O): $(SMP_C) $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(THREAD_O): $(THREAD_C) $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(IPC_O): $(IPC_C) $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # NB: программы из programs/ не часть ядра — это отдельные ELF,
@@ -357,7 +362,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-scrollback-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -466,6 +471,18 @@ $(BUILD_DIR)/threads-test: $(SRC_DIR)/tests/test_threads.c $(SRC_DIR)/kernel/thr
 
 test-threads-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_threads_qemu.py
+
+test-ipc: $(BUILD_DIR)/ipc-test
+	$<
+
+$(BUILD_DIR)/ipc-test: $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c $(SRC_DIR)/kernel/ipc.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DIPC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c -o $@
+
+test-ipc-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_ipc_qemu.py
+
+test-scrollback-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_scrollback_qemu.py
 
 test-keyinput: $(BUILD_DIR)/keyinput-test
 	$<
@@ -614,7 +631,7 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -895,6 +912,9 @@ help:
 	@echo "  test-userfork-qemu - Проверка изоляции ELF и user-space fork/exec/wait в QEMU"
 	@echo "  test-threads      - Host-тест потоков, TLS, mutex и semaphore"
 	@echo "  test-threads-qemu - Проверка kernel threads и pthreads в QEMU"
+	@echo "  test-ipc          - Host-тест IPC: pipes, signals, shared memory, message queues"
+	@echo "  test-ipc-qemu     - Проверка IPC и /programs/iptest.elf в QEMU"
+	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
 	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"
 	@echo "  test-mc-qemu      - Проверка mc (две панели, мышь, просмотр, выход) в QEMU"

@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""QEMU test for console scrollback (mouse wheel / PageUp-PageDown).
+
+Fills the console with output (help) and checks that PageUp scrolls the
+console into history while PageDown returns to the live view identically.
+The mouse-wheel path calls the same vga_scrollback() routine; QMP in this
+QEMU version cannot inject wheel events, so PageUp/PageDown exercise the
+scrollback engine directly.
+"""
+
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import test_status_qemu as T
+
+ROOT = Path(__file__).resolve().parent.parent
+SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
+if SCALE <= 0:
+    raise SystemExit("TIMEOUT_SCALE must be positive")
+QEMU = os.environ.get("QEMU", "qemu-system-i386")
+PROMPT = rb"deltaos> "
+CELL_HEIGHT = 24
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def console_region(pixels):
+    return T.region(pixels, 0, CELL_HEIGHT, 800, 600)
+
+
+def run(directory):
+    build = directory / "build"
+    subprocess.run(["make", f"BUILD_DIR={build}", "all"], cwd=ROOT,
+                   check=True, timeout=300 * SCALE)
+    disk = build / "simple_disk.img"
+    serial = directory / "serial.log"
+    qmp_path = directory / "qmp.sock"
+    qemu_log = directory / "qemu.log"
+    command = [QEMU, "-machine", "pc,accel=tcg", "-m", "256", "-vga", "std",
+               "-display", "none", "-monitor", "none", "-no-reboot",
+               "-drive", f"file={disk},format=raw,if=ide,index=0",
+               "-boot", "order=c",
+               "-rtc", "base=2026-12-15T10:00:00,clock=vm",
+               "-serial", f"file:{serial}",
+               "-qmp", f"unix:{qmp_path},server=on,wait=off"]
+    with qemu_log.open("wb") as log:
+        process = subprocess.Popen(command, cwd=ROOT,
+                                   stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=subprocess.STDOUT)
+        qmp = None
+        try:
+            qmp = T.QMP(qmp_path, process)
+            guest = T.Guest(qmp, serial, process, directory)
+            guest.wait_for(PROMPT, seconds=90)
+
+            check(guest.type_command("clear") == b"", "clear produced output")
+            for _ in range(4):
+                guest.type_command("help")
+
+            base = console_region(guest.screenshot())
+            guest.key("pgup")
+            time.sleep(0.25 * SCALE)
+            up1 = console_region(guest.screenshot())
+            check(up1 != base, "PageUp did not scroll the console view")
+
+            guest.key("pgup")
+            time.sleep(0.25 * SCALE)
+            up2 = console_region(guest.screenshot())
+            check(up2 != up1, "second PageUp did not scroll further")
+
+            for _ in range(4):
+                guest.key("pgdn")
+                time.sleep(0.12 * SCALE)
+            back = console_region(guest.screenshot())
+            check(back == base,
+                  "PageDown did not restore the live console view")
+
+            # Typing while scrolled returns to the live view so the command
+            # output and new prompt are visible.
+            guest.key("pgup")
+            time.sleep(0.2 * SCALE)
+            out = guest.type_command("date +%F")
+            check(b"2026-12-15\n" in out,
+                  f"command while scrolled did not execute: {out!r}")
+            print("PASS: console scrollback (PageUp/PageDown)", flush=True)
+        finally:
+            if qmp is not None:
+                qmp.close()
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
+def main():
+    temp_base = os.environ.get("TMPDIR")
+    if temp_base is None and Path("/tmp/gigatool").is_dir():
+        temp_base = "/tmp/gigatool"
+    try:
+        with tempfile.TemporaryDirectory(prefix="deltaos-scroll-",
+                                         dir=temp_base) as tmp:
+            run(Path(tmp))
+    except Exception as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

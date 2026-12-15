@@ -12,6 +12,7 @@ static int g_host_current_pid = 1;
 #include "heap.h"
 #include "elf.h"
 #include "thread.h"
+#include "ipc.h"
 #include "syscall.h"
 
 extern void user_resume_ctx(void);
@@ -74,6 +75,7 @@ static void proc_release_user_vm(process_t *p)
 #else
     if (!p)
         return;
+    ipc_process_exit(p->pid);
     thread_free_pid(p->pid);
     if (p->vm) {
         vm_space_destroy((vm_space_t *)p->vm);
@@ -430,6 +432,12 @@ int proc_spawn_elf(const char *path, unsigned drive)
     return -1;
 }
 
+int proc_start_init_elf(const char *path)
+{
+    (void)path;
+    return -1;
+}
+
 int proc_current_is_user(void)
 {
     return 0;
@@ -458,6 +466,24 @@ int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
     (void)start;
     (void)arg;
     (void)trampoline;
+    return -1;
+}
+
+int proc_user_map_shared(int pid, const uint32_t *phys, uint32_t pages,
+                         uint32_t *virt_out)
+{
+    (void)pid;
+    (void)phys;
+    (void)pages;
+    (void)virt_out;
+    return -1;
+}
+
+int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages)
+{
+    (void)pid;
+    (void)virt;
+    (void)pages;
     return -1;
 }
 
@@ -651,6 +677,50 @@ int proc_spawn_elf(const char *path, unsigned drive)
     return pid;
 }
 
+int proc_start_init_elf(const char *path)
+{
+    process_t *p = proc_find_mut(PROC_PID_INIT);
+    vm_space_t *vm;
+    uint32_t entry = 0;
+    int main_tid;
+
+    if (!p || !path || !*path || !vmem_paging_enabled())
+        return -1;
+    vm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
+    if (!vm)
+        return -1;
+    if (vm_user_space_create(vm) != VM_OK) {
+        kfree(vm);
+        return -1;
+    }
+    if (elf_load_into_space(path, vm, &entry) != 0) {
+        vm_space_destroy(vm);
+        kfree(vm);
+        return -1;
+    }
+    if (proc_write_user_frame(vm, entry, 0) != 0) {
+        vm_space_destroy(vm);
+        kfree(vm);
+        return -1;
+    }
+    main_tid = thread_alloc_user(PROC_PID_INIT, p->name, 1, 1);
+    if (main_tid < 0) {
+        vm_space_destroy(vm);
+        kfree(vm);
+        return -1;
+    }
+    (void)thread_set_task_stack(main_tid, 1, 0, 0);
+    p->is_user = 1;
+    p->vm = vm;
+    p->page_dir = vm->pd_phys;
+    p->state = PROC_STATE_RUNNING;
+    p->entry = 0;
+    p->arg = 0;
+    sched_current_set_space(vm, vm->pd_phys, ELF_INITIAL_FRAME_ESP);
+    elf_enter_user_frame(ELF_INITIAL_FRAME_ESP, vm->pd_phys, vm);
+    return 0; /* not reached */
+}
+
 int proc_current_is_user(void)
 {
     int pid = proc_current_pid();
@@ -791,13 +861,16 @@ static int proc_write_thread_frame(vm_space_t *vm, uint32_t frame_virt,
     return 0;
 }
 
-static int proc_map_user_stack(vm_space_t *vm, uint32_t *base_out)
+static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
+                                uint32_t *base_out)
 {
-    uint32_t stack_size = THREAD_STACK_PAGES * VM_PAGE_SIZE;
+    uint32_t block_size = pages * VM_PAGE_SIZE;
     uint32_t top = ELF_LOAD_LIMIT;
 
-    while (top >= ELF_PROG_BASE + stack_size) {
-        uint32_t base = top - stack_size;
+    if (!vm || pages == 0)
+        return -1;
+    while (top >= ELF_PROG_BASE + block_size) {
+        uint32_t base = top - block_size;
         int free_run = 1;
         uint32_t va;
 
@@ -808,21 +881,67 @@ static int proc_map_user_stack(vm_space_t *vm, uint32_t *base_out)
             }
         }
         if (free_run) {
-            for (va = base; va < top; va += VM_PAGE_SIZE) {
-                if (vm_user_ensure_page(vm, va,
-                                        VM_PAGE_WRITABLE | VM_PAGE_USER,
-                                        0) != VM_OK) {
-                    (void)vm_unmap_range(vm, base,
-                                         (va - base) / VM_PAGE_SIZE);
-                    return -1;
-                }
-            }
             *base_out = base;
             return 0;
         }
         top = base;
     }
     return -1;
+}
+
+static int proc_map_user_stack(vm_space_t *vm, uint32_t *base_out)
+{
+    uint32_t stack_size = THREAD_STACK_PAGES * VM_PAGE_SIZE;
+    uint32_t base, va;
+
+    if (proc_find_free_block(vm, THREAD_STACK_PAGES, &base) != 0)
+        return -1;
+    for (va = base; va < base + stack_size; va += VM_PAGE_SIZE) {
+        if (vm_user_ensure_page(vm, va,
+                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+            (void)vm_unmap_range(vm, base, (va - base) / VM_PAGE_SIZE);
+            return -1;
+        }
+    }
+    *base_out = base;
+    return 0;
+}
+
+int proc_user_map_shared(int pid, const uint32_t *phys, uint32_t pages,
+                         uint32_t *virt_out)
+{
+    process_t *p = proc_find_mut(pid);
+    vm_space_t *vm;
+    uint32_t base = 0;
+    uint32_t i;
+
+    if (!p || !p->is_user || !p->vm || !phys || !pages || !virt_out)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    if (proc_find_free_block(vm, pages, &base) != 0)
+        return -1;
+    for (i = 0; i < pages; i++) {
+        if (map_memory(vm, base + i * VM_PAGE_SIZE, phys[i],
+                       VM_PAGE_WRITABLE | VM_PAGE_USER |
+                       VM_PAGE_NO_REF) != VM_OK) {
+            if (i)
+                (void)vm_unmap_range(vm, base, i);
+            return -1;
+        }
+    }
+    *virt_out = base;
+    return 0;
+}
+
+int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages)
+{
+    process_t *p = proc_find_mut(pid);
+    vm_space_t *vm;
+
+    if (!p || !p->is_user || !p->vm || pages == 0)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    return vm_unmap_range(vm, virt, pages) == VM_OK ? 0 : -1;
 }
 
 int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,

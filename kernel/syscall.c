@@ -26,6 +26,9 @@
 #include "sched.h"
 #include "process.h"
 #include "thread.h"
+#include "ipc.h"
+#include "shell.h"
+#include "status.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -85,6 +88,8 @@ typedef struct sys_file {
     uint32_t pos;
     char *data;
     char path[FS_PATH_CAP];
+    int pipe_id;     /* 0 = regular file, >0 = IPC pipe */
+    int pipe_dir;    /* 1 = read end, 2 = write end */
 } sys_file_t;
 
 static sys_file_t sys_files[SYS_MAX_FDS];
@@ -232,8 +237,45 @@ static int sys_fd_open(const char *path, uint32_t flags)
     f->dirty = 0;
     f->size = size;
     f->pos = (writable && (flags & SYS_O_APPEND)) ? size : 0;
+    f->pipe_id = 0;
+    f->pipe_dir = 0;
     f->used = 1;
     return fd;
+}
+
+static int sys_pipe_create_fds(int fds[2])
+{
+    int rfd = -1, wfd = -1, i;
+    int pipe_id;
+
+    if (!fds)
+        return -1;
+    for (i = 3; i < SYS_MAX_FDS; i++) {
+        if (!sys_files[i].used) {
+            if (rfd < 0)
+                rfd = i;
+            else {
+                wfd = i;
+                break;
+            }
+        }
+    }
+    if (rfd < 0 || wfd < 0)
+        return -1;
+    pipe_id = ipc_pipe_create();
+    if (pipe_id < 0)
+        return -1;
+    sys_memzero(&sys_files[rfd], sizeof(sys_files[rfd]));
+    sys_memzero(&sys_files[wfd], sizeof(sys_files[wfd]));
+    sys_files[rfd].used = 1;
+    sys_files[rfd].pipe_id = pipe_id;
+    sys_files[rfd].pipe_dir = 1;
+    sys_files[wfd].used = 1;
+    sys_files[wfd].pipe_id = pipe_id;
+    sys_files[wfd].pipe_dir = 2;
+    fds[0] = rfd;
+    fds[1] = wfd;
+    return 0;
 }
 
 static int sys_fd_read(int fd, void *buffer, uint32_t count)
@@ -242,6 +284,9 @@ static int sys_fd_read(int fd, void *buffer, uint32_t count)
     uint32_t n;
 
     if (!f || !buffer) return -1;
+    if (f->pipe_dir == 1)
+        return ipc_pipe_read(f->pipe_id, buffer, count);
+    if (f->pipe_dir != 0) return -1;
     if (f->writable && !(f->flags & SYS_O_RDWR)) return -1;
     if (f->pos >= f->size) return 0;
     n = f->size - f->pos;
@@ -257,6 +302,9 @@ static int sys_fd_write(int fd, const void *buffer, uint32_t count)
     uint32_t new_size;
 
     if (!f || !buffer) return -1;
+    if (f->pipe_dir == 2)
+        return ipc_pipe_write(f->pipe_id, buffer, count);
+    if (f->pipe_dir != 0) return -1;
     if (!f->writable) return -1;
     if (count == 0) return 0;
     if (f->flags & SYS_O_APPEND) f->pos = f->size;
@@ -289,6 +337,12 @@ static int sys_fd_close(int fd)
     int ok = 1;
 
     if (!f) return (fd >= 0 && fd <= 2) ? 0 : -1;
+    if (f->pipe_dir != 0) {
+        int r = f->pipe_dir == 1 ? ipc_pipe_close_read(f->pipe_id)
+                                 : ipc_pipe_close_write(f->pipe_id);
+        sys_memzero(f, sizeof(*f));
+        return r == 0 ? 0 : -1;
+    }
     if (f->dirty)
         ok = fs_write_file_full(f->path, f->data ? f->data : &dummy, f->size);
     kfree(f->data);
@@ -297,6 +351,8 @@ static int sys_fd_close(int fd)
     f->size = 0;
     f->pos = 0;
     f->dirty = 0;
+    f->pipe_id = 0;
+    f->pipe_dir = 0;
     return ok ? 0 : -1;
 }
 
@@ -305,7 +361,7 @@ static int sys_fd_seek(int fd, int32_t offset, uint32_t whence)
     sys_file_t *f = sys_fd_get(fd);
     int64_t base;
 
-    if (!f) return -1;
+    if (!f || f->pipe_dir != 0) return -1;
     if (whence == SYS_SEEK_SET) base = 0;
     else if (whence == SYS_SEEK_CUR) base = f->pos;
     else if (whence == SYS_SEEK_END) base = f->size;
@@ -780,9 +836,123 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_SEM_DESTROY:
         ret = thread_sem_destroy_handle((int)a1) == 0 ? 0u : (uint32_t)-1;
         break;
+    case SYS_PIPE: {
+        int fds[2];
+        if (!a1) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (sys_pipe_create_fds(fds) != 0) {
+            ret = (uint32_t)-1;
+        } else {
+            int *out = (int *)(uintptr_t)a1;
+            out[0] = fds[0];
+            out[1] = fds[1];
+            ret = 0;
+        }
+        break;
+    }
+    case SYS_SIGNAL:
+        ret = ipc_signal_set(proc_current_pid(), (int)a1, a2) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_KILL: {
+        int target = a1 ? (int)a1 : proc_current_pid();
+        if (!proc_find(target))
+            ret = (uint32_t)-1;
+        else
+            ret = ipc_signal_send(target, (int)a2) == 0
+                      ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_SHM_CREATE:
+        ret = (uint32_t)ipc_shm_create(a1, a2);
+        break;
+    case SYS_SHM_ATTACH: {
+        int id = (int)a1;
+        int pid = proc_current_pid();
+        uint32_t size = 0, pages = 0, virt = 0;
+        uint32_t phys[IPC_SHM_MAX_PAGES];
+        if (ipc_shm_get_info(id, &size, &pages, phys) != 0 ||
+            pages == 0 || pages > IPC_SHM_MAX_PAGES ||
+            proc_user_map_shared(pid, phys, pages, &virt) != 0) {
+            ret = (uint32_t)-1;
+        } else if (ipc_shm_add_attach(id, pid, virt) != 0) {
+            (void)proc_user_unmap_shared(pid, virt, pages);
+            ret = (uint32_t)-1;
+        } else {
+            ret = virt;
+        }
+        break;
+    }
+    case SYS_SHM_DETACH: {
+        int pid = proc_current_pid();
+        int id = 0;
+        uint32_t pages = 0;
+        if (ipc_shm_find_attach(pid, a1, &id, &pages) != 0 ||
+            proc_user_unmap_shared(pid, a1, pages) != 0) {
+            ret = (uint32_t)-1;
+        } else {
+            (void)ipc_shm_remove_attach(pid, a1, 0, 0);
+            ret = 0;
+        }
+        break;
+    }
+    case SYS_SHM_DESTROY:
+        ret = ipc_shm_destroy((int)a1) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_MQ_CREATE:
+        ret = (uint32_t)ipc_mq_create(a1, proc_current_pid());
+        break;
+    case SYS_MQ_SEND:
+        ret = ipc_mq_send((int)a1, a2, (const void *)(uintptr_t)a3, a4) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_MQ_RECV: {
+        ipc_msg_t msg;
+        uint32_t cap = a4;
+        if (ipc_mq_recv((int)a1, a2, &msg) != 1) {
+            ret = (uint32_t)-1;
+        } else {
+            if (a3 && msg.len) {
+                uint32_t n = msg.len < cap ? msg.len : cap;
+                sys_memcopy((void *)(uintptr_t)a3, msg.data, n);
+            }
+            ret = msg.len;
+        }
+        break;
+    }
+    case SYS_MQ_DESTROY:
+        ret = ipc_mq_destroy((int)a1) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_GET_CURSOR: {
+        int cx = 0, cy = 0;
+        vga_get_cursor(&cx, &cy);
+        ret = ((uint32_t)(uint16_t)cx) |
+              ((uint32_t)(uint16_t)cy << 16);
+        break;
+    }
+    case SYS_SHELL_INIT:
+        shell_boot();
+        ret = 0;
+        break;
+    case SYS_SHELL_CMD:
+        shell_run_command((const char *)(uintptr_t)a1);
+        ret = 0;
+        break;
+    case SYS_UI_POLL:
+        mouse_poll();
+        status_poll();
+        ret = (uint32_t)mouse_take_wheel();
+        break;
+    case SYS_SCROLL:
+        ret = (uint32_t)vga_scrollback((int)a1);
+        break;
     default:
         break;
     }
-    if (!syscall_redirect_esp)
+    if (!syscall_redirect_esp) {
         regs->eax = ret;
+        ipc_signal_deliver(proc_current_pid());
+    }
 }

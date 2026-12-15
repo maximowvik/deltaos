@@ -25,6 +25,10 @@ int elf_load_into_space(const char *path, vm_space_t *space,
  * reap it. Returns 0 when the program ran to completion, -1 on load error. */
 int elf_load_and_run(const char *path, unsigned int arg);
 
+/* Jump into a prepared user frame in a new address space (does not return):
+ * loads CR3, switches to the vm_space and iret's into the frame. */
+void elf_enter_user_frame(uint32_t frame_esp, uint32_t cr3, void *space);
+
 /* Command-line tail for the running program (see SYS_GET_ARGS). The
  * shell stores everything after "<program.elf>" that is not a device
  * argument here; the program reads it back through the syscall. */

@@ -13,6 +13,7 @@
 #include <stddef.h>
 
 #include "kernel/syscall.h"
+#include "kernel/ipc.h"
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/part.h"
 #include "drivers/filesystem/fatfs/string.h"
@@ -91,6 +92,15 @@ int delta_read_dir(const char *path, struct sys_dirent *entries,
                     unsigned max_entries);
 int delta_mouse_state(struct sys_mouse_info *out);
 int delta_get_cwd(char *buffer, unsigned capacity);
+
+/* Console cursor (SYS_GET_CURSOR): read current text cursor cell. */
+void delta_get_cursor(int *x, int *y);
+
+/* Interactive shell support (SYS_SHELL_INIT/CMD/UI_POLL/SCROLL). */
+int delta_shell_init(void);
+int delta_shell_cmd(const char *line);
+int delta_ui_poll(void);
+int delta_scroll(int lines);
 
 /* Block devices and FS cache control are declared in block.h / fs.h;
  * the implementations here forward to syscalls, so binaries do not
@@ -178,5 +188,18 @@ void delta_set_cursor(int x, int y);
  * it and put it back on exit, like the alternate screen in a terminal. */
 void delta_screen_save(void);
 void delta_screen_restore(void);
+
+/* IPC (TODO 1.6.1): pipes, signals, shared memory, message queues. */
+int delta_pipe(int fds[2]);
+int delta_signal(int sig, void (*handler)(int));
+int delta_kill(int pid, int sig);
+int delta_shm_create(unsigned key, unsigned size);
+void *delta_shm_attach(int id);
+int delta_shm_detach(void *addr);
+int delta_shm_destroy(int id);
+int delta_mq_create(unsigned key);
+int delta_mq_send(int id, unsigned type, const void *data, unsigned len);
+int delta_mq_recv(int id, unsigned type, void *data, unsigned capacity);
+int delta_mq_destroy(int id);
 
 #endif /* DELTA_LIBDELTA_H */

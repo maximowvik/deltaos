@@ -131,6 +131,33 @@ int delta_get_cwd(char *buffer, unsigned capacity)
     return sys_call2(SYS_GET_CWD, (uint32_t)buffer, capacity);
 }
 
+void delta_get_cursor(int *x, int *y)
+{
+    unsigned packed = (unsigned)sys_call1(SYS_GET_CURSOR, 0);
+    if (x) *x = (int)(packed & 0xFFFFu);
+    if (y) *y = (int)((packed >> 16) & 0xFFFFu);
+}
+
+int delta_shell_init(void)
+{
+    return sys_call1(SYS_SHELL_INIT, 0);
+}
+
+int delta_shell_cmd(const char *line)
+{
+    return sys_call1(SYS_SHELL_CMD, (uint32_t)line);
+}
+
+int delta_ui_poll(void)
+{
+    return sys_call1(SYS_UI_POLL, 0);
+}
+
+int delta_scroll(int lines)
+{
+    return sys_call1(SYS_SCROLL, (uint32_t)lines);
+}
+
 /* --- block layer (declared in drivers/filesystem/block.h) --- */
 
 void block_init(unsigned boot_kind, unsigned boot_number)
@@ -616,4 +643,69 @@ int sem_post(sem_t *sem)
     if (!sem || sem->handle <= 0)
         return -1;
     return sys_call1(SYS_SEM_POST, (uint32_t)sem->handle) == 0 ? 0 : -1;
+}
+
+/* --- IPC (TODO 1.6.1) -------------------------------------------------- */
+
+int delta_pipe(int fds[2])
+{
+    if (!fds)
+        return -1;
+    return sys_call1(SYS_PIPE, (uint32_t)(uintptr_t)fds) == 0 ? 0 : -1;
+}
+
+int delta_signal(int sig, void (*handler)(int))
+{
+    return sys_call2(SYS_SIGNAL, (uint32_t)sig,
+                     (uint32_t)(uintptr_t)handler) == 0 ? 0 : -1;
+}
+
+int delta_kill(int pid, int sig)
+{
+    return sys_call2(SYS_KILL, (uint32_t)pid, (uint32_t)sig) == 0 ? 0 : -1;
+}
+
+int delta_shm_create(unsigned key, unsigned size)
+{
+    return sys_call2(SYS_SHM_CREATE, key, size);
+}
+
+void *delta_shm_attach(int id)
+{
+    int r = sys_call1(SYS_SHM_ATTACH, (uint32_t)id);
+    if (r < 0)
+        return 0;
+    return (void *)(uintptr_t)(uint32_t)r;
+}
+
+int delta_shm_detach(void *addr)
+{
+    return sys_call1(SYS_SHM_DETACH, (uint32_t)(uintptr_t)addr) == 0 ? 0 : -1;
+}
+
+int delta_shm_destroy(int id)
+{
+    return sys_call1(SYS_SHM_DESTROY, (uint32_t)id) == 0 ? 0 : -1;
+}
+
+int delta_mq_create(unsigned key)
+{
+    return sys_call1(SYS_MQ_CREATE, key);
+}
+
+int delta_mq_send(int id, unsigned type, const void *data, unsigned len)
+{
+    return sys_call4(SYS_MQ_SEND, (uint32_t)id, type,
+                     (uint32_t)(uintptr_t)data, len) == 0 ? 0 : -1;
+}
+
+int delta_mq_recv(int id, unsigned type, void *data, unsigned capacity)
+{
+    return sys_call4(SYS_MQ_RECV, (uint32_t)id, type,
+                     (uint32_t)(uintptr_t)data, capacity);
+}
+
+int delta_mq_destroy(int id)
+{
+    return sys_call1(SYS_MQ_DESTROY, (uint32_t)id) == 0 ? 0 : -1;
 }

@@ -23,6 +23,7 @@
 #include "smp.h"
 #include "process.h"
 #include "thread.h"
+#include "ipc.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -228,6 +229,7 @@ int main(void)
         sched_set_default_affinity(0x1u);
         proc_init();
         thread_init();
+        ipc_init();
         klog_print(KLOG_INFO,
                    "[smp] cpus=%d present=%d online=%d hw=%d madt=%d apic=0x%x\n",
                    smp_cpu_count(), smp_present_count(), smp_online_count(),
@@ -252,6 +254,13 @@ int main(void)
     usb_init(); /* UHCI + HID boot keyboard, если контроллер есть */
 
     syscall_init(); /* int 0x80 для пользовательских ELF-программ */
-    shell_main(); /* не возвращается */
+    /* The interactive shell is a separate user-space program (programs/
+     * shell/shell.elf). Run it as the init process (pid 1) on the boot
+     * task so process/scheduler semantics stay the same as before. */
+    if (proc_start_init_elf("/programs/shell.elf") != 0) {
+        /* Media without /programs (e.g. a CD-only boot): fall back to the
+         * built-in shell so the system stays usable. */
+        shell_main(); /* does not return */
+    }
     return 0;
 }

@@ -24,7 +24,11 @@
 #include "input/mouse/mouse.h"
 #include "drivers/usb/usb.h"
 
-/* Command line buffer and 10-entry history (oldest at [0]). */
+/* The normal interactive shell is the user-space program
+ * programs/shell/shell.elf; the kernel exposes its command implementations
+ * via SYS_SHELL_INIT / SYS_SHELL_CMD. A compact in-kernel line editor and
+ * loop below is kept as a fallback for media without that ELF (e.g. a
+ * CD-only boot where the ISO image has no /programs directory). */
 #define SHELL_CMD_MAX 128
 #define SHELL_HISTORY_MAX 10
 
@@ -88,16 +92,16 @@ static void dbg_print_hex16(unsigned short v) {
     serial_print(buf);
 }
 
+static void fs_output(const char *s, unsigned short fg) {
+    print_string(s, fg, COLOR_DEFAULT);
+    serial_print(s);
+}
+
 static void shell_prompt(void) {
     print_string("deltaos> ", VGA_LIGHTGREEN, COLOR_DEFAULT);
     serial_print("deltaos> ");
     vga_get_cursor(&cmd_origin_x, &cmd_origin_y);
     cmd_drawn = 0;
-}
-
-static void fs_output(const char *s, unsigned short fg) {
-    print_string(s, fg, COLOR_DEFAULT);
-    serial_print(s);
 }
 
 static unsigned shell_strlen(const char *s) {
@@ -1265,6 +1269,9 @@ static void shell_execute(const char* cmd) {
 
 /* Handle one key from the PS/2 driver (ASCII or KEY_* extended code). */
 static void shell_handle_key(int key) {
+    if (key == KEY_PGUP) { vga_scrollback(3); return; }
+    if (key == KEY_PGDN) { vga_scrollback(-3); return; }
+    vga_scrollback(0);
     if (key == '\n' || key == '\r') {
         cmd_line[cmd_len] = '\0';
         vga_put_char('\n');
@@ -1348,7 +1355,9 @@ static void shell_print_summary(void)
     }
 }
 
-void shell_main(void) {
+/* Print the startup summary and banner (called from the user-space shell
+ * through SYS_SHELL_INIT) and wire the filesystem output writer. */
+void shell_boot(void) {
     shell_print_summary();
     out("\n", VGA_LIGHTGRAY);
     out("DeltaOS Shell v" DELTA_OS_VERSION "\n", VGA_LIGHTCYAN);
@@ -1360,16 +1369,33 @@ void shell_main(void) {
     } else {
         klog_print(KLOG_WARNING, "[acpi] not found\n");
     }
-    shell_prompt();
-
     fs_set_output(fs_output);
+}
 
+/* Execute one command line on behalf of the user-space shell and refresh
+ * the status bar (same behaviour as the old in-kernel shell loop). */
+int shell_run_command(const char *cmd) {
+    if (!cmd)
+        return -1;
+    shell_execute(cmd);
+    status_refresh();
+    return 0;
+}
+
+/* Fallback in-kernel shell loop, used only when /programs/shell.elf cannot
+ * be loaded (e.g. a CD-only boot whose ISO carries no programs). */
+void shell_main(void) {
+    shell_boot();
+    shell_prompt();
     while (1) {
-        /* Poll the PS/2 controller; extended codes come as KEY_*. */
         int key = keyboard_poll_key();
+        int wheel;
         if (key)
             shell_handle_key(key);
         mouse_poll();
+        wheel = mouse_take_wheel();
+        if (wheel)
+            vga_scrollback(wheel);
         status_poll();
     }
 }

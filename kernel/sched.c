@@ -993,7 +993,12 @@ void sched_yield(void)
 #ifdef SCHED_HOST_TEST
     sched_handle_yield_trap(0);
 #else
-    __asm__ volatile("int $0x81" ::: "memory");
+    /* Enable interrupts around the yield trap so timer aging/preemption can
+     * run while a task spins in a blocking loop inside a syscall (e.g.
+     * wait/mutex/pipe wait): the old in-kernel shell ran with IF=1, but an
+     * int 0x80 syscall enters with IF=0. With both ends of a wait ping-pong
+     * at IF=0 the PIT never fires and lower-priority READY tasks starve. */
+    __asm__ volatile("sti\n\tint $0x81" ::: "memory");
 #endif
 }
 
