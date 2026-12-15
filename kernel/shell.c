@@ -1404,7 +1404,6 @@ void shell_boot(void) {
     out("\n", VGA_LIGHTGRAY);
     out("DeltaOS Shell v" DELTA_OS_VERSION "\n", VGA_LIGHTCYAN);
     out("Type 'help' for available commands.\n\n", VGA_LIGHTGRAY);
-    acpi_init();
     if (acpi_available()) {
         klog_print(KLOG_INFO, "[acpi] found, PM1a_CNT at 0x%x\n",
                    acpi_pm1a_cnt_port());

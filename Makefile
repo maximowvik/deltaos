@@ -138,6 +138,8 @@ SHELL_C        := $(SRC_DIR)/kernel/shell.c
 VGA_C          := $(SRC_DIR)/drivers/video/vga.c
 POWER_C        := $(SRC_DIR)/drivers/system/power.c
 ACPI_C         := $(SRC_DIR)/drivers/acpi/acpi.c
+VBE_C          ?= $(SRC_DIR)/kernel/vbe.c
+VBE_TRAMP_ASM  ?= $(SRC_DIR)/kernel/vbe_tramp.asm
 RTC_C          := $(SRC_DIR)/drivers/rtc/rtc.c
 RTC_FORMAT_C   := $(SRC_DIR)/kernel/rtc_format.c
 PRINTK_C       := $(SRC_DIR)/kernel/printk.c
@@ -172,6 +174,9 @@ RTC_O          := $(KERNEL_DIR)/rtc.o
 RTC_FORMAT_O   := $(KERNEL_DIR)/rtc_format.o
 PRINTK_O       := $(KERNEL_DIR)/printk.o
 BSOD_O         := $(KERNEL_DIR)/bsod.o
+VBE_O          := $(KERNEL_DIR)/vbe.o
+VBE_TRAMP_BIN  := $(KERNEL_DIR)/vbe_tramp.bin
+VBE_TRAMP_O    := $(KERNEL_DIR)/vbe_tramp.o
 CPU_O          := $(KERNEL_DIR)/cpu.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 SCHED_O        := $(KERNEL_DIR)/sched.o
@@ -240,7 +245,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL
                   $(VFS_O) $(DEVFS_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(BSOD_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
+                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -299,7 +304,17 @@ $(KERNEL_DIR)/exceptions.o: $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/exc
 $(PRINTK_O): $(PRINTK_C) $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BSOD_O): $(BSOD_C) $(SRC_DIR)/kernel/bsod.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+$(BSOD_O): $(BSOD_C) $(SRC_DIR)/kernel/bsod.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/drivers/acpi/acpi.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(VBE_TRAMP_BIN): $(VBE_TRAMP_ASM) | $(KERNEL_DIR)
+	$(NASM) -f bin $< -o $@
+
+$(VBE_TRAMP_O): $(VBE_TRAMP_BIN)
+	cd $(KERNEL_DIR) && $(LD) -m elf_i386 -r -b binary vbe_tramp.bin -o vbe_tramp.o
+
+$(VBE_O): $(VBE_C) $(SRC_DIR)/kernel/vbe.h $(SRC_DIR)/boot/bootinfo.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling vbe.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/physmem.o: $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
@@ -713,7 +728,7 @@ $(POWER_O): $(POWER_C) $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/vide
 	@echo "🔨 Compiling power.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(ACPI_O): $(ACPI_C) $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
+$(ACPI_O): $(ACPI_C) $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/pic.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling acpi.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -1002,7 +1017,7 @@ help:
 	@echo "  test-syscall-qemu - Проверка стандартных syscall программой syscalltest.elf в QEMU"
 	@echo "  test-posix-qemu   - Проверка POSIX-слоя (open/read/write, fork/exec/wait, mmap, ioctl) в QEMU"
 	@echo "  test-deltatest-qemu - Проверка DeltaOS-вызовов 1.8.2 (spawn, ipc_send, create_*, driver_load/unload) в QEMU"
-	@echo "  test-bsod-qemu    - Проверка синего экрана смерти и /programs/debug/bsod.elf в QEMU"
+	@echo "  test-bsod-qemu    - Проверка BSOD, /programs/debug/bsod.elf, Ctrl+Alt+Del и ACPI shutdown в QEMU"
 	@echo "  test-shell-qemu   - Проверка стрелок, Backspace и истории команд shell (10 записей)"
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"

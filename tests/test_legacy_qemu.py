@@ -5,7 +5,7 @@ Builds both images with `make all iso` (into a temporary BUILD_DIR), boots
 each under qemu-system-i386 with SeaBIOS, and checks via debugcon (port
 0xE9) the ordered stage markers of the legacy boot chain:
 
-    G  VBE 800x600x256 LFB enabled (boot/vbe.asm)
+    G  VBE switch enabled later by kernel before shell
     M  E820 memory map gave usable RAM (boot/biosinfo.asm)
     A  ACPI RSDP found by the bootloader scan (boot/biosinfo.asm)
     P  switched to 32-bit protected mode (mov_to_pm)

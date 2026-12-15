@@ -99,7 +99,7 @@ def scenario(directory):
             # screenshot for the render check
             pix = guest.screenshot()
 
-            # nano render check with the real 800x600 framebuffer geometry
+            # nano render check with the real 1024x768 framebuffer geometry
             # (12x24 px cells). The curses shim paints the title and the
             # shortcut/status rows as text on a dark background; the edit
             # area of an empty buffer stays empty. Assert that those bands
@@ -108,7 +108,7 @@ def scenario(directory):
             CELL_W, CELL_H = 12, 24
             def cell_rgb(x, y):
                 fx, fy = x * CELL_W + 6, y * CELL_H + 12
-                return tuple(pix[(fy * 800 + fx) * 3:(fy * 800 + fx) * 3 + 3])
+                return tuple(pix[(fy * T.SCREEN_W + fx) * 3:(fy * T.SCREEN_W + fx) * 3 + 3])
 
             def band_ink(y0, y1, cols=60):
                 ink = 0
@@ -120,7 +120,7 @@ def scenario(directory):
                 return ink
 
             check(band_ink(0, 1) > 2, "nano title row has no glyphs")
-            check(band_ink(22, 25) > 4, "nano shortcut/status rows have no glyphs")
+            check(band_ink(29, 32) > 4, "nano shortcut/status rows have no glyphs")
 
             # Exit via ^X (Ctrl+X). send-key presses ctrl+x together and releases.
             qmp.command("send-key", {"keys": [
@@ -143,7 +143,7 @@ def scenario(directory):
                 for x in range(66):
                     for dy in range(24):
                         for dx in range(12):
-                            off = ((y * 24 + dy) * 800 + x * 12 + dx) * 3
+                            off = ((y * 24 + dy) * T.SCREEN_W + x * 12 + dx) * 3
                             if sum(screen[off:off + 3]) > 250:
                                 ink += 1
                 return ink
@@ -210,7 +210,7 @@ def scenario(directory):
                     for dy in range(24):
                         for dx in range(12):
                             fx, fy = x * 12 + dx, y * 24 + dy
-                            off = (fy * 800 + fx) * 3
+                            off = (fy * T.SCREEN_W + fx) * 3
                             if sum(shot[off:off + 3]) > 90:
                                 ink += 1
                     return ink
@@ -221,7 +221,7 @@ def scenario(directory):
                     for dy in range(20, 24):
                         for dx in range(12):
                             fx, fy = x * 12 + dx, 24 + dy
-                            off = (fy * 800 + fx) * 3
+                            off = (fy * T.SCREEN_W + fx) * 3
                             r, g, b = shot[off], shot[off + 1], shot[off + 2]
                             if r > 200 and g > 200 and b < 170:
                                 hit = True

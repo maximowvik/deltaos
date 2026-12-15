@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 #define BOOTINFO_MAGIC 0x53724572
+#define BOOTINFO_FIRMWARE_UNKNOWN 0u
+#define BOOTINFO_FIRMWARE_BIOS    1u
+#define BOOTINFO_FIRMWARE_UEFI    2u
 
 /* Физический адрес, по которому загрузчик оставляет boot_info_t */
 #define BOOT_INFO_ADDR 0x5000
@@ -60,6 +63,7 @@ typedef struct boot_info {
     uint32_t memmap_addr;    /* MEMMAP_ADDR при валидной карте, иначе 0 */
     uint32_t memmap_count;   /* число записей mem_region_t */
     uint32_t memmap_version; /* MEMMAP_VERSION */
+    uint32_t firmware;       /* BOOTINFO_FIRMWARE_* (offset 88; sizeof = 92) */
 } boot_info_t;
 
 /* Значения fb_format: dword пикселя в линейном framebuffer */

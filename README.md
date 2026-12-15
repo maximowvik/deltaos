@@ -51,7 +51,7 @@
 │  fs: FAT32, NTFS (GRUB shim), block devices, part tables   │
 ├─────────────────────────────────────────────────────────────┤
 │                    Bootloader (BOOT.BIN)                    │
-│  GDT → IDT → VBE → protected mode → jump to kernel          │
+│  GDT → IDT → текст 80x25 → protected mode → jump to kernel  │
 ├─────────────────────────────────────────────────────────────┤
 │                    BIOS / UEFI firmware                     │
 │  MBR (Legacy)  |  El Torito (ISO)  |  OVMF + ESP (UEFI)   │
@@ -190,7 +190,7 @@ make clean
 | `test-devfs` / `test-devfs-qemu` | Host- и QEMU-тесты устройств и блочных устройств (1.7.5): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API |
 | `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |
 | `test-deltatest-qemu` | QEMU-тест DeltaOS-вызовов (1.8.2): `delta_spawn`, `delta_ipc_send`, `delta_create_*`, `delta_driver_load/unload` |
-| `test-bsod-qemu` | QEMU-тест синего экрана смерти (BSOD) и `/programs/debug/bsod.elf` с передачей кода ошибки |
+| `test-bsod-qemu` | QEMU-тест BSOD, `/programs/debug/bsod.elf`, перезагрузки по Ctrl+Alt+Del и ACPI-выключения (обычный режим и BSOD) |
 | `test-nano` | В QEMU: запуск редактора `nano`, отрисовка UI, выход `^X`, запись файла (`distr/simple_disk.img`) |
 | `test-mouse-cursor` / `test-mouse-qemu` | Host-тест генератора SVG-курсора и QEMU-тест PS/2 мыши с курсором |
 | `test-mc-qemu` | QEMU-тест mc: две панели, выбор мышью, курсор, просмотр, выход |
@@ -288,7 +288,7 @@ deltaos/
 | [`Documents/DeltaOS_Design_Document.md`](Documents/DeltaOS_Design_Document.md) | Полный дизайн-документ DeltaOS: архитектура, ядро, файловая система, сеть, безопасность, графика, пользовательское пространство, пакетный менеджер, дорожная карта |
 | [`Documents/DeltaOS_TODO.md`](Documents/DeltaOS_TODO.md) | Список задач (TODO) по фазам разработки с чеклистами |
 | [`Documents/PROGRAMS.md`](Documents/PROGRAMS.md) | Разработка пользовательских программ для DeltaOS: контракт загрузки, сисколлы `int 0x80`, `libdelta`, BSOD и унифицированная сборка программ через Makefile |
-| [`Documents/os/bsod-debug.md`](Documents/os/bsod-debug.md) | Устройство `/programs/debug`, отладочные программы, BSOD и STOP-коды |
+| [`Documents/os/bsod-debug.md`](Documents/os/bsod-debug.md) | Устройство `/programs/debug`, отладочные программы, BSOD, Ctrl+Alt+Del и ACPI-выключение |
 
 ---
 

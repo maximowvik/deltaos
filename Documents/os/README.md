@@ -9,7 +9,9 @@
 - [UEFI bootloader](1.1.2-uefi-bootloader.md) — `boot/efi/main.c`,
   `efi.h`, `pm32.S`; загрузка `KERNEL.BIN` из ESP, GOP, ExitBootServices.
 - [Legacy BIOS bootloader](1.1.2-legacy-bootloader.md) — MBR→VBR→FAT32
-  и El Torito ISO; VBE (`boot/vbe.asm`) и E820/RSDP (`boot/biosinfo.asm`).
+  и El Torito ISO; текстовый старт 80×25 (`boot/vbe.asm`), переключение
+  в VBE 1024×748/1024×768 в ядре (`kernel/vbe.c`, `kernel/vbe_tramp.asm`),
+  E820/RSDP (`boot/biosinfo.asm`).
 - [Переход в защищённый режим](1.1.2-protected-mode.md) — `mov_to_pm`
   на BIOS-пути и `uefi_enter_pm32` на UEFI-пути; контракт `entry.asm`.
 - [GDT](1.1.2-gdt.md) — `boot/gdt.asm`, селекторы `0x08/0x10`.
@@ -234,7 +236,8 @@
   ISO; `programs/common/testfs.h` выбирает writable-том для файловых
   проверок и пропускает запись на read-only CD; `kernel/bsod.{h,c}` —
   полноэкранный BSOD с STOP-кодом, деталями, регистрами и serial-маркером,
-  вызываемый из `panic()`, фатальных исключений и `SYS_BSOD=127`; программа
+  вызываемый из `panic()`, фатальных исключений и `SYS_BSOD=127`; на BSOD
+  работают Ctrl+Alt+Del (перезагрузка) и ACPI-сигнал выключения; программа
   `programs/bsod/` (`/programs/debug/bsod.elf [code]`); тест
   `make test-bsod-qemu`.
 
@@ -288,9 +291,11 @@
 
 Загрузчик любого пути оставляет `boot_info_t` (`boot/bootinfo.h`)
 по физическому `0x5000`; валидность — проверка `magic == 0x53724572`.
-Графика: `fb.addr==0` или невалидный magic → текстовый режим 80×25.
-Ядро (`kernel/kernel.c`) включает framebuffer при `bpp` 8 (VBE) или
-32 (UEFI GOP); `fb_format` читается только для 32 bpp.
+Графика: BIOS-загрузчик оставляет текстовый режим 80×25 и `fb.addr==0`;
+ядро (`kernel/kernel.c`) после инициализации и до shell переключает BIOS-VBE
+на 1024×748 (если режим есть) или на стандартный 1024×768x32/8.
+На UEFI GOP framebuffer уже задан загрузчиком (`fb.addr!=0`, `bpp=32`).
+`fb_format` читается для 32 bpp.
 Поля `total_memory` (байты), `rsdp_addr`, `tables_phys`,
 `kernel_mem_start/end` заполняются обоими путями (UEFI — из
 `GetMemoryMap`/конфиг-таблиц, BIOS — E820 и скан RSDP). Карту памяти

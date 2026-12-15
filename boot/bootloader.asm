@@ -16,7 +16,7 @@ start:
 
   mov si, entering_to_pm
   call print_info
-  call set_vbe_mode    ; пробуем включить 800x600x256 (VBE LFB)
+  call set_vbe_mode    ; текст 80x25; графику включит ядро после init
   call detect_bios_info ; E820/RSDP в boot_info (паритет с UEFI, boot/biosinfo.asm)
   ; Загрузочный носитель — HDD (bootinfo.h: BOOT_ROOT_HDD = 2).
   mov dword [BOOTINFO_ADDR + 48], 2 ; root_dev
@@ -56,8 +56,8 @@ kernel_name    db 'KERNEL  BIN'
 boot_mes       db 'Loading KERNEL.BIN from FAT32...', 13, 10, 0
 kernel_error   db 'FAT32: cannot load KERNEL.BIN', 13, 10, 0
 entering_to_pm db 'Switching to protected 32-bit mode', 13, 10, 0
-vbe_set        db 'Enabling 800x600 256-color graphics...', 13, 10, 0
-vbe_fail       db 'VBE 800x600x8 unavailable, using VGA text mode', 13, 10, 0
+vbe_set        db 'Starting in VGA text mode 80x25...', 13, 10, 0
+vbe_fail       db 'VBE graphics unavailable, using VGA text mode', 13, 10, 0
 
 %include "gdt.asm"
 %include "idt.asm"

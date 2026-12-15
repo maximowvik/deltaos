@@ -36,7 +36,7 @@ def check(condition, message):
 
 
 def console_region(pixels):
-    return T.region(pixels, 0, CELL_HEIGHT, 800, 600)
+    return T.region(pixels, 0, CELL_HEIGHT, T.SCREEN_W, T.SCREEN_H)
 
 
 def run(directory):

@@ -40,7 +40,7 @@ def check(condition, message):
 
 
 def pixel(pixels, x, y):
-    i = (y * 800 + x) * 3
+    i = (y * T.SCREEN_W + x) * 3
     return tuple(pixels[i:i + 3])
 
 
@@ -48,7 +48,7 @@ def cursor_box_has_icon(pixels, x, y):
     colors = set()
     for yy in range(y - 1, y + 23):
         for xx in range(x - 1, x + 23):
-            if 0 <= xx < 800 and 0 <= yy < 600:
+            if 0 <= xx < T.SCREEN_W and 0 <= yy < T.SCREEN_H:
                 colors.add(pixel(pixels, xx, yy))
     check((255, 255, 255) in colors, "cursor white fill missing over mc panel")
     check((0, 0, 0) in colors, "cursor black outline missing over mc panel")
@@ -116,16 +116,16 @@ def run(directory):
             type_command_until(guest, "/programs/mc.elf", rb"MC READY /\n")
             time.sleep(0.2 * SCALE)
             shot = guest.screenshot()
-            check(pixel(shot, 10, 10) != pixel(shot, 790, 590),
+            check(pixel(shot, 10, 10) != pixel(shot, T.SCREEN_W - 10, T.SCREEN_H - 10),
                   "mc panels did not render a colored UI")
 
-            # Cursor starts at (400,300); left panel row 5 -> BOOT.BIN.
-            mouse_click(guest, qmp, -280, -180, rb"MC SELECT BOOT\.BIN\n")
+            # Cursor starts at (512,384); left panel row 5 -> BOOT.BIN.
+            mouse_click(guest, qmp, -392, -252, rb"MC SELECT BOOT\.BIN\n")
             shot = guest.screenshot()
-            cursor_box_has_icon(shot, 120, 120)
+            cursor_box_has_icon(shot, 120, 132)
 
             # Right panel row 4 -> programs directory, row 5 -> BOOT.BIN.
-            mouse_click(guest, qmp, 300, -24, rb"MC SELECT programs\n")
+            mouse_click(guest, qmp, 480, -24, rb"MC SELECT programs\n")
             mouse_click(guest, qmp, 0, 24, rb"MC SELECT BOOT\.BIN\n")
 
             guest.key("f3")

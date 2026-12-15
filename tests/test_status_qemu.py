@@ -26,6 +26,8 @@ QEMU = os.environ.get("QEMU", "qemu-system-i386")
 PROMPT = b"deltaos> "
 PROMPT_PREFIX_RE = re.compile(rb"\[[^\[\]\r\n]*\] deltaos> $")
 CELL_HEIGHT = 24
+SCREEN_W = 1024
+SCREEN_H = 768
 
 
 def deadline(seconds):
@@ -162,15 +164,15 @@ def read_ppm(path):
     offset += 2 if data[offset:offset + 2] == b"\r\n" else 1
     magic, width, height, maxval = tokens
     width, height, maxval = int(width), int(height), int(maxval)
-    check((magic, width, height, maxval) == (b"P6", 800, 600, 255),
-          f"expected 800x600 P6 framebuffer, got {tokens!r}")
+    check((magic, width, height, maxval) == (b"P6", SCREEN_W, SCREEN_H, 255),
+          f"expected {SCREEN_W}x{SCREEN_H} P6 framebuffer, got {tokens!r}")
     pixels = data[offset:]
     check(len(pixels) == width * height * 3, "truncated or malformed PPM pixels")
     return pixels
 
 
 def region(pixels, x1, y1, x2, y2):
-    return b"".join(pixels[(y * 800 + x1) * 3:(y * 800 + x2) * 3]
+    return b"".join(pixels[(y * SCREEN_W + x1) * 3:(y * SCREEN_W + x2) * 3]
                     for y in range(y1, y2))
 
 
@@ -192,7 +194,7 @@ def has_deltaos_label(pixels, bg):
                     continue
                 x = (start_cell + cell) * 12 + i % 12
                 y = i // 12
-                pos = (y * 800 + x) * 3
+                pos = (y * SCREEN_W + x) * 3
                 is_bg = pixels[pos:pos + 3] == bg
                 errors += (alpha == 0 and not is_bg) or (alpha >= 200 and is_bg)
         if errors <= 7:
@@ -204,12 +206,12 @@ def verify_bar(pixels, label):
     # Use the top-left pixel as the bar background. Check for actual glyphs
     # independently on both sides, and for a contrasting console background.
     bg = pixels[:3]
-    left = region(pixels, 0, 0, 300, CELL_HEIGHT)
-    right = region(pixels, 480, 0, 792, CELL_HEIGHT)
+    left = region(pixels, 0, 0, 340, CELL_HEIGHT)
+    right = region(pixels, SCREEN_W - 340, 0, SCREEN_W - 8, CELL_HEIGHT)
     for side, part in (("left", left), ("right", right)):
         non_bg = sum(part[i:i + 3] != bg for i in range(0, len(part), 3))
         check(non_bg >= 40, f"{label}: no visible {side} status text ({non_bg} pixels)")
-    console_bg = pixels[(100 * 800 + 799) * 3:(100 * 800 + 799) * 3 + 3]
+    console_bg = pixels[(100 * SCREEN_W + SCREEN_W - 1) * 3:(100 * SCREEN_W + SCREEN_W - 1) * 3 + 3]
     check(bg != console_bg, f"{label}: status background is indistinguishable from console")
     check(has_deltaos_label(pixels, bg), f"{label}: DeltaOS label not visible")
     return left, right
@@ -258,11 +260,11 @@ def run(directory):
             cleared = guest.screenshot()
             cleared_left, _ = verify_bar(cleared, "after clear")
             check(cleared_left == left, "clear damaged left status text")
-            check(region(cleared, 0, CELL_HEIGHT, 792, 600) !=
-                  region(initial, 0, CELL_HEIGHT, 792, 600), "clear did not change console")
+            check(region(cleared, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H) !=
+                  region(initial, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H), "clear did not change console")
 
             # Each help prints well over six console rows. Four calls overflow
-            # the 24-row console even immediately after clear.
+            # the 31-row console even immediately after clear.
             for i in range(4):
                 output = guest.type_command("help")
                 check(b"Available commands:\n" in output,
@@ -270,8 +272,8 @@ def run(directory):
             scrolled = guest.screenshot()
             scrolled_left, _ = verify_bar(scrolled, "after scroll")
             check(scrolled_left == left, "scroll damaged left status text")
-            check(region(scrolled, 0, CELL_HEIGHT, 792, 600) !=
-                  region(cleared, 0, CELL_HEIGHT, 792, 600), "help did not alter console")
+            check(region(scrolled, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H) !=
+                  region(cleared, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H), "help did not alter console")
             print("Status survived clear and repeated help/scroll", flush=True)
 
             # Fixed leap day is far from midnight, so elapsed wall time cannot

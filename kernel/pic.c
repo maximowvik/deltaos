@@ -40,7 +40,10 @@ void pic_enable_irq(uint8_t irq)
         uint8_t mask = inb(PIC1_DATA) & ~(1u << irq);
         outb(PIC1_DATA, mask);
     } else {
-        /* IRQ 8..15 → slave PIC data port 0xA1 */
+        /* IRQ 8..15 → slave PIC data port 0xA1; master must also unmask
+         * the cascade IRQ2 or slave interrupts never reach the CPU. */
+        uint8_t master = inb(PIC1_DATA) & ~(1u << 2);
+        outb(PIC1_DATA, master);
         uint8_t mask = inb(PIC2_DATA) & ~(1u << (irq - 8));
         outb(PIC2_DATA, mask);
     }

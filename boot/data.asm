@@ -54,8 +54,8 @@ entry db 'Jumping to entry point', 13, 10, 0
 reading_disk db 'Reading disk...', 13, 10, 0
 disk_readed db 'Disk read successfully!', 13, 10, 0
 boot_mes db 'Loading kernel...', 13, 10, 0
-vbe_set db 'Enabling 800x600 256-color graphics...', 13, 10, 0
-vbe_fail db 'VBE 800x600x8 unavailable, using VGA text mode', 13, 10, 0
+vbe_set db 'Starting in VGA text mode 80x25...', 13, 10, 0
+vbe_fail db 'VBE graphics unavailable, using VGA text mode', 13, 10, 0
 lba_yes db 'LBA supported!', 13, 10, 0
 lba_no db 'LBA not supported!', 13, 10, 0
 

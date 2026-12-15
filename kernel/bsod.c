@@ -13,6 +13,7 @@
 #include "sched.h"
 #include "exceptions.h"
 #include "drivers/rtc/rtc.h"
+#include "drivers/acpi/acpi.h"
 #include "rtc_format.h"
 #include <stdint.h>
 #include <stddef.h>
@@ -230,11 +231,126 @@ static void bsod_draw(uint32_t code, const char *detail,
     }
 }
 
+/* --- Выход из BSOD: Ctrl+Alt+Del и ACPI power button ------------------ */
+
+static int g_bsod_ctrl1, g_bsod_alt1, g_bsod_e0_1;
+static int g_bsod_ctrl2, g_bsod_alt2, g_bsod_e0_2, g_bsod_f0_2;
+
+static int bsod_feed_scancode(uint8_t sc)
+{
+    int cad = 0;
+
+    /* Scan code set 1 (translated 8042 / QEMU / VirtualBox PS/2). */
+    if (sc == 0xE0) {
+        g_bsod_e0_1 = 1;
+    } else {
+        uint8_t brk = (uint8_t)(sc & 0x80);
+        uint8_t code = (uint8_t)(sc & 0x7F);
+        if (!g_bsod_e0_1) {
+            if (code == 0x1D)
+                g_bsod_ctrl1 = !brk;
+            else if (code == 0x38)
+                g_bsod_alt1 = !brk;
+            else if (code == 0x53 && !brk && g_bsod_ctrl1 && g_bsod_alt1)
+                cad = 1;
+        } else {
+            if (code == 0x1D)
+                g_bsod_ctrl1 = !brk;
+            else if (code == 0x38)
+                g_bsod_alt1 = !brk;
+            else if (code == 0x53 && !brk && g_bsod_ctrl1 && g_bsod_alt1)
+                cad = 1;
+        }
+        g_bsod_e0_1 = 0;
+    }
+
+    /* Scan code set 2 (some real controllers/keyboards). Separate state,
+     * so bytes from set 1 cannot produce a false Ctrl+Alt+Del. */
+    if (sc == 0xE0) {
+        g_bsod_e0_2 = 1;
+    } else if (sc == 0xF0) {
+        g_bsod_f0_2 = 1;
+    } else {
+        int brk2 = g_bsod_f0_2;
+        g_bsod_f0_2 = 0;
+        if (!g_bsod_e0_2) {
+            if (sc == 0x14)
+                g_bsod_ctrl2 = !brk2;
+            else if (sc == 0x11)
+                g_bsod_alt2 = !brk2;
+        } else {
+            if (sc == 0x14)
+                g_bsod_ctrl2 = !brk2;
+            else if (sc == 0x11)
+                g_bsod_alt2 = !brk2;
+            else if (sc == 0x71 && !brk2 && g_bsod_ctrl2 && g_bsod_alt2)
+                cad = 1;
+        }
+        g_bsod_e0_2 = 0;
+    }
+    return cad;
+}
+
+static int bsod_poll_cad(void)
+{
+    int cad = 0;
+    int guard = 0;
+
+    while ((bsod_inb(0x64) & 0x01) && guard++ < 64) {
+        uint8_t status = bsod_inb(0x64);
+        uint8_t sc = bsod_inb(0x60);
+        if (status & 0x20)
+            continue; /* PS/2 mouse byte */
+        if (bsod_feed_scancode(sc))
+            cad = 1;
+    }
+    return cad;
+}
+
+static void bsod_triple_fault(void)
+{
+    struct {
+        uint16_t limit;
+        uint32_t base;
+    } __attribute__((packed)) idtr = { 0, 0 };
+
+    __asm__ volatile("cli");
+    __asm__ volatile("lidt %0" : : "m"(idtr));
+    __asm__ volatile("int $3");
+    for (;;)
+        __asm__ volatile("cli; hlt");
+}
+
+static void bsod_reboot_now(void)
+{
+    bsod_serial_line("DELTAOS_BSOD: Ctrl+Alt+Del reboot");
+    acpi_reboot();
+    bsod_triple_fault();
+}
+
+static void bsod_poweroff_now(void)
+{
+    bsod_serial_line("DELTAOS_BSOD: power button -> poweroff");
+    acpi_poweroff();
+}
+
+static void bsod_wait_forever(void)
+{
+    for (;;) {
+        if (bsod_poll_cad())
+            bsod_reboot_now();
+        if (acpi_poll_power_button())
+            bsod_poweroff_now();
+        __asm__ volatile("pause");
+    }
+}
+
 void bsod_fatal(uint32_t code, const char *detail,
                 const uint32_t *frame, uint32_t cr2)
 {
+    __asm__ volatile("cli");
+    g_bsod_ctrl1 = g_bsod_alt1 = g_bsod_e0_1 = 0;
+    g_bsod_ctrl2 = g_bsod_alt2 = g_bsod_e0_2 = g_bsod_f0_2 = 0;
     bsod_draw(code, detail, frame, cr2);
-    for (;;) {
-        __asm__ volatile("cli; hlt");
-    }
+    bsod_wait_forever();
 }

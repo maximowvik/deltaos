@@ -212,6 +212,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     /* boot_info по 0x5000: то же соглашение, что у BIOS/VBE пути. */
     memset_fwd(boot_info, 0, sizeof(*boot_info));
     boot_info->magic = BOOTINFO_MAGIC;
+    boot_info->firmware = BOOTINFO_FIRMWARE_UEFI;
     boot_info->root_dev = BOOT_ROOT_MAKE(root_kind, 0);
     boot_info->num_cpu = 1;
     if (gop && gop->mode && gop->mode->info &&

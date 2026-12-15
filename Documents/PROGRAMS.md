@@ -282,7 +282,7 @@ deltaos> ./nano.elf /notes.txt
 | 91 | `SYS_MQ_RECV` | (mqid, type, buf, cap) → len/-1 | Принять сообщение (type 0 = любой) |
 | 92 | `SYS_MQ_DESTROY` | (mqid) → 0/-1 | Удалить очередь |
 | 93 | `SYS_GET_CURSOR` | — → packed (x \\| y<<16) | Текущая позиция текстового курсора консоли |
-| 94 | `SYS_SHELL_INIT` | — → 0 | Напечатать сводку/баннер shell, инициализировать ACPI и writer ФС |
+| 94 | `SYS_SHELL_INIT` | — → 0 | Напечатать сводку/баннер shell и инициализировать writer ФС (ACPI уже инициализирован в kernel main) |
 | 95 | `SYS_SHELL_CMD` | (const char *line) → 0 | Выполнить строку команды kernel-бэкендом shell |
 | 96 | `SYS_UI_POLL` | — → wheel delta | Опросить мышь/статус-бар; вернуть и сбросить накопленное колесо мыши |
 | 97 | `SYS_SCROLL` | (lines) → 1/0 | Прокрутить историю консоли (framebuffer); 0 — вернуть «живой» вид |
@@ -370,8 +370,8 @@ syscall 118–126, реестр `kernel/driver.{h,c}` и динамически�
 
 ```c
 void vga_put_cell(int x, int y, char c, unsigned short fg, unsigned short bg);
-unsigned vga_screen_cols(void);   /* 80 в текстовом режиме, 66 в графическом 800x600 */
-unsigned vga_screen_rows(void);   /* обычно 25 */
+unsigned vga_screen_cols(void);   /* 80 в текстовом режиме, 85 в графическом 1024x768 */
+unsigned vga_screen_rows(void);   /* 25 в текстовом режиме, 32 в графическом 1024x768 */
 void vga_clear_screen(void);
 void vga_cursor_set_visibility(int visible);
 vga_print(s);                     /* только VGA */
@@ -780,7 +780,8 @@ make run-headless   # без окна; вывод в debugcon — в stdio
   `cd /programs/debug && ./<имя>.elf`; для проверки BSOD:
   `cd /programs/debug && ./bsod.elf 0x00000003` (или свой код в hex/dec).
   BSOD рисует полноэкранный отчёт, дублирует его в COM1 маркером
-  `DELTAOS_BSOD: code=... name=...` и останавливает CPU; подробности —
+  `DELTAOS_BSOD: code=... name=...` и ждёт Ctrl+Alt+Del (перезагрузка) или
+  ACPI-сигнал кнопки питания (выключение); подробности —
   `Documents/os/bsod-debug.md`.
 
 ---
@@ -794,7 +795,7 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 | `no such device` | Аргумент не число 0..15 и не буква диска (§3) |
 | Дубли `memcpy`/`memset` при линковке | Своя `string.c` (или своя копия в `extra_sources.txt`): убери дубль — общий `string.o` подмешивается сам (§6.4) |
 | Старая таблица разделов после записи | Забыт `fs_invalidate_drive(drive)` после правки секторов (§5) |
-| Обрезается правый край на графическом экране | Ширина 66 ячеек в 800×600, а не 80: спрашивай `vga_screen_cols()`/`vga_screen_rows()` и пересчитывай раскладку (§5) |
+| Обрезается правый край на графическом экране | Ширина 85 ячеек в 1024×768, а не 80: спрашивай `vga_screen_cols()`/`vga_screen_rows()` и пересчитывай раскладку (§5) |
 | Программа не пересобирается после правки ELF вручную | Есть каталог исходников с тем же именем: он главнее готового ELF (§6.5) |
 
 ---

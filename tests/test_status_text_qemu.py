@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Force the bootloader's VGA-text fallback in a temporary build and test it.
+"""Force the kernel's VGA-text fallback in a temporary build and test it.
 
 Run: python3 tests/test_status_text_qemu.py
 Requires Python 3, make, nasm, 32-bit-capable GCC/binutils and qemu-system-i386.
@@ -52,28 +52,19 @@ def assert_status(row, label):
 
 
 def run(directory):
-    # set_vbe_mode lives in the shared boot/vbe.asm include; patch a
-    # temporary copy of it and point a temporary bootloader copy at it
-    # with an absolute %include path (a same-directory copy would lose
-    # to the original found via nasm -i boot/).
-    vbe_source = (ROOT / "boot/vbe.asm").read_text(encoding="utf-8")
-    needle = "  rep stosb\n\n  mov si, vbe_set"
-    check(vbe_source.count(needle) == 1, "cannot find unique fallback injection point")
-    # Preserve boot_info zeroing and exercise the bootloader's existing .fallback
-    # branch, including its BIOS mode 3 reset, rather than skipping VBE setup.
-    patched_vbe = vbe_source.replace(needle, "  rep stosb\n  jmp .fallback\n\n  mov si, vbe_set")
-    vbe_loader = directory / "vbe-text.asm"
-    vbe_loader.write_text(patched_vbe, encoding="utf-8")
-    boot_source = (ROOT / "boot/bootloader.asm").read_text(encoding="utf-8")
-    include_line = '%include "vbe.asm"'
-    check(boot_source.count(include_line) == 1,
-          "cannot find unique vbe.asm include in bootloader.asm")
-    loader = directory / "bootloader-text.asm"
-    loader.write_text(
-        boot_source.replace(include_line, f'%include "{vbe_loader}"'),
+    # Force the kernel's VBE switch to fail cleanly by building with a tiny
+    # stub implementation of vbe_enter_graphics() (same interface as
+    # kernel/vbe.c). The bootloader already starts in VGA text mode 80x25.
+    stub = directory / "vbe-text.c"
+    stub.write_text(
+        '#include "kernel/vbe.h"\n'
+        'int vbe_enter_graphics(boot_info_t *info, unsigned width, unsigned height) {\n'
+        '    (void)info; (void)width; (void)height;\n'
+        '    return 0;\n'
+        '}\n',
         encoding="utf-8")
     build = directory / "build"
-    subprocess.run(["make", f"BUILD_DIR={build}", f"BOOTLOADER_ASM={loader}", "all"],
+    subprocess.run(["make", f"BUILD_DIR={build}", f"VBE_C={stub}", "all"],
                    cwd=ROOT, check=True, timeout=180 * SCALE)
     serial = directory / "serial.log"
     qmp_path = directory / "qmp.sock"
@@ -114,7 +105,7 @@ def run(directory):
             check(guest.type_command("clear") == b"", "clear emitted unexpected output")
             rows = physical_vga(qmp, directory)
             check(assert_status(rows[0], "clear")[0] == left, "clear damaged status row")
-            check(re.match(r"^\[sda:/\] deltaos> $", text(rows[1])) is not None,
+            check(re.match(r"^\[sda:/\] deltaos>$", text(rows[1]).rstrip()) is not None,
                   f"prompt with cwd not on first console row after clear: {text(rows[1])!r}")
             check(all(text(row).strip() == "" for row in rows[2:]),
                   "clear left stale text in console rows")
@@ -125,7 +116,7 @@ def run(directory):
             guest.wait_for(b"h")
             time.sleep(0.09 * SCALE)
             rows = physical_vga(qmp, directory)
-            check(re.match(r"^\[sda:/\] deltaos> h$", text(rows[1])) is not None,
+            check(re.match(r"^\[sda:/\] deltaos> h$", text(rows[1]).rstrip()) is not None,
                   f"keyboard echo not at cursor after prompt: {text(rows[1])!r}")
             check(assert_status(rows[0], "key echo")[0] == left, "key echo damaged status row")
             # Complete the first help manually, then run three more. Together

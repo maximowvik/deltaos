@@ -32,6 +32,8 @@
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
 #include "drivers/usb/usb.h"
+#include "drivers/acpi/acpi.h"
+#include "vbe.h"
 
 /* Мост кучи к физическому аллокатору: paging identity-картит память,
  * поэтому виртуальный адрес страницы совпадает с физическим. */
@@ -78,7 +80,8 @@ int main(void)
                    info->magic);
     }
 
-    /* Если загрузчик смог включить VBE-режим — работаем в графике 800x600x256 */
+    /* Если прошивка/загрузчик уже оставил framebuffer (UEFI GOP) — работаем
+     * в графике сразу; BIOS-путь переключится ниже, после инициализации. */
     if (info->magic == BOOTINFO_MAGIC &&
         info->fb.addr != 0 &&
         (info->fb.bpp == 8 || info->fb.bpp == 32) &&
@@ -244,6 +247,12 @@ int main(void)
     pic_init();
     timer_init();
 
+    /* ACPI: PM1a_CNT/EVT и SCI IRQ (обычно IRQ9) нужны для обработки
+     * кнопки питания/сигнала выключения из VirtualBox/QEMU и до запуска
+     * shell; BSOD тоже опрашивает PM1a_EVT напрямую. */
+    (void)acpi_init();
+    acpi_install_irq();
+
     /* Включаем прерывания (sti) — IDT уже инициализирована, обработчики IRQ готовы. */
     __asm__ volatile("sti");
 
@@ -272,6 +281,30 @@ int main(void)
     vfs_init();     /* VFS-слой и типизированные object_info_t (1.7.1) */
     devfs_init();   /* /disks и /dev: устройства и блочные устройства (1.7.5) */
     driver_init();  /* реестр встроенных драйверов delta_driver_load/unload (1.8.2) */
+
+    /* BIOS boot stays in VGA text 80x25 during kernel init; switch to the
+     * graphical 1024x768 VBE mode only now, after all init succeeded and
+     * before loading the shell/user programs. */
+    if (info->magic == BOOTINFO_MAGIC &&
+        info->firmware == BOOTINFO_FIRMWARE_BIOS &&
+        info->fb.addr == 0) {
+        int gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, 748u);
+        if (!gfx)
+            gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, VBE_TARGET_HEIGHT);
+        if (gfx) {
+            status_init();
+            vga_cursor_init();
+            if (mouse_present())
+                vga_mouse_center();
+            klog_print(KLOG_INFO, "[video] graphics ready before shell: %ux%ux%u\n",
+                       info->fb.width, info->fb.height, info->fb.bpp);
+        } else {
+            print_string("VBE graphics unavailable: staying in VGA text mode 80x25\n",
+                         VGA_YELLOW, COLOR_DEFAULT);
+            klog_print(KLOG_WARNING, "[video] VBE switch failed, VGA text mode 80x25\n");
+        }
+    }
+
     /* The interactive shell is a separate user-space program (programs/
      * shell/shell.elf). Run it as the init process (pid 1) on the boot
      * task so process/scheduler semantics stay the same as before. */

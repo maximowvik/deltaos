@@ -62,9 +62,9 @@ void scroll_screen(void);
  * by callers. Out-of-range coordinates are ignored. */
 void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short bg_color);
 
-/* Actual console size in character cells (80x25 in text mode, fewer
- * columns in the 800x600 graphics mode: 66). Used by TUI programs to
- * lay out its screens so nothing is clipped off-screen. */
+/* Actual console size in character cells (80x25 in text mode; for
+ * the 1024x768 graphics mode: 85x32). Used by TUI programs to lay out
+ * their screens so nothing is clipped off-screen. */
 unsigned vga_screen_cols(void);
 unsigned vga_screen_rows(void);
 

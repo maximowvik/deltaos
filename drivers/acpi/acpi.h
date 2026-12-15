@@ -53,6 +53,14 @@ typedef struct {
 } xsdt_t;
 
 typedef struct {
+    u8  address_space_id;
+    u8  register_bit_width;
+    u8  register_bit_offset;
+    u8  access_width;
+    u64 address;
+} acpi_gas_t;
+
+typedef struct {
     acpi_sdt_header_t header;
     u32 firmware_ctrl;
     u32 dsdt;
@@ -92,6 +100,10 @@ typedef struct {
     u16 iapc_boot_arch;
     u8  reserved2;
     u32 flags;
+    acpi_gas_t reset_reg;
+    u8  reset_value;
+    u8  arm_boot_arch[2];
+    u8  minor_revision;
 } fadt_t;
 #pragma pack(pop)
 
@@ -107,6 +119,11 @@ void acpi_reboot(void);
 /* Доступ к найденным данным (для отладки/шелла) */
 unsigned short acpi_pm1a_cnt_port(void);
 int acpi_available(void);
+
+/* ACPI event/SCI: кнопка питания и запуск перезагрузки/выключения
+ * из гипервизора (VirtualBox/QEMU ACPI shutdown). */
+int  acpi_poll_power_button(void);
+void acpi_install_irq(void);
 
 /* Debug helpers */
 u64 acpi_xsdt_addr(void);

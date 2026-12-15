@@ -24,7 +24,7 @@
   - [x] Добавить загрузчик через legacy режим (BIOS)
     - [x] Проверить передачу boot_info в legacy-пути (magic, fb.*, total_memory, rsdp)
     - [x] Добавить ACPI RSDP detection в legacy-грузчики (bootloader.asm, iso_boot.asm)
-    - [x] Проверить, что kernel читает fb_format от legacy-пути (VBE bpp=8)
+    - [x] Проверить, что kernel читает fb_format от legacy-пути (VBE 32/8 bpp)
     - [x] Добавить/расширить тест загрузки legacy (test-boot) на debugcon-метки
     - [x] Документация legacy-пути и поля fb_format в Documents/os/1.1.2-legacy-bootloader.md (+ индекс Documents/os/README.md)
     - [x] Собрать и прогнать test-boot + test-iso (регрессия UEFI)
@@ -507,6 +507,7 @@
   - [x] Исправить файловые проверки на read-only CD (`programs/common/testfs.h`, `test-iso` с `posixtest`)
   - [x] Добавить информативный BSOD (`kernel/bsod.{h,c}`, `SYS_BSOD=127`) и debug-программу `programs/bsod` (`/programs/debug/bsod.elf`)
   - [x] Тест `test-bsod-qemu`, обновление `test-*_qemu.py` и документация (`Documents/os/bsod-debug.md`)
+  - [x] Ctrl+Alt+Del на BSOD и ACPI-кнопка питания/SCI (PWRBTN_EN, IRQ9, каскад PIC, DSDT `_S5`, ACPI reset reg)
 
 ---
 

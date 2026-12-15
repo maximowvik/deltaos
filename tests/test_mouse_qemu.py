@@ -45,7 +45,7 @@ def check(condition, message):
 
 
 def pixel(pixels, x, y):
-    i = (y * 800 + x) * 3
+    i = (y * T.SCREEN_W + x) * 3
     return tuple(pixels[i:i + 3])
 
 
@@ -56,7 +56,7 @@ def cursor_box_has_icon(pixels, x, y, bg):
     non_bg = 0
     for yy in range(top, top + 24):
         for xx in range(left, left + 24):
-            if not (0 <= xx < 800 and 0 <= yy < 600):
+            if not (0 <= xx < T.SCREEN_W and 0 <= yy < T.SCREEN_H):
                 continue
             c = pixel(pixels, xx, yy)
             colors.add(c)
@@ -72,7 +72,7 @@ def box_is_background(pixels, x, y, bg):
     left, top = x - 1, y - 1
     for yy in range(top, top + 24):
         for xx in range(left, left + 24):
-            if 0 <= xx < 800 and 0 <= yy < 600:
+            if 0 <= xx < T.SCREEN_W and 0 <= yy < T.SCREEN_H:
                 if pixel(pixels, xx, yy) != bg:
                     return False
     return True
@@ -85,7 +85,7 @@ def parse_mouse_output(output):
 
 
 def find_background(pixels):
-    return pixel(pixels, 10, 580)
+    return pixel(pixels, 10, T.SCREEN_H - 20)
 
 
 def run(directory):
@@ -113,7 +113,7 @@ def run(directory):
 
             initial = guest.type_command("mouse")
             x0, y0, buttons0, packets0 = parse_mouse_output(initial)
-            check((x0, y0) == (400, 300),
+            check((x0, y0) == (T.SCREEN_W // 2, T.SCREEN_H // 2),
                   f"cursor not centered at boot: ({x0},{y0})")
             check(buttons0 == 0 and packets0 == 0,
                   f"unexpected initial mouse state: {initial!r}")
