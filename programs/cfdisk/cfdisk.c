@@ -28,8 +28,8 @@
  * copies it to /programs/cfdisk.elf on the FAT32 disk image (extra
  * sources: extra_sources.txt next to this file; see
  * Documents/PROGRAMS.md). Run in DeltaOS: cd programs, then
- * ./cfdisk.elf (a bare drive number may follow, e.g. ./cfdisk.elf 1;
- * default is the shell's current drive). Entry: delta_main() below
+ * ./cfdisk.elf sdb (or /dev/sdb; default is the current disk, with a
+ * disk chooser when several hard disks are present). Entry: delta_main() below
  * forwards to cfdisk_main(). */
 #include "libdelta.h"
 
@@ -998,18 +998,13 @@ static void draw_main(struct cfdisk_state *st, unsigned row_sel,
         const row_t *r = &rows[i];
         unsigned short fg = FG, bg = BG;
         char dev[24];
-        unsigned dl = 0;
         len = 0; line[0] = '\0';
         if (!r->is_free) {
             const mbr_entry_t *e = st->is_gpt ? 0 : &st->work[r->slot];
-            while (st->devname[dl] && dl + 1 < sizeof(dev)) {
-                dev[dl] = st->devname[dl];
-                ++dl;
-            }
-            dev[dl] = '\0';
-            dl = app_uint(dev, dl, st->is_gpt ? (unsigned)r->slot :
-                                          (unsigned)r->slot + 1);
-            (void)dl;
+            block_part_name(st->drive,
+                            st->is_gpt ? (unsigned)r->slot :
+                                         (unsigned)r->slot + 1,
+                            dev, sizeof(dev));
             len = app_field_text(line, len, dev, (unsigned)c.w_dev);
             if (c.show_boot)
                 len = app_field_text(line, len,
@@ -1561,9 +1556,11 @@ static void show_dump(struct cfdisk_state *st)
         for (i = 0; i < 4 && sl + 160 < sizeof(script); ++i) {
             static const char hexd[] = "0123456789abcdef";
             if (!st->work[i].present) continue;
-            p = st->devname; while (*p) script[sl++] = *p++;
-            line[0] = (char)('0' + i + 1); line[1] = '\0';
-            script[sl++] = line[0];
+            {
+                char pname[24];
+                block_part_name(st->drive, i + 1, pname, sizeof(pname));
+                p = pname; while (*p && sl + 1 < sizeof(script)) script[sl++] = *p++;
+            }
             p = " : start="; while (*p) script[sl++] = *p++;
             len = 0; line[0] = '\0';
             len = app_uint(line, len, st->work[i].start);
@@ -1597,10 +1594,12 @@ static void show_dump(struct cfdisk_state *st)
         build_rows(st);
         for (i = 0; i < row_count && sl + 180 < sizeof(script); ++i) {
             if (rows[i].is_free) continue;
-            p = st->devname; while (*p) script[sl++] = *p++;
-            len = 0; line[0] = '\0';
-            len = app_uint(line, len, (unsigned)rows[i].slot);
-            for (len = 0; line[len]; ++len) script[sl++] = line[len];
+            {
+                char pname[24];
+                block_part_name(st->drive, (unsigned)rows[i].slot,
+                                pname, sizeof(pname));
+                p = pname; while (*p && sl + 1 < sizeof(script)) script[sl++] = *p++;
+            }
             p = " : start="; while (*p) script[sl++] = *p++;
             len = 0; line[0] = '\0';
             len = app_uint(line, len, rows[i].start);
@@ -2172,9 +2171,7 @@ static int cfdisk_select_disk(unsigned current)
             block_name(d, nm, sizeof(nm));
             block_model(d, model, sizeof(model));
             human_size_spaced(sz, sizeof(sz), block_sector_count(d));
-            l = app_text(line, l, "Drive ");
-            l = app_uint(line, l, d);
-            l = app_text(line, l, ": /dev/");
+            l = app_text(line, l, "/dev/");
             l = app_text(line, l, nm[0] ? nm : "sd?");
             l = app_text(line, l, "  (");
             l = app_text(line, l, sz);
@@ -2306,18 +2303,6 @@ static int cfdisk_parse_disk_arg(const char *arg, unsigned *drive_out)
     }
     buf[n] = '\0';
     if (!n) return 0;
-    if (buf[0] >= '0' && buf[0] <= '9') {
-        unsigned v = 0, j;
-        for (j = 0; j < n; ++j) {
-            if (buf[j] < '0' || buf[j] > '9') return 0;
-            v = v * 10 + (unsigned)(buf[j] - '0');
-        }
-        if (v < BLOCK_DRIVE_COUNT) {
-            *drive_out = v;
-            return 1;
-        }
-        return 0;
-    }
     {
         char name[16];
         const char *p = buf;
@@ -2504,7 +2489,14 @@ int delta_main(unsigned drive)
     unsigned parsed;
     args[0] = '\0';
     (void)prog_args(args, sizeof(args));
-    if (args[0] && cfdisk_parse_disk_arg(args, &parsed)) {
+    if (args[0]) {
+        if (!cfdisk_parse_disk_arg(args, &parsed)) {
+            both_print("cfdisk: no such disk: ");
+            both_print(args);
+            both_print("\n");
+            both_print("usage: cfdisk.elf [sda|sdb|/dev/sda]\n");
+            return 0;
+        }
         drive = parsed;
         cfdisk_explicit_drive = 1;
     }

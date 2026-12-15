@@ -239,8 +239,8 @@ static void shell_help(void) {
     out("Available commands:\n", VGA_LIGHTCYAN);
     dbg_print("  ls [path], mkdir path, touch path, cat file\n  rm file, rm -rf path\n");
     dbg_print("  cd [path]    - Change directory (cd - returns to previous)\n");
-    dbg_print("  drives/lsblk - List IDE drives and their partitions (FAT/NTFS)\n");
-    dbg_print("  mkfs [-t fat32|exfat|deltafs] vol - Format volume, e.g. mkfs -t exfat 1p1:\n");
+    dbg_print("  drives/lsblk - List disks (sda, sdb...) and partitions (sda1...)\n");
+    dbg_print("  mkfs [-t fat32|exfat|deltafs] vol - Format volume, e.g. mkfs -t exfat sdb1:\n");
     dbg_print("  pwd          - Show current directory\n");
     dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
@@ -485,33 +485,16 @@ static void copy_string(char *dest, const char *src) {
     while ((*dest++ = *src++) != '\0') { }
 }
 
-/* Current directory for display: bare path on drive 0's auto volume so
- * the default "pwd" output stays "/..."; "N:/..." on other drives and
- * "NpM:/..." on a specific partition. */
+/* Current directory for display: always uses the canonical volume name,
+ * e.g. "sda:/NEWDIR" or "sdb1:/TEST". */
 static void print_cur_dir(void) {
-    unsigned drive = fs_get_cur_drive();
-    unsigned slot = fs_get_cur_slot();
-    if (drive || slot) {
-        char prefix[8];
-        unsigned n = 0;
-        prefix[n++] = (char)('0' + drive);
-        if (slot) {
-            char digits[4];
-            unsigned d = 0;
-            prefix[n++] = 'p';
-            if (!slot) digits[d++] = '0';
-            while (slot) { digits[d++] = (char)('0' + slot % 10); slot /= 10; }
-            while (d) prefix[n++] = digits[--d];
-        }
-        prefix[n++] = ':';
-        prefix[n] = '\0';
-        dbg_print(prefix);
-    }
-    dbg_print(fs_get_cur_dir());
+    char locator[FS_PATH_CAP];
+    fs_format_cur_locator(locator, sizeof(locator));
+    dbg_print(locator);
 }
 
 static void shell_cd(const char *arg) {
-    static char previous[FS_PATH_CAP]; /* always in "N:/bare" or "NpM:/bare" form */
+    static char previous[FS_PATH_CAP]; /* canonical "sda:/bare" or "sda1:/bare" */
     char old_locator[FS_PATH_CAP];
     char path[FS_PATH_CAP];
     unsigned old_drive;
@@ -541,39 +524,34 @@ static void shell_cd(const char *arg) {
     }
 }
 
-/* Parse a device argument for ELF programs: a bare drive
- * number (historical shell numbering 0..15) or a DOS letter ("C",
- * "C:"). Returns 1 (drive_out set), 0 (bad syntax / empty) or -1
- * (well-formed but no such device). */
+/* Parse a device argument for ELF programs: canonical disk name such as
+ * "sda", "/dev/sdb" (optionally with a trailing ':'). Returns 1 (drive_out
+ * set), 0 (not a device token / empty) or -1 (malformed/unknown device).
+ * Partition names are rejected because the ELF argument is a whole disk. */
 static int parse_drive_arg(const char *arg, unsigned *drive_out)
 {
-    unsigned drive = 0;
-    int digits = 0;
+    char spec[32];
+    unsigned n = 0, drive = 0, part = 0;
     while (*arg == ' ' || *arg == '\t') ++arg;
     if (!*arg) return 0;
-    if ((*arg >= 'A' && *arg <= 'Z') || (*arg >= 'a' && *arg <= 'z')) {
-        char letter = *arg++;
-        int slot;
-        if (*arg == ':') ++arg;
-        while (*arg == ' ' || *arg == '\t') ++arg;
-        if (*arg) return 0;
-        if (letter >= 'a' && letter <= 'z')
-            letter = (char)(letter - 'a' + 'A');
-        slot = block_drive_for_letter(letter);
-        if (slot < 0) return -1;
-        *drive_out = (unsigned)slot;
+    while (*arg && *arg != ' ' && *arg != '\t') {
+        if (n + 1 >= sizeof(spec)) return 0;
+        spec[n++] = *arg++;
+    }
+    spec[n] = '\0';
+    while (*arg == ' ' || *arg == '\t') ++arg;
+    if (*arg) return 0; /* more than one token: not a device argument */
+    if (spec[n - 1] == ':') spec[n - 1] = '\0';
+    if (!spec[0]) return 0;
+    if (block_resolve_name(spec, &drive, &part)) {
+        if (part != 0) return -1;
+        *drive_out = drive;
         return 1;
     }
-    while (*arg >= '0' && *arg <= '9') {
-        drive = drive * 10 + (unsigned)(*arg++ - '0');
-        ++digits;
-        if (drive > 1000) return -1;
-    }
-    while (*arg == ' ' || *arg == '\t') ++arg;
-    if (!digits || *arg) return 0;
-    if (drive >= BLOCK_DRIVE_COUNT) return -1;
-    *drive_out = drive;
-    return 1;
+    if (spec[0] == '/' && spec[1] == 'd' && spec[2] == 'e' &&
+        spec[3] == 'v' && spec[4] == '/')
+        return -1;
+    return 0;
 }
 
 
@@ -582,8 +560,8 @@ static int parse_drive_arg(const char *arg, unsigned *drive_out)
  * run an ELF program given by path (relative to cwd, like cat), falling
  * back to /programs/<basename> on the current volume. The rest of the
  * command line (after the optional device argument) is stored as the
- * program's argument string (SYS_GET_ARGS); id a bare drive number or a
- * DOS letter ("C", "C:") it selects the drive passed in EBX instead. */
+ * program's argument string (SYS_GET_ARGS); a canonical disk name such as
+ * "sda" or "/dev/sdb" selects the drive passed in EBX instead. */
 static void run_elf_command(const char *cmd)
 {
     char path[96];
@@ -655,13 +633,15 @@ static void run_elf_command(const char *cmd)
     for (p = path; *p; ++p)
         if (*p == '/') base = p + 1;
     {
-        /* Boot-disk locator uses the *current* drive number: on UEFI
-         * boots from SATA that is an AHCI slot (4), not IDE drive 0. */
+        /* Boot-disk locator uses the canonical name of the current disk,
+         * so AHCI/SATA and IDE disks are addressed uniformly (sda, sdb...). */
         static char boot_prefix[24];
         const char *const prefixes[2] = { boot_prefix, "/programs/" };
         unsigned k;
-        ksnprintf(boot_prefix, sizeof(boot_prefix), "%u:/programs/",
-                  fs_get_cur_drive());
+        char boot_dev[16];
+        block_name(fs_get_cur_drive(), boot_dev, sizeof(boot_dev));
+        ksnprintf(boot_prefix, sizeof(boot_prefix), "%s:/programs/",
+                  boot_dev[0] ? boot_dev : "sda");
         for (k = 0; k < 2; ++k) {
             char alt[96];
             unsigned m = 0;
@@ -1345,9 +1325,11 @@ static void shell_print_summary(void)
     out(" installed\n", VGA_LIGHTGRAY);
 
     if (fs_usage(&drive, &used_bytes, &total_bytes)) {
+        char dev[16];
+        block_name(drive, dev, sizeof(dev));
         shell_size(used_bytes, used, sizeof(used));
         shell_size(total_bytes, total, sizeof(total));
-        ksnprintf(line, sizeof(line), "Disk %u: ", drive);
+        ksnprintf(line, sizeof(line), "Disk %s: ", dev[0] ? dev : "?");
         out(line, VGA_CYAN);
         out(used, VGA_LIGHTGRAY);
         out(" used / ", VGA_LIGHTGRAY);
@@ -1357,8 +1339,10 @@ static void shell_print_summary(void)
         fs_volume_stat_t vs;
         unsigned boot = fs_get_cur_drive();
         if (fs_volume_stat(boot, 0, &vs) && vs.kind == FSK_ISO9660) {
+            char dev[16];
+            block_name(boot, dev, sizeof(dev));
             shell_size((uint64_t)vs.sectors * 512u, total, sizeof(total));
-            ksnprintf(line, sizeof(line), "CD/DVD %u: ", boot);
+            ksnprintf(line, sizeof(line), "CD/DVD %s: ", dev[0] ? dev : "?");
             out(line, VGA_CYAN);
             out(total, VGA_LIGHTGRAY);
             out(" ISO9660", VGA_LIGHTGRAY);

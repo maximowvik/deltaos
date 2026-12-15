@@ -4,9 +4,9 @@
 Boots a freshly built image (primary master, index=0) with a second
 FAT32 image on the secondary master (index=2, logical drive 1), then
 drives the PS/2 shell over QMP: `ls` must show BOOT.BIN/KERNEL.BIN,
-mkdir/touch/cd/pwd must work relative and absolute, `1:/...` must
-address the data disk, `cd -` must return across drives, and created
-entries must be visible on the host images afterwards.
+mkdir/touch/cd/pwd must work relative and absolute, `sdb:/...` must
+address the data disk (boot disk is sda), `cd -` must return across
+drives, and created entries must be visible on the host images afterwards.
 
 Run from any directory: python3 tests/test_fs_qemu.py
 Only Python stdlib plus the tools `make all` already needs (and mtools,
@@ -85,22 +85,22 @@ def scenario(directory):
 
         check(guest.type_command("cd NEWDIR") == b"", "cd printed unexpectedly")
         out = guest.type_command("pwd")
-        check(out == b"/NEWDIR\n", f"pwd after cd NEWDIR: {out!r}")
+        check(out == b"sda:/NEWDIR\n", f"pwd after cd NEWDIR: {out!r}")
         guest.type_command("cd ..")
         out = guest.type_command("pwd")
-        check(out == b"/\n", f"pwd after cd ..: {out!r}")
+        check(out == b"sda:/\n", f"pwd after cd ..: {out!r}")
 
-        out = guest.type_command("ls 1:/")
+        out = guest.type_command("ls sdb:/")
         check(b"[dir]  TEST\n" in out and b"[file] HELLO.TXT\n" in out,
-              f"ls 1:/ missing data-disk entries: {out!r}")
-        guest.type_command("cd 1:/TEST")
+              f"ls sdb:/ missing data-disk entries: {out!r}")
+        guest.type_command("cd sdb:/TEST")
         out = guest.type_command("pwd")
-        check(out == b"1:/TEST\n", f"pwd on the data drive: {out!r}")
+        check(out == b"sdb:/TEST\n", f"pwd on the data drive: {out!r}")
         check(guest.type_command("touch SECOND.TXT") == b"",
               "touch on the data drive printed unexpectedly")
 
         out = guest.type_command("cd -")
-        check(out == b"/\n", f"cd - back to the boot drive: {out!r}")
+        check(out == b"sda:/\n", f"cd - back to the boot drive: {out!r}")
         out = guest.type_command("ls")
         check(b"[dir]  NEWDIR\n" in out, f"ls after cd - missing NEWDIR: {out!r}")
     finally:

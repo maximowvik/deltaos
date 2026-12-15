@@ -78,17 +78,17 @@ int delta_main(unsigned drive)
           "missing stat_into");
     check(info.type == OBJ_TYPE_UNKNOWN, "missing out unknown");
 
-    check(delta_stat_into("0:", &info) == 1, "volume stat");
+    check(delta_stat_into("sda:", &info) == 1, "volume stat");
     check(info.type == OBJ_TYPE_VOLUME, "volume type");
     check((info.flags & VFS_OBJ_FLAG_VOLUME) != 0, "volume flag");
     check(info.reserved == 0, "volume reserved zero");
-    check(str_eq(info.name, "0:"), "volume name");
+    check(str_eq(info.name, "sda:"), "volume name");
     check(info.size > 0, "volume size");
     check((info.permissions & VFS_PERM_READ) != 0, "volume readable");
-    check(delta_get_type("0:") == OBJ_TYPE_VOLUME, "volume get_type");
-    check(delta_is_file("0:") == 0, "volume not file");
-    check(delta_stat("20:") == 0, "invalid volume");
-    check(delta_get_type("20:") == OBJ_TYPE_UNKNOWN,
+    check(delta_get_type("sda:") == OBJ_TYPE_VOLUME, "volume get_type");
+    check(delta_is_file("sda:") == 0, "volume not file");
+    check(delta_stat("sdz:") == 0, "invalid volume");
+    check(delta_get_type("sdz:") == OBJ_TYPE_UNKNOWN,
           "invalid volume unknown");
 
     if (fails) {

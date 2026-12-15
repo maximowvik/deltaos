@@ -516,6 +516,10 @@ void syscall_dispatch(struct syscall_regs *regs)
         block_name(a1, (char *)(uintptr_t)a2, a3);
         ret = 0;
         break;
+    case SYS_BLOCK_PART_NAME:
+        block_part_name(a1, a2, (char *)(uintptr_t)a3, a4);
+        ret = 0;
+        break;
     case SYS_FS_INVALIDATE:
         fs_invalidate_drive(a1);
         ret = 0;

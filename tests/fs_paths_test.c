@@ -140,10 +140,11 @@ int main(int argc, char **argv)
     expect_cd("NOPE/../DEEP", 0, "/ALPHA/BETA");
     expect_cd("../FILE.TXT/DEEP", 0, "/ALPHA/BETA");
     expect_cd("BAD*NAME", 0, "/ALPHA/BETA");
-    expect_cd("1:/", 0, "/ALPHA/BETA"); /* no second host disk */
-    expect_cd("0:OTHER", 0, "/ALPHA/BETA");
-    expect_cd("2:/", 0, "/ALPHA/BETA");
-    expect_cd("0:/OTHER", 1, "/OTHER");
+    expect_cd("sdb:/", 0, "/ALPHA/BETA"); /* no second host disk */
+    expect_cd("sda:OTHER", 0, "/ALPHA/BETA");
+    expect_cd("sdc:/", 0, "/ALPHA/BETA");
+    expect_cd("0:/OTHER", 0, "/ALPHA/BETA"); /* numeric locators are gone */
+    expect_cd("sda:/OTHER", 1, "/OTHER");
     expect_cd("", 1, "/");
     expect_cd("ALPHA/BETA", 1, "/ALPHA/BETA");
     expect_cd(NULL, 1, "/");

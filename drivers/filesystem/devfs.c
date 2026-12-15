@@ -1,7 +1,7 @@
 /* drivers/filesystem/devfs.c — устройства и блочные устройства (TODO 1.7.5).
  *
  * Статическая таблица открытых device/blockdev дескрипторов (без malloc),
- * VFS-точки монтирования /disks (имена block_name(): sda, sr1, fd0, md0)
+ * VFS-точки монтирования /disks (канонические имена block_name(): sda, sr0, fd0, md0)
  * и /dev (null, zero), а также обёртки delta_device_* / delta_blockdev_*.
  * Все размеры блочных устройств — в 512-байтных логических секторах
  * (как в block.h); ATAPI-приводы read-only, запись на них запрещена.
@@ -83,32 +83,10 @@ static int devfs_is_ro(unsigned drive)
     return block_kind(drive) == BLOCK_KIND_ATAPI;
 }
 
-static int devfs_parse_slot_name(const char *name, int *slot_out)
-{
-    uint32_t i = 4, value = 0;
-
-    if (!name || name[0] != 's' || name[1] != 'l' ||
-        name[2] != 'o' || name[3] != 't')
-        return 0;
-    if (!name[i])
-        return 0;
-    while (name[i]) {
-        if (name[i] < '0' || name[i] > '9')
-            return 0;
-        value = value * 10u + (uint32_t)(name[i] - '0');
-        if (value >= BLOCK_DRIVE_COUNT)
-            return 0;
-        i++;
-    }
-    *slot_out = (int)value;
-    return 1;
-}
-
 static int devfs_find_drive(const char *name)
 {
     unsigned d;
     char buf[16];
-    int slot;
 
     if (!name || !name[0])
         return -1;
@@ -120,9 +98,6 @@ static int devfs_find_drive(const char *name)
         if (buf[0] && devfs_streq(buf, name))
             return (int)d;
     }
-    if (devfs_parse_slot_name(name, &slot) && slot >= 0 &&
-        slot < (int)BLOCK_DRIVE_COUNT && block_present((unsigned)slot))
-        return slot;
     return -1;
 }
 

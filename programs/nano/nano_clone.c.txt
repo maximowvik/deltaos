@@ -8,7 +8,7 @@
  *
  * Files are handled as whole reads/writes via SYS_FILE_READ / SYS_FILE_WRITE
  * (libdelta fs_file_read/fs_file_write) on the shell's current volume, so
- * paths are shell-relative or prefixed "N:/..." / "NpM:/...". Ctrl+letter
+ * paths are shell-relative or prefixed "sda:/..." / "sda1:/...". Ctrl+letter
  * shortcuts are detected with the keyboard modifier state (SYS_GET_MODS)
  * because the PS/2 driver returns plain ASCII for Ctrl+letter.
  *
@@ -477,7 +477,7 @@ static void show_help(void)
         "  This DeltaOS port holds the whole file in memory.",
         "  Read File (^R) opens by name, Write Out (^O) saves.",
         "",
-        "  Paths are shell-relative or prefixed N:/ (drive/partition).",
+        "  Paths are shell-relative or prefixed sda:/ (disk/partition).",
         "  Ctrl shortcuts need the modifier state (SYS_GET_MODS /",
         "  libdelta keyboard_mods), because the PS/2 driver returns",
         "  plain ASCII for Ctrl+letter.",

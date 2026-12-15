@@ -3,14 +3,14 @@
 
 Layout (logical drive numbering used by the shell):
   0  index=0 primary master  boot FAT32 disk (built by make)
-  1  index=2 secondary master, MBR disk with a FAT16 partition 1p1
-     and (when mkntfs/ntfscp are available) an NTFS partition 1p2
+  1  index=2 secondary master, MBR disk sdb with a FAT16 partition sdb1
+     and (when mkntfs/ntfscp are available) an NTFS partition sdb2
   2  index=1 primary slave   whole-disk NTFS image (when tools exist)
   3  index=3 secondary slave blank disk for the cfdisk create/write test
 
 Checks: `drives`/`lsblk` list all attached disks and partitions with
 filesystem types and labels; `ls`/`cat`/`cd`/`pwd` work on FAT and on
-read-only NTFS volumes including NpM: addressing; NTFS writes are
+read-only NTFS volumes addressed by disk names; NTFS writes are
 refused; cfdisk can create a partition on the blank disk, write it
 (confirmed), and the result is visible in `drives` and in the host
 image's MBR afterwards.
@@ -126,6 +126,8 @@ def scenario(directory):
     # Drive 3 (secondary slave): blank disk for cfdisk.
     blank = directory / "blank.img"
     run(["truncate", "-s", "32M", str(blank)])
+    ntfs_drive = "sdc"
+    blank_drive = "sdd" if have_ntfs_disk else "sdc"
 
     serial = directory / "serial.log"
     qmp_path = directory / "qmp.sock"
@@ -150,58 +152,59 @@ def scenario(directory):
         print("Booted and reached shell", flush=True)
 
         out = guest.type_command("drives")
-        check(b"Drive 0" in out, f"drives missing drive 0: {out!r}")
-        check(b"Drive 1" in out, f"drives missing drive 1: {out!r}")
-        check(b"1p1" in out and b"FAT16" in out,
-              f"drives missing FAT partition 1p1: {out!r}")
+        check(b"sda:" in out, f"drives missing sda: {out!r}")
+        check(b"sdb:" in out, f"drives missing sdb: {out!r}")
+        check(b"sdb1" in out and b"FAT16" in out,
+              f"drives missing FAT partition sdb1: {out!r}")
         check(b"DATA1" in out, f"drives missing DATA1 label: {out!r}")
         if have_ntfs_disk:
-            check(b"Drive 2" in out and b"NTFS" in out,
-                  f"drives missing NTFS drive 2: {out!r}")
+            check(b"sdc:" in out and b"NTFS" in out,
+                  f"drives missing NTFS disk sdc: {out!r}")
         out = guest.type_command("lsblk")
-        check(b"1p1" in out, f"lsblk missing 1p1: {out!r}")
+        check(b"NAME sdb:" in out and b"sdb1" in out,
+              f"lsblk missing sdb/sdb1: {out!r}")
 
         # FAT partition addressing.
-        out = guest.type_command("ls 1p1:/")
-        check(b"HELLO.TXT" in out, f"ls 1p1:/ missing HELLO.TXT: {out!r}")
-        out = guest.type_command("cat 1p1:/HELLO.TXT")
+        out = guest.type_command("ls sdb1:/")
+        check(b"HELLO.TXT" in out, f"ls sdb1:/ missing HELLO.TXT: {out!r}")
+        out = guest.type_command("cat sdb1:/HELLO.TXT")
         check(b"hello fat partition" in out, f"cat on FAT partition: {out!r}")
-        guest.type_command("cd 1p1:/")
+        guest.type_command("cd sdb1:/")
         out = guest.type_command("pwd")
-        check(out == b"1p1:/\n", f"pwd on 1p1: {out!r}")
-        guest.type_command("cd /")
+        check(out == b"sdb1:/\n", f"pwd on sdb1: {out!r}")
+        guest.type_command("cd sda:/")
 
         # NTFS partition on the multi-partition disk.
         if have_ntfs_part:
-            out = guest.type_command("cat 1p2:/hello.txt")
+            out = guest.type_command("cat sdb2:/hello.txt")
             check(b"hello ntfs world" in out and b"second line" in out,
                   f"cat on NTFS partition: {out!r}")
 
-        # Whole-disk NTFS on drive 2: list, cat, cd, read-only writes.
+        # Whole-disk NTFS on the third disk: list, cat, cd, read-only writes.
         if have_ntfs_disk:
-            out = guest.type_command("ls 2:/")
-            check(b"hello.txt" in out, f"ls 2:/ (NTFS) missing hello.txt: {out!r}")
+            out = guest.type_command("ls sdc:/")
+            check(b"hello.txt" in out, f"ls sdc:/ (NTFS) missing hello.txt: {out!r}")
             check(b"$MFT" not in out, f"NTFS system files leaked: {out!r}")
-            out = guest.type_command("cat 2:/hello.txt")
+            out = guest.type_command("cat sdc:/hello.txt")
             check(b"hello ntfs world\nsecond line\n" in out,
                   f"cat NTFS file: {out!r}")
-            guest.type_command("cd 2:/")
+            guest.type_command("cd sdc:/")
             out = guest.type_command("pwd")
-            check(out == b"2:/\n", f"pwd on NTFS drive: {out!r}")
-            out = guest.type_command("touch 2:/NEW.TXT")
+            check(out == b"sdc:/\n", f"pwd on NTFS disk: {out!r}")
+            out = guest.type_command("touch sdc:/NEW.TXT")
             check(b"Read-only" in out, f"NTFS write must be refused: {out!r}")
-            guest.type_command("cd 0:/")
+            guest.type_command("cd sda:/")
 
         # Make sure ./cfdisk.elf resolves through the current volume's
         # /programs fallback even when the NTFS checks above were skipped.
-        guest.type_command("cd 0:/")
+        guest.type_command("cd sda:/")
 
         # cfdisk on the blank drive 3, driven exactly like the Linux
         # original: n (new) -> ENTER accepts the default partition size,
         # W (write) -> type "yes" -> ENTER confirms, q quits.
         # Type the command line by hand: type_command would wait for the
         # next prompt, which only returns after cfdisk quits.
-        for ch in "./cfdisk.elf 3":
+        for ch in f"./cfdisk.elf {blank_drive}":
             if ch == " ":
                 guest.key("spc")
             elif ch == ".":
@@ -231,8 +234,9 @@ def scenario(directory):
         guest.wait_for(re.escape(T.PROMPT), seconds=30)
         time.sleep(0.2 * SCALE)
         out = guest.type_command("drives")
-        check(b"3p1" in out and b"FAT32" in out,
-              f"cfdisk-created partition not listed by drives: {out!r}")
+        expect_part = (blank_drive + "1").encode()
+        check(expect_part in out and b"FAT32" in out,
+              f"cfdisk-created partition {expect_part!r} not listed by drives: {out!r}")
     finally:
         if qmp is not None:
             qmp.close()

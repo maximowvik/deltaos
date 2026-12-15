@@ -128,4 +128,50 @@ int block_kind(unsigned drive)
 {
     return drive == 0 ? BLOCK_KIND_IDE : BLOCK_KIND_NONE;
 }
+void block_name(unsigned drive, char *buffer, unsigned capacity)
+{
+    unsigned i = 0;
+    const char *src = drive == 0 ? "sda" : "";
+    if (!buffer || !capacity) return;
+    while (src[i] && i + 1 < capacity) { buffer[i] = src[i]; ++i; }
+    buffer[i] = '\0';
+}
+void block_part_name(unsigned drive, unsigned part, char *buffer,
+                     unsigned capacity)
+{
+    unsigned i = 0, n = 0;
+    char digits[12];
+    if (!buffer || !capacity) return;
+    buffer[0] = '\0';
+    if (drive != 0) return;
+    buffer[i++] = 's'; buffer[i++] = 'd'; buffer[i++] = 'a';
+    if (part) {
+        while (part) { digits[n++] = (char)('0' + part % 10); part /= 10; }
+        while (n && i + 1 < capacity) buffer[i++] = digits[--n];
+    }
+    if (i >= capacity) i = capacity - 1;
+    buffer[i] = '\0';
+}
+int block_resolve_name(const char *name, unsigned *drive_out,
+                       unsigned *part_out)
+{
+    unsigned part = 0, n = 0;
+    const char *p = name;
+    if (!name || !*name) return 0;
+    if (p[0] == '/' && p[1] == 'd' && p[2] == 'e' && p[3] == 'v' && p[4] == '/')
+        p += 5;
+    if (!(p[0] == 's' && p[1] == 'd' && p[2] == 'a')) return 0;
+    p += 3;
+    while (*p) {
+        if (*p < '0' || *p > '9') return 0;
+        part = part * 10u + (unsigned)(*p - '0');
+        ++n;
+        ++p;
+    }
+    if (n == 0) part = 0;
+    else if (part == 0) return 0;
+    if (drive_out) *drive_out = 0;
+    if (part_out) *part_out = part;
+    return 1;
+}
 unsigned block_boot_slot(void) { return 0; }

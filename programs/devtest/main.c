@@ -46,10 +46,10 @@ int delta_main(unsigned drive)
           info.type == OBJ_TYPE_DIRECTORY, "stat /disks dir");
     check(delta_stat_into("/disks/sda", &info) == 1 &&
           info.type == OBJ_TYPE_BLOCKDEV, "stat /disks/sda");
-    check(delta_stat_into("/disks/sr1", &info) == 1 &&
+    check(delta_stat_into("/disks/sr0", &info) == 1 &&
           info.type == OBJ_TYPE_BLOCKDEV &&
           (info.flags & VFS_OBJ_FLAG_READONLY) != 0,
-          "stat /disks/sr1 readonly");
+          "stat /disks/sr0 readonly");
     check(delta_stat_into("/dev/null", &info) == 1 &&
           info.type == OBJ_TYPE_DEVICE, "stat /dev/null");
     check(delta_stat_into("/dev/zero", &info) == 1 &&
@@ -75,21 +75,21 @@ int delta_main(unsigned drive)
         check(delta_blockdev_close(fd) < 0, "blockdev double close");
     }
 
-    /* blockdev API: read-only ATAPI sr1 */
-    fd = delta_blockdev_open("/disks/sr1");
-    check(fd >= 0, "blockdev open sr1");
+    /* blockdev API: read-only ATAPI sr0 */
+    fd = delta_blockdev_open("/disks/sr0");
+    check(fd >= 0, "blockdev open sr0");
     if (fd >= 0) {
         memset(&bdi, 0, sizeof(bdi));
         check(delta_blockdev_info_into(fd, &bdi) == 1 &&
               bdi.total_blocks > 0 && bdi.block_size == 512,
-              "blockdev info sr1");
+              "blockdev info sr0");
         check(delta_blockdev_read(fd, buf, 1, 0) == 1,
-              "blockdev read sr1 sector 0");
+              "blockdev read sr0 sector 0");
         memset(buf, 0x5A, sizeof(buf));
         check(delta_blockdev_write(fd, buf, 1, 0) < 0,
-              "blockdev write sr1 refused");
-        check(delta_blockdev_flush(fd) == 0, "blockdev flush sr1");
-        check(delta_blockdev_close(fd) == 0, "blockdev close sr1");
+              "blockdev write sr0 refused");
+        check(delta_blockdev_flush(fd) == 0, "blockdev flush sr0");
+        check(delta_blockdev_close(fd) == 0, "blockdev close sr0");
     }
     check(delta_blockdev_open("/disks/missing") < 0,
           "blockdev open missing");
@@ -138,17 +138,17 @@ int delta_main(unsigned drive)
         check(delta_device_close(fd) == 0, "device close sda");
     }
 
-    /* device API: read-only ATAPI sr1 */
-    check(delta_device_open("/disks/sr1", SYS_O_RDWR) < 0,
-          "device open sr1 rdwr refused");
-    fd = delta_device_open("/disks/sr1", SYS_O_RDONLY);
-    check(fd >= 0, "device open sr1 rdonly");
+    /* device API: read-only ATAPI sr0 */
+    check(delta_device_open("/disks/sr0", SYS_O_RDWR) < 0,
+          "device open sr0 rdwr refused");
+    fd = delta_device_open("/disks/sr0", SYS_O_RDONLY);
+    check(fd >= 0, "device open sr0 rdonly");
     if (fd >= 0) {
         check(delta_device_read(fd, buf, 16) == 16,
-              "device read sr1 16 bytes");
+              "device read sr0 16 bytes");
         check(delta_device_write(fd, "x", 1) < 0,
-              "device write sr1 refused");
-        check(delta_device_close(fd) == 0, "device close sr1");
+              "device write sr0 refused");
+        check(delta_device_close(fd) == 0, "device close sr0");
     }
     check(delta_device_close(-1) < 0, "device close invalid fd");
     check(delta_device_open("/dev/missing", SYS_O_RDONLY) < 0,

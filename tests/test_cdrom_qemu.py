@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Headless QEMU test: read-only ISO9660 on a CD/DVD-ROM (ATAPI).
 
-Two scenarios, both driven over QMP through the PS/2 shell:
+Three scenarios, all driven over QMP through the PS/2 shell:
 
 1. Boot from the FAT32 HDD (index=0) with the boot ISO attached as a
    CD-ROM on the secondary master (index=2, logical drive 1):
    `lsblk` must report the unit as a cdrom with an ISO9660 volume,
-   `ls 1:/` must list the ISO files (version suffixes stripped), and
-   `touch 1:/NEW.TXT` must be refused as read-only.
+   `ls sr0:/` must list the ISO files (version suffixes stripped), and
+   `touch sr0:/NEW.TXT` must be refused as read-only.
 2. Boot from the CD alone (`-boot order=d`, no HDD): the CD becomes
    the default drive, so a bare `ls` must list its files and writes
    must be refused too.
+3. Boot from the CD with a blank HDD attached (VirtualBox-like setup):
+   the shell still defaults to the CD, but cfdisk must ignore the
+   ATAPI drive, automatically open the hard disk and write a partition
+   table there.
 
 Run from any directory: python3 tests/test_cdrom_qemu.py
 Only Python stdlib plus the tools `make iso` already needs are
@@ -21,9 +25,11 @@ whose QMP/Guest helpers are reused.
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_status_qemu as T
@@ -82,19 +88,19 @@ def scenario_hdd_boot(directory, boot_img, iso_img):
         check(b"cdrom" in out, f"lsblk must mark the CD drive: {out!r}")
         check(b"ISO9660" in out, f"lsblk must report ISO9660: {out!r}")
 
-        out = guest.type_command("ls 1:/")
-        check_iso_listing(out, "ls 1:/")
+        out = guest.type_command("ls sr0:/")
+        check_iso_listing(out, "ls sr0:/")
 
-        guest.type_command("cd 1:/")
+        guest.type_command("cd sr0:/")
         out = guest.type_command("pwd")
-        check(out == b"1:/\n", f"pwd on the CD drive: {out!r}")
+        check(out == b"sr0:/\n", f"pwd on the CD drive: {out!r}")
         out = guest.type_command("ls")
-        check_iso_listing(out, "bare ls after cd 1:/")
+        check_iso_listing(out, "bare ls after cd sr0:/")
 
-        out = guest.type_command("touch 1:/NEW.TXT")
+        out = guest.type_command("touch sr0:/NEW.TXT")
         check(b"Read-only" in out,
               f"touch on CD must be refused as read-only, got {out!r}")
-        out = guest.type_command("mkdir 1:/NEWDIR")
+        out = guest.type_command("mkdir sr0:/NEWDIR")
         check(b"Read-only" in out,
               f"mkdir on CD must be refused as read-only, got {out!r}")
     finally:
@@ -118,6 +124,69 @@ def scenario_cd_boot(directory, iso_img):
         stop_guest(qmp, process)
 
 
+def scenario_cd_boot_with_hdd(directory, iso_img):
+    """Boot from CD with a blank HDD attached (like VirtualBox: the
+    default shell drive is the CD-ROM, but cfdisk must open the HDD)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    blank = directory / "blank.img"
+    with open(blank, "wb") as f:
+        f.truncate(32 * 1024 * 1024)
+    guest, qmp, process = boot_guest(directory, [
+        "-cdrom", str(iso_img),
+        "-drive", f"file={blank},format=raw,if=ide,index=0",
+        "-boot", "order=d",
+    ])
+    try:
+        print("Booted from CD with HDD attached", flush=True)
+        out = guest.type_command("lsblk")
+        check(b"cdrom" in out, f"lsblk missing cdrom: {out!r}")
+        check(b"disk" in out, f"lsblk missing hard disk: {out!r}")
+
+        for ch in "./cfdisk.elf":
+            if ch == ".":
+                guest.key("dot")
+            elif ch == "/":
+                guest.key("slash")
+            else:
+                guest.key(ch)
+            guest.wait_for(re.escape(ch.encode()))
+            time.sleep(0.09 * SCALE)
+        guest.key("ret")
+        guest.wait_for(b"\n")
+        time.sleep(0.7 * SCALE)
+        # No chooser expected: the only hard disk is selected by default.
+        guest.key("n")
+        time.sleep(0.4 * SCALE)
+        guest.key("ret")
+        time.sleep(0.4 * SCALE)
+        guest.key("w", shifted=True)
+        time.sleep(0.4 * SCALE)
+        for ch in "yes":
+            guest.key(ch)
+            time.sleep(0.15 * SCALE)
+        guest.key("ret")
+        time.sleep(0.5 * SCALE)
+        guest.key("q")
+        guest.wait_for(re.escape(T.PROMPT), seconds=30)
+        time.sleep(0.2 * SCALE)
+
+        out = guest.type_command("drives")
+        check(b"sda1" in out,
+              f"cfdisk did not create partition on HDD: {out!r}")
+    finally:
+        stop_guest(qmp, process)
+
+    with open(blank, "rb") as f:
+        sector = f.read(512)
+    check(sector[510] == 0x55 and sector[511] == 0xAA,
+          "Hdd MBR signature is missing after cfdisk on CD boot")
+    check(sector[446 + 4] == 0x0C,
+          f"HDD partition type 0x{sector[446 + 4]:02X}, expected 0x0C")
+    start, count = struct.unpack_from("<II", sector, 446 + 8)
+    check(start >= 1 and count > 0 and start + count <= 32 * 1024 * 1024 // 512,
+          f"HDD partition extent start={start} count={count} is implausible")
+
+
 def scenario(directory):
     build = directory / "build"
     subprocess.run(["make", f"BUILD_DIR={build}", "all", "iso"], cwd=ROOT,
@@ -129,6 +198,7 @@ def scenario(directory):
 
     scenario_hdd_boot(directory / "hdd", boot, iso)
     scenario_cd_boot(directory / "cd", iso)
+    scenario_cd_boot_with_hdd(directory / "cd-hdd", iso)
 
 
 def main():

@@ -1,6 +1,6 @@
 /* Host test for devices/block devices (TODO 1.7.5): devfs /disks and /dev
  * VFS backend, blockdev_info_t, delta_blockdev_* and delta_device_* on a
- * mocked block layer (drive 0 = writable sda, drive 1 = read-only sr1). */
+ * mocked block layer (drive 0 = writable sda, drive 1 = read-only sr0). */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -86,7 +86,7 @@ void block_model(unsigned drive, char *buffer, unsigned capacity)
 
 void block_name(unsigned drive, char *buffer, unsigned capacity)
 {
-    const char *src = drive == 0 ? "sda" : drive == 1 ? "sr1" : "?";
+    const char *src = drive == 0 ? "sda" : drive == 1 ? "sr0" : "?";
     unsigned i = 0;
     if (!buffer || capacity == 0)
         return;
@@ -95,6 +95,44 @@ void block_name(unsigned drive, char *buffer, unsigned capacity)
         i++;
     }
     buffer[i] = '\0';
+}
+
+void block_part_name(unsigned drive, unsigned part, char *buffer,
+                     unsigned capacity)
+{
+    const char *base = drive == 0 ? "sda" : drive == 1 ? "sr0" : "";
+    unsigned i = 0, n = 0;
+    char digits[12];
+    if (!buffer || capacity == 0) return;
+    buffer[0] = '\0';
+    while (base[i] && i + 1 < capacity) { buffer[i] = base[i]; i++; }
+    if (part) {
+        while (part) { digits[n++] = (char)('0' + part % 10); part /= 10; }
+        while (n && i + 1 < capacity) buffer[i++] = digits[--n];
+    }
+    buffer[i] = '\0';
+}
+
+int block_resolve_name(const char *name, unsigned *drive_out,
+                       unsigned *part_out)
+{
+    const char *p = name;
+    unsigned part = 0, digits = 0;
+    if (!name || !*name) return 0;
+    if (p[0] == '/' && p[1] == 'd' && p[2] == 'e' && p[3] == 'v' && p[4] == '/')
+        p += 5;
+    if (!(p[0] == 's' && p[1] == 'd' && p[2] == 'a')) return 0;
+    p += 3;
+    while (*p) {
+        if (*p < '0' || *p > '9') return 0;
+        part = part * 10u + (unsigned)(*p - '0');
+        digits++;
+        p++;
+    }
+    if (digits && !part) return 0;
+    if (drive_out) *drive_out = 0;
+    if (part_out) *part_out = part;
+    return 1;
 }
 
 int block_read(unsigned drive, uint32_t lba, void *buffer)
@@ -181,20 +219,20 @@ static int test_vfs_nodes(void)
           (info.permissions & VFS_PERM_READ) != 0 &&
           (info.permissions & VFS_PERM_WRITE) != 0, "stat /disks/sda");
     CHECK(vfs_is_blockdev("/disks/sda") == 1, "is_blockdev sda");
-    CHECK(vfs_get_type("/disks/sr1") == OBJ_TYPE_BLOCKDEV,
-          "get_type sr1 blockdev");
-    CHECK(vfs_stat("/disks/sr1", &info) == 1 &&
+    CHECK(vfs_get_type("/disks/sr0") == OBJ_TYPE_BLOCKDEV,
+          "get_type sr0 blockdev");
+    CHECK(vfs_stat("/disks/sr0", &info) == 1 &&
           info.type == OBJ_TYPE_BLOCKDEV &&
-          strcmp(info.name, "sr1") == 0 && info.size == 8u * 512u &&
+          strcmp(info.name, "sr0") == 0 && info.size == 8u * 512u &&
           (info.flags & VFS_OBJ_FLAG_READONLY) != 0 &&
-          (info.permissions & VFS_PERM_WRITE) == 0, "stat /disks/sr1");
+          (info.permissions & VFS_PERM_WRITE) == 0, "stat /disks/sr0");
     CHECK(vfs_stat("/disks/missing", &info) == 0, "stat missing disk");
     CHECK(vfs_stat("/disks/sd", &info) == 0, "stat bad disk name");
 
     memset(&ls, 0, sizeof(ls));
     CHECK(vfs_list_dir("/disks", list_cb, &ls) == 1 && ls.count == 2 &&
           list_has(&ls, "sda", OBJ_TYPE_BLOCKDEV) &&
-          list_has(&ls, "sr1", OBJ_TYPE_BLOCKDEV), "list /disks");
+          list_has(&ls, "sr0", OBJ_TYPE_BLOCKDEV), "list /disks");
 
     CHECK(vfs_stat("/dev", &info) == 1 &&
           info.type == OBJ_TYPE_DIRECTORY, "stat /dev dir");
@@ -247,22 +285,22 @@ static int test_blockdev_api(void)
     CHECK(devfs_blockdev_open("/dev/null") == -1,
           "blockdev open on char device rejected");
 
-    fd = devfs_blockdev_open("/disks/sr1");
-    CHECK(fd >= 0, "blockdev open sr1");
+    fd = devfs_blockdev_open("/disks/sr0");
+    CHECK(fd >= 0, "blockdev open sr0");
     memset(&info, 0, sizeof(info));
     CHECK(devfs_blockdev_info(fd, &info) == 1 &&
           info.total_blocks == CD_SECTORS &&
           info.block_size == BLOCK_SECTOR_SIZE &&
-          strcmp(info.model, "MOCK CD") == 0, "blockdev info sr1");
+          strcmp(info.model, "MOCK CD") == 0, "blockdev info sr0");
     memset(rbuf, 0, sizeof(rbuf));
     CHECK(devfs_blockdev_read(fd, rbuf, 1, 0) == 1 &&
           rbuf[0] == cd_disk[0] && rbuf[511] == cd_disk[511],
-          "blockdev read sr1");
+          "blockdev read sr0");
     memset(wbuf, 0x5A, sizeof(wbuf));
     CHECK(devfs_blockdev_write(fd, wbuf, 1, 0) == -1,
-          "blockdev write sr1 read-only refused");
-    CHECK(devfs_blockdev_flush(fd) == 0, "blockdev flush sr1");
-    CHECK(devfs_blockdev_close(fd) == 0, "blockdev close sr1");
+          "blockdev write sr0 read-only refused");
+    CHECK(devfs_blockdev_flush(fd) == 0, "blockdev flush sr0");
+    CHECK(devfs_blockdev_close(fd) == 0, "blockdev close sr0");
     return 0;
 }
 
@@ -306,18 +344,18 @@ static int test_device_api(void)
     CHECK(devfs_device_close(fd) == 0, "device close sda 2");
 
     /* read-only ATAPI via device API */
-    CHECK(devfs_device_open("/disks/sr1", SYS_O_RDWR) == -1,
-          "device open sr1 rdwr refused");
-    CHECK(devfs_device_open("/disks/sr1", SYS_O_WRONLY) == -1,
-          "device open sr1 wronly refused");
-    fd = devfs_device_open("/disks/sr1", SYS_O_RDONLY);
-    CHECK(fd >= 0, "device open sr1 rdonly");
+    CHECK(devfs_device_open("/disks/sr0", SYS_O_RDWR) == -1,
+          "device open sr0 rdwr refused");
+    CHECK(devfs_device_open("/disks/sr0", SYS_O_WRONLY) == -1,
+          "device open sr0 wronly refused");
+    fd = devfs_device_open("/disks/sr0", SYS_O_RDONLY);
+    CHECK(fd >= 0, "device open sr0 rdonly");
     memset(rbuf, 0, sizeof(rbuf));
     CHECK(devfs_device_read(fd, rbuf, 8) == 8 &&
-          memcmp(rbuf, cd_disk, 8) == 0, "device read sr1");
+          memcmp(rbuf, cd_disk, 8) == 0, "device read sr0");
     CHECK(devfs_device_write(fd, "x", 1) == -1,
-          "device write sr1 refused");
-    CHECK(devfs_device_close(fd) == 0, "device close sr1");
+          "device write sr0 refused");
+    CHECK(devfs_device_close(fd) == 0, "device close sr0");
 
     /* /dev/null and /dev/zero */
     fd = devfs_device_open("/dev/null", SYS_O_RDWR);

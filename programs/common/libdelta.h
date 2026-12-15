@@ -112,7 +112,7 @@ void fs_invalidate_drive(unsigned drive);
 unsigned fs_get_cur_drive(void);
 
 /* Whole-file I/O on the shell's current volume (paths relative to the
- * shell's cwd, or "N:/..." / "NpM:/..." with an explicit prefix; see
+ * shell's cwd, or "sda:/..." / "sda1:/..." with an explicit prefix; see
  * Documents/PROGRAMS.md §5). fs_file_read copies up to capacity bytes
  * into buffer and stores the actual byte count in *out_len (may be NULL);
  * fs_file_write creates/truncates the file. Both return 1 on success.

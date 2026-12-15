@@ -17,7 +17,9 @@
   небольших экранах; поддерживаются MBR и стандартный GPT (создание,
   удаление и запись с пересчётом CRC primary/backup); при нескольких
   дисках cfdisk открывает выбор диска (пункт `[Disks]`/клавиша `D`),
-  также понимает `/dev/sdX` в качестве аргумента;
+  также понимает `/dev/sdX` в качестве аргумента. CD/DVD-ROM (ATAPI)
+  не редактируются и исключаются из выбора: при загрузке с CD без
+  аргумента cfdisk автоматически открывает жёсткий диск;
 - `programs/nano/` — текстовый редактор в стиле GNU nano на целых файлах
   (`SYS_FILE_READ`/`SYS_FILE_WRITE`) с Ctrl-хоткеями через `SYS_GET_MODS`;
   имя файла передаётся командной строкой: `./nano.elf /notes.txt`
@@ -141,26 +143,26 @@ int delta_main(unsigned drive)   /* drive — аргумент от shell, см.
 
 Разбор аргумента в shell (`kernel/shell.c`, `parse_drive_arg`):
 
-- первый аргумент после имени программы, если это голое число или буква
-  DOS-диска (`./hello.elf 1`, `./cfdisk.elf C`, `C:`), трактуется как диск;
+- первый аргумент после имени программы, если это каноническое имя
+  диска (`./hello.elf sda`, `./cfdisk.elf sdb`, `/dev/sda`), трактуется как диск;
 - **весь остальной хвост** командной строки shell кладёт в статический
   буфер, доступный программе через `SYS_GET_ARGS` (обёртка `prog_args()`).
   Это позволяет передать имя файла: `./nano.elf /notes.txt`;
 - несуществующее устройство → `exec: no such device`;
-- нечисловой аргумент (например, имя файла) больше **не** вызывает
+- не являющийся именем диска аргумент (например, имя файла) не вызывает
   `usage`: он интерпретируется как аргумент программы;
 - запуск возможен только для команд вида `./имя`, `имя.elf` или
   `/путь/имя.elf` (функция `is_elf_command`): голое `hello` без `./` и без
   суффикса `.elf` shell не запустит — `PATH` в DeltaOS нет;
 - если файл не найден по указанному пути, shell пробует запасные варианты
-  `0:/programs/<базовое имя>` и `/programs/<базовое имя>` на текущем диске.
+  `sda:/programs/<базовое имя>` (имя текущего диска) и `/programs/<базовое имя>` на текущем диске.
 
 Запуск внутри DeltaOS:
 
 ```
 deltaos> cd programs
 deltaos> ./hello.elf
-deltaos> ./cfdisk.elf 1
+deltaos> ./cfdisk.elf sdb
 deltaos> ./cfdisk.elf /dev/sdd
 deltaos> /programs/cfdisk.elf C
 deltaos> ./nano.elf /notes.txt
@@ -356,8 +358,11 @@ int delta_get_cwd(char *buffer, unsigned capacity); /* текущий катал
 
 ### Блочные устройства
 
-Номера дисков (`drivers/filesystem/block.h`): 0–3 IDE, 4–11 AHCI,
+Внутренние слоты (`drivers/filesystem/block.h`): 0–3 IDE, 4–11 AHCI,
 12–13 флоппи, 14–15 программные RAID; размер сектора всегда 512 байт.
+Пользовательские имена везде канонические: `sda`, `sdb`, … для жёстких
+дисков, `sda1`, `sdb2` для разделов, `sr0` для CD/DVD, `fd0`, `md0`;
+для имён с цифрой на конце разделитель `p` (`nvme0n1p1`, `md0p1`).
 
 ```c
 int      block_present(unsigned drive);
@@ -366,9 +371,9 @@ void     block_model(unsigned drive, char *buf, unsigned cap);
 int      block_read(unsigned drive, uint32_t lba, void *buf);
 int      block_write(unsigned drive, uint32_t lba, const void *buf);
 int      block_kind(unsigned drive);              /* enum block_kind */
-void     block_name(unsigned drive, char *buf, unsigned cap); /* "sda", "sde" */
-char     block_letter(unsigned drive);            /* 'C'.. или 0 */
-int      block_drive_for_letter(char letter);     /* слот или -1 */
+void     block_name(unsigned drive, char *buf, unsigned cap); /* "sda", "sr0", "md0" */
+void     block_part_name(unsigned drive, unsigned part, char *buf, unsigned cap); /* "sda1", "nvme0n1p1" */
+int      block_resolve_name(const char *name, unsigned *drive, unsigned *part); /* "sda1" -> слот/раздел */
 unsigned fs_get_cur_drive(void);                  /* текущий диск shell */
 void     fs_invalidate_drive(unsigned drive);     /* после ручной правки таблиц! */
 ```
@@ -380,7 +385,7 @@ void     fs_invalidate_drive(unsigned drive);     /* после ручной п�
 
 С версии с сисколлами 19/20 программa может читать и писать **целые файлы**
 на текущем томе shell (FAT32/exFAT/DeltaFS). Пути — как в shell: относительно
-текущей директории, либо с префиксом `N:/...` / `NpM:/...`. NTFS доступна
+текущей директории, либо с префиксом `sda:/...` / `sda1:/...` (или `/dev/sda1:...`). NTFS доступна
 только на чтение (запись вернёт 0).
 
 ```c

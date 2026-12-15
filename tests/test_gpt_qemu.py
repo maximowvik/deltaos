@@ -240,7 +240,7 @@ def scenario(directory):
         time.sleep(0.2 * SCALE)
 
         out = guest.type_command("drives")
-        check(b"3p1" in out, f"GPT-created partition not listed: {out!r}")
+        check(b"sdb1" in out, f"GPT-created partition not listed: {out!r}")
     finally:
         if qmp is not None:
             qmp.close()

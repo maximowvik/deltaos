@@ -226,7 +226,7 @@ def run(directory):
         print(f"PASS: markers {MARKERS.decode()} in debugcon", flush=True)
         wait_prompt(serial, process)
         serial_data = serial.read_bytes() if serial.exists() else b""
-        check(b"Disk 4:" in serial_data,
+        check(b"Disk sda:" in serial_data,
               f"UEFI SATA disk summary missing: {serial_data[-800:]!r}")
         qmp = QMP(qmp_path, process)
         qmp.command("screendump", {"filename": str(shot)})

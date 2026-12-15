@@ -211,6 +211,13 @@ void block_name(unsigned drive, char *buffer, unsigned capacity)
     (void)sys_call3(SYS_BLOCK_NAME, drive, (uint32_t)buffer, capacity);
 }
 
+void block_part_name(unsigned drive, unsigned part, char *buffer,
+                     unsigned capacity)
+{
+    (void)sys_call4(SYS_BLOCK_PART_NAME, drive, part, (uint32_t)buffer,
+                    capacity);
+}
+
 char block_letter(unsigned drive)
 {
     return (char)sys_call1(SYS_BLOCK_LETTER, drive);

@@ -19,11 +19,15 @@
  *   12..13 floppy drives 0 and 1
  *   14..15 software RAID arrays (Linux md metadata 1.x)
  *
- * Drive letters (DOS style): floppies are A/B by index; hard-disk-like
- * devices (IDE/AHCI disks, RAID arrays) take C, D, E, ... in slot order.
- * When the system boots from a floppy drive, that drive is therefore
- * A (first) or B (second) and the first hard disk is still C; when it
- * boots from CD or HDD the first hard disk is C as before. */
+ * Canonical names in the whole system:
+ *   sda, sdb, ...   IDE/AHCI hard disks, numbered compactly in slot order
+ *   sda1, sdb2, ... partitions of those disks (number = partition slot)
+ *   sr0, sr1, ...   ATAPI CD/DVD-ROM units
+ *   fd0, fd1        floppy drives
+ *   md0, md1        software RAID arrays
+ * Names ending in a digit (nvme0n1, md0) get a 'p' separator for
+ * partitions (nvme0n1p1, md0p1), like Linux. DOS drive letters remain
+ * only as a compatibility helper in the block layer. */
 
 #define BLOCK_SECTOR_SIZE 512u
 #define BLOCK_DRIVE_COUNT 16
@@ -69,8 +73,18 @@ int block_phys_read(unsigned drive, uint32_t lba, void *buffer);
 int block_phys_write(unsigned drive, uint32_t lba, const void *buffer);
 
 int block_kind(unsigned drive); /* enum block_kind */
-/* Linux-ish device name without "/dev/": "sda", "fd0", "md0", ... */
+/* Canonical device name without "/dev/": "sda", "sr0", "fd0", "md0", ...
+ * Disk names compactly number present hard disks from "sda". */
 void block_name(unsigned drive, char *buffer, unsigned capacity);
+/* Canonical partition name: "sda1", "nvme0n1p1", "md0p1"; part==0
+ * returns the whole-disk name. */
+void block_part_name(unsigned drive, unsigned part, char *buffer,
+                     unsigned capacity);
+/* Resolve "sda", "sda1", "nvme0n1p1" (optionally prefixed with "/dev/")
+ * to a drive slot and partition number (0 = whole disk). Returns 1 on
+ * success, 0 when no present device matches. */
+int block_resolve_name(const char *name, unsigned *drive_out,
+                       unsigned *part_out);
 /* DOS drive letter ('A'..'Z') or 0 when absent/unlettered. */
 char block_letter(unsigned drive);
 int block_drive_for_letter(char letter); /* slot (>=0) or -1 */

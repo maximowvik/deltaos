@@ -2,6 +2,7 @@
 
 #include "vfs.h"
 #include "fs.h"
+#include "block.h"
 
 typedef struct vfs_mount {
     int used;
@@ -105,40 +106,17 @@ static void vfs_basename(const char *path, char *out)
 
 static int vfs_parse_volume(const char *path, unsigned *drive, unsigned *slot)
 {
-    const char *p;
-    unsigned d = 0, s = 0;
-
-    if (!path || path[0] < '0' || path[0] > '9')
-        return 0;
-    p = path;
-    while (*p >= '0' && *p <= '9') {
-        d = d * 10u + (unsigned)(*p - '0');
-        if (d > 4095u)
-            return 0;
-        p++;
+    char spec[32];
+    unsigned n = 0;
+    if (!path || !path[0]) return 0;
+    while (path[n] && path[n] != ':') {
+        if (n + 1 >= sizeof(spec)) return 0;
+        spec[n] = path[n];
+        ++n;
     }
-    if (*p == ':' && p[1] == '\0') {
-        *drive = d;
-        *slot = 0;
-        return 1;
-    }
-    if (*p == 'p' || *p == 'P') {
-        p++;
-        if (*p < '0' || *p > '9')
-            return 0;
-        while (*p >= '0' && *p <= '9') {
-            s = s * 10u + (unsigned)(*p - '0');
-            if (s > 4095u)
-                return 0;
-            p++;
-        }
-        if (*p == ':' && p[1] == '\0' && s > 0) {
-            *drive = d;
-            *slot = s;
-            return 1;
-        }
-    }
-    return 0;
+    if (path[n] != ':' || path[n + 1] != '\0' || !n) return 0;
+    spec[n] = '\0';
+    return block_resolve_name(spec, drive, slot);
 }
 
 static int vfs_fill_volume(object_info_t *out, const char *path,

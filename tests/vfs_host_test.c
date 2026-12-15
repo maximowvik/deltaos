@@ -190,19 +190,19 @@ int main(int argc, char **argv)
     CHECK(ls.seen_dir && ls.seen_file && ls.file_size == 9,
           "list entries typed");
     CHECK(vfs_list_dir("/NOPE", test_vfs_list_cb, &ls) == 0, "list missing fails");
-    CHECK(vfs_list_dir("0:", test_vfs_list_cb, &ls) == 0, "list volume locator fails");
-
-    CHECK(vfs_stat("0:", &info) == 1, "stat volume 0:");
+    CHECK(vfs_list_dir("sda:", test_vfs_list_cb, &ls) == 0, "list volume locator fails");
+    CHECK(vfs_stat("sda:", &info) == 1, "stat volume sda:");
     CHECK(info.type == OBJ_TYPE_VOLUME, "volume type");
     CHECK((info.flags & VFS_OBJ_FLAG_VOLUME) != 0, "volume flag");
+    CHECK(info.reserved == 0, "volume reserved zero");
+    CHECK(strcmp(info.name, "sda:") == 0, "volume name");
     CHECK(info.size > 0, "volume size");
-    CHECK(strcmp(info.name, "0:") == 0, "volume name");
     CHECK((info.permissions & VFS_PERM_READ) != 0, "volume readable");
-    CHECK(vfs_get_type("0:") == OBJ_TYPE_VOLUME, "volume get_type");
-    CHECK(vfs_is_file("0:") == 0, "volume not file");
-    CHECK(vfs_stat("20:", &info) == 0 && info.type == OBJ_TYPE_UNKNOWN,
+    CHECK(vfs_get_type("sda:") == OBJ_TYPE_VOLUME, "volume get_type");
+    CHECK(vfs_is_file("sda:") == 0, "volume not file");
+    CHECK(vfs_stat("sdz:", &info) == 0 && info.type == OBJ_TYPE_UNKNOWN,
           "invalid volume rejected");
-    CHECK(vfs_stat("0p99:", &info) == 0, "invalid partition rejected");
+    CHECK(vfs_stat("sda99:", &info) == 0, "invalid partition rejected");
 
     CHECK(vfs_mount("/dev", &fake_ops, 0) == 0, "mount /dev");
     CHECK(vfs_mount_count() == 2, "mount count 2");

@@ -15,15 +15,14 @@
 /* Filesystem layer: physical IDE drive -> volume (whole disk or one
  * MBR/GPT partition) -> FAT12/16/32, exFAT (FatFs), NTFS (read-only,
  * GRUB driver in drivers/filesystem/ntfs/) or ISO9660 on CD/DVD
- * (read-only, drivers/filesystem/iso9660.c). Path prefixes:
- *   N:/path     auto volume of physical drive N (first FAT partition,
- *               else first NTFS partition, else whole-disk filesystem;
- *               historical form, N=0 primary master, 1 secondary master)
- *   NpM:/path   partition M (1-based table slot) of physical drive N
- *   /path       absolute path on the current volume
- *   path        relative to the current directory on the current volume
- * Physical drives: 0 primary master, 1 secondary master,
- * 2 primary slave, 3 secondary slave (see drivers/storage/ata.h). */
+ * (read-only, drivers/filesystem/iso9660.c). Path prefixes use the
+ * canonical block names everywhere in DeltaOS:
+ *   sda:/path    auto volume of disk sda (first FAT partition, else
+ *                first NTFS/DeltaFS partition, else whole-disk FS)
+ *   sda1:/path   partition 1 (1-based MBR/GPT slot) of disk sda
+ *   /path        absolute path on the current volume
+ *   path         relative to the current directory on the current volume
+ * Examples: sdb, sdc1, sr0, fd0, nvme0n1p1, md0p1. */
 
 #define PATH_LIMIT 128 /* bare path: at most 127 chars + NUL */
 #define MAX_DEPTH 16
@@ -109,8 +108,6 @@ static int same(const char *a, const char *b)
     while (*a && *a == *b) { ++a; ++b; }
     return *a == *b;
 }
-
-static int is_digit_char(char c) { return c >= '0' && c <= '9'; }
 
 static const part_table_t *get_table(unsigned drive)
 {
@@ -598,13 +595,13 @@ static FRESULT remove_tree(char *path, unsigned depth)
 typedef struct {
     int vol_idx;
     unsigned drive;        /* physical drive */
-    unsigned slot_display; /* 0 = auto/whole ("N:"), >=1 = partition ("NpM:") */
+    unsigned slot_display; /* 0 = auto/whole ("sda:"), >=1 = partition ("sda1:") */
     char bare[PATH_LIMIT];
     char fatpath[FS_PATH_CAP]; /* valid for FAT volumes */
 } resolved_t;
 
 /*
- * Resolve `path` against the current volume (or an explicit N:/NpM:
+ * Resolve `path` against the current volume (or an explicit sda:/sda1:
  * prefix) to a normalized bare path. "." components are dropped and
  * ".." pops one component, but only after the directory accumulated so
  * far has been verified to exist -- so "missing/.." or "../FILE.TXT/.."
@@ -630,41 +627,42 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
 
     if (!path || !*path) return FR_INVALID_NAME;
 
-    /* Parse an optional explicit prefix: "N:/..." or "NpM:/...". Anything
-     * that begins like a prefix (digit, optional p<digits>, colon) but is
-     * not followed by '/' is invalid, e.g. "0:OTHER". */
+    /* Parse an optional explicit canonical prefix: "sda:/..." or
+     * "sda1:/..." (optionally "/dev/sda1:/..."). A colon before the first
+     * path separator marks a volume name; it must be followed by '/' or
+     * end-of-string. Numeric/NpM locators are intentionally not accepted. */
     drive = cur_drive;
     slot_display = cur_slot;
     segment = path;
     vol_idx = -1;
-    if (is_digit_char(path[0])) {
-        size_t i = 1;
-        unsigned slot = 0;
-        int has_slot = 0;
-        if (path[i] == 'p' || path[i] == 'P') {
-            size_t j = i + 1;
-            if (is_digit_char(path[j])) {
-                has_slot = 1;
-                while (is_digit_char(path[j])) {
-                    slot = slot * 10 + (unsigned)(path[j] - '0');
-                    if (slot > 128) return FR_INVALID_NAME;
-                    ++j;
-                }
-                i = j;
-            }
+    {
+        const char *scan = path;
+        const char *colon = 0;
+        if (scan[0] == '/' && scan[1] == 'd' && scan[2] == 'e' &&
+            scan[3] == 'v' && scan[4] == '/')
+            scan += 5;
+        while (*scan && *scan != '/') {
+            if (*scan == ':') { colon = scan; break; }
+            ++scan;
         }
-        if (path[i] == ':') {
-            if (path[i + 1] != '/') return FR_INVALID_NAME;
-            drive = (unsigned)(path[0] - '0');
-            if (drive >= BLOCK_DRIVE_COUNT) return FR_INVALID_NAME;
-            if (has_slot && slot == 0) return FR_INVALID_NAME;
-            slot_display = slot;
-            segment = path + i + 1; /* starts with '/' */
-            if (slot == 0) {
+        if (colon) {
+            char spec[32];
+            size_t n = (size_t)(colon - path);
+            unsigned d = 0, part = 0;
+            if (n == 0 || n + 1 >= sizeof(spec)) return FR_INVALID_NAME;
+            memcpy(spec, path, n);
+            spec[n] = '\0';
+            if (!block_resolve_name(spec, &d, &part))
+                return FR_INVALID_DRIVE;
+            if (colon[1] == '/') segment = colon + 1;
+            else if (colon[1] == '\0') segment = "/";
+            else return FR_INVALID_NAME;
+            drive = d;
+            slot_display = part;
+            if (part == 0)
                 vol_idx = get_auto_volume(drive, &r);
-            } else {
-                vol_idx = get_partition_volume(drive, slot, &r);
-            }
+            else
+                vol_idx = get_partition_volume(drive, part, &r);
             if (vol_idx < 0) return r;
         }
     }
@@ -830,6 +828,7 @@ static void print_drives(int detailed)
     for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
         char model[48];
         char size[16];
+        char disk_name[16];
         char line[192];
         unsigned len;
         const part_table_t *table;
@@ -837,13 +836,14 @@ static void print_drives(int detailed)
 
         if (!block_present(drive)) continue;
         any = 1;
+        block_name(drive, disk_name, sizeof(disk_name));
+        if (!disk_name[0]) continue;
         block_model(drive, model, sizeof(model));
         format_size(size, sizeof(size), block_sector_count(drive));
         len = 0;
         line[0] = '\0';
         if (detailed) append_text(line, sizeof(line), &len, "NAME ");
-        else append_text(line, sizeof(line), &len, "Drive ");
-        append_uint(line, sizeof(line), &len, drive);
+        append_text(line, sizeof(line), &len, disk_name);
         append_text(line, sizeof(line), &len, ": ");
         if (model[0]) append_text(line, sizeof(line), &len, model);
         else append_text(line, sizeof(line), &len, "ATA disk");
@@ -869,8 +869,8 @@ static void print_drives(int detailed)
             format_size(psize, sizeof(psize), block_sector_count(drive));
             len = 0; line[0] = '\0';
             append_text(line, sizeof(line), &len, "  ");
-            append_uint(line, sizeof(line), &len, drive);
-            append_text(line, sizeof(line), &len, "p0: ");
+            append_text(line, sizeof(line), &len, disk_name);
+            append_text(line, sizeof(line), &len, ": ");
             append_text(line, sizeof(line), &len, part_fs_name(kind));
             append_text(line, sizeof(line), &len, " ");
             append_text(line, sizeof(line), &len, psize);
@@ -895,9 +895,11 @@ static void print_drives(int detailed)
             format_size(psize, sizeof(psize), part->count);
             len = 0; line[0] = '\0';
             append_text(line, sizeof(line), &len, "  ");
-            append_uint(line, sizeof(line), &len, drive);
-            append_text(line, sizeof(line), &len, "p");
-            append_uint(line, sizeof(line), &len, part->slot);
+            {
+                char pname[24];
+                block_part_name(drive, part->slot, pname, sizeof(pname));
+                append_text(line, sizeof(line), &len, pname);
+            }
             append_text(line, sizeof(line), &len, ": ");
             append_text(line, sizeof(line), &len, part_fs_name(kind));
             append_text(line, sizeof(line), &len, " ");
@@ -977,37 +979,33 @@ static int same_lower(const char *a, const char *b)
     return *a == *b;
 }
 
-/* Parse an mkfs target: "<drive>p<slot>", "<drive>:" or "<drive>",
- * each with an optional trailing ":/" (e.g. "1p1:", "1p1:/", "1:").
- * Slot 0 means the whole disk. Returns 1 on success. */
+/* Parse an mkfs target by canonical volume name: "sda1", "sda1:",
+ * "sda1:/", "sda", "sda:" (optionally "/dev/sda1:"). Slot 0 means the
+ * whole disk. Returns 1 on success. */
 static int parse_mkfs_target(const char *arg, unsigned *drive_out,
                              unsigned *slot_out)
 {
-    unsigned drive = 0, slot = 0;
-    int digits = 0;
+    char spec[32];
+    unsigned n = 0;
     while (*arg == ' ' || *arg == '\t') ++arg;
-    while (*arg >= '0' && *arg <= '9') {
-        drive = drive * 10 + (unsigned)(*arg++ - '0');
-        ++digits;
-        if (drive > 99) return 0;
+    if (arg[0] == '/' && arg[1] == 'd' && arg[2] == 'e' &&
+        arg[3] == 'v' && arg[4] == '/') {
+        const char *pfx = "/dev/";
+        while (*pfx && n + 1 < sizeof(spec)) spec[n++] = *pfx++;
+        arg += 5;
     }
-    if (!digits) return 0;
-    if (*arg == 'p' || *arg == 'P') {
-        int sdigits = 0;
-        ++arg;
-        while (*arg >= '0' && *arg <= '9') {
-            slot = slot * 10 + (unsigned)(*arg++ - '0');
-            ++sdigits;
-            if (slot > 128) return 0;
-        }
-        if (!sdigits || !slot) return 0;
+    while (*arg && *arg != ':' && *arg != '/' && *arg != ' ' && *arg != '\t') {
+        if (n + 1 >= sizeof(spec)) return 0;
+        spec[n++] = *arg++;
     }
+    spec[n] = '\0';
+    if (!n) return 0;
     if (*arg == ':') ++arg;
     if (*arg == '/') ++arg;
     while (*arg == ' ' || *arg == '\t') ++arg;
     if (*arg) return 0;
-    *drive_out = drive;
-    *slot_out = slot;
+    if (!block_resolve_name(spec, drive_out, slot_out)) return 0;
+    if (*drive_out >= BLOCK_DRIVE_COUNT) return 0;
     return 1;
 }
 
@@ -1031,8 +1029,8 @@ static int update_mbr_partition_type(unsigned drive, unsigned slot,
  * DeltaFS (drivers/filesystem/deltafs.c, max 8 MiB / 2048 x 4096-byte
  * blocks). NTFS is recognised read-only and HFS/ext are not supported at
  * all, so none of them is offered for formatting. The target is a partition
- * locator ("1p1:"; create it first) or a whole disk
- * without a partition table ("1:"), which becomes a superfloppy.
+ * locator ("sda1:"; create it first) or a whole disk
+ * without a partition table ("sda:"), which becomes a superfloppy.
  * Unlike the file commands this deliberately does not mount first:
  * a freshly created partition has no filesystem yet. After f_mkfs the
  * drive's cached volumes are dropped, so the next cd/ls re-probes the
@@ -1078,7 +1076,7 @@ static void do_mkfs(const char *argument)
     }
 #endif
     if (!parse_mkfs_target(arg, &drive, &slot)) {
-        print("mkfs: usage: mkfs [-t fat32|exfat|deltafs] <NpM:|N:>\n");
+        print("mkfs: usage: mkfs [-t fat32|exfat|deltafs] <disk[part]:> (e.g. sda1:)\n");
         return;
     }
     if (drive >= BLOCK_DRIVE_COUNT || !block_present(drive)) {
@@ -1109,7 +1107,7 @@ static void do_mkfs(const char *argument)
         }
     } else {
         if (table->count || table->is_gpt) {
-            print("mkfs: drive has a partition table; format a partition (NpM:)\n");
+            print("mkfs: drive has a partition table; format a partition (e.g. sda1:)\n");
             return;
         }
         start = 0;
@@ -2033,13 +2031,11 @@ int fs_write_file_full(const char *path, const void *buffer, unsigned length)
 void fs_format_cur_locator(char *buffer, unsigned capacity)
 {
     unsigned len = 0;
+    char name[24];
     if (!buffer || !capacity) return;
     buffer[0] = '\0';
-    append_uint(buffer, capacity, &len, cur_drive);
-    if (cur_slot) {
-        append_text(buffer, capacity, &len, "p");
-        append_uint(buffer, capacity, &len, cur_slot);
-    }
+    block_part_name(cur_drive, cur_slot, name, sizeof(name));
+    append_text(buffer, capacity, &len, name);
     append_text(buffer, capacity, &len, ":");
     append_text(buffer, capacity, &len, cur_dir);
 }

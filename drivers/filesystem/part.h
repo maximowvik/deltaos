@@ -29,7 +29,7 @@ enum gpt_type_kind {
 };
 
 typedef struct {
-    unsigned slot;        /* 1-based MBR slot or GPT entry index (NpM addressing) */
+    unsigned slot;        /* 1-based MBR slot or GPT entry index (sda<slot>) */
     uint32_t start;       /* first sector on the physical drive */
     uint32_t count;       /* sectors (truncated to 32 bits) */
     uint32_t type;        /* MBR: type byte. GPT: enum gpt_type_kind */

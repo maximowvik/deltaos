@@ -127,6 +127,7 @@
 #define SYS_DELTA_BLOCKDEV_INFO      110 /* (fd, blockdev_info_t *) -> 1/0 */
 #define SYS_BLOCK_KIND               111 /* (drive) -> enum block_kind */
 #define SYS_BLOCK_NAME               112 /* (drive, buffer, capacity) -> writes name */
+#define SYS_BLOCK_PART_NAME          113 /* (drive, part, buffer, cap) -> writes part name */
 
 #define SYS_DIRENT_NAME         64
 

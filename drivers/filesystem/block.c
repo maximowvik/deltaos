@@ -134,6 +134,38 @@ static void set_name_sdx(char *dst, unsigned letter_index)
     }
 }
 
+static void name_with_index(char *dst, const char *prefix, unsigned index)
+{
+    unsigned i = 0;
+    char digits[8];
+    unsigned n = 0;
+    while (prefix[i] && i < 5) { dst[i] = prefix[i]; ++i; }
+    if (!index) digits[n++] = '0';
+    while (index) { digits[n++] = (char)('0' + index % 10); index /= 10; }
+    while (n) dst[i++] = digits[--n];
+    dst[i] = '\0';
+}
+
+static void assign_names(void)
+{
+    unsigned drive, sd_index = 0, sr_index = 0;
+    for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
+        struct block_device *dev = &devices[drive];
+        if (!dev->present) continue;
+        if (dev->kind == BLOCK_KIND_IDE || dev->kind == BLOCK_KIND_SATA) {
+            set_name_sdx(dev->name, sd_index++);
+        } else if (dev->kind == BLOCK_KIND_ATAPI) {
+            name_with_index(dev->name, "sr", sr_index++);
+        } else if (dev->kind == BLOCK_KIND_FLOPPY) {
+            name_with_index(dev->name, "fd", dev->sub);
+        } else if (dev->kind == BLOCK_KIND_RAID) {
+            if (!dev->name[0])
+                name_with_index(dev->name, "md",
+                                drive - BLOCK_RAID_BASE);
+        }
+    }
+}
+
 static void assign_letters(void)
 {
     unsigned drive;
@@ -145,8 +177,8 @@ static void assign_letters(void)
         if (dev->kind == BLOCK_KIND_FLOPPY) {
             dev->letter = (char)('A' + dev->sub);
         } else if (dev->kind != BLOCK_KIND_ATAPI && next_hdd <= 'Z') {
-            /* CD/DVD units stay letterless: addressed by physical
-             * drive number (N:/...), disks keep their DOS letters. */
+            /* Compatibility helper only; user-visible addressing uses
+             * the canonical block_name() names. */
             dev->letter = next_hdd++;
         }
     }
@@ -255,6 +287,7 @@ void block_init(unsigned kind_in, unsigned number_in)
 
     raid_init(); /* registers virtual arrays into the RAID slots */
 
+    assign_names();
     assign_letters();
 }
 
@@ -338,28 +371,95 @@ void block_name(unsigned drive, char *buffer, unsigned capacity)
     buffer[0] = '\0';
     if (drive < BLOCK_DRIVE_COUNT && devices[drive].present)
         copy_text(buffer, capacity, devices[drive].name);
-    else if (drive < BLOCK_DRIVE_COUNT) {
-        /* Name even absent devices by slot (idempotent helper). */
-        struct block_device *dev = &devices[drive];
-        if (dev->kind == BLOCK_KIND_SATA) {
-            set_name_sdx(buffer, 4 + dev->sub);
-        } else if (dev->kind == BLOCK_KIND_FLOPPY) {
-            buffer[0] = 'f'; buffer[1] = 'd';
-            buffer[2] = (char)('0' + dev->sub); buffer[3] = '\0';
-        } else if (dev->kind == BLOCK_KIND_RAID) {
-            copy_text(buffer, capacity, "md?");
-        } else if (dev->kind == BLOCK_KIND_ATAPI) {
-            buffer[0] = 's'; buffer[1] = 'r';
-            if (drive < 10) {
-                buffer[2] = (char)('0' + drive);
-                buffer[3] = '\0';
-            } else {
-                buffer[2] = (char)('0' + drive / 10);
-                buffer[3] = (char)('0' + drive % 10);
-                buffer[4] = '\0';
-            }
+}
+
+static int name_suffix_uint(const char *p, unsigned *out)
+{
+    unsigned value = 0, digits = 0;
+    if (!p || !*p) return 0;
+    while (*p) {
+        if (*p < '0' || *p > '9') return 0;
+        value = value * 10u + (unsigned)(*p - '0');
+        if (value > 4095u) return 0;
+        ++digits;
+        ++p;
+    }
+    if (!digits || value == 0) return 0;
+    *out = value;
+    return 1;
+}
+
+void block_part_name(unsigned drive, unsigned part, char *buffer,
+                     unsigned capacity)
+{
+    char base[16];
+    unsigned i, len = 0;
+    ensure_init();
+    if (!buffer || !capacity) return;
+    buffer[0] = '\0';
+    if (!block_present(drive)) return;
+    block_name(drive, base, sizeof(base));
+    if (!base[0]) return;
+    for (i = 0; base[i] && len + 1 < capacity; ++i) buffer[len++] = base[i];
+    if (part) {
+        unsigned last = i ? (unsigned char)base[i - 1] : 0;
+        char digits[12];
+        unsigned n = 0;
+        if (last >= '0' && last <= '9') {
+            if (len + 1 < capacity) buffer[len++] = 'p';
+        }
+        while (part) { digits[n++] = (char)('0' + part % 10); part /= 10; }
+        while (n && len + 1 < capacity) buffer[len++] = digits[--n];
+    }
+    buffer[len] = '\0';
+}
+
+int block_resolve_name(const char *name, unsigned *drive_out,
+                       unsigned *part_out)
+{
+    unsigned drive, best_drive = BLOCK_DRIVE_COUNT, best_len = 0;
+    unsigned best_part = 0;
+    const char *spec = name;
+    if (!name || !*name) return 0;
+    if (spec[0] == '/' && spec[1] == 'd' && spec[2] == 'e' &&
+        spec[3] == 'v' && spec[4] == '/')
+        spec += 5;
+    if (!*spec) return 0;
+    ensure_init();
+    for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
+        char nm[16];
+        unsigned i, len = 0;
+        const char *rest;
+        unsigned part = 0;
+        int ok = 0;
+        if (!devices[drive].present) continue;
+        block_name(drive, nm, sizeof(nm));
+        while (nm[len]) ++len;
+        if (!len) continue;
+        for (i = 0; i < len; ++i)
+            if (spec[i] != nm[i]) break;
+        if (i != len) continue;
+        rest = spec + len;
+        if (!*rest) {
+            ok = 1;
+            part = 0;
+        } else if (nm[len - 1] >= '0' && nm[len - 1] <= '9') {
+            if ((*rest == 'p' || *rest == 'P') &&
+                name_suffix_uint(rest + 1, &part))
+                ok = 1;
+        } else {
+            if (name_suffix_uint(rest, &part)) ok = 1;
+        }
+        if (ok && len > best_len) {
+            best_len = len;
+            best_drive = drive;
+            best_part = part;
         }
     }
+    if (best_drive >= BLOCK_DRIVE_COUNT) return 0;
+    if (drive_out) *drive_out = best_drive;
+    if (part_out) *part_out = best_part;
+    return 1;
 }
 
 char block_letter(unsigned drive)

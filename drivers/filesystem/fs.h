@@ -2,8 +2,8 @@
 #define DELTA_FS_H
 
 #include <stdint.h>
-/* 127 path bytes, plus an optional volume prefix and the terminating NUL. */
-#define FS_PATH_CAP 130
+/* 127 path bytes, plus a volume prefix ("sda1:" etc.) and the NUL. */
+#define FS_PATH_CAP 160
 #define FS_DRIVE_COUNT 16 /* mirrors BLOCK_DRIVE_COUNT (block.h): IDE + AHCI + floppy + RAID slots */
 void fs_set_output(void (*writer)(const char *text, unsigned short color));
 void fs_command(const char *command, const char *argument);
@@ -14,11 +14,11 @@ const char *fs_get_cur_dir(void);
  * 0 = primary master, 1 = secondary master, 2 = primary slave,
  * 3 = secondary slave. */
 unsigned fs_get_cur_drive(void);
-/* Partition slot of the current volume for "NpM:" display paths:
- * 0 = whole-disk/auto volume ("N:/..."), >=1 = partition M ("NpM:/..."). */
+/* Partition number of the current volume for display paths:
+ * 0 = whole-disk/auto volume ("sda:/..."), >=1 = partition ("sda1:/..."). */
 unsigned fs_get_cur_slot(void);
-/* Always-explicit locator of the current directory ("N:/bare" or
- * "NpM:/bare"), suitable as a cd argument even for drive 0 slot 0. */
+/* Always-explicit name-based locator of the current directory
+ * ("sda:/bare" or "sda1:/bare"), suitable as a cd argument. */
 void fs_format_cur_locator(char *buffer, unsigned capacity);
 /* Drop every cached volume/table for a physical drive (after its
  * partition table was rewritten) and reset the cwd if it was on it. */
@@ -29,7 +29,7 @@ void fs_invalidate_drive(unsigned drive);
  * count. Used by the ELF loader in kernel/elf.c. */
 int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
                       unsigned *out_len);
-/* Write a whole regular file on the current (or prefixed N:/NpM:) volume,
+/* Write a whole regular file on the current (or prefixed sda:/sda1:) volume,
  * creating/truncating it. Only FAT volumes are writable; NTFS is read-only
  * here, so an NTFS target returns 0. Returns 1 on success. */
 int fs_write_file_full(const char *path, const void *buffer, unsigned length);
@@ -65,8 +65,8 @@ typedef struct fs_stat_info {
 } fs_stat_info_t;
 int fs_stat_detailed(const char *path, fs_stat_info_t *out);
 
-/* Volume locator information for "N:" / "NpM:" paths. The volume is
- * mounted lazily; returns 1 on success. */
+/* Volume locator information for canonical names ("sda:" / "sda1:").
+ * The volume is mounted lazily; returns 1 on success. */
 typedef struct fs_volume_stat {
     unsigned drive;
     unsigned slot;       /* 0 = auto/whole disk, >=1 partition slot */

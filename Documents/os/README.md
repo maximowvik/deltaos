@@ -190,10 +190,10 @@
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
-  пакетные чтения в `drivers/storage/ata.c`, регистрация `srN` без DOS-буквы
+  пакетные чтения в `drivers/storage/ata.c`, регистрация `sr0`, `sr1`, …
   в блочном слое, проба `FSK_ISO9660` в `part.c`, read-only драйвер
   `drivers/filesystem/iso9660.c` (Joliet при наличии) и интеграция
-  томов в `fs.c`; пути вида `1:/...`, запись запрещена везде.
+  томов в `fs.c`; пути вида `sr0:/...`, запись запрещена везде.
 
 ## Пункт 1.7.5 «Устройства»: API устройств и самодостаточный ISO
 
@@ -295,7 +295,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-exceptions` | `tests/test_exceptions.c` | host: имена векторов, декодирование #PF/#GP, guard/canary/ESP стека, dispatch CoW-#PF и фатальных исключений |
 | `make test-exceptions-qemu` | `tests/test_exceptions_qemu.py` | QEMU: маркеры `GMAPKCYVEHI`, shell `fault div0|gp|pf` дампит #DE/#GP/#PF-stack-overflow в debugcon |
 | `make test-iso9660` | `tests/test_iso9660.c` | host: ISO9660/Joliet драйвер (mount/list/stat/read, multi-extent, чередование монтов) |
-| `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD приводом 1 (`lsblk`, `ls 1:/`, read-only) и загрузка только с CD |
+| `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD `sr0` (`lsblk`, `ls sr0:/`, read-only), загрузка только с CD и CD+HDD |
 | `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |

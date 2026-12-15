@@ -7,8 +7,8 @@ Layout (logical drive numbering used by the shell):
   3  index=3 secondary slave   64 MiB blank disk -> cfdisk -> FAT32
 
 Checks: a partition created with cfdisk on a blank disk can be
-formatted from inside DeltaOS (`mkfs -t exfat 1p1:`, `mkfs 3p1:` for
-the FAT32 default, `mkfs -t deltafs 2p1:` on a third blank disk), the
+formatted from inside DeltaOS (`mkfs -t exfat sdb1:`, `mkfs sdd1:` for
+the FAT32 default, `mkfs -t deltafs sdc1:` on a third blank disk), the
 volume is then recognised by `drives`, `cd` into it works and
 files/directories can be created there (including a DeltaFS volume
 with files, directories and removal); unknown filesystem types
@@ -48,10 +48,10 @@ def run(args, **kwargs):
     return result
 
 
-def cfdisk_create_partition(guest, drive):
+def cfdisk_create_partition(guest, disk):
     """Drive cfdisk like the Linux original: n -> ENTER (default size),
     W -> type "yes" -> ENTER, q quits back to the shell prompt."""
-    for ch in f"./cfdisk.elf {drive}":
+    for ch in f"./cfdisk.elf {disk}":
         if ch == " ":
             guest.key("spc")
         elif ch == ".":
@@ -129,39 +129,39 @@ def scenario(directory):
         print("Booted and reached shell", flush=True)
 
         # Partition all three blank disks with cfdisk (no filesystem yet).
-        cfdisk_create_partition(guest, 1)
-        cfdisk_create_partition(guest, 2)
-        cfdisk_create_partition(guest, 3)
+        cfdisk_create_partition(guest, "sdb")
+        cfdisk_create_partition(guest, "sdc")
+        cfdisk_create_partition(guest, "sdd")
 
         # Unsupported types and missing partitions are refused by name.
-        out = guest.type_command("mkfs -t ntfs 1p1:")
+        out = guest.type_command("mkfs -t ntfs sdb1:")
         check(b"unsupported" in out, f"mkfs -t ntfs not refused: {out!r}")
-        out = guest.type_command("mkfs 1p9:")
-        check(b"no such partition" in out, f"mkfs 1p9: not refused: {out!r}")
+        out = guest.type_command("mkfs sdb9:")
+        check(b"no such partition" in out, f"mkfs sdb9: not refused: {out!r}")
 
         # Format drive 1's partition as exFAT, drive 3's as FAT32 (default),
         # drive 2's as DeltaFS (16 MiB partition -> capped to 8 MiB/2048 blocks).
-        out = guest.type_command("mkfs -t exfat 1p1:")
+        out = guest.type_command("mkfs -t exfat sdb1:")
         check(b"formatted as exFAT" in out, f"exFAT mkfs failed: {out!r}")
-        out = guest.type_command("mkfs 3p1:")
+        out = guest.type_command("mkfs sdd1:")
         check(b"formatted as FAT32" in out, f"FAT32 mkfs failed: {out!r}")
-        out = guest.type_command("mkfs -t deltafs 2p1:")
+        out = guest.type_command("mkfs -t deltafs sdc1:")
         check(b"formatted as DeltaFS" in out, f"DeltaFS mkfs failed: {out!r}")
         check(b"first 2048 blocks" in out,
               f"DeltaFS did not report 8 MiB truncation: {out!r}")
 
         out = guest.type_command("drives")
-        check(b"1p1" in out and b"exFAT" in out,
-              f"drives missing exFAT volume 1p1: {out!r}")
-        check(b"3p1" in out and b"FAT32" in out,
-              f"drives missing FAT32 volume 3p1: {out!r}")
-        check(b"2p1" in out and b"DeltaFS" in out,
-              f"drives missing DeltaFS volume 2p1: {out!r}")
+        check(b"sdb1" in out and b"exFAT" in out,
+              f"drives missing exFAT volume sdb1: {out!r}")
+        check(b"sdd1" in out and b"FAT32" in out,
+              f"drives missing FAT32 volume sdd1: {out!r}")
+        check(b"sdc1" in out and b"DeltaFS" in out,
+              f"drives missing DeltaFS volume sdc1: {out!r}")
 
         # Move onto the exFAT disk and create files/a directory there.
-        guest.type_command("cd 1p1:/")
+        guest.type_command("cd sdb1:/")
         out = guest.type_command("pwd")
-        check(out == b"1p1:/\n", f"pwd on exFAT volume: {out!r}")
+        check(out == b"sdb1:/\n", f"pwd on exFAT volume: {out!r}")
         guest.type_command("touch HELLO.TXT")
         guest.type_command("mkdir DOCS")
         out = guest.type_command("ls")
@@ -169,17 +169,17 @@ def scenario(directory):
         check(b"DOCS" in out, f"ls on exFAT missing DOCS dir: {out!r}")
 
         # Same on the FAT32 disk.
-        guest.type_command("cd 3p1:/")
+        guest.type_command("cd sdd1:/")
         out = guest.type_command("pwd")
-        check(out == b"3p1:/\n", f"pwd on FAT32 volume: {out!r}")
+        check(out == b"sdd1:/\n", f"pwd on FAT32 volume: {out!r}")
         guest.type_command("touch README.TXT")
         out = guest.type_command("ls")
         check(b"README.TXT" in out, f"ls on FAT32 missing README.TXT: {out!r}")
 
         # DeltaFS: cd, touch, mkdir, ls, rm and rm -rf through the DFS API.
-        guest.type_command("cd 2p1:/")
+        guest.type_command("cd sdc1:/")
         out = guest.type_command("pwd")
-        check(out == b"2p1:/\n", f"pwd on DeltaFS volume: {out!r}")
+        check(out == b"sdc1:/\n", f"pwd on DeltaFS volume: {out!r}")
         out = guest.type_command("touch NOTE.TXT")
         check(b"No such" not in out and b"error" not in out.lower(),
               f"touch on DeltaFS failed: {out!r}")
@@ -203,7 +203,7 @@ def scenario(directory):
         out = guest.type_command("ls")
         check(b"NOTE.TXT" not in out,
               f"rm on DeltaFS did not remove NOTE.TXT: {out!r}")
-        guest.type_command("cd 0:/")
+        guest.type_command("cd sda:/")
     finally:
         if qmp is not None:
             qmp.close()
