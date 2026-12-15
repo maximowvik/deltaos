@@ -128,6 +128,23 @@
 #define SYS_BLOCK_KIND               111 /* (drive) -> enum block_kind */
 #define SYS_BLOCK_NAME               112 /* (drive, buffer, capacity) -> writes name */
 #define SYS_BLOCK_PART_NAME          113 /* (drive, part, buffer, cap) -> writes part name */
+#define SYS_GET_CWD_LOCATOR          114 /* (buffer, capacity) -> length; "sda1:/path" */
+
+/* POSIX compatibility layer (TODO 1.8.1). Numbers are append-only. */
+#define SYS_MMAP                     115 /* (const struct sys_mmap_args *) -> addr / 0 */
+#define SYS_MUNMAP                   116 /* (addr, length) -> 0 / -1 */
+#define SYS_IOCTL                    117 /* (fd, request, arg) -> 0 / -1 */
+
+/* DeltaOS-specific calls (TODO 1.8.2). Numbers are append-only. */
+#define SYS_DELTA_SPAWN              118 /* (path, drive) -> pid / -1 */
+#define SYS_DELTA_IPC_SEND           119 /* (pid, type, data, len) -> 0 / -1 */
+#define SYS_DELTA_IPC_RECV           120 /* (type, data, capacity) -> len / -1 */
+#define SYS_DELTA_CREATE_FILE        121 /* (path, mode) -> 0 / -1 */
+#define SYS_DELTA_CREATE_DIRECTORY   122 /* (path, mode) -> 0 / -1 */
+#define SYS_DELTA_CREATE_DEVICE      123 /* (path, dev, mode) -> 0 / -1 */
+#define SYS_DELTA_CREATE_BLOCKDEV    124 /* (path, dev, mode) -> 0 / -1 */
+#define SYS_DELTA_DRIVER_LOAD        125 /* (path_or_name) -> driver id / -1 */
+#define SYS_DELTA_DRIVER_UNLOAD      126 /* (id) -> 0 / -1 */
 
 #define SYS_DIRENT_NAME         64
 
@@ -143,6 +160,36 @@
 #define SYS_SEEK_SET   0
 #define SYS_SEEK_CUR   1
 #define SYS_SEEK_END   2
+
+/* POSIX open(2) flags accepted by the user-space compatibility wrappers
+ * (programs/common/posix.h); translated to SYS_O_* before SYS_OPEN. */
+#define DELTA_O_RDONLY    0x0000
+#define DELTA_O_WRONLY    0x0001
+#define DELTA_O_RDWR      0x0002
+#define DELTA_O_CREAT     0x0040
+#define DELTA_O_EXCL      0x0080
+#define DELTA_O_TRUNC     0x0200
+#define DELTA_O_APPEND    0x0400
+#define DELTA_O_NONBLOCK  0x0800
+#define DELTA_O_CLOEXEC   0x80000
+
+/* mmap(2) protection and mapping flags (TODO 1.8.1). */
+#define DELTA_PROT_NONE   0x0
+#define DELTA_PROT_READ   0x1
+#define DELTA_PROT_WRITE  0x2
+#define DELTA_PROT_EXEC   0x4
+#define DELTA_MAP_SHARED     0x01
+#define DELTA_MAP_PRIVATE    0x02
+#define DELTA_MAP_FIXED      0x10
+#define DELTA_MAP_ANONYMOUS  0x20
+#define DELTA_MAP_ANON       DELTA_MAP_ANONYMOUS
+#define DELTA_MAP_FAILED     ((void *)-1)
+
+/* Unified ioctl(2) requests (TODO 1.8.1). Device-specific requests
+ * (DELTA_DEV_IOCTL_*) are also accepted for device descriptors. */
+#define DELTA_IOCTL_FIONREAD   0x541B
+#define DELTA_IOCTL_TIOCGWINSZ 0x5413
+
 
 /* File descriptors 0/1/2 are the console streams; opening files starts
  * at fd 3. The kernel keeps at most SYS_MAX_FDS entries. */
@@ -172,6 +219,22 @@ struct sys_dirent {
     uint32_t size;
     uint8_t is_dir;
     uint8_t reserved[3];
+};
+
+struct sys_mmap_args {
+    uint32_t addr;
+    uint32_t length;
+    uint32_t prot;
+    uint32_t flags;
+    int32_t fd;
+    uint32_t offset;
+};
+
+struct sys_winsize {
+    uint16_t ws_row;
+    uint16_t ws_col;
+    uint16_t ws_xpixel;
+    uint16_t ws_ypixel;
 };
 
 struct sys_mouse_info {

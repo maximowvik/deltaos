@@ -205,6 +205,26 @@
   самодостаточная загрузка с CD с доступом к файлам и запуском программ;
   `test-iso` проверяет структуру ISO и запуск `deltafstest.elf` с CD.
 
+## Пункт 1.8.1 «POSIX-совместимые вызовы»
+
+- [POSIX-совместимые вызовы](1.8.1-posix.md) — `programs/common/posix.h`
+  (`open/close/read/write/lseek`, `fork/execv/waitpid/exit`, `mmap/munmap`,
+  `ioctl`), `libdelta`-обёртки `delta_posix_*`/`delta_mmap`/`delta_munmap`/
+  `delta_ioctl`, syscall 115–117 (`SYS_MMAP`, `SYS_MUNMAP`, `SYS_IOCTL`);
+  mmap-регионы в `process_t`, `vm_user_alloc_page()` в `vmem`, резерв
+  fd 0–2 в devfs; программа `programs/posixtest/`; тест
+  `make test-posix-qemu`.
+
+## Пункт 1.8.2 «DeltaOS-специфичные вызовы»
+
+- [DeltaOS-специфичные вызовы](1.8.2-deltaos.md) — `delta_spawn()`
+  (`proc_spawn_elf_from`), `delta_yield()`, per-process почтовые ящики
+  `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`,
+  динамические узлы devfs и RAM-блочные устройства, реестр встроенных
+  драйверов `delta_driver_load/unload`; syscall 118–126; программа
+  `programs/deltatest/` + `programs/msgchild/`; тест
+  `make test-deltatest-qemu`.
+
 ## Драйверы: структура и USB-клавиатура
 
 - Драйверы сгруппированы по подсистемам: `drivers/video/` (VGA и
@@ -317,7 +337,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `./vfstest.elf` (`delta_stat`/`delta_get_type`), `proc` и `schedtest` |
 | `make test-deltafs` | `tests/deltafs_host_test.c` | host: superblock, inode table, CoW on/off, журнал/replay, VFS-адаптер DeltaFS, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями/cwd/рекурсия (279 checks) |
 | `make test-deltafs-qemu` | `tests/test_deltafs_qemu.py` | QEMU: `./deltafstest.elf` (superblock/inode/CoW/journal + файлы/ACL/xattr/crypto + директории/cwd/рекурсия), `proc` и `schedtest` |
-| `make test-devfs` | `tests/devfs_host_test.c` | host: `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 16 слотов (101 checks) |
+| `make test-devfs` | `tests/devfs_host_test.c` | host: `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 16 слотов, динамические узлы (126 checks) |
 | `make test-devfs-qemu` | `tests/test_devfs_qemu.py` | QEMU: `./devtest.elf` (sda/sr1, `/dev`, blockdev/device API), `proc` и `schedtest` |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 

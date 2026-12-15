@@ -131,6 +131,11 @@ int delta_get_cwd(char *buffer, unsigned capacity)
     return sys_call2(SYS_GET_CWD, (uint32_t)buffer, capacity);
 }
 
+int delta_get_cwd_locator(char *buffer, unsigned capacity)
+{
+    return sys_call2(SYS_GET_CWD_LOCATOR, (uint32_t)buffer, capacity);
+}
+
 void delta_get_cursor(int *x, int *y)
 {
     unsigned packed = (unsigned)sys_call1(SYS_GET_CURSOR, 0);
@@ -376,6 +381,106 @@ int fs_stat(const char *path, unsigned *size, int *is_dir)
     return sys_call3(SYS_STAT, (uint32_t)path, (uint32_t)size,
                      (uint32_t)is_dir);
 }
+
+/* --- POSIX compatibility wrappers (TODO 1.8.1) ------------------------- */
+
+int delta_posix_open(const char *path, int flags)
+{
+    int kflags = flags & 3;
+    unsigned size = 0;
+    int is_dir = 0;
+
+    if ((flags & (DELTA_O_CREAT | DELTA_O_EXCL)) ==
+        (DELTA_O_CREAT | DELTA_O_EXCL)) {
+        if (fs_stat(path, &size, &is_dir))
+            return -1;
+    }
+    if (flags & DELTA_O_CREAT) kflags |= SYS_O_CREAT;
+    if (flags & DELTA_O_TRUNC) kflags |= SYS_O_TRUNC;
+    if (flags & DELTA_O_APPEND) kflags |= SYS_O_APPEND;
+    if ((flags & 3) == DELTA_O_RDONLY) kflags |= SYS_O_RDONLY;
+    else if ((flags & 3) == DELTA_O_WRONLY) kflags |= SYS_O_WRONLY;
+    else if ((flags & 3) == DELTA_O_RDWR) kflags |= SYS_O_RDWR;
+    else return -1;
+    return fs_open(path, kflags);
+}
+
+int delta_posix_read(int fd, void *buffer, unsigned count)
+{
+    return fs_read(fd, buffer, count);
+}
+
+int delta_posix_write(int fd, const void *buffer, unsigned count)
+{
+    return fs_write(fd, buffer, count);
+}
+
+int delta_posix_close(int fd)
+{
+    return fs_close(fd);
+}
+
+int delta_posix_lseek(int fd, int offset, int whence)
+{
+    return fs_seek(fd, offset, whence);
+}
+
+int delta_posix_fork(void)
+{
+    return delta_fork();
+}
+
+int delta_posix_exec(const char *path)
+{
+    return delta_exec(path);
+}
+
+int delta_posix_wait(int pid, int *status)
+{
+    return delta_wait(pid, status);
+}
+
+int delta_posix_waitpid(int pid, int *status, int options)
+{
+    (void)options;
+    return delta_wait(pid < 0 ? 0 : pid, status);
+}
+
+void delta_posix_exit(int status)
+{
+    (void)sys_call1(SYS_EXIT, (uint32_t)status);
+    for (;;) { }
+}
+
+void *delta_mmap(void *addr, unsigned length, int prot, int flags,
+                 int fd, unsigned offset)
+{
+    struct sys_mmap_args args;
+    uint32_t ret;
+
+    args.addr = (uint32_t)(uintptr_t)addr;
+    args.length = length;
+    args.prot = (uint32_t)prot;
+    args.flags = (uint32_t)flags;
+    args.fd = (int32_t)fd;
+    args.offset = offset;
+    ret = (uint32_t)sys_call1(SYS_MMAP, (uint32_t)(uintptr_t)&args);
+    if (ret == 0)
+        return DELTA_MAP_FAILED;
+    return (void *)(uintptr_t)ret;
+}
+
+int delta_munmap(void *addr, unsigned length)
+{
+    return sys_call2(SYS_MUNMAP, (uint32_t)(uintptr_t)addr, length);
+}
+
+int delta_ioctl(int fd, int request, void *arg)
+{
+    return sys_call3(SYS_IOCTL, (uint32_t)fd, (uint32_t)request,
+                     (uint32_t)(uintptr_t)arg);
+}
+
 
 static object_info_t g_delta_stat_info;
 
@@ -758,6 +863,60 @@ int delta_mq_recv(int id, unsigned type, void *data, unsigned capacity)
 int delta_mq_destroy(int id)
 {
     return sys_call1(SYS_MQ_DESTROY, (uint32_t)id) == 0 ? 0 : -1;
+}
+
+/* --- DeltaOS-specific calls (TODO 1.8.2) ------------------------------- */
+
+int delta_spawn(const char *path, unsigned drive)
+{
+    return sys_call2(SYS_DELTA_SPAWN, (uint32_t)(uintptr_t)path, drive);
+}
+
+int delta_ipc_send(int pid, unsigned type, const void *data, unsigned len)
+{
+    return sys_call4(SYS_DELTA_IPC_SEND, (uint32_t)pid, type,
+                     (uint32_t)(uintptr_t)data, len) == 0 ? 0 : -1;
+}
+
+int delta_ipc_recv(unsigned type, void *data, unsigned capacity)
+{
+    return sys_call3(SYS_DELTA_IPC_RECV, type, (uint32_t)(uintptr_t)data,
+                     capacity);
+}
+
+int delta_create_file(const char *path, unsigned mode)
+{
+    return sys_call2(SYS_DELTA_CREATE_FILE, (uint32_t)(uintptr_t)path,
+                     mode) == 0 ? 0 : -1;
+}
+
+int delta_create_directory(const char *path, unsigned mode)
+{
+    return sys_call2(SYS_DELTA_CREATE_DIRECTORY, (uint32_t)(uintptr_t)path,
+                     mode) == 0 ? 0 : -1;
+}
+
+int delta_create_device(const char *path, unsigned dev, unsigned mode)
+{
+    return sys_call3(SYS_DELTA_CREATE_DEVICE, (uint32_t)(uintptr_t)path,
+                     dev, mode) == 0 ? 0 : -1;
+}
+
+int delta_create_blockdev(const char *path, unsigned dev, unsigned mode)
+{
+    return sys_call3(SYS_DELTA_CREATE_BLOCKDEV, (uint32_t)(uintptr_t)path,
+                     dev, mode) == 0 ? 0 : -1;
+}
+
+int delta_driver_load(const char *path_or_name)
+{
+    return sys_call1(SYS_DELTA_DRIVER_LOAD,
+                     (uint32_t)(uintptr_t)path_or_name);
+}
+
+int delta_driver_unload(int id)
+{
+    return sys_call1(SYS_DELTA_DRIVER_UNLOAD, (uint32_t)id) == 0 ? 0 : -1;
 }
 
 /* Devices and block devices (TODO 1.7.5). */

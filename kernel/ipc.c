@@ -499,6 +499,15 @@ typedef struct ipc_mq {
 
 static ipc_mq_t g_mqs[IPC_MQ_MAX];
 
+typedef struct ipc_mail {
+    int used;
+    int pid;
+    uint32_t count;
+    ipc_msg_t msgs[IPC_MQ_SLOTS];
+} ipc_mail_t;
+
+static ipc_mail_t g_mails[IPC_MAX_PROCS];
+
 static ipc_mq_t *mq_lookup(int id)
 {
     if (id < 1 || id > IPC_MQ_MAX)
@@ -588,6 +597,83 @@ void ipc_mq_process_exit(int pid)
     }
 }
 
+/* --- Per-process mailboxes (TODO 1.8.2) -------------------------------- */
+
+static ipc_mail_t *mail_find(int pid, int create)
+{
+    int free_idx = -1;
+    if (pid <= 0)
+        return 0;
+    for (int i = 0; i < IPC_MAX_PROCS; i++) {
+        if (g_mails[i].used && g_mails[i].pid == pid)
+            return &g_mails[i];
+        if (!g_mails[i].used && free_idx < 0)
+            free_idx = i;
+    }
+    if (!create || free_idx < 0)
+        return 0;
+    g_mails[free_idx].used = 1;
+    g_mails[free_idx].pid = pid;
+    g_mails[free_idx].count = 0;
+    return &g_mails[free_idx];
+}
+
+int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len)
+{
+    ipc_mail_t *m;
+    ipc_msg_t *slot;
+    uint32_t i;
+    const uint8_t *src = (const uint8_t *)data;
+
+    if (dst_pid <= 0 || len > IPC_MSG_MAX || (len && !data))
+        return -1;
+    m = mail_find(dst_pid, 1);
+    if (!m || m->count >= IPC_MQ_SLOTS)
+        return -1;
+    slot = &m->msgs[m->count];
+    slot->type = type;
+    slot->len = len;
+    for (i = 0; i < len; i++)
+        slot->data[i] = src[i];
+    for (; i < IPC_MSG_MAX; i++)
+        slot->data[i] = 0;
+    m->count++;
+    return 0;
+}
+
+int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out)
+{
+    ipc_mail_t *m = mail_find(pid, 0);
+    uint32_t i, j;
+    int found = -1;
+
+    if (!m || !out)
+        return -1;
+    for (i = 0; i < m->count; i++) {
+        if (type == 0 || m->msgs[i].type == type) {
+            found = (int)i;
+            break;
+        }
+    }
+    if (found < 0)
+        return 0;
+    *out = m->msgs[found];
+    for (j = (uint32_t)found; j + 1 < m->count; j++)
+        m->msgs[j] = m->msgs[j + 1];
+    m->count--;
+    return 1;
+}
+
+void ipc_mail_process_exit(int pid)
+{
+    ipc_mail_t *m = mail_find(pid, 0);
+    if (m) {
+        m->used = 0;
+        m->pid = 0;
+        m->count = 0;
+    }
+}
+
 /* --- Общая инициализация/очистка --------------------------------------- */
 
 void ipc_init(void)
@@ -612,6 +698,11 @@ void ipc_init(void)
         g_mqs[i].used = 0;
         g_mqs[i].count = 0;
     }
+    for (i = 0; i < IPC_MAX_PROCS; i++) {
+        g_mails[i].used = 0;
+        g_mails[i].pid = 0;
+        g_mails[i].count = 0;
+    }
 }
 
 void ipc_process_exit(int pid)
@@ -629,4 +720,5 @@ void ipc_process_exit(int pid)
     }
     ipc_shm_process_exit(pid);
     ipc_mq_process_exit(pid);
+    ipc_mail_process_exit(pid);
 }

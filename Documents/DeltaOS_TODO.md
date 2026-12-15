@@ -484,20 +484,22 @@
 
 ### 1.8 Сиcтeмные вызoвы (1 неделя)
 
-- [ ] **1.8.1** РОЅІХ-сοвмecтимыe вызовы  
+- [x] **1.8.1** POSIX-совместимые вызовы
     
-  - [ ] Реализовать open(), close(), read(), write()  
-  - [ ] Написать fork(), exec(), wait(), exit()  
-  - [ ] Добавить mmap(), munmap()  
-  - [ ] Реализовать ioctl()
+  - [x] Реализовать open(), close(), read(), write()
+  - [x] Написать fork(), exec(), wait(), exit()
+  - [x] Добавить mmap(), munmap()
+  - [x] Реализовать ioctl()
+  - [x] Тесты (`test-posix-qemu`, регрессия) и документация (`Documents/os/1.8.1-posix.md`)
 
 
-- [ ] **1.8.2** DеltаΟЅ-cпeцифичные вызовы  
-    
-  - [ ] Написать delta\_spawn(), delta\_yield()  
-  - [ ] Реализовать delta\_ipc\_send()  
-  - [ ] Добавить delta\_create\_file/directory/device/blockdev()  
-  - [ ] Написать delta\_driver\_load/unload()
+- [x] **1.8.2** DeltaOS-специфичные вызовы
+
+  - [x] Написать delta_spawn(), delta_yield()
+  - [x] Реализовать delta_ipc_send()
+  - [x] Добавить delta_create_file/directory/device/blockdev()
+  - [x] Написать delta_driver_load/unload()
+  - [x] Тесты (`test-deltatest-qemu`, host `test-devfs`/`test-ipc`) и документация (`Documents/os/1.8.2-deltaos.md`)
 
 ---
 

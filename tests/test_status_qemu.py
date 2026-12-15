@@ -24,6 +24,7 @@ if SCALE <= 0:
     raise SystemExit("TIMEOUT_SCALE must be positive")
 QEMU = os.environ.get("QEMU", "qemu-system-i386")
 PROMPT = b"deltaos> "
+PROMPT_PREFIX_RE = re.compile(rb"\[[^\[\]\r\n]*\] deltaos> $")
 CELL_HEIGHT = 24
 
 
@@ -129,7 +130,10 @@ class Guest:
         self.wait_for(b"\n")
         result = self.wait_for(re.escape(PROMPT), seconds=35)
         time.sleep(0.09 * SCALE)
-        return result[:-len(PROMPT)].replace(b"\r", b"")
+        result = result.replace(b"\r", b"")
+        if PROMPT_PREFIX_RE.search(result):
+            result = PROMPT_PREFIX_RE.sub(b"", result, count=1)
+        return result
 
     def screenshot(self):
         self.screenshot_number += 1

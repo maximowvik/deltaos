@@ -32,6 +32,8 @@
 - 🗂 **Пользовательская программа:** `mc` — двухпанельный файловый менеджер в стиле Midnight Commander с мышью, просмотрщиком и базовыми операциями (`mkdir`/удаление)
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
 - 🧪 **Тесты:** загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор
+- 🧩 **POSIX-совместимый слой:** `open/close/read/write/lseek`, `fork/exec/wait/exit`, `mmap/munmap`, `ioctl` (`programs/common/posix.h`, syscall 115–117)
+- ⚙️ **DeltaOS-вызовы:** `delta_spawn/yield`, `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`, `delta_driver_load/unload` (syscall 118–126, `programs/deltatest/`)
 
 ---
 
@@ -186,6 +188,8 @@ make clean
 | `test-vfs` / `test-vfs-qemu` | Host- и QEMU-тесты VFS (1.7.1): типы объектов, `object_info_t`, `delta_stat`/`delta_get_type` |
 | `test-deltafs` / `test-deltafs-qemu` | Host- и QEMU-тесты DeltaFS (1.7.2–1.7.4): суперблок, inode table, CoW, журнал, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями, cwd и рекурсивные операции |
 | `test-devfs` / `test-devfs-qemu` | Host- и QEMU-тесты устройств и блочных устройств (1.7.5): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API |
+| `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |
+| `test-deltatest-qemu` | QEMU-тест DeltaOS-вызовов (1.8.2): `delta_spawn`, `delta_ipc_send`, `delta_create_*`, `delta_driver_load/unload` |
 | `test-nano` | В QEMU: запуск редактора `nano`, отрисовка UI, выход `^X`, запись файла (`distr/simple_disk.img`) |
 | `test-mouse-cursor` / `test-mouse-qemu` | Host-тест генератора SVG-курсора и QEMU-тест PS/2 мыши с курсором |
 | `test-mc-qemu` | QEMU-тест mc: две панели, выбор мышью, курсор, просмотр, выход |

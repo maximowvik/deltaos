@@ -114,8 +114,8 @@ def run(directory):
             check(guest.type_command("clear") == b"", "clear emitted unexpected output")
             rows = physical_vga(qmp, directory)
             check(assert_status(rows[0], "clear")[0] == left, "clear damaged status row")
-            check(text(rows[1]).startswith("deltaos> "),
-                  f"prompt not on first console row after clear: {text(rows[1])!r}")
+            check(re.match(r"^\[sda:/\] deltaos> $", text(rows[1])) is not None,
+                  f"prompt with cwd not on first console row after clear: {text(rows[1])!r}")
             check(all(text(row).strip() == "" for row in rows[2:]),
                   "clear left stale text in console rows")
 
@@ -125,7 +125,7 @@ def run(directory):
             guest.wait_for(b"h")
             time.sleep(0.09 * SCALE)
             rows = physical_vga(qmp, directory)
-            check(text(rows[1]).startswith("deltaos> h"),
+            check(re.match(r"^\[sda:/\] deltaos> h$", text(rows[1])) is not None,
                   f"keyboard echo not at cursor after prompt: {text(rows[1])!r}")
             check(assert_status(rows[0], "key echo")[0] == left, "key echo damaged status row")
             # Complete the first help manually, then run three more. Together
@@ -144,7 +144,8 @@ def run(directory):
                 check(b"Available commands:\n" in output, f"help failed: {output!r}")
             rows = physical_vga(qmp, directory)
             check(assert_status(rows[0], "scroll")[0] == left, "scroll damaged status row")
-            check(not text(rows[1]).startswith("deltaos> h"), "console did not scroll")
+            check(not re.match(r"^\[sda:/\] deltaos> h", text(rows[1])),
+                  "console did not scroll")
             check(any("deltaos>" in text(row) for row in rows[1:]), "prompt missing after scroll")
             check(qmp.command("query-status")["status"] == "running", "QEMU died after scroll")
             print("Clear, prompt/keyboard cursor position and scrolling preserve row 0", flush=True)

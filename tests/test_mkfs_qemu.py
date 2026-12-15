@@ -202,6 +202,50 @@ def scenario(directory):
         out = guest.type_command("cat NOTE.TXT")
         check(b"No such" not in out and b"error" not in out.lower(),
               f"cat on DeltaFS empty file failed: {out!r}")
+
+        # Prompt must include the current volume/directory.
+        check(b"[sdc1:/] deltaos> " in (directory / "serial.log").read_bytes(),
+              "shell prompt does not show current directory sdc1:/")
+
+        # Launching nano while cwd is on DeltaFS must fall back to
+        # /programs on the boot disk, and saving must write to sdc1.
+        def send_raw(text):
+            special = {" ": ("spc", False), ".": ("dot", False),
+                       "/": ("slash", False)}
+            for ch in text:
+                if ch in special:
+                    name, shifted = special[ch]
+                else:
+                    name, shifted = ch.lower(), ch.isupper()
+                guest.key(name, shifted)
+                guest.wait_for(re.escape(ch.encode()))
+                time.sleep(0.09 * SCALE)
+            guest.key("ret")
+
+        send_raw("./nano.elf DZ.TXT")
+        time.sleep(1.0 * SCALE)
+        for ch in "hello":
+            guest.key(ch)
+            time.sleep(0.09 * SCALE)
+        qmp.command("send-key", {"keys": [
+            {"type": "qcode", "data": "ctrl"},
+            {"type": "qcode", "data": "o"},
+        ], "hold-time": 50})
+        time.sleep(0.3 * SCALE)
+        guest.key("ret")
+        time.sleep(0.5 * SCALE)
+        qmp.command("send-key", {"keys": [
+            {"type": "qcode", "data": "ctrl"},
+            {"type": "qcode", "data": "x"},
+        ], "hold-time": 50})
+        guest.wait_for(re.escape(T.PROMPT), seconds=30)
+        time.sleep(0.2 * SCALE)
+        out = guest.type_command("cat DZ.TXT")
+        check(b"hello" in out,
+              f"nano save on DeltaFS did not create DZ.TXT: {out!r}")
+        check(b"exec: cannot run" not in (directory / "serial.log").read_bytes(),
+              "ELF fallback from sdc1 failed for nano.elf")
+
         out = guest.type_command("rm DOCS")
         check(b"requires rm -rf" in out,
               f"rm of DeltaFS directory was not refused: {out!r}")

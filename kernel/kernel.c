@@ -24,6 +24,7 @@
 #include "process.h"
 #include "thread.h"
 #include "ipc.h"
+#include "driver.h"
 #include "drivers/filesystem/vfs.h"
 #include "drivers/filesystem/devfs.h"
 #include "drivers/filesystem/block.h"
@@ -270,6 +271,7 @@ int main(void)
     }
     vfs_init();     /* VFS-слой и типизированные object_info_t (1.7.1) */
     devfs_init();   /* /disks и /dev: устройства и блочные устройства (1.7.5) */
+    driver_init();  /* реестр встроенных драйверов delta_driver_load/unload (1.8.2) */
     /* The interactive shell is a separate user-space program (programs/
      * shell/shell.elf). Run it as the init process (pid 1) on the boot
      * task so process/scheduler semantics stay the same as before. */

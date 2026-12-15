@@ -758,6 +758,35 @@ int vm_user_ensure_page(vm_space_t *space, uint32_t virt, uint32_t flags,
     return VM_OK;
 }
 
+int vm_user_alloc_page(vm_space_t *space, uint32_t virt, uint32_t flags,
+                       uint32_t *phys_out)
+{
+    uint32_t phys, existing, fl;
+    int rc;
+
+    if (!space || !space->ready)
+        return VM_ERR_INVAL;
+    virt &= VM_PAGE_MASK;
+    if (vm_translate(space, virt, &existing, &fl)) {
+        if (phys_out)
+            *phys_out = existing & VM_PAGE_MASK;
+        return VM_OK;
+    }
+    phys = alloc_frame_zeroed(space);
+    if (phys == 0)
+        return VM_ERR_NOMEM;
+    rc = map_memory(space, virt, phys, (flags & ~VM_PAGE_WRITABLE) |
+                    (flags & VM_PAGE_WRITABLE) | VM_PAGE_USER);
+    if (rc != VM_OK) {
+        if (space->ops.free_frame)
+            space->ops.free_frame(space->ops.ud, phys);
+        return rc;
+    }
+    if (phys_out)
+        *phys_out = phys;
+    return VM_OK;
+}
+
 /* Замапить identity-диапазон [start, end) целиком, по одной таблице
  * страниц за раз (диапазон может быть на всё 4 GiB — по-страничный
  * map_memory() тут слишком медленный для TCG). Уже существующие записи

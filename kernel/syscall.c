@@ -27,8 +27,10 @@
 #include "keyinput.h"
 #include "sched.h"
 #include "process.h"
+#include "vmem.h"
 #include "thread.h"
 #include "ipc.h"
+#include "driver.h"
 #include "shell.h"
 #include "status.h"
 #include <stddef.h>
@@ -372,6 +374,82 @@ static int sys_fd_seek(int fd, int32_t offset, uint32_t whence)
     if (base < 0 || base > 0x7FFFFFFF) return -1;
     f->pos = (uint32_t)base;
     return (int)f->pos;
+}
+
+/* --- POSIX compatibility syscalls (TODO 1.8.1) ----------------------- */
+
+static uint32_t sys_mmap(const struct sys_mmap_args *args)
+{
+    sys_file_t *f = NULL;
+    const void *src = 0;
+    uint32_t src_size = 0;
+    uint32_t addr = 0;
+    int fd = -1;
+    int is_anon;
+
+    if (!args || args->length == 0)
+        return 0;
+    if (args->prot & ~(DELTA_PROT_READ | DELTA_PROT_WRITE |
+                       DELTA_PROT_EXEC))
+        return 0;
+    if ((args->prot & (DELTA_PROT_READ | DELTA_PROT_WRITE)) == 0)
+        return 0;
+    if (args->flags & DELTA_MAP_SHARED)
+        return 0;
+    is_anon = (args->flags & DELTA_MAP_ANONYMOUS) != 0;
+    if (!is_anon) {
+        f = sys_fd_get(args->fd);
+        if (!f || f->pipe_dir != 0)
+            return 0;
+        if (f->writable && !(f->flags & SYS_O_RDWR))
+            return 0;
+        if ((args->offset & (VM_PAGE_SIZE - 1u)) != 0)
+            return 0;
+        if (args->offset >= f->size)
+            return 0;
+        src = f->data;
+        src_size = f->size;
+        fd = args->fd;
+    } else {
+        fd = -1;
+    }
+    if (proc_user_mmap_current(src, src_size, args->offset, args->addr,
+                               args->length, args->prot, args->flags,
+                               &addr) != 0)
+        return 0;
+    (void)fd;
+    return addr;
+}
+
+static int sys_ioctl(int fd, int request, void *arg)
+{
+    sys_file_t *f;
+
+    if (fd >= 0 && fd <= 2) {
+        if (request == DELTA_IOCTL_TIOCGWINSZ) {
+            struct sys_winsize *ws = (struct sys_winsize *)arg;
+            if (!ws)
+                return -1;
+            ws->ws_row = (uint16_t)vga_screen_rows();
+            ws->ws_col = (uint16_t)vga_screen_cols();
+            ws->ws_xpixel = 0;
+            ws->ws_ypixel = 0;
+            return 0;
+        }
+        return -1;
+    }
+    f = sys_fd_get(fd);
+    if (f) {
+        if (request == DELTA_IOCTL_FIONREAD) {
+            int *out = (int *)arg;
+            if (!out || f->pipe_dir != 0)
+                return -1;
+            *out = (int)(f->size > f->pos ? f->size - f->pos : 0);
+            return 0;
+        }
+        return -1;
+    }
+    return devfs_device_ioctl(fd, request, arg);
 }
 
 /* Keyboard stdin for read(0): one call returns the bytes of the next key
@@ -729,6 +807,19 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = i;
         break;
     }
+    case SYS_GET_CWD_LOCATOR: {
+        char *buf = (char *)(uintptr_t)a1;
+        uint32_t cap = a2, i = 0;
+        if (!buf || cap == 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        fs_format_cur_locator(buf, cap);
+        while (buf[i] && i + 1 < cap) i++;
+        buf[i] = '\0';
+        ret = i;
+        break;
+    }
     case SYS_GETPPID:
         ret = (uint32_t)proc_getppid(proc_current_pid());
         break;
@@ -1016,6 +1107,81 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_DELTA_BLOCKDEV_INFO:
         ret = (uint32_t)devfs_blockdev_info((int)a1,
                                             (blockdev_info_t *)(uintptr_t)a2);
+        break;
+    case SYS_MMAP:
+        ret = sys_mmap((const struct sys_mmap_args *)(uintptr_t)a1);
+        break;
+    case SYS_MUNMAP:
+        ret = proc_user_munmap_current(a1, a2) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_IOCTL:
+        ret = (uint32_t)sys_ioctl((int)a1, (int)a2,
+                                  (void *)(uintptr_t)a3);
+        break;
+    case SYS_DELTA_SPAWN:
+        ret = (uint32_t)proc_spawn_elf_from(proc_current_pid(),
+                                            (const char *)(uintptr_t)a1, a2);
+        break;
+    case SYS_DELTA_IPC_SEND: {
+        int dst = (int)a1;
+        if (!proc_find(dst)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = ipc_mail_send(dst, a2, (const void *)(uintptr_t)a3, a4) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DELTA_IPC_RECV: {
+        ipc_msg_t msg;
+        uint32_t cap = a3;
+        if (ipc_mail_recv(proc_current_pid(), a1, &msg) != 1) {
+            ret = (uint32_t)-1;
+        } else {
+            if (a2 && msg.len) {
+                uint32_t n = msg.len < cap ? msg.len : cap;
+                sys_memcopy((void *)(uintptr_t)a2, msg.data, n);
+            }
+            ret = msg.len;
+        }
+        break;
+    }
+    case SYS_DELTA_CREATE_FILE: {
+        const char *path = (const char *)(uintptr_t)a1;
+        uint32_t size = 0;
+        int is_dir = 0;
+        char dummy = 0;
+        if (!path || fs_stat_path(path, &size, &is_dir)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = fs_write_file_full(path, &dummy, 0) ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DELTA_CREATE_DIRECTORY: {
+        const char *path = (const char *)(uintptr_t)a1;
+        uint32_t size = 0;
+        int is_dir = 0;
+        if (!path || fs_stat_path(path, &size, &is_dir)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = fs_mkdir_path(path) ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DELTA_CREATE_DEVICE:
+        ret = devfs_create_device((const char *)(uintptr_t)a1, a2, a3, 0) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DELTA_CREATE_BLOCKDEV:
+        ret = devfs_create_blockdev((const char *)(uintptr_t)a1, a2, a3, 0) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DELTA_DRIVER_LOAD:
+        ret = (uint32_t)driver_load((const char *)(uintptr_t)a1);
+        break;
+    case SYS_DELTA_DRIVER_UNLOAD:
+        ret = driver_unload((int)a1) == 0 ? 0u : (uint32_t)-1;
         break;
     default:
         break;

@@ -68,8 +68,46 @@ static void sh_out(const char *s)
 
 static void sh_prompt(void)
 {
-    delta_vga_print("deltaos> ");
-    delta_serial_print("deltaos> ");
+    char locator[160];
+    char prompt[200];
+    int cols = (int)vga_screen_cols();
+    int max_dir, len;
+    const char *src;
+    const char *suffix = "] deltaos> ";
+    unsigned n = 0, i;
+
+    if (cols <= 0)
+        cols = 80;
+    max_dir = cols - 20;
+    if (max_dir < 8)
+        max_dir = 8;
+    if (max_dir > 72)
+        max_dir = 72;
+    len = delta_get_cwd_locator(locator, sizeof(locator));
+    if (len < 0 || locator[0] == '\0') {
+        locator[0] = '/';
+        locator[1] = '\0';
+        len = 1;
+    }
+    prompt[n++] = '[';
+    if (len > max_dir) {
+        int keep = max_dir - 3;
+        if (keep < 1)
+            keep = 1;
+        prompt[n++] = '.';
+        prompt[n++] = '.';
+        prompt[n++] = '.';
+        src = locator + (len - keep);
+    } else {
+        src = locator;
+    }
+    while (*src && n + 16 < sizeof(prompt))
+        prompt[n++] = *src++;
+    for (i = 0; suffix[i] && n + 1 < sizeof(prompt); ++i)
+        prompt[n++] = suffix[i];
+    prompt[n] = '\0';
+    delta_vga_print(prompt);
+    delta_serial_print(prompt);
     delta_get_cursor(&cmd_origin_x, &cmd_origin_y);
     cmd_drawn = 0;
 }

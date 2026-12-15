@@ -18,6 +18,13 @@
 #define PROC_MAX        16
 #define PROC_NAME_MAX   32
 #define PROC_PID_INIT   1
+#define PROC_MMAP_MAX   16
+
+typedef struct proc_mmap_region {
+    uint32_t base;
+    uint32_t pages;
+    uint32_t prot;
+} proc_mmap_region_t;
 
 typedef enum {
     PROC_STATE_FREE = 0,
@@ -43,6 +50,8 @@ typedef struct process {
     void *vm;                    /* vm_space_t* of current user image */
     void *vm_old;                /* previous image after exec, freed safely */
     uint32_t page_dir;           /* physical page directory for CR3 */
+    proc_mmap_region_t mmaps[PROC_MMAP_MAX];
+    uint32_t mmap_count;
 } process_t;
 
 /* Reset table and create init/shell process pid=1 (ppid=0, pgid=1,
@@ -95,6 +104,9 @@ int proc_group_count(int pgid);
 
 /* Isolated user ELF processes (kernel only; host stubs return -1/0). */
 int proc_spawn_elf(const char *path, unsigned drive);
+/* Spawn a child of `parent_pid` (ppid = parent_pid, so the parent can
+ * wait for it). Used by SYS_DELTA_SPAWN (TODO 1.8.2). */
+int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive);
 /* Boot-time helper: load `path` as the image of process pid 1 (init) and
  * enter it directly on the boot task. Does not return on success; returns
  * -1 on load error. Used to start the user-space shell at boot. */
@@ -111,6 +123,15 @@ int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
 int proc_user_map_shared(int pid, const uint32_t *phys, uint32_t pages,
                          uint32_t *virt_out);
 int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages);
+/* mmap(2)/munmap(2) for the current user process (TODO 1.8.1).
+ * `src` is the read-only backing bytes for a file mapping (NULL for
+ * MAP_ANONYMOUS); `file_offset` is page-aligned. Returns 0 on success
+ * with *addr_out set, -1 on error. */
+int proc_user_mmap_current(const void *src, uint32_t src_size,
+                           uint32_t file_offset, uint32_t hint,
+                           uint32_t length, uint32_t prot, uint32_t flags,
+                           uint32_t *addr_out);
+int proc_user_munmap_current(uint32_t addr, uint32_t length);
 
 #ifdef PROC_HOST_TEST
 void proc_set_host_current(int pid);

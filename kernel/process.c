@@ -66,6 +66,12 @@ static void proc_clear_slot(process_t *p)
     p->vm = 0;
     p->vm_old = 0;
     p->page_dir = 0;
+    for (int i = 0; i < PROC_MMAP_MAX; i++) {
+        p->mmaps[i].base = 0;
+        p->mmaps[i].pages = 0;
+        p->mmaps[i].prot = 0;
+    }
+    p->mmap_count = 0;
 }
 
 static void proc_release_user_vm(process_t *p)
@@ -89,6 +95,7 @@ static void proc_release_user_vm(process_t *p)
     }
     p->is_user = 0;
     p->page_dir = 0;
+    p->mmap_count = 0;
 #endif
 }
 
@@ -257,6 +264,9 @@ int proc_fork(int parent_pid)
     proc_copy_name(child->name, parent->name);
     child->entry = parent->entry;
     child->arg = parent->arg;
+    child->mmap_count = parent->mmap_count;
+    for (int i = 0; i < PROC_MMAP_MAX; i++)
+        child->mmaps[i] = parent->mmaps[i];
     return pid;
 }
 
@@ -432,6 +442,14 @@ int proc_spawn_elf(const char *path, unsigned drive)
     return -1;
 }
 
+int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
+{
+    (void)parent_pid;
+    (void)path;
+    (void)drive;
+    return -1;
+}
+
 int proc_start_init_elf(const char *path)
 {
     (void)path;
@@ -553,11 +571,14 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
         uint8_t *src, *dst;
         unsigned i;
 
-        if (!vm_translate(parent, va, &pphys, 0))
+        uint32_t pflags = 0;
+        if (!vm_translate(parent, va, &pphys, &pflags))
             continue;
-        if (vm_user_ensure_page(child, va,
-                                VM_PAGE_WRITABLE | VM_PAGE_USER,
-                                &cphys) != VM_OK)
+        pflags &= VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PWT |
+                  VM_PAGE_PCD;
+        if (vm_user_alloc_page(child, va,
+                               (pflags | VM_PAGE_USER) & ~VM_PAGE_NO_REF,
+                               &cphys) != VM_OK)
             return -1;
         src = (uint8_t *)(uintptr_t)(pphys & VM_PAGE_MASK);
         dst = (uint8_t *)(uintptr_t)(cphys & VM_PAGE_MASK);
@@ -605,7 +626,7 @@ static int proc_prepare_fork_space(vm_space_t *space,
     return 0;
 }
 
-int proc_spawn_elf(const char *path, unsigned drive)
+int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
 {
     int pid;
     process_t *p;
@@ -615,15 +636,18 @@ int proc_spawn_elf(const char *path, unsigned drive)
     int tid;
     int main_tid;
 
-    if (!path || !*path || !vmem_paging_enabled())
+    if (!path || !*path || !vmem_paging_enabled() || parent_pid <= 0)
         return -1;
-    pid = proc_fork(PROC_PID_INIT);
+    if (!proc_find_mut(parent_pid))
+        return -1;
+    pid = proc_fork(parent_pid);
     if (pid <= 0)
         return -1;
     p = proc_find_mut(pid);
     if (!p) {
         return -1;
     }
+    p->mmap_count = 0;
     vm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
     if (!vm) {
         proc_clear_slot(p);
@@ -675,6 +699,11 @@ int proc_spawn_elf(const char *path, unsigned drive)
     p->state = PROC_STATE_READY;
     proc_irq_restore(flags);
     return pid;
+}
+
+int proc_spawn_elf(const char *path, unsigned drive)
+{
+    return proc_spawn_elf_from(PROC_PID_INIT, path, drive);
 }
 
 int proc_start_init_elf(const char *path)
@@ -832,6 +861,7 @@ int proc_user_exec_current(const char *path, unsigned drive,
     p->is_user = 1;
     p->exit_code = 0;
     p->entry = 0;
+    p->mmap_count = 0;
     proc_set_name_from_path(p, path);
     sched_current_set_space(nvm, nvm->pd_phys, ELF_INITIAL_FRAME_ESP);
     *cr3_out = nvm->pd_phys;
@@ -942,6 +972,173 @@ int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages)
         return -1;
     vm = (vm_space_t *)p->vm;
     return vm_unmap_range(vm, virt, pages) == VM_OK ? 0 : -1;
+}
+
+static int proc_mmap_range_free(vm_space_t *vm, uint32_t base, uint32_t pages,
+                                const process_t *p)
+{
+    uint32_t i;
+
+    if (base < ELF_PROG_BASE || base >= ELF_LOAD_LIMIT ||
+        (uint64_t)base + (uint64_t)pages * VM_PAGE_SIZE > ELF_LOAD_LIMIT)
+        return 0;
+    if ((base & (VM_PAGE_SIZE - 1u)) != 0)
+        return 0;
+    for (i = 0; i < pages; i++) {
+        if (vm_translate(vm, base + i * VM_PAGE_SIZE, 0, 0))
+            return 0;
+    }
+    for (i = 0; i < p->mmap_count; i++) {
+        uint32_t rbase = p->mmaps[i].base;
+        uint32_t rend = rbase + p->mmaps[i].pages * VM_PAGE_SIZE;
+        if (base < rend && base + pages * VM_PAGE_SIZE > rbase)
+            return 0;
+    }
+    return 1;
+}
+
+int proc_user_mmap_current(const void *src, uint32_t src_size,
+                           uint32_t file_offset, uint32_t hint,
+                           uint32_t length, uint32_t prot, uint32_t flags,
+                           uint32_t *addr_out)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    vm_space_t *vm;
+    uint32_t pages, base = 0, i;
+    uint32_t pte_flags;
+    int is_anon;
+
+    if (!p || !p->is_user || !p->vm || !addr_out || length == 0)
+        return -1;
+    if (prot & ~(DELTA_PROT_READ | DELTA_PROT_WRITE | DELTA_PROT_EXEC))
+        return -1;
+    if ((prot & DELTA_PROT_READ) == 0 && (prot & DELTA_PROT_WRITE) == 0)
+        return -1;
+    if (flags & DELTA_MAP_SHARED)
+        return -1;
+    if ((flags & (DELTA_MAP_PRIVATE | DELTA_MAP_ANONYMOUS)) == 0)
+        return -1;
+    if (p->mmap_count >= PROC_MMAP_MAX)
+        return -1;
+    if ((uint64_t)length + VM_PAGE_SIZE - 1u > 0xFFFFFFFFu)
+        return -1;
+    pages = (length + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE;
+    if (pages == 0)
+        return -1;
+    if ((uint64_t)pages * VM_PAGE_SIZE > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    is_anon = (flags & DELTA_MAP_ANONYMOUS) != 0;
+    if (!is_anon) {
+        if (!src || (file_offset & (VM_PAGE_SIZE - 1u)) != 0)
+            return -1;
+        if (file_offset >= src_size)
+            return -1;
+    }
+
+    if (flags & DELTA_MAP_FIXED) {
+        if ((hint & (VM_PAGE_SIZE - 1u)) != 0 ||
+            !proc_mmap_range_free(vm, hint, pages, p))
+            return -1;
+        base = hint;
+    } else {
+        if (hint && (hint & (VM_PAGE_SIZE - 1u)) == 0 &&
+            proc_mmap_range_free(vm, hint, pages, p)) {
+            base = hint;
+        } else if (proc_find_free_block(vm, pages, &base) != 0) {
+            return -1;
+        }
+    }
+
+    pte_flags = VM_PAGE_USER;
+    if (prot & DELTA_PROT_WRITE)
+        pte_flags |= VM_PAGE_WRITABLE;
+    for (i = 0; i < pages; i++) {
+        uint32_t phys = 0;
+        uint8_t *dst;
+        if (vm_user_alloc_page(vm, base + i * VM_PAGE_SIZE,
+                               pte_flags, &phys) != VM_OK) {
+            if (i)
+                (void)vm_unmap_range(vm, base, i);
+            return -1;
+        }
+        dst = (uint8_t *)(uintptr_t)(phys & VM_PAGE_MASK);
+        if (!is_anon) {
+            uint32_t off = file_offset + i * VM_PAGE_SIZE;
+            uint32_t n = 0;
+            if (off < src_size) {
+                n = src_size - off;
+                if (n > VM_PAGE_SIZE)
+                    n = VM_PAGE_SIZE;
+                for (uint32_t j = 0; j < n; j++)
+                    dst[j] = ((const uint8_t *)src)[off + j];
+            }
+        }
+    }
+    p->mmaps[p->mmap_count].base = base;
+    p->mmaps[p->mmap_count].pages = pages;
+    p->mmaps[p->mmap_count].prot = prot;
+    p->mmap_count++;
+    *addr_out = base;
+    return 0;
+}
+
+int proc_user_munmap_current(uint32_t addr, uint32_t length)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    vm_space_t *vm;
+    uint32_t pages, end, i;
+    uint32_t found = 0;
+
+    if (!p || !p->is_user || !p->vm || length == 0)
+        return -1;
+    if ((addr & (VM_PAGE_SIZE - 1u)) != 0)
+        return -1;
+    if ((uint64_t)length + VM_PAGE_SIZE - 1u > 0xFFFFFFFFu)
+        return -1;
+    pages = (length + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE;
+    end = addr + pages * VM_PAGE_SIZE;
+    if (end < addr)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    for (i = 0; i < p->mmap_count; i++) {
+        uint32_t rbase = p->mmaps[i].base;
+        uint32_t rend = rbase + p->mmaps[i].pages * VM_PAGE_SIZE;
+        if (addr >= rbase && end <= rend) {
+            found = i + 1;
+            break;
+        }
+    }
+    if (!found)
+        return -1;
+    i = found - 1;
+    {
+        uint32_t rbase = p->mmaps[i].base;
+        uint32_t rpages = p->mmaps[i].pages;
+        uint32_t left = (addr - rbase) / VM_PAGE_SIZE;
+        uint32_t right = rpages - left - pages;
+        if (left > 0 && right > 0 && p->mmap_count >= PROC_MMAP_MAX)
+            return -1;
+        if (vm_unmap_range(vm, addr, pages) != VM_OK)
+            return -1;
+        if (left == 0 && right == 0) {
+            for (uint32_t j = i; j + 1 < p->mmap_count; j++)
+                p->mmaps[j] = p->mmaps[j + 1];
+            p->mmap_count--;
+        } else if (left == 0) {
+            p->mmaps[i].base = addr + pages * VM_PAGE_SIZE;
+            p->mmaps[i].pages = right;
+        } else if (right == 0) {
+            p->mmaps[i].pages = left;
+        } else {
+            uint32_t idx = p->mmap_count++;
+            p->mmaps[idx].base = addr + pages * VM_PAGE_SIZE;
+            p->mmaps[idx].pages = right;
+            p->mmaps[idx].prot = p->mmaps[i].prot;
+            p->mmaps[i].pages = left;
+        }
+    }
+    return 0;
 }
 
 int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,

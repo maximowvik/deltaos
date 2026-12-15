@@ -401,6 +401,65 @@ static int test_device_api(void)
     return 0;
 }
 
+static int test_dynamic_nodes(void)
+{
+    object_info_t oi;
+    blockdev_info_t info;
+    uint8_t wbuf[512], rbuf[512];
+    int fd, i;
+
+    CHECK(devfs_create_device("/dev/hostzero", DELTA_DEV_ZERO, 0600, 1) == 0,
+          "create dynamic device");
+    CHECK(vfs_stat("/dev/hostzero", &oi) == 1 &&
+          oi.type == OBJ_TYPE_DEVICE, "dynamic device stat");
+    CHECK(devfs_create_device("/dev/hostzero", DELTA_DEV_ZERO, 0600, 1) == -1,
+          "duplicate dynamic device rejected");
+    CHECK(devfs_create_device("/dev/hostbad", 99, 0600, 0) == -1,
+          "unknown dynamic device id rejected");
+    fd = devfs_device_open("/dev/hostzero", SYS_O_RDONLY);
+    CHECK(fd >= 0, "open dynamic device");
+    CHECK(devfs_driver_busy(1) == 1, "dynamic device marks driver busy");
+    memset(rbuf, 0xAA, sizeof(rbuf));
+    CHECK(devfs_device_read(fd, rbuf, 8) == 8 && rbuf[0] == 0 && rbuf[7] == 0,
+          "dynamic zero device read");
+    CHECK(devfs_device_close(fd) == 0, "close dynamic device");
+    CHECK(devfs_driver_busy(1) == 0, "dynamic device busy clears after close");
+    CHECK(devfs_remove_driver_nodes(1) == 0, "remove dynamic device node");
+    CHECK(vfs_stat("/dev/hostzero", &oi) == 0, "dynamic device removed");
+
+    CHECK(devfs_create_blockdev("/disks/hostram", 4, 0600, 2) == 0,
+          "create dynamic blockdev");
+    CHECK(vfs_stat("/disks/hostram", &oi) == 1 &&
+          oi.type == OBJ_TYPE_BLOCKDEV && oi.size == 4u * 512u,
+          "dynamic blockdev stat");
+    CHECK(devfs_create_blockdev("/disks/hostram", 4, 0600, 2) == -1,
+          "duplicate dynamic blockdev rejected");
+    CHECK(devfs_create_blockdev("/disks/hostbig",
+                                DELTA_BLOCKDEV_RAM_MAX_SECTORS + 1,
+                                0600, 0) == -1,
+          "dynamic blockdev oversize rejected");
+    fd = devfs_blockdev_open("/disks/hostram");
+    CHECK(fd >= 0, "open dynamic blockdev");
+    CHECK(devfs_driver_busy(2) == 1, "dynamic blockdev marks driver busy");
+    memset(&info, 0, sizeof(info));
+    CHECK(devfs_blockdev_info(fd, &info) == 1 && info.total_blocks == 4 &&
+          info.block_size == 512, "dynamic blockdev info");
+    for (i = 0; i < 512; i++)
+        wbuf[i] = (uint8_t)(i ^ 0x3C);
+    CHECK(devfs_blockdev_write(fd, wbuf, 1, 1) == 1,
+          "dynamic blockdev write");
+    memset(rbuf, 0, sizeof(rbuf));
+    CHECK(devfs_blockdev_read(fd, rbuf, 1, 1) == 1 &&
+          memcmp(wbuf, rbuf, 512) == 0, "dynamic blockdev read back");
+    CHECK(devfs_remove_driver_nodes(2) == -1,
+          "cannot remove open dynamic blockdev");
+    CHECK(devfs_blockdev_close(fd) == 0, "close dynamic blockdev");
+    CHECK(devfs_driver_busy(2) == 0, "dynamic blockdev busy clears");
+    CHECK(devfs_remove_driver_nodes(2) == 0, "remove dynamic blockdev node");
+    CHECK(vfs_stat("/disks/hostram", &oi) == 0, "dynamic blockdev removed");
+    return 0;
+}
+
 int main(void)
 {
     fill_pattern(sda_disk, sizeof(sda_disk), 3, 7);
@@ -410,6 +469,7 @@ int main(void)
     test_vfs_nodes();
     test_blockdev_api();
     test_device_api();
+    test_dynamic_nodes();
     if (failures) {
         fprintf(stderr, "%u checks, %u failures\n", checks, failures);
         return 1;

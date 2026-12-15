@@ -114,6 +114,26 @@ static int test_mq(void)
     return 0;
 }
 
+static int test_mailbox(void)
+{
+    ipc_msg_t msg;
+    ipc_init();
+    CHECK(ipc_mail_recv(7, 0, &msg) == -1, "mailbox absent");
+    CHECK(ipc_mail_send(0, 1, "x", 1) == -1, "mailbox bad pid");
+    CHECK(ipc_mail_send(7, 1, "one", 3) == 0, "mailbox send");
+    CHECK(ipc_mail_send(7, 2, "two", 3) == 0, "mailbox send second");
+    CHECK(ipc_mail_send(7, 1, "0123456789012345678901234567890123456789012345678901234567890123456789", 70) == -1,
+          "mailbox oversize rejected");
+    CHECK(ipc_mail_recv(7, 2, &msg) == 1 && msg.type == 2 && msg.len == 3 &&
+          memcmp(msg.data, "two", 3) == 0, "mailbox recv by type");
+    CHECK(ipc_mail_recv(7, 0, &msg) == 1 && msg.type == 1 &&
+          memcmp(msg.data, "one", 3) == 0, "mailbox recv remaining");
+    CHECK(ipc_mail_recv(7, 0, &msg) == 0, "mailbox empty");
+    ipc_mail_process_exit(7);
+    CHECK(ipc_mail_recv(7, 0, &msg) == -1, "mailbox exit cleanup");
+    return 0;
+}
+
 int main(void)
 {
     ipc_init();
@@ -125,6 +145,8 @@ int main(void)
         return 1;
     if (test_mq() != 0)
         return 1;
-    printf("PASS: IPC pipes, signals, shared memory and message queues\n");
+    if (test_mailbox() != 0)
+        return 1;
+    printf("PASS: IPC pipes, signals, shared memory, message queues and mailboxes\n");
     return 0;
 }

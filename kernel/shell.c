@@ -99,8 +99,28 @@ static void fs_output(const char *s, unsigned short fg) {
 }
 
 static void shell_prompt(void) {
-    print_string("deltaos> ", VGA_LIGHTGREEN, COLOR_DEFAULT);
-    serial_print("deltaos> ");
+    char locator[FS_PATH_CAP];
+    char prompt[FS_PATH_CAP + 16];
+    const char *src;
+    const char *suffix = "] deltaos> ";
+    unsigned n = 0, len = 0, i;
+    fs_format_cur_locator(locator, sizeof(locator));
+    while (locator[len]) ++len;
+    prompt[n++] = '[';
+    if (len > 52) {
+        prompt[n++] = '.';
+        prompt[n++] = '.';
+        prompt[n++] = '.';
+        src = locator + (len - 49);
+    } else {
+        src = locator;
+    }
+    while (*src && n + 16 < sizeof(prompt)) prompt[n++] = *src++;
+    for (i = 0; suffix[i] && n + 1 < sizeof(prompt); ++i)
+        prompt[n++] = suffix[i];
+    prompt[n] = '\0';
+    print_string(prompt, VGA_LIGHTGREEN, COLOR_DEFAULT);
+    serial_print(prompt);
     vga_get_cursor(&cmd_origin_x, &cmd_origin_y);
     cmd_drawn = 0;
 }
@@ -556,6 +576,24 @@ static int parse_drive_arg(const char *arg, unsigned *drive_out)
 
 
 
+/* Try one candidate path for an ELF fallback in /programs. Checks that
+ * the file exists first so failed candidates do not print scary
+ * "elf: cannot open or read file" diagnostics. */
+static int shell_try_elf_path(const char *prefix, const char *base,
+                              unsigned drive)
+{
+    char alt[128];
+    uint32_t fsize = 0;
+    int is_dir = 0;
+    unsigned m = 0;
+    while (*prefix && m + 1 < sizeof(alt)) alt[m++] = *prefix++;
+    while (*base && m + 1 < sizeof(alt)) alt[m++] = *base++;
+    alt[m] = '\0';
+    if (!fs_stat_path(alt, &fsize, &is_dir) || is_dir)
+        return 0;
+    return elf_load_and_run(alt, drive) == 0;
+}
+
 /* "<path>.elf [device] [args...]" / "./<name>.elf [device] [args...]":
  * run an ELF program given by path (relative to cwd, like cat), falling
  * back to /programs/<basename> on the current volume. The rest of the
@@ -627,30 +665,32 @@ static void run_elf_command(const char *cmd)
         if (fs_stat_path(path, &fsize, &is_dir) && !is_dir)
             if (elf_load_and_run(path, drive) == 0) return;
     }
-    /* Fall back to /programs/<basename> (boot disk locator, then the
-     * current volume). */
+    /* Fall back to <volume>:/programs/<basename>. Prefer the boot volume
+     * (sr0 ISO when booted from CD, sda for an HDD boot), then inspect all
+     * present volumes, then the current volume root. This lets programs be
+     * launched while the shell cwd is on another disk (e.g. sda1 DeltaFS).
+     * Candidate existence is probed silently before running. */
     base = path;
     for (p = path; *p; ++p)
         if (*p == '/') base = p + 1;
     {
-        /* Boot-disk locator uses the canonical name of the current disk,
-         * so AHCI/SATA and IDE disks are addressed uniformly (sda, sdb...). */
-        static char boot_prefix[24];
-        const char *const prefixes[2] = { boot_prefix, "/programs/" };
-        unsigned k;
-        char boot_dev[16];
-        block_name(fs_get_cur_drive(), boot_dev, sizeof(boot_dev));
-        ksnprintf(boot_prefix, sizeof(boot_prefix), "%s:/programs/",
-                  boot_dev[0] ? boot_dev : "sda");
-        for (k = 0; k < 2; ++k) {
-            char alt[96];
-            unsigned m = 0;
-            const char *pre = prefixes[k];
-            while (*pre) alt[m++] = *pre++;
-            while (*base && m + 1 < sizeof(alt)) alt[m++] = *base++;
-            alt[m] = '\0';
-            if (elf_load_and_run(alt, drive) == 0) return;
+        char prefix[24];
+        char dev[16];
+        unsigned boot = block_boot_slot();
+        unsigned d;
+        block_name(boot, dev, sizeof(dev));
+        if (dev[0]) {
+            ksnprintf(prefix, sizeof(prefix), "%s:/programs/", dev);
+            if (shell_try_elf_path(prefix, base, drive)) return;
         }
+        for (d = 0; d < BLOCK_DRIVE_COUNT; ++d) {
+            if (d == boot || !block_present(d)) continue;
+            block_name(d, dev, sizeof(dev));
+            if (!dev[0]) continue;
+            ksnprintf(prefix, sizeof(prefix), "%s:/programs/", dev);
+            if (shell_try_elf_path(prefix, base, drive)) return;
+        }
+        if (shell_try_elf_path("/programs/", base, drive)) return;
     }
     out("exec: cannot run ", VGA_LIGHTRED);
     out(path, VGA_LIGHTRED);

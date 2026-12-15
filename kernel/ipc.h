@@ -65,6 +65,11 @@ int ipc_mq_recv(int id, uint32_t type, ipc_msg_t *out);
 int ipc_mq_destroy(int id);
 void ipc_mq_process_exit(int pid);
 
+/* --- Per-process mailboxes (DeltaOS delta_ipc_send, TODO 1.8.2) -------- */
+int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len);
+int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out);
+void ipc_mail_process_exit(int pid);
+
 /* --- Общая очистка ресурсов процесса ----------------------------------- */
 void ipc_init(void);
 void ipc_process_exit(int pid);

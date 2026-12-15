@@ -32,6 +32,14 @@
   (время, память, дескрипторы файлов, каталоги); запускается из shell
   как `./syscalltest.elf` и печатает `SYSCALL TEST: PASS`/`FAIL`.
   В QEMU её прогоняет `make test-syscall-qemu`;
+- `programs/posixtest/` — тест POSIX-слоя (1.8.1): `open/close/read/write/
+  lseek`, `fork/execv/waitpid/exit`, `mmap/munmap` и `ioctl`; печатает
+  `POSIX TEST: PASS`, прогоняется `make test-posix-qemu`;
+- `programs/deltatest/` — тест DeltaOS-вызовов (1.8.2): `delta_spawn`,
+  `delta_yield`, `delta_ipc_send/recv`, `delta_create_file/directory/
+  device/blockdev`, `delta_driver_load/unload`; использует
+  `programs/msgchild/`, печатает `DELTA TEST: PASS`, прогоняется
+  `make test-deltatest-qemu`;
 - `programs/inputtest/` — проверка ввода из программ через
   `SYS_READ(0)` и `SYS_WAIT_KEY`; прогоняется `make test-input-qemu`;
 - `programs/threads/` — тест pthreads: три потока с общим мутексом,
@@ -70,9 +78,17 @@ little-endian), который ядро загружает в память по 
   но mapping ядра доступен из программы, а указатели в сисколлах ядро не
   проверяет; падение программы = зависание/паника всей системы;
 - user-space `fork`/`exec`/`wait` доступны через `delta_fork()`,
-  `delta_exec()`, `delta_wait()`; `fork` копирует пользовательские
-  страницы (без CoW); `exec` принимает только путь; `pid` shell — 1, у
-  запущенного ELF — `pid >= 2`;
+  `delta_exec()`, `delta_wait()` и POSIX-обёртки `fork/execv/waitpid/exit`;
+  `fork` копирует пользовательские страницы (без CoW, включая mmap);
+  `exec` принимает только путь; `pid` shell — 1, у запущенного ELF — `pid >= 2`;
+- POSIX-совместимый слой (1.8.1) даёт `open/close/read/write/lseek`,
+  `fork/execv/waitpid/exit`, `mmap/munmap` (анонимная память и
+  read-only private file mapping) и `ioctl`; подробности и ограничения —
+  `Documents/os/1.8.1-posix.md`;
+- DeltaOS-вызовы (1.8.2) дают `delta_spawn`/`delta_yield`,
+  `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev` и
+  `delta_driver_load/unload` (встроенный реестр драйверов); подробности —
+  `Documents/os/1.8.2-deltaos.md`;
 - файловый ввод-вывод есть в двух видах: целыми файлами
   (`SYS_FILE_READ`/`SYS_FILE_WRITE`) и через дескрипторы
   (`SYS_OPEN`/`SYS_READ`/`SYS_WRITE`/`SYS_CLOSE`/`SYS_LSEEK`, §5) — файл
@@ -154,8 +170,11 @@ int delta_main(unsigned drive)   /* drive — аргумент от shell, см.
 - запуск возможен только для команд вида `./имя`, `имя.elf` или
   `/путь/имя.elf` (функция `is_elf_command`): голое `hello` без `./` и без
   суффикса `.elf` shell не запустит — `PATH` в DeltaOS нет;
-- если файл не найден по указанному пути, shell пробует запасные варианты
-  `sda:/programs/<базовое имя>` (имя текущего диска) и `/programs/<базовое имя>` на текущем диске.
+- если файл не найден по указанному пути, shell ищет `<диск>:/programs/<базовое имя>`
+  сначала на загрузочном томе (например `sr0:`), затем на остальных присутствующих
+  томах, а также `/programs/<базовое имя>` на текущем томе; проверка существования
+  выполняется без лишних сообщений, поэтому `./nano.elf` можно запускать, находясь
+  на другом диске (`sda1`).
 
 Запуск внутри DeltaOS:
 
@@ -269,10 +288,25 @@ deltaos> ./nano.elf /notes.txt
 | 97 | `SYS_SCROLL` | (lines) → 1/0 | Прокрутить историю консоли (framebuffer); 0 — вернуть «живой» вид |
 | 98 | `SYS_DELTA_STAT` | `(const char *path, object_info_t *out) → 1/0` | Метаданные VFS-объекта |
 | 99 | `SYS_DELTA_GET_TYPE` | `(const char *path) → object_type_t` | Тип VFS-объекта (0 = `UNKNOWN`) |
+| 115 | `SYS_MMAP` | `(const struct sys_mmap_args *) → addr/0` | Анонимный или read-only private file mapping (1.8.1) |
+| 116 | `SYS_MUNMAP` | `(addr, length) → 0/-1` | Снять mmap-диапазон (в т.ч. частично) |
+| 117 | `SYS_IOCTL` | `(fd, request, arg) → 0/-1` | TIOCGWINSZ (0–2), FIONREAD (файл), device/blockdev ioctl |
+| 118 | `SYS_DELTA_SPAWN` | `(path, drive) → pid/-1` | Запустить дочерний ELF (ppid = вызывающий процесс) |
+| 119 | `SYS_DELTA_IPC_SEND` | `(pid, type, data, len) → 0/-1` | Отправить сообщение в почтовый ящик процесса |
+| 120 | `SYS_DELTA_IPC_RECV` | `(type, data, capacity) → len/-1` | Неблокирующе принять сообщение из своего ящика |
+| 121 | `SYS_DELTA_CREATE_FILE` | `(path, mode) → 0/-1` | Создать пустой файл (существующий — ошибка) |
+| 122 | `SYS_DELTA_CREATE_DIRECTORY` | `(path, mode) → 0/-1` | Создать каталог |
+| 123 | `SYS_DELTA_CREATE_DEVICE` | `(path, dev, mode) → 0/-1` | Создать динамический `/dev/<name>` узел |
+| 124 | `SYS_DELTA_CREATE_BLOCKDEV` | `(path, dev, mode) → 0/-1` | Создать `/disks/<name>` RAM-блочное устройство |
+| 125 | `SYS_DELTA_DRIVER_LOAD` | `(path_or_name) → id/-1` | Активировать встроенный драйвер и его узлы |
+| 126 | `SYS_DELTA_DRIVER_UNLOAD` | `(id) → 0/-1` | Выгрузить драйвер (если узлы не открыты) |
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
 (задача 1, имя `init`) через `proc_start_init_elf("/programs/shell.elf")`.
+Приглашение shell показывает текущий том и каталог: `[sda1:/] deltaos> `
+(длинный путь слева укорачивается как `[...tail] deltaos> `).
+
 Программа решает prompt, редактирование строки, историю (10 записей),
 разбор и запуск команд, а привилегированные команды выполняет kernel-бэкенд
 `kernel/shell.c` (`shell_boot`/`shell_run_command`) через `SYS_SHELL_INIT` и
@@ -310,6 +344,14 @@ DeltaFS: `drivers/filesystem/deltafs.h` (формат, inode table, CoW,
 Устройства: `drivers/filesystem/devfs.h` и `drivers/filesystem/block.h`
 (`blockdev_info_t`, `delta_device_*`, `delta_blockdev_*`, `/disks`, `/dev`),
 syscall 100–110 — см. `Documents/os/1.7.5-devices.md`.
+POSIX-слой: `programs/common/posix.h` (`open/close/read/write/lseek`,
+`fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl`), обёртки
+`delta_posix_*`/`delta_mmap`/`delta_munmap`/`delta_ioctl` в `libdelta`,
+syscall 115–117 — см. `Documents/os/1.8.1-posix.md`.
+DeltaOS-вызовы: `delta_spawn`, `delta_yield`, `delta_ipc_send/recv`,
+`delta_create_file/directory/device/blockdev`, `delta_driver_load/unload`,
+syscall 118–126, реестр `kernel/driver.{h,c}` и динамические узлы
+`devfs` — см. `Documents/os/1.8.2-deltaos.md`.
 Если добавляешь новый сисколл в ядро — см. §9.
 
 ---
@@ -415,6 +457,11 @@ int fs_unlink(const char *path);             /* файл или пустой к�
 int fs_mkdir(const char *path);
 int fs_rename(const char *old_path, const char *new_path);
 
+/* POSIX-совместимые обёртки (1.8.1): стандартные имена open/read/write/
+ * fork/execv/waitpid/exit/mmap/munmap/ioctl подключаются через
+ * programs/common/posix.h; доступны и delta_posix_*/delta_mmap/delta_ioctl. */
+#include "posix.h"
+
 void delta_set_cursor(int x, int y);   /* позиция курсора консоли */
 void delta_screen_save(void);           /* TUI: снимок экрана shell */
 void delta_screen_restore(void);        /* TUI: вернуть снимок */
@@ -458,6 +505,27 @@ int delta_mq_send(int id, unsigned type, const void *data, unsigned len);
 int delta_mq_recv(int id, unsigned type, void *data, unsigned capacity);
 int delta_mq_destroy(int id);
 ```
+
+### DeltaOS-специфичные вызовы (1.8.2)
+
+```c
+int delta_spawn(const char *path, unsigned drive);
+int delta_ipc_send(int pid, unsigned type, const void *data, unsigned len);
+int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
+int delta_create_file(const char *path, unsigned mode);
+int delta_create_directory(const char *path, unsigned mode);
+int delta_create_device(const char *path, unsigned dev, unsigned mode);
+int delta_create_blockdev(const char *path, unsigned dev, unsigned mode);
+int delta_driver_load(const char *path_or_name);
+int delta_driver_unload(int id);
+```
+
+`delta_yield()` уже доступен (см. выше). `delta_create_device` принимает
+`DELTA_DEV_NULL`/`DELTA_DEV_ZERO`; `delta_create_blockdev` — размер
+RAM-диска в 512-байтных секторах (0 = 8, максимум 16). Встроенные
+драйверы: `ramdisk` (`/disks/ram0`) и `nullchar` (`/dev/drvnull`);
+повторная загрузка/выгрузка занятого драйвера возвращают -1.
+Подробности — `Documents/os/1.8.2-deltaos.md`.
 
 Концы pipe читаются/пишутся через `fs_read()`/`fs_write()`/`fs_close()`.
 `delta_mq_recv` с `type == 0` принимает сообщение любого типа; при пустой

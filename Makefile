@@ -172,6 +172,7 @@ SMP_O          := $(KERNEL_DIR)/smp.o
 PROCESS_O      := $(KERNEL_DIR)/process.o
 THREAD_O       := $(KERNEL_DIR)/thread.o
 IPC_O          := $(KERNEL_DIR)/ipc.o
+DRIVER_O       := $(KERNEL_DIR)/driver.o
 VFS_O          := $(KERNEL_DIR)/vfs.o
 DEVFS_O        := $(KERNEL_DIR)/devfs.o
 PS2_O          := $(KERNEL_DIR)/ps2.o
@@ -231,7 +232,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL
                   $(VFS_O) $(DEVFS_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) \
+                  $(PRINTK_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -332,6 +333,9 @@ $(THREAD_O): $(THREAD_C) $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/sched.h | 
 $(IPC_O): $(IPC_C) $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(DRIVER_O): $(SRC_DIR)/kernel/driver.c $(SRC_DIR)/kernel/driver.h $(SRC_DIR)/drivers/filesystem/devfs.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # NB: программы из programs/ не часть ядра — это отдельные ELF,
 # см. унифицированные правила "Programs" ниже и Documents/PROGRAMS.md.
 
@@ -377,7 +381,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -438,6 +442,12 @@ test-heap-qemu:
 
 test-syscall-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_syscall_qemu.py
+
+test-posix-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_posix_qemu.py
+
+test-deltatest-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_deltatest_qemu.py
 
 test-shell-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_shell_qemu.py
@@ -954,6 +964,8 @@ help:
 	@echo "  test-heap         - Host-тесты slab-кучи: kmalloc/kfree, пулы, статистика (пункт 1.2.3)"
 	@echo "  test-heap-qemu    - Проверка инициализации кучи в QEMU (маркеры GMAPKCYVH)"
 	@echo "  test-syscall-qemu - Проверка стандартных syscall программой syscalltest.elf в QEMU"
+	@echo "  test-posix-qemu   - Проверка POSIX-слоя (open/read/write, fork/exec/wait, mmap, ioctl) в QEMU"
+	@echo "  test-deltatest-qemu - Проверка DeltaOS-вызовов 1.8.2 (spawn, ipc_send, create_*, driver_load/unload) в QEMU"
 	@echo "  test-shell-qemu   - Проверка стрелок, Backspace и истории команд shell (10 записей)"
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"

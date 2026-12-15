@@ -144,6 +144,12 @@ int vm_user_space_create(vm_space_t *space);
 int vm_user_ensure_page(vm_space_t *space, uint32_t virt, uint32_t flags,
                         uint32_t *phys_out);
 
+/* Выделить и замапить новую user-страницу с точными правами: в отличие
+ * от vm_user_ensure_page() не добавляет VM_PAGE_WRITABLE. Нужна mmap(2)
+ * для read-only и read-only file mapping. */
+int vm_user_alloc_page(vm_space_t *space, uint32_t virt, uint32_t flags,
+                       uint32_t *phys_out);
+
 /* --- Map / unmap --------------------------------------------------------- */
 
 /* Замапить одну страницу: virt и phys обязаны быть выровнены на 4 KiB

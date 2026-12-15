@@ -17,6 +17,7 @@
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/part.h"
 #include "drivers/filesystem/vfs.h"
+#include "drivers/filesystem/devfs.h"
 #include "drivers/filesystem/fatfs/string.h"
 
 /* Entry point a program must define (called by crt0.S with the
@@ -93,6 +94,8 @@ int delta_read_dir(const char *path, struct sys_dirent *entries,
                     unsigned max_entries);
 int delta_mouse_state(struct sys_mouse_info *out);
 int delta_get_cwd(char *buffer, unsigned capacity);
+/* Canonical volume+path locator for prompts: "sda:/DIR", "sdb1:/". */
+int delta_get_cwd_locator(char *buffer, unsigned capacity);
 
 /* Console cursor (SYS_GET_CURSOR): read current text cursor cell. */
 void delta_get_cursor(int *x, int *y);
@@ -178,6 +181,24 @@ int fs_seek(int fd, int offset, int whence);
 /* Metadata without opening: 1 when the path exists. */
 int fs_stat(const char *path, unsigned *size, int *is_dir);
 
+/* POSIX compatibility layer (TODO 1.8.1). These functions use the
+ * DELTA_O_* / DELTA_PROT_* / DELTA_MAP_* constants from kernel/syscall.h;
+ * programs/common/posix.h provides the familiar open/read/write/fork/... names. */
+int delta_posix_open(const char *path, int flags);
+int delta_posix_read(int fd, void *buffer, unsigned count);
+int delta_posix_write(int fd, const void *buffer, unsigned count);
+int delta_posix_close(int fd);
+int delta_posix_lseek(int fd, int offset, int whence);
+int delta_posix_fork(void);
+int delta_posix_exec(const char *path);
+int delta_posix_wait(int pid, int *status);
+int delta_posix_waitpid(int pid, int *status, int options);
+void delta_posix_exit(int status) __attribute__((noreturn));
+void *delta_mmap(void *addr, unsigned length, int prot, int flags,
+                 int fd, unsigned offset);
+int delta_munmap(void *addr, unsigned length);
+int delta_ioctl(int fd, int request, void *arg);
+
 /* VFS typed objects (TODO 1.7.1). delta_stat() returns a pointer to an
  * internal per-program object_info_t (valid until the next delta_stat),
  * or NULL when missing. delta_get_type() returns OBJ_TYPE_UNKNOWN when
@@ -233,5 +254,16 @@ int delta_mq_create(unsigned key);
 int delta_mq_send(int id, unsigned type, const void *data, unsigned len);
 int delta_mq_recv(int id, unsigned type, void *data, unsigned capacity);
 int delta_mq_destroy(int id);
+
+/* DeltaOS-specific calls (TODO 1.8.2). */
+int delta_spawn(const char *path, unsigned drive);
+int delta_ipc_send(int pid, unsigned type, const void *data, unsigned len);
+int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
+int delta_create_file(const char *path, unsigned mode);
+int delta_create_directory(const char *path, unsigned mode);
+int delta_create_device(const char *path, unsigned dev, unsigned mode);
+int delta_create_blockdev(const char *path, unsigned dev, unsigned mode);
+int delta_driver_load(const char *path_or_name);
+int delta_driver_unload(int id);
 
 #endif /* DELTA_LIBDELTA_H */

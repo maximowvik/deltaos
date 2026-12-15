@@ -5,18 +5,25 @@
  * и /dev (null, zero), а также обёртки delta_device_* / delta_blockdev_*.
  * Все размеры блочных устройств — в 512-байтных логических секторах
  * (как в block.h); ATAPI-приводы read-only, запись на них запрещена.
+ *
+ * С 1.8.2 добавлены динамические узлы /dev/<name> и /disks/<name>
+ * (devfs_create_device/blockdev) и простые RAM-блочные устройства.
  */
 
 #include "devfs.h"
 #include "block.h"
 #include "vfs.h"
 
-#define DEVFS_FD_MAX        16u
+#define DEVFS_FD_MAX        19u
+#define DEVFS_FD_FIRST      3u
 #define DEVFS_KIND_BLOCK    1u
 #define DEVFS_KIND_DEVICE   2u
 #define DEVFS_SPEC_NONE     0u
 #define DEVFS_SPEC_NULL     1u
 #define DEVFS_SPEC_ZERO     2u
+#define DEVFS_NODE_MAX      16u
+#define DEVFS_RAM_MAX       4u
+#define DEVFS_RAM_BYTES     (DELTA_BLOCKDEV_RAM_MAX_SECTORS * BLOCK_SECTOR_SIZE)
 
 typedef struct devfs_fd {
     uint8_t used;
@@ -25,10 +32,31 @@ typedef struct devfs_fd {
     uint8_t can_read;
     uint8_t can_write;
     int drive;
+    int ram_id;
+    int node_idx;
     uint32_t pos;
 } devfs_fd_t;
 
+typedef struct devfs_node {
+    uint8_t used;
+    uint8_t type;              /* OBJ_TYPE_DEVICE or OBJ_TYPE_BLOCKDEV */
+    char name[VFS_NAME_MAX];
+    uint32_t dev;
+    uint32_t mode;
+    int driver_id;
+    int open_refs;
+    int ram_id;
+} devfs_node_t;
+
+typedef struct devfs_ram {
+    uint8_t used;
+    uint32_t sectors;
+    uint8_t data[DEVFS_RAM_BYTES];
+} devfs_ram_t;
+
 static devfs_fd_t devfs_fds[DEVFS_FD_MAX];
+static devfs_node_t devfs_nodes[DEVFS_NODE_MAX];
+static devfs_ram_t devfs_rams[DEVFS_RAM_MAX];
 static uint8_t devfs_sector[BLOCK_SECTOR_SIZE];
 
 static void devfs_zero(void *dst, uint32_t n)
@@ -150,6 +178,55 @@ static int devfs_is_dir_child(const char *child)
     return child[0] == '\0' || (child[0] == '/' && child[1] == '\0');
 }
 
+static int devfs_find_node(uint8_t type, const char *name)
+{
+    uint32_t i;
+    if (!name)
+        return -1;
+    for (i = 0; i < DEVFS_NODE_MAX; i++) {
+        if (devfs_nodes[i].used && devfs_nodes[i].type == type &&
+            devfs_streq(devfs_nodes[i].name, name))
+            return (int)i;
+    }
+    return -1;
+}
+
+static int devfs_alloc_node(void)
+{
+    uint32_t i;
+    for (i = 0; i < DEVFS_NODE_MAX; i++)
+        if (!devfs_nodes[i].used)
+            return (int)i;
+    return -1;
+}
+
+static int devfs_alloc_ram(uint32_t sectors)
+{
+    uint32_t i;
+    for (i = 0; i < DEVFS_RAM_MAX; i++) {
+        if (!devfs_rams[i].used) {
+            devfs_zero(&devfs_rams[i], sizeof(devfs_rams[i]));
+            devfs_rams[i].used = 1;
+            devfs_rams[i].sectors = sectors;
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static uint32_t devfs_node_perms(const devfs_node_t *node)
+{
+    uint32_t perms = 0;
+    uint32_t mode = node ? node->mode : 0600u;
+    if (mode & 0444u)
+        perms |= VFS_PERM_READ;
+    if (mode & 0222u)
+        perms |= VFS_PERM_WRITE;
+    if (mode & 0111u)
+        perms |= VFS_PERM_EXEC;
+    return perms;
+}
+
 static void devfs_fill_blockdev_obj(object_info_t *out, unsigned drive,
                                     const char *name)
 {
@@ -169,11 +246,38 @@ static void devfs_fill_blockdev_obj(object_info_t *out, unsigned drive,
     out->reserved = 0;
 }
 
+static void devfs_fill_dynamic_block_obj(object_info_t *out,
+                                         const devfs_node_t *node)
+{
+    uint64_t bytes = 0;
+    vfs_object_info_init(out);
+    out->type = OBJ_TYPE_BLOCKDEV;
+    if (node->ram_id >= 0 && node->ram_id < (int)DEVFS_RAM_MAX)
+        bytes = (uint64_t)devfs_rams[node->ram_id].sectors * BLOCK_SECTOR_SIZE;
+    out->permissions = devfs_node_perms(node);
+    if (!(out->permissions & VFS_PERM_WRITE))
+        out->flags |= VFS_OBJ_FLAG_READONLY;
+    out->size = bytes > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)bytes;
+    devfs_copy_text(out->name, sizeof(out->name), node->name);
+    out->reserved = 0;
+}
+
+static void devfs_fill_dynamic_dev_obj(object_info_t *out,
+                                       const devfs_node_t *node)
+{
+    vfs_object_info_init(out);
+    out->type = OBJ_TYPE_DEVICE;
+    out->permissions = devfs_node_perms(node);
+    out->size = 0;
+    devfs_copy_text(out->name, sizeof(out->name), node->name);
+    out->reserved = 0;
+}
+
 static int devfs_disks_stat(void *ctx, const char *path, object_info_t *out)
 {
     const char *child;
     char name[VFS_NAME_MAX];
-    int drive;
+    int drive, node;
 
     (void)ctx;
     if (!path || !out)
@@ -192,9 +296,14 @@ static int devfs_disks_stat(void *ctx, const char *path, object_info_t *out)
     if (!devfs_child_name(child, name, sizeof(name)))
         return 0;
     drive = devfs_find_drive(name);
-    if (drive < 0)
+    if (drive >= 0) {
+        devfs_fill_blockdev_obj(out, (unsigned)drive, name);
+        return 1;
+    }
+    node = devfs_find_node(OBJ_TYPE_BLOCKDEV, name);
+    if (node < 0)
         return 0;
-    devfs_fill_blockdev_obj(out, (unsigned)drive, name);
+    devfs_fill_dynamic_block_obj(out, &devfs_nodes[node]);
     return 1;
 }
 
@@ -202,7 +311,7 @@ static int devfs_disks_list(void *ctx, const char *path, vfs_list_cb cb,
                             void *cb_ctx)
 {
     const char *child;
-    unsigned d;
+    unsigned d, i;
 
     (void)ctx;
     if (!path || !cb)
@@ -223,6 +332,14 @@ static int devfs_disks_list(void *ctx, const char *path, vfs_list_cb cb,
         devfs_fill_blockdev_obj(&info, d, name);
         cb(&info, cb_ctx);
     }
+    for (i = 0; i < DEVFS_NODE_MAX; i++) {
+        object_info_t info;
+        if (!devfs_nodes[i].used ||
+            devfs_nodes[i].type != OBJ_TYPE_BLOCKDEV)
+            continue;
+        devfs_fill_dynamic_block_obj(&info, &devfs_nodes[i]);
+        cb(&info, cb_ctx);
+    }
     return 1;
 }
 
@@ -230,6 +347,7 @@ static int devfs_dev_stat(void *ctx, const char *path, object_info_t *out)
 {
     const char *child;
     char name[VFS_NAME_MAX];
+    int node;
 
     (void)ctx;
     if (!path || !out)
@@ -247,8 +365,13 @@ static int devfs_dev_stat(void *ctx, const char *path, object_info_t *out)
     }
     if (!devfs_child_name(child, name, sizeof(name)))
         return 0;
-    if (!devfs_streq(name, "null") && !devfs_streq(name, "zero"))
-        return 0;
+    if (!devfs_streq(name, "null") && !devfs_streq(name, "zero")) {
+        node = devfs_find_node(OBJ_TYPE_DEVICE, name);
+        if (node < 0)
+            return 0;
+        devfs_fill_dynamic_dev_obj(out, &devfs_nodes[node]);
+        return 1;
+    }
     out->type = OBJ_TYPE_DEVICE;
     out->flags = 0;
     out->size = 0;
@@ -281,6 +404,14 @@ static int devfs_dev_list(void *ctx, const char *path, vfs_list_cb cb,
         info.reserved = 0;
         cb(&info, cb_ctx);
     }
+    for (i = 0; i < DEVFS_NODE_MAX; i++) {
+        object_info_t info;
+        if (!devfs_nodes[i].used ||
+            devfs_nodes[i].type != OBJ_TYPE_DEVICE)
+            continue;
+        devfs_fill_dynamic_dev_obj(&info, &devfs_nodes[i]);
+        cb(&info, cb_ctx);
+    }
     return 1;
 }
 
@@ -296,7 +427,8 @@ static devfs_fd_t *devfs_get_fd(int fd)
 static int devfs_alloc_fd(void)
 {
     uint32_t i;
-    for (i = 0; i < DEVFS_FD_MAX; i++)
+    /* 0..2 are the console descriptors in the unified POSIX space. */
+    for (i = DEVFS_FD_FIRST; i < DEVFS_FD_MAX; i++)
         if (!devfs_fds[i].used)
             return (int)i;
     return -1;
@@ -307,17 +439,47 @@ static int devfs_release(int fd)
     devfs_fd_t *h = devfs_get_fd(fd);
     if (!h)
         return -1;
+    if (h->node_idx >= 0 && h->node_idx < (int)DEVFS_NODE_MAX &&
+        devfs_nodes[h->node_idx].used &&
+        devfs_nodes[h->node_idx].open_refs > 0)
+        devfs_nodes[h->node_idx].open_refs--;
     devfs_zero(h, sizeof(*h));
     return 0;
 }
 
+static devfs_fd_t *devfs_new_handle(void)
+{
+    int fd = devfs_alloc_fd();
+    devfs_fd_t *h;
+    if (fd < 0)
+        return 0;
+    h = &devfs_fds[fd];
+    devfs_zero(h, sizeof(*h));
+    h->used = 1;
+    h->drive = -1;
+    h->ram_id = -1;
+    h->node_idx = -1;
+    return h;
+}
+
 static int devfs_info_from_handle(const devfs_fd_t *h, blockdev_info_t *out)
 {
-    if (!h || !out || h->drive < 0 ||
-        h->drive >= (int)BLOCK_DRIVE_COUNT ||
-        !block_present((unsigned)h->drive))
+    if (!h || !out)
         return 0;
     devfs_zero(out, sizeof(*out));
+    if (h->ram_id >= 0) {
+        uint32_t idx = (uint32_t)h->ram_id;
+        if (idx >= DEVFS_RAM_MAX || !devfs_rams[idx].used)
+            return 0;
+        out->total_blocks = devfs_rams[idx].sectors;
+        out->block_size = BLOCK_SECTOR_SIZE;
+        out->free_blocks = 0;
+        devfs_copy_text(out->model, sizeof(out->model), "DELTA-RAM");
+        return 1;
+    }
+    if (h->drive < 0 || h->drive >= (int)BLOCK_DRIVE_COUNT ||
+        !block_present((unsigned)h->drive))
+        return 0;
     out->total_blocks = block_sector_count((unsigned)h->drive);
     out->block_size = BLOCK_SECTOR_SIZE;
     out->free_blocks = 0;
@@ -325,11 +487,158 @@ static int devfs_info_from_handle(const devfs_fd_t *h, blockdev_info_t *out)
     return 1;
 }
 
+static int devfs_backend_read(const devfs_fd_t *h, uint32_t sector, void *buf)
+{
+    if (h->ram_id >= 0) {
+        uint32_t idx = (uint32_t)h->ram_id;
+        if (idx >= DEVFS_RAM_MAX || !devfs_rams[idx].used ||
+            sector >= devfs_rams[idx].sectors)
+            return 0;
+        devfs_copy_bytes(buf,
+                         devfs_rams[idx].data + (uint32_t)sector * BLOCK_SECTOR_SIZE,
+                         BLOCK_SECTOR_SIZE);
+        return 1;
+    }
+    if (h->drive < 0)
+        return 0;
+    return block_read((unsigned)h->drive, sector, buf);
+}
+
+static int devfs_backend_write(devfs_fd_t *h, uint32_t sector, const void *buf)
+{
+    if (h->ram_id >= 0) {
+        uint32_t idx = (uint32_t)h->ram_id;
+        if (idx >= DEVFS_RAM_MAX || !devfs_rams[idx].used ||
+            sector >= devfs_rams[idx].sectors)
+            return 0;
+        devfs_copy_bytes(devfs_rams[idx].data +
+                             (uint32_t)sector * BLOCK_SECTOR_SIZE,
+                         buf, BLOCK_SECTOR_SIZE);
+        return 1;
+    }
+    if (h->drive < 0)
+        return 0;
+    return block_write((unsigned)h->drive, sector, buf);
+}
+
+static uint64_t devfs_backend_total(const devfs_fd_t *h)
+{
+    if (h->ram_id >= 0) {
+        uint32_t idx = (uint32_t)h->ram_id;
+        if (idx >= DEVFS_RAM_MAX || !devfs_rams[idx].used)
+            return 0;
+        return (uint64_t)devfs_rams[idx].sectors * BLOCK_SECTOR_SIZE;
+    }
+    if (h->drive < 0)
+        return 0;
+    return (uint64_t)block_sector_count((unsigned)h->drive) * BLOCK_SECTOR_SIZE;
+}
+
+int devfs_create_device(const char *path, uint32_t dev, uint32_t mode,
+                        int driver_id)
+{
+    const char *child;
+    char name[VFS_NAME_MAX];
+    int idx;
+
+    if (!path || !devfs_split(path, "/dev", &child) ||
+        !devfs_child_name(child, name, sizeof(name)))
+        return -1;
+    if (devfs_streq(name, "null") || devfs_streq(name, "zero"))
+        return -1;
+    if (dev != DELTA_DEV_NULL && dev != DELTA_DEV_ZERO)
+        return -1;
+    if (devfs_find_node(OBJ_TYPE_DEVICE, name) >= 0)
+        return -1;
+    idx = devfs_alloc_node();
+    if (idx < 0)
+        return -1;
+    devfs_zero(&devfs_nodes[idx], sizeof(devfs_nodes[idx]));
+    devfs_nodes[idx].used = 1;
+    devfs_nodes[idx].type = OBJ_TYPE_DEVICE;
+    devfs_copy_text(devfs_nodes[idx].name, sizeof(devfs_nodes[idx].name), name);
+    devfs_nodes[idx].dev = dev;
+    devfs_nodes[idx].mode = (mode & 0777u) ? (mode & 0777u) : 0600u;
+    devfs_nodes[idx].driver_id = driver_id;
+    devfs_nodes[idx].open_refs = 0;
+    devfs_nodes[idx].ram_id = -1;
+    return 0;
+}
+
+int devfs_create_blockdev(const char *path, uint32_t dev, uint32_t mode,
+                          int driver_id)
+{
+    const char *child;
+    char name[VFS_NAME_MAX];
+    uint32_t sectors;
+    int idx, ram;
+
+    if (!path || !devfs_split(path, "/disks", &child) ||
+        !devfs_child_name(child, name, sizeof(name)))
+        return -1;
+    if (devfs_find_drive(name) >= 0)
+        return -1;
+    if (devfs_find_node(OBJ_TYPE_BLOCKDEV, name) >= 0)
+        return -1;
+    sectors = dev ? dev : 8u;
+    if (sectors > DELTA_BLOCKDEV_RAM_MAX_SECTORS)
+        return -1;
+    ram = devfs_alloc_ram(sectors);
+    if (ram < 0)
+        return -1;
+    idx = devfs_alloc_node();
+    if (idx < 0) {
+        devfs_rams[ram].used = 0;
+        return -1;
+    }
+    devfs_zero(&devfs_nodes[idx], sizeof(devfs_nodes[idx]));
+    devfs_nodes[idx].used = 1;
+    devfs_nodes[idx].type = OBJ_TYPE_BLOCKDEV;
+    devfs_copy_text(devfs_nodes[idx].name, sizeof(devfs_nodes[idx].name), name);
+    devfs_nodes[idx].dev = sectors;
+    devfs_nodes[idx].mode = (mode & 0777u) ? (mode & 0777u) : 0600u;
+    devfs_nodes[idx].driver_id = driver_id;
+    devfs_nodes[idx].open_refs = 0;
+    devfs_nodes[idx].ram_id = ram;
+    return 0;
+}
+
+int devfs_driver_busy(int driver_id)
+{
+    uint32_t i;
+    if (driver_id <= 0)
+        return 0;
+    for (i = 0; i < DEVFS_NODE_MAX; i++) {
+        if (devfs_nodes[i].used && devfs_nodes[i].driver_id == driver_id &&
+            devfs_nodes[i].open_refs > 0)
+            return 1;
+    }
+    return 0;
+}
+
+int devfs_remove_driver_nodes(int driver_id)
+{
+    uint32_t i;
+    int removed = 0;
+    if (driver_id <= 0 || devfs_driver_busy(driver_id))
+        return -1;
+    for (i = 0; i < DEVFS_NODE_MAX; i++) {
+        devfs_node_t *n = &devfs_nodes[i];
+        if (!n->used || n->driver_id != driver_id)
+            continue;
+        if (n->ram_id >= 0 && n->ram_id < (int)DEVFS_RAM_MAX)
+            devfs_rams[n->ram_id].used = 0;
+        devfs_zero(n, sizeof(*n));
+        removed = 1;
+    }
+    return removed ? 0 : -1;
+}
+
 int devfs_device_open(const char *path, int flags)
 {
     const char *child;
     char name[VFS_NAME_MAX];
-    int drive, fd, access;
+    int drive, access, node;
     devfs_fd_t *h;
 
     if (!path)
@@ -340,43 +649,81 @@ int devfs_device_open(const char *path, int flags)
         if (!devfs_child_name(child, name, sizeof(name)))
             return -1;
         drive = devfs_find_drive(name);
-        if (drive < 0)
+        if (drive >= 0) {
+            ro = devfs_is_ro((unsigned)drive);
+            if (ro && (access == 1 || access == 2))
+                return -1;
+            h = devfs_new_handle();
+            if (!h)
+                return -1;
+            h->kind = DEVFS_KIND_DEVICE;
+            h->special = DEVFS_SPEC_NONE;
+            h->can_read = (uint8_t)(access != 1);
+            h->can_write = (uint8_t)(access != 0 && !ro);
+            h->drive = drive;
+            return (int)(h - devfs_fds);
+        }
+        node = devfs_find_node(OBJ_TYPE_BLOCKDEV, name);
+        if (node < 0)
             return -1;
-        ro = devfs_is_ro((unsigned)drive);
-        if (ro && (access == 1 || access == 2))
-            return -1;
-        fd = devfs_alloc_fd();
-        if (fd < 0)
-            return -1;
-        h = &devfs_fds[fd];
-        h->used = 1;
-        h->kind = DEVFS_KIND_DEVICE;
-        h->special = DEVFS_SPEC_NONE;
-        h->can_read = (uint8_t)(access != 1);
-        h->can_write = (uint8_t)(access != 0 && !ro);
-        h->drive = drive;
-        h->pos = 0;
-        return fd;
+        {
+            devfs_node_t *n = &devfs_nodes[node];
+            uint32_t perms = devfs_node_perms(n);
+            if ((access == 1 || access == 2) && !(perms & VFS_PERM_WRITE))
+                return -1;
+            h = devfs_new_handle();
+            if (!h)
+                return -1;
+            h->kind = DEVFS_KIND_DEVICE;
+            h->special = DEVFS_SPEC_NONE;
+            h->can_read = (uint8_t)(access != 1 && (perms & VFS_PERM_READ));
+            h->can_write = (uint8_t)(access != 0 && (perms & VFS_PERM_WRITE));
+            h->ram_id = n->ram_id;
+            h->node_idx = node;
+            n->open_refs++;
+            return (int)(h - devfs_fds);
+        }
     }
     if (devfs_split(path, "/dev", &child)) {
-        int is_null;
+        int is_null = 0;
         if (!devfs_child_name(child, name, sizeof(name)))
             return -1;
-        if (!devfs_streq(name, "null") && !devfs_streq(name, "zero"))
+        if (devfs_streq(name, "null") || devfs_streq(name, "zero")) {
+            is_null = devfs_streq(name, "null");
+            h = devfs_new_handle();
+            if (!h)
+                return -1;
+            h->kind = DEVFS_KIND_DEVICE;
+            h->special = (uint8_t)(is_null ? DEVFS_SPEC_NULL : DEVFS_SPEC_ZERO);
+            h->can_read = (uint8_t)(access != 1);
+            h->can_write = (uint8_t)(access != 0);
+            return (int)(h - devfs_fds);
+        }
+        node = devfs_find_node(OBJ_TYPE_DEVICE, name);
+        if (node < 0)
             return -1;
-        is_null = devfs_streq(name, "null");
-        fd = devfs_alloc_fd();
-        if (fd < 0)
-            return -1;
-        h = &devfs_fds[fd];
-        h->used = 1;
-        h->kind = DEVFS_KIND_DEVICE;
-        h->special = (uint8_t)(is_null ? DEVFS_SPEC_NULL : DEVFS_SPEC_ZERO);
-        h->can_read = (uint8_t)(access != 1);
-        h->can_write = (uint8_t)(access != 0);
-        h->drive = -1;
-        h->pos = 0;
-        return fd;
+        {
+            devfs_node_t *n = &devfs_nodes[node];
+            uint32_t perms = devfs_node_perms(n);
+            if (n->dev != DELTA_DEV_NULL && n->dev != DELTA_DEV_ZERO)
+                return -1;
+            if (access != 1 && !(perms & VFS_PERM_READ))
+                return -1;
+            if (access != 0 && !(perms & VFS_PERM_WRITE))
+                return -1;
+            h = devfs_new_handle();
+            if (!h)
+                return -1;
+            h->kind = DEVFS_KIND_DEVICE;
+            h->special = (uint8_t)(n->dev == DELTA_DEV_NULL
+                                       ? DEVFS_SPEC_NULL
+                                       : DEVFS_SPEC_ZERO);
+            h->can_read = (uint8_t)(access != 1);
+            h->can_write = (uint8_t)(access != 0);
+            h->node_idx = node;
+            n->open_refs++;
+            return (int)(h - devfs_fds);
+        }
     }
     return -1;
 }
@@ -399,11 +746,10 @@ int devfs_device_read(int fd, void *buf, uint32_t count)
         devfs_zero(dst, count);
         return (int)count;
     }
-    if (h->drive < 0)
+    if (h->drive < 0 && h->ram_id < 0)
         return -1;
     {
-        uint64_t total = (uint64_t)block_sector_count((unsigned)h->drive) *
-                         BLOCK_SECTOR_SIZE;
+        uint64_t total = devfs_backend_total(h);
         if ((uint64_t)h->pos >= total)
             return 0;
         if ((uint64_t)count > total - (uint64_t)h->pos)
@@ -414,7 +760,7 @@ int devfs_device_read(int fd, void *buf, uint32_t count)
             uint32_t chunk = BLOCK_SECTOR_SIZE - off;
             if (chunk > count - done)
                 chunk = count - done;
-            if (!block_read((unsigned)h->drive, sector, devfs_sector))
+            if (!devfs_backend_read(h, sector, devfs_sector))
                 return done ? (int)done : -1;
             devfs_copy_bytes(dst + done, devfs_sector + off, chunk);
             h->pos += chunk;
@@ -439,11 +785,10 @@ int devfs_device_write(int fd, const void *buf, uint32_t count)
             count = 0x7FFFFFFFu;
         return (int)count;
     }
-    if (h->drive < 0 || count > 0x7FFFFFFFu)
+    if ((h->drive < 0 && h->ram_id < 0) || count > 0x7FFFFFFFu)
         return -1;
     {
-        uint64_t total = (uint64_t)block_sector_count((unsigned)h->drive) *
-                         BLOCK_SECTOR_SIZE;
+        uint64_t total = devfs_backend_total(h);
         if ((uint64_t)h->pos > total ||
             (uint64_t)count > total - (uint64_t)h->pos)
             return -1;
@@ -454,13 +799,13 @@ int devfs_device_write(int fd, const void *buf, uint32_t count)
             if (chunk > count - done)
                 chunk = count - done;
             if (off == 0 && chunk == BLOCK_SECTOR_SIZE) {
-                if (!block_write((unsigned)h->drive, sector, src + done))
+                if (!devfs_backend_write(h, sector, src + done))
                     return -1;
             } else {
-                if (!block_read((unsigned)h->drive, sector, devfs_sector))
+                if (!devfs_backend_read(h, sector, devfs_sector))
                     return -1;
                 devfs_copy_bytes(devfs_sector + off, src + done, chunk);
-                if (!block_write((unsigned)h->drive, sector, devfs_sector))
+                if (!devfs_backend_write(h, sector, devfs_sector))
                     return -1;
             }
             h->pos += chunk;
@@ -477,12 +822,12 @@ int devfs_device_ioctl(int fd, int request, void *arg)
     if (!h)
         return -1;
     if (request == DELTA_DEV_IOCTL_GET_INFO) {
-        if (!arg || h->drive < 0)
+        if (!arg)
             return -1;
         return devfs_info_from_handle(h, (blockdev_info_t *)arg) ? 0 : -1;
     }
     if (request == DELTA_DEV_IOCTL_FLUSH) {
-        if (h->special != DEVFS_SPEC_NONE)
+        if (h->special != DEVFS_SPEC_NONE || h->ram_id >= 0)
             return 0;
         return h->drive >= 0 ? 0 : -1;
     }
@@ -498,7 +843,7 @@ int devfs_blockdev_open(const char *path)
 {
     const char *child;
     char name[VFS_NAME_MAX];
-    int drive, fd;
+    int drive, node;
     devfs_fd_t *h;
 
     if (!path)
@@ -508,20 +853,35 @@ int devfs_blockdev_open(const char *path)
     if (!devfs_child_name(child, name, sizeof(name)))
         return -1;
     drive = devfs_find_drive(name);
-    if (drive < 0)
+    if (drive >= 0) {
+        h = devfs_new_handle();
+        if (!h)
+            return -1;
+        h->kind = DEVFS_KIND_BLOCK;
+        h->special = DEVFS_SPEC_NONE;
+        h->can_read = 1;
+        h->can_write = (uint8_t)!devfs_is_ro((unsigned)drive);
+        h->drive = drive;
+        return (int)(h - devfs_fds);
+    }
+    node = devfs_find_node(OBJ_TYPE_BLOCKDEV, name);
+    if (node < 0)
         return -1;
-    fd = devfs_alloc_fd();
-    if (fd < 0)
-        return -1;
-    h = &devfs_fds[fd];
-    h->used = 1;
-    h->kind = DEVFS_KIND_BLOCK;
-    h->special = DEVFS_SPEC_NONE;
-    h->can_read = 1;
-    h->can_write = (uint8_t)!devfs_is_ro((unsigned)drive);
-    h->drive = drive;
-    h->pos = 0;
-    return fd;
+    {
+        devfs_node_t *n = &devfs_nodes[node];
+        uint32_t perms = devfs_node_perms(n);
+        h = devfs_new_handle();
+        if (!h)
+            return -1;
+        h->kind = DEVFS_KIND_BLOCK;
+        h->special = DEVFS_SPEC_NONE;
+        h->can_read = (uint8_t)((perms & VFS_PERM_READ) != 0);
+        h->can_write = (uint8_t)((perms & VFS_PERM_WRITE) != 0);
+        h->ram_id = n->ram_id;
+        h->node_idx = node;
+        n->open_refs++;
+        return (int)(h - devfs_fds);
+    }
 }
 
 int devfs_blockdev_read(int fd, void *buf, uint32_t blocks, uint64_t offset)
@@ -531,7 +891,8 @@ int devfs_blockdev_read(int fd, void *buf, uint32_t blocks, uint64_t offset)
     uint64_t total;
     uint32_t i;
 
-    if (!h || h->kind != DEVFS_KIND_BLOCK || h->drive < 0 || !h->can_read)
+    if (!h || h->kind != DEVFS_KIND_BLOCK ||
+        (h->drive < 0 && h->ram_id < 0) || !h->can_read)
         return -1;
     if (!buf && blocks)
         return -1;
@@ -539,12 +900,19 @@ int devfs_blockdev_read(int fd, void *buf, uint32_t blocks, uint64_t offset)
         return 0;
     if (blocks > 0x7FFFFFFFu)
         return -1;
-    total = block_sector_count((unsigned)h->drive);
+    if (h->ram_id >= 0) {
+        uint32_t idx = (uint32_t)h->ram_id;
+        if (idx >= DEVFS_RAM_MAX || !devfs_rams[idx].used)
+            return -1;
+        total = devfs_rams[idx].sectors;
+    } else {
+        total = block_sector_count((unsigned)h->drive);
+    }
     if (offset > total || (uint64_t)blocks > total - offset)
         return -1;
     for (i = 0; i < blocks; i++) {
-        if (!block_read((unsigned)h->drive, (uint32_t)(offset + i),
-                        dst + (uint32_t)i * BLOCK_SECTOR_SIZE))
+        if (!devfs_backend_read(h, (uint32_t)(offset + i),
+                                dst + (uint32_t)i * BLOCK_SECTOR_SIZE))
             return -1;
     }
     return (int)blocks;
@@ -558,7 +926,8 @@ int devfs_blockdev_write(int fd, const void *buf, uint32_t blocks,
     uint64_t total;
     uint32_t i;
 
-    if (!h || h->kind != DEVFS_KIND_BLOCK || h->drive < 0 || !h->can_write)
+    if (!h || h->kind != DEVFS_KIND_BLOCK ||
+        (h->drive < 0 && h->ram_id < 0) || !h->can_write)
         return -1;
     if (!buf && blocks)
         return -1;
@@ -566,12 +935,19 @@ int devfs_blockdev_write(int fd, const void *buf, uint32_t blocks,
         return 0;
     if (blocks > 0x7FFFFFFFu)
         return -1;
-    total = block_sector_count((unsigned)h->drive);
+    if (h->ram_id >= 0) {
+        uint32_t idx = (uint32_t)h->ram_id;
+        if (idx >= DEVFS_RAM_MAX || !devfs_rams[idx].used)
+            return -1;
+        total = devfs_rams[idx].sectors;
+    } else {
+        total = block_sector_count((unsigned)h->drive);
+    }
     if (offset > total || (uint64_t)blocks > total - offset)
         return -1;
     for (i = 0; i < blocks; i++) {
-        if (!block_write((unsigned)h->drive, (uint32_t)(offset + i),
-                         src + (uint32_t)i * BLOCK_SECTOR_SIZE))
+        if (!devfs_backend_write(h, (uint32_t)(offset + i),
+                                 src + (uint32_t)i * BLOCK_SECTOR_SIZE))
             return -1;
     }
     return (int)blocks;
@@ -613,6 +989,10 @@ void devfs_init(void)
     uint32_t i;
     for (i = 0; i < DEVFS_FD_MAX; i++)
         devfs_zero(&devfs_fds[i], sizeof(devfs_fds[i]));
+    for (i = 0; i < DEVFS_NODE_MAX; i++)
+        devfs_zero(&devfs_nodes[i], sizeof(devfs_nodes[i]));
+    for (i = 0; i < DEVFS_RAM_MAX; i++)
+        devfs_zero(&devfs_rams[i], sizeof(devfs_rams[i]));
     (void)vfs_mount("/disks", &devfs_disks_ops, 0);
     (void)vfs_mount("/dev", &devfs_dev_ops, 0);
 }
