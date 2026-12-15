@@ -18,6 +18,7 @@
 #include "sched.h"
 #include "smp.h"
 #include "process.h"
+#include "thread.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -249,6 +250,7 @@ static void shell_help(void) {
     dbg_print("  smptest      - Check CPU affinity and load balancing (needs 2+ CPUs)\n");
     dbg_print("  proc         - Show process table (pid/ppid/pgid/state/exit)\n");
     dbg_print("  proctest     - Check fork/exec/wait/exit and process groups\n");
+    dbg_print("  kthreadtest  - Check kernel threads, TLS, mutex and semaphore\n");
     dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
@@ -1034,6 +1036,84 @@ static void shell_proctest(void)
     out(buf, ok ? VGA_LIGHTGREEN : VGA_LIGHTRED);
 }
 
+/* --- Kernel threads, TLS and synchronization self-test (TODO 1.5.2) -- */
+
+static volatile uint32_t kthread_test_counter;
+static thread_mutex_t kthread_test_mutex;
+static thread_sem_t kthread_test_sem;
+
+static int kthread_test_worker_a(void *arg)
+{
+    uint32_t tls = 0;
+    (void)arg;
+    if (kthread_tls_set(0, 0xA1B2C3D4u) != 0)
+        return 90;
+    for (int i = 0; i < 30; i++) {
+        thread_mutex_lock(&kthread_test_mutex);
+        kthread_test_counter++;
+        thread_mutex_unlock(&kthread_test_mutex);
+        if ((i % 3) == 0)
+            sched_yield();
+    }
+    if (kthread_tls_get(0, &tls) != 0 || tls != 0xA1B2C3D4u)
+        return 91;
+    thread_sem_post(&kthread_test_sem);
+    return 11;
+}
+
+static int kthread_test_worker_b(void *arg)
+{
+    uint32_t tls = 0;
+    (void)arg;
+    if (kthread_tls_set(0, 0x5A5A5A5Au) != 0)
+        return 92;
+    for (int i = 0; i < 30; i++) {
+        thread_mutex_lock(&kthread_test_mutex);
+        kthread_test_counter++;
+        thread_mutex_unlock(&kthread_test_mutex);
+        if ((i % 2) == 0)
+            sched_yield();
+    }
+    if (kthread_tls_get(0, &tls) != 0 || tls != 0x5A5A5A5Au)
+        return 93;
+    thread_sem_post(&kthread_test_sem);
+    return 22;
+}
+
+static void shell_kthreadtest(void)
+{
+    char buf[256];
+    int ok = 1;
+    int a = -1, b = -1;
+    int sa = 0, sb = 0;
+
+    kthread_test_counter = 0;
+    thread_mutex_init(&kthread_test_mutex);
+    thread_sem_init(&kthread_test_sem, 0);
+
+    a = kthread_create("kwa", kthread_test_worker_a, 0, SCHED_PRIO_DEFAULT);
+    b = kthread_create("kwb", kthread_test_worker_b, 0, SCHED_PRIO_DEFAULT);
+    if (a <= 0 || b <= 0)
+        ok = 0;
+    if (ok) {
+        if (kthread_join(a, &sa) != 0 || sa != 11)
+            ok = 0;
+        if (kthread_join(b, &sb) != 0 || sb != 22)
+            ok = 0;
+    }
+    if (kthread_test_counter != 60)
+        ok = 0;
+    thread_sem_wait(&kthread_test_sem);
+    thread_sem_wait(&kthread_test_sem);
+    if (thread_sem_trywait(&kthread_test_sem) == 0)
+        ok = 0;
+
+    ksnprintf(buf, sizeof(buf),
+              "KTHREAD TEST: %s threads=2 mutex=%u sem=ok\n",
+              ok ? "PASS" : "FAIL", (unsigned)kthread_test_counter);
+    out(buf, ok ? VGA_LIGHTGREEN : VGA_LIGHTRED);
+}
+
 /* True when the first token of cmd looks like an ELF program name:
  * "./foo", "foo.elf" or "/path/foo.elf". */
 static int is_elf_command(const char *cmd)
@@ -1111,6 +1191,8 @@ static void shell_execute(const char* cmd) {
         shell_proc();
     } else if (str_eq(cmd, "proctest")) {
         shell_proctest();
+    } else if (str_eq(cmd, "kthreadtest")) {
+        shell_kthreadtest();
     } else if (str_eq(cmd, "usb")) {
         char buf[112];
         int present = usb_keyboard_present();

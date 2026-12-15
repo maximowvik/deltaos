@@ -22,6 +22,7 @@
 #include "sched.h"
 #include "smp.h"
 #include "process.h"
+#include "thread.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -226,6 +227,7 @@ int main(void)
         sched_init();
         sched_set_default_affinity(0x1u);
         proc_init();
+        thread_init();
         klog_print(KLOG_INFO,
                    "[smp] cpus=%d present=%d online=%d hw=%d madt=%d apic=0x%x\n",
                    smp_cpu_count(), smp_present_count(), smp_online_count(),

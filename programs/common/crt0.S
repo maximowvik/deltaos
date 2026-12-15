@@ -23,3 +23,16 @@ _start:
 	int	$0x80
 1:	hlt
 	jmp	1b
+
+	/* User-thread entry: kernel builds the initial frame with EBX =
+	 * start_routine, ESI = arg, EIP = __delta_thread_start. */
+	.globl	__delta_thread_start
+__delta_thread_start:
+	pushl	%esi
+	call	*%ebx
+	addl	$4, %esp
+	movl	%eax, %ebx		/* retval -> SYS_THREAD_EXIT arg1 */
+	movl	$66, %eax		/* SYS_THREAD_EXIT (kernel/syscall.h) */
+	int	$0x80
+1:	hlt
+	jmp	1b

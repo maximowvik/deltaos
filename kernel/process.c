@@ -11,6 +11,7 @@ static int g_host_current_pid = 1;
 #include "vmem.h"
 #include "heap.h"
 #include "elf.h"
+#include "thread.h"
 #include "syscall.h"
 
 extern void user_resume_ctx(void);
@@ -73,6 +74,7 @@ static void proc_release_user_vm(process_t *p)
 #else
     if (!p)
         return;
+    thread_free_pid(p->pid);
     if (p->vm) {
         vm_space_destroy((vm_space_t *)p->vm);
         kfree(p->vm);
@@ -160,6 +162,9 @@ int proc_current_pid(void)
     return g_host_current_pid;
 #else
     int task = sched_current_id();
+    int thread_pid = thread_pid_for_task(task);
+    if (thread_pid >= 0)
+        return thread_pid;
     for (int i = 0; i < PROC_MAX; i++) {
         if (g_procs[i].state != PROC_STATE_FREE &&
             g_procs[i].task_id == task)
@@ -446,6 +451,16 @@ int proc_user_exec_current(const char *path, unsigned drive,
     return -1;
 }
 
+int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
+                            uint32_t trampoline)
+{
+    (void)pid;
+    (void)start;
+    (void)arg;
+    (void)trampoline;
+    return -1;
+}
+
 void proc_set_host_current(int pid)
 {
     g_host_current_pid = pid;
@@ -572,6 +587,7 @@ int proc_spawn_elf(const char *path, unsigned drive)
     uint32_t entry = 0;
     uint32_t flags;
     int tid;
+    int main_tid;
 
     if (!path || !*path || !vmem_paging_enabled())
         return -1;
@@ -607,16 +623,25 @@ int proc_spawn_elf(const char *path, unsigned drive)
     proc_set_name_from_path(p, path);
     p->entry = 0;
     p->arg = 0;
-    flags = proc_irq_save();
-    tid = sched_create_user_task(p->name, ELF_INITIAL_FRAME_ESP, vm,
-                                 vm->pd_phys, p->priority);
-    if (tid < 0) {
-        proc_irq_restore(flags);
+    main_tid = thread_alloc_user(pid, p->name, 1, 1);
+    if (main_tid < 0) {
         vm_space_destroy(vm);
         kfree(vm);
         proc_clear_slot(p);
         return -1;
     }
+    flags = proc_irq_save();
+    tid = sched_create_user_task(p->name, ELF_INITIAL_FRAME_ESP, vm,
+                                 vm->pd_phys, p->priority);
+    if (tid < 0) {
+        proc_irq_restore(flags);
+        thread_free(main_tid);
+        vm_space_destroy(vm);
+        kfree(vm);
+        proc_clear_slot(p);
+        return -1;
+    }
+    (void)thread_set_task_stack(main_tid, tid, 0, 0);
     p->task_id = tid;
     p->is_user = 1;
     p->vm = vm;
@@ -640,6 +665,7 @@ int proc_user_fork_current(void *syscall_regs)
     process_t *child;
     vm_space_t *cvm;
     int cpid, tid;
+    int main_tid;
     uint32_t flags;
 
     if (!parent || !parent->is_user || !parent->vm)
@@ -669,16 +695,26 @@ int proc_user_fork_current(void *syscall_regs)
         proc_clear_slot(child);
         return -1;
     }
-    flags = proc_irq_save();
-    tid = sched_create_user_task(child->name, ELF_CTX_PAGE, cvm,
-                                 cvm->pd_phys, parent->priority);
-    if (tid < 0) {
-        proc_irq_restore(flags);
+    main_tid = thread_alloc_user(cpid, child->name, 1, 1);
+    if (main_tid < 0) {
         vm_space_destroy(cvm);
         kfree(cvm);
         proc_clear_slot(child);
         return -1;
     }
+    flags = proc_irq_save();
+    tid = sched_create_user_task(child->name, ELF_CTX_PAGE, cvm,
+                                 cvm->pd_phys, parent->priority);
+    if (tid < 0) {
+        proc_irq_restore(flags);
+        thread_free(main_tid);
+        vm_space_destroy(cvm);
+        kfree(cvm);
+        proc_clear_slot(child);
+        return -1;
+    }
+    (void)thread_set_task_stack(main_tid, tid, 0, 0);
+    thread_inherit_tls(main_tid);
     child->task_id = tid;
     child->is_user = 1;
     child->vm = cvm;
@@ -731,6 +767,110 @@ int proc_user_exec_current(const char *path, unsigned drive,
     *cr3_out = nvm->pd_phys;
     *frame_out = ELF_INITIAL_FRAME_ESP;
     return 0;
+}
+
+static int proc_write_thread_frame(vm_space_t *vm, uint32_t frame_virt,
+                                   uint32_t trampoline, uint32_t start,
+                                   uint32_t arg)
+{
+    uint32_t phys = 0;
+    uint32_t *frame;
+    unsigned i;
+
+    if (!vm_translate(vm, frame_virt, &phys, 0))
+        return -1;
+    frame = (uint32_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
+                                    (frame_virt & (VM_PAGE_SIZE - 1u)));
+    for (i = 0; i < 13; i++)
+        frame[i] = 0;
+    frame[1] = arg;          /* ESI: start_routine argument */
+    frame[4] = start;        /* EBX: start_routine */
+    frame[10] = trampoline;  /* EIP: __delta_thread_start */
+    frame[11] = 0x08u;
+    frame[12] = 0x202u;
+    return 0;
+}
+
+static int proc_map_user_stack(vm_space_t *vm, uint32_t *base_out)
+{
+    uint32_t stack_size = THREAD_STACK_PAGES * VM_PAGE_SIZE;
+    uint32_t top = ELF_LOAD_LIMIT;
+
+    while (top >= ELF_PROG_BASE + stack_size) {
+        uint32_t base = top - stack_size;
+        int free_run = 1;
+        uint32_t va;
+
+        for (va = base; va < top; va += VM_PAGE_SIZE) {
+            if (vm_translate(vm, va, 0, 0)) {
+                free_run = 0;
+                break;
+            }
+        }
+        if (free_run) {
+            for (va = base; va < top; va += VM_PAGE_SIZE) {
+                if (vm_user_ensure_page(vm, va,
+                                        VM_PAGE_WRITABLE | VM_PAGE_USER,
+                                        0) != VM_OK) {
+                    (void)vm_unmap_range(vm, base,
+                                         (va - base) / VM_PAGE_SIZE);
+                    return -1;
+                }
+            }
+            *base_out = base;
+            return 0;
+        }
+        top = base;
+    }
+    return -1;
+}
+
+int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
+                            uint32_t trampoline)
+{
+    process_t *p = proc_find_mut(pid);
+    vm_space_t *vm;
+    uint32_t stack_base = 0;
+    uint32_t stack_size = THREAD_STACK_PAGES * VM_PAGE_SIZE;
+    uint32_t frame_virt;
+    uint32_t flags;
+    int tid;
+    int task_id;
+    thread_t *t;
+
+    if (!p || !p->is_user || !p->vm || !start || !trampoline)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    tid = thread_alloc_user(pid, "worker", 0, 1);
+    if (tid < 0)
+        return -1;
+    if (proc_map_user_stack(vm, &stack_base) != 0) {
+        thread_free(tid);
+        return -1;
+    }
+    frame_virt = stack_base + stack_size - 13u * 4u;
+    if (proc_write_thread_frame(vm, frame_virt, trampoline, start, arg) != 0) {
+        (void)vm_unmap_range(vm, stack_base, THREAD_STACK_PAGES);
+        thread_free(tid);
+        return -1;
+    }
+    t = thread_find(tid);
+    if (t) {
+        t->user_start = start;
+        t->user_arg = arg;
+    }
+    flags = proc_irq_save();
+    task_id = sched_create_user_task(t ? t->name : "worker", frame_virt,
+                                     p->vm, p->page_dir, p->priority);
+    if (task_id < 0) {
+        proc_irq_restore(flags);
+        (void)vm_unmap_range(vm, stack_base, THREAD_STACK_PAGES);
+        thread_free(tid);
+        return -1;
+    }
+    (void)thread_set_task_stack(tid, task_id, stack_base, stack_size);
+    proc_irq_restore(flags);
+    return tid;
 }
 
 static void proc_task_entry(void *arg)

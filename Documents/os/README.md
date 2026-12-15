@@ -112,6 +112,17 @@
   и CR3), поддерживаются user-space `fork`/`exec`/`wait`; привилегии
   остаются ring 0.
 
+## Пункт 1.5.2 «Потоки, TLS и синхронизация»
+
+- [Потоки: kernel threads, pthreads, TLS, mutex и semaphore](1.5.2-threads.md) —
+  `kernel/thread.{h,c}`: таблица потоков, `kthread_create/join/exit/self`,
+  TLS-слоты, `thread_mutex_*`/`thread_sem_*`; `kernel/process.c`:
+  `proc_user_thread_create()` и главный поток ELF-процесса;
+  `programs/common/pthread.h`, `semaphore.h`, `crt0.S`
+  (`__delta_thread_start`), `libdelta`-обёртки; syscall 65–81; shell
+  `kthreadtest`; программа `programs/threads/threads.elf`; тесты
+  `test-threads` и `test-threads-qemu`.
+
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
@@ -214,6 +225,8 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-process` | `tests/test_process.c` | host: fork/exec/wait/exit, зомби, переподчинение, группы процессов, task binding |
 | `make test-process-qemu` | `tests/test_process_qemu.py` | QEMU: `proc`/`proctest` ×2, очистка таблицы и `schedtest` после процессов |
 | `make test-userfork-qemu` | `tests/test_userfork_qemu.py` | QEMU: изоляция ELF (глобалы после fork), user `fork`/`exec`/`wait`, очистка процессов и `schedtest` |
+| `make test-threads` | `tests/test_threads.c` | host: таблица потоков, kernel threads, TLS, mutex/semaphore и handle-API |
+| `make test-threads-qemu` | `tests/test_threads_qemu.py` | QEMU: `kthreadtest` + `threads.elf` (pthreads/TLS/mutex/semaphore), `proc` и `schedtest` |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

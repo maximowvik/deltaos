@@ -4,6 +4,10 @@
  * reused kernel sources (e.g. drivers/filesystem/part.c) linked
  * into a program unchanged. See Documents/PROGRAMS.md. */
 #include "libdelta.h"
+#include "pthread.h"
+#include "semaphore.h"
+
+extern void __delta_thread_start(void);
 
 static inline int sys_call1(int nr, uint32_t a1)
 {
@@ -369,4 +373,247 @@ void delta_screen_save(void)
 void delta_screen_restore(void)
 {
     (void)sys_call1(SYS_SCREEN_RESTORE, 0);
+}
+
+/* --- User threads, pthreads and TLS (TODO 1.5.2) ----------------------- */
+
+int delta_thread_create(unsigned start, unsigned arg, unsigned trampoline)
+{
+    return sys_call3(SYS_THREAD_CREATE, start, arg, trampoline);
+}
+
+void delta_thread_exit(int status)
+{
+    (void)sys_call1(SYS_THREAD_EXIT, (uint32_t)status);
+    for (;;) { }
+}
+
+int delta_thread_join(int tid, int *status)
+{
+    return sys_call2(SYS_THREAD_JOIN, (uint32_t)tid, (uint32_t)status);
+}
+
+int delta_thread_self(void)
+{
+    return sys_call1(SYS_THREAD_SELF, 0);
+}
+
+int delta_tls_get(int key)
+{
+    return sys_call1(SYS_TLS_GET, (uint32_t)key);
+}
+
+int delta_tls_set(int key, unsigned value)
+{
+    return sys_call2(SYS_TLS_SET, (uint32_t)key, value);
+}
+
+int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                   void *(*start_routine)(void *), void *arg)
+{
+    int tid;
+    (void)attr;
+    if (!start_routine)
+        return -1;
+    tid = sys_call3(SYS_THREAD_CREATE,
+                    (uint32_t)(uintptr_t)start_routine,
+                    (uint32_t)(uintptr_t)arg,
+                    (uint32_t)(uintptr_t)__delta_thread_start);
+    if (tid < 0)
+        return -1;
+    if (thread)
+        *thread = tid;
+    return 0;
+}
+
+void pthread_exit(void *retval)
+{
+    (void)sys_call1(SYS_THREAD_EXIT, (uint32_t)(uintptr_t)retval);
+    for (;;) { }
+}
+
+int pthread_join(pthread_t thread, void **retval)
+{
+    int status = 0;
+    if (sys_call2(SYS_THREAD_JOIN, (uint32_t)thread,
+                  (uint32_t)(uintptr_t)&status) != 0)
+        return -1;
+    if (retval)
+        *retval = (void *)(uintptr_t)status;
+    return 0;
+}
+
+int pthread_detach(pthread_t thread)
+{
+    return sys_call1(SYS_THREAD_DETACH, (uint32_t)thread) == 0 ? 0 : -1;
+}
+
+pthread_t pthread_self(void)
+{
+    return (pthread_t)sys_call1(SYS_THREAD_SELF, 0);
+}
+
+int pthread_equal(pthread_t t1, pthread_t t2)
+{
+    return t1 == t2;
+}
+
+int pthread_attr_init(pthread_attr_t *attr)
+{
+    if (!attr)
+        return -1;
+    attr->stack_size = 0;
+    return 0;
+}
+
+int pthread_attr_destroy(pthread_attr_t *attr)
+{
+    (void)attr;
+    return 0;
+}
+
+int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize)
+{
+    if (!attr || stacksize == 0)
+        return -1;
+    attr->stack_size = (unsigned)stacksize;
+    return 0;
+}
+
+static int pthread_mutex_handle(pthread_mutex_t *mutex)
+{
+    int handle;
+    if (!mutex)
+        return -1;
+    if (mutex->handle > 0)
+        return mutex->handle;
+    handle = sys_call1(SYS_MUTEX_CREATE, 0);
+    if (handle < 0)
+        return -1;
+    mutex->handle = handle;
+    return handle;
+}
+
+int pthread_mutex_init(pthread_mutex_t *mutex, const void *attr)
+{
+    int handle;
+    (void)attr;
+    if (!mutex)
+        return -1;
+    handle = sys_call1(SYS_MUTEX_CREATE, 0);
+    if (handle < 0)
+        return -1;
+    mutex->handle = handle;
+    return 0;
+}
+
+int pthread_mutex_lock(pthread_mutex_t *mutex)
+{
+    int handle = pthread_mutex_handle(mutex);
+    if (handle < 0)
+        return -1;
+    return sys_call1(SYS_MUTEX_LOCK, (uint32_t)handle) == 0 ? 0 : -1;
+}
+
+int pthread_mutex_trylock(pthread_mutex_t *mutex)
+{
+    int handle = pthread_mutex_handle(mutex);
+    if (handle < 0)
+        return -1;
+    return sys_call1(SYS_MUTEX_TRYLOCK, (uint32_t)handle) == 0 ? 0 : -1;
+}
+
+int pthread_mutex_unlock(pthread_mutex_t *mutex)
+{
+    if (!mutex || mutex->handle <= 0)
+        return -1;
+    return sys_call1(SYS_MUTEX_UNLOCK,
+                     (uint32_t)mutex->handle) == 0 ? 0 : -1;
+}
+
+int pthread_mutex_destroy(pthread_mutex_t *mutex)
+{
+    int r;
+    if (!mutex || mutex->handle <= 0)
+        return 0;
+    r = sys_call1(SYS_MUTEX_DESTROY, (uint32_t)mutex->handle);
+    mutex->handle = 0;
+    return r == 0 ? 0 : -1;
+}
+
+static int g_pthread_next_key;
+
+int pthread_key_create(pthread_key_t *key, void (*destructor)(void *))
+{
+    (void)destructor;
+    if (!key || g_pthread_next_key >= PTHREAD_KEYS_MAX)
+        return -1;
+    *key = g_pthread_next_key++;
+    return 0;
+}
+
+int pthread_key_delete(pthread_key_t key)
+{
+    return (key >= 0 && key < PTHREAD_KEYS_MAX) ? 0 : -1;
+}
+
+int pthread_setspecific(pthread_key_t key, const void *value)
+{
+    if (key < 0 || key >= PTHREAD_KEYS_MAX)
+        return -1;
+    return sys_call2(SYS_TLS_SET, (uint32_t)key,
+                     (uint32_t)(uintptr_t)value) == 0 ? 0 : -1;
+}
+
+void *pthread_getspecific(pthread_key_t key)
+{
+    int v;
+    if (key < 0 || key >= PTHREAD_KEYS_MAX)
+        return 0;
+    v = sys_call1(SYS_TLS_GET, (uint32_t)key);
+    return (void *)(uintptr_t)(uint32_t)v;
+}
+
+int sem_init(sem_t *sem, int pshared, unsigned value)
+{
+    int handle;
+    (void)pshared;
+    if (!sem)
+        return -1;
+    handle = sys_call1(SYS_SEM_CREATE, value);
+    if (handle < 0)
+        return -1;
+    sem->handle = handle;
+    return 0;
+}
+
+int sem_destroy(sem_t *sem)
+{
+    int r;
+    if (!sem || sem->handle <= 0)
+        return -1;
+    r = sys_call1(SYS_SEM_DESTROY, (uint32_t)sem->handle);
+    sem->handle = 0;
+    return r == 0 ? 0 : -1;
+}
+
+int sem_wait(sem_t *sem)
+{
+    if (!sem || sem->handle <= 0)
+        return -1;
+    return sys_call1(SYS_SEM_WAIT, (uint32_t)sem->handle) == 0 ? 0 : -1;
+}
+
+int sem_trywait(sem_t *sem)
+{
+    if (!sem || sem->handle <= 0)
+        return -1;
+    return sys_call1(SYS_SEM_TRYWAIT, (uint32_t)sem->handle) == 0 ? 0 : -1;
+}
+
+int sem_post(sem_t *sem)
+{
+    if (!sem || sem->handle <= 0)
+        return -1;
+    return sys_call1(SYS_SEM_POST, (uint32_t)sem->handle) == 0 ? 0 : -1;
 }

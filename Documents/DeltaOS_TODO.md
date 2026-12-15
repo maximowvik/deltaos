@@ -361,12 +361,18 @@
   `schedtest` после возврата в shell
 
 
-- [ ] **1.5.2** Потоки (threads)  
+- [x] **1.5.2** Потоки (threads)
     
-  - [ ] Pеализoвaть kernel threadѕ  
-  - [ ] Напиcaть user thrеаdѕ (pthreads-совместимые)  
-  - [ ] Дoбавить thread-loсаl ѕtorаge (TLS)  
-  - [ ] Ρeaлизовaть synсhronіzаtіοn рrіmitіvеѕ (mutex, semaphore)
+  - [x] **1.5.2.1** Реализовать kernel threads: `kernel/thread.{h,c}` — таблица `thread_t` (до 32), `kthread_create/join/exit/self`, trampoline и привязка к задачам планировщика
+  - [x] **1.5.2.2** Написать user threads (pthreads-совместимые): `proc_user_thread_create()`, отдельные стеки в PDE index 1, `__delta_thread_start`, `programs/common/pthread.h`, `pthread_create/join/detach/self/equal/exit`, syscall `SYS_THREAD_*`
+  - [x] **1.5.2.3** Добавить thread-local storage (TLS): per-thread слоты `THREAD_TLS_SLOTS=16`, `SYS_TLS_GET/SET`, `delta_tls_get/set`, `pthread_key_create/getspecific/setspecific`, kernel `kthread_tls_get/set`
+  - [x] **1.5.2.4** Реализовать synchronization primitives (mutex, semaphore): `thread_mutex_*`/`thread_sem_*`, kernel-handles и syscall `SYS_MUTEX_*`/`SYS_SEM_*`, обёртки `pthread_mutex_*`/`sem_*`, shell `kthreadtest`
+
+### Тесты по пункту 1.5.2
+
+- [x] **1.5.2.T1** Host-тест (`tests/test_threads.c`, `make test-threads`): таблица потоков, kernel thread create/join, TLS, mutex/semaphore и handle-API
+- [x] **1.5.2.T2** QEMU-тест (`tests/test_threads_qemu.py`, `make test-threads-qemu`): `kthreadtest`, `./threads.elf` (pthreads/TLS/mutex/semaphore), очистка процессов и `schedtest`
+- [x] **1.5.2.5** Документация: `Documents/os/1.5.2-threads.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 ### 1.6 IPC (Inter-Process Communication) (2 недели)
 

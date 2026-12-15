@@ -23,7 +23,10 @@
   как `./syscalltest.elf` и печатает `SYSCALL TEST: PASS`/`FAIL`.
   В QEMU её прогоняет `make test-syscall-qemu`;
 - `programs/inputtest/` — проверка ввода из программ через
-  `SYS_READ(0)` и `SYS_WAIT_KEY`; прогоняется `make test-input-qemu`.
+  `SYS_READ(0)` и `SYS_WAIT_KEY`; прогоняется `make test-input-qemu`;
+- `programs/threads/` — тест pthreads: три потока с общим мутексом,
+  TLS-ключом, join-статусами и семафором; прогоняется
+  `make test-threads-qemu`.
 
 ---
 
@@ -204,13 +207,34 @@ deltaos> ./nano.elf /notes.txt
 | 50 | `SYS_FORK` | — → pid/0/-1 | Создать процесс-потомок (0 в потомке) |
 | 51 | `SYS_EXEC` | (path) → -1 при ошибке | Заменить образ текущего ELF (успех не возвращается) |
 | 52 | `SYS_WAIT` | (pid, *status) → pid/-1 | Дождаться и пожинать потомка |
+| 65 | `SYS_THREAD_CREATE` | (start, arg, trampoline) → tid/-1 | Создать user-поток в текущем процессе |
+| 66 | `SYS_THREAD_EXIT` | (status) | Завершить текущий поток |
+| 67 | `SYS_THREAD_JOIN` | (tid, *status) → 0/-1 | Дождаться и пожинать поток |
+| 68 | `SYS_THREAD_SELF` | — → tid | Id текущего потока |
+| 69 | `SYS_THREAD_DETACH` | (tid) → 0/-1 | Отсоединить поток |
+| 70 | `SYS_TLS_GET` | (key) → value | TLS-значение текущего потока (ключи 0..15) |
+| 71 | `SYS_TLS_SET` | (key, value) → 0/-1 | Установить TLS-значение текущего потока |
+| 72 | `SYS_MUTEX_CREATE` | — → handle/-1 | Создать kernel-мутекс для pthread |
+| 73 | `SYS_MUTEX_LOCK` | (handle) → 0/-1 | Захватить мутекс (блокирующий yield) |
+| 74 | `SYS_MUTEX_TRYLOCK` | (handle) → 0/-1 | Попытаться захватить мутекс |
+| 75 | `SYS_MUTEX_UNLOCK` | (handle) → 0/-1 | Освободить мутекс |
+| 76 | `SYS_MUTEX_DESTROY` | (handle) → 0/-1 | Уничтожить handle мутекса |
+| 77 | `SYS_SEM_CREATE` | (initial) → handle/-1 | Создать семафор |
+| 78 | `SYS_SEM_WAIT` | (handle) → 0/-1 | Уменьшить счётчик (блокирующий yield) |
+| 79 | `SYS_SEM_TRYWAIT` | (handle) → 0/-1 | Неблокирующее уменьшение счётчика |
+| 80 | `SYS_SEM_POST` | (handle) → 0/-1 | Увеличить счётчик семафора |
+| 81 | `SYS_SEM_DESTROY` | (handle) → 0/-1 | Уничтожить handle семафора |
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Kernel-API процессов (`proc_fork`/`proc_exec`/`proc_start`/`proc_wait`/
-`proc_exit`, `proc_spawn_elf`/`proc_user_fork_current`/`proc_user_exec_current`)
-находится в `kernel/process.h`; пользовательские ELF работают в
-изолированных адресных пространствах с `pid >= 2` и общаются с ядром
-через `int 0x80` (см. `Documents/os/1.5.1-processes.md`).
+`proc_exit`, `proc_spawn_elf`/`proc_user_fork_current`/`proc_user_exec_current`,
+`proc_user_thread_create`) находится в `kernel/process.h`; пользовательские
+ELF работают в изолированных адресных пространствах с `pid >= 2` и
+общаются с ядром через `int 0x80` (см. `Documents/os/1.5.1-processes.md`).
+Потоки, TLS и синхронизация: `programs/common/pthread.h` и
+`programs/common/semaphore.h` (`pthread_create/join/detach`, `pthread_mutex_*`,
+`pthread_getspecific/setspecific`, `sem_*`), kernel-API —
+`Documents/os/1.5.2-threads.md`.
 Если добавляешь новый сисколл в ядро — см. §9.
 
 ---

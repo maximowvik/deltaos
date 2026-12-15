@@ -70,6 +70,25 @@
 #define SYS_EXEC                51 /* (path) -> replaces image; only returns -1 on error */
 #define SYS_WAIT                52 /* (pid, *status) -> reaped pid, -1 no child */
 
+/* Threads, TLS and synchronization (TODO 1.5.2). */
+#define SYS_THREAD_CREATE       65 /* (start, arg, trampoline) -> tid/-1 */
+#define SYS_THREAD_EXIT         66 /* (status) -> terminates current thread */
+#define SYS_THREAD_JOIN         67 /* (tid, *status) -> 0/-1 */
+#define SYS_THREAD_SELF         68 /* — -> current tid */
+#define SYS_THREAD_DETACH       69 /* (tid) -> 0/-1 */
+#define SYS_TLS_GET             70 /* (key) -> value (keys 0..15) */
+#define SYS_TLS_SET             71 /* (key, value) -> 0/-1 */
+#define SYS_MUTEX_CREATE        72 /* — -> handle/-1 */
+#define SYS_MUTEX_LOCK          73 /* (handle) -> 0/-1 (blocking) */
+#define SYS_MUTEX_TRYLOCK       74 /* (handle) -> 0/-1 */
+#define SYS_MUTEX_UNLOCK        75 /* (handle) -> 0/-1 */
+#define SYS_MUTEX_DESTROY       76 /* (handle) -> 0/-1 */
+#define SYS_SEM_CREATE          77 /* (initial) -> handle/-1 */
+#define SYS_SEM_WAIT            78 /* (handle) -> 0/-1 (blocking) */
+#define SYS_SEM_TRYWAIT         79 /* (handle) -> 0/-1 */
+#define SYS_SEM_POST            80 /* (handle) -> 0/-1 */
+#define SYS_SEM_DESTROY         81 /* (handle) -> 0/-1 */
+
 #define SYS_DIRENT_NAME         64
 
 /* SYS_OPEN flags. */

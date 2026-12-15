@@ -138,6 +138,14 @@ int delta_getpgid(int pid);
 int delta_fork(void);
 int delta_exec(const char *path);
 int delta_wait(int pid, int *status);
+
+/* Threads/TLS helpers (pthreads wrapper is in programs/common/pthread.h). */
+int delta_thread_create(unsigned start, unsigned arg, unsigned trampoline);
+void delta_thread_exit(int status) __attribute__((noreturn));
+int delta_thread_join(int tid, int *status);
+int delta_thread_self(void);
+int delta_tls_get(int key);
+int delta_tls_set(int key, unsigned value);
 void delta_sleep(unsigned milliseconds);
 void delta_yield(void);
 

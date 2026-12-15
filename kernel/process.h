@@ -99,6 +99,10 @@ int proc_current_is_user(void);
 int proc_user_fork_current(void *syscall_regs);
 int proc_user_exec_current(const char *path, unsigned drive,
                            uint32_t *cr3_out, uint32_t *frame_out);
+/* Create a user thread in an isolated ELF process; returns thread id >= 1
+ * or -1. The initial frame enters `trampoline` with EBX=start, ESI=arg. */
+int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
+                            uint32_t trampoline);
 
 #ifdef PROC_HOST_TEST
 void proc_set_host_current(int pid);

@@ -23,7 +23,7 @@
 - 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `BOOT.BIN` → `KERNEL.BIN` (в protected mode)
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF
-- 🐧 **Ядро (32-bit, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
+- 🐧 **Ядро (32-bit, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь с SVG-курсором в framebuffer, оболочка (`shell.c`) с командами
@@ -188,6 +188,7 @@ make clean
 | `test-smp` / `test-smp-qemu` | Host- и QEMU-тесты SMP (1.4.3): MADT/топология CPU, per-CPU планирование, affinity, load balancing |
 | `test-process` / `test-process-qemu` | Host- и QEMU-тесты процессов (1.5.1): fork/exec/wait/exit, группы процессов |
 | `test-userfork-qemu` | QEMU-тест изоляции ELF и user-space fork/exec/wait (`userfork.elf` + `execchild.elf`) |
+| `test-threads` / `test-threads-qemu` | Host- и QEMU-тесты потоков (1.5.2): kernel threads, pthreads, TLS, mutex/semaphore |
 | `test-panic` | Тест функции паники ядра |
 | `test-printk` / `test-printk-qemu` | Host- и QEMU-тесты раннего printk/klog (пункт 1.1.4) |
 | `clean` | Удалить артефакты сборки |
