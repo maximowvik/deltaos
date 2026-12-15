@@ -93,7 +93,7 @@ static void error(FRESULT r)
     } else if (r == FR_EXIST) {
         output("File or directory already exists\n", VGA_LIGHTRED);
     } else if (r == FR_NO_FILESYSTEM) {
-        output("No supported filesystem on this volume\n", VGA_LIGHTRED);
+        output("No supported filesystem on this volume (format it first with mkfs)\n", VGA_LIGHTRED);
     } else if (r == FR_INVALID_DRIVE || r == FR_NOT_ENABLED) {
         output("No such drive or volume\n", VGA_LIGHTRED);
     } else {
@@ -667,6 +667,29 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
         }
     }
     if (vol_idx < 0) {
+        /* A bare canonical volume name ("sda", "sda1", "sr0") is accepted
+         * as a shortcut for its root: "cd sda1" == "cd sda1:/". */
+        const char *q = path;
+        int has_sep = 0;
+        while (*q) {
+            if (*q == '/' || *q == ':') { has_sep = 1; break; }
+            ++q;
+        }
+        if (!has_sep) {
+            unsigned d = 0, part = 0;
+            if (block_resolve_name(path, &d, &part)) {
+                drive = d;
+                slot_display = part;
+                segment = "/";
+                if (part == 0)
+                    vol_idx = get_auto_volume(d, &r);
+                else
+                    vol_idx = get_partition_volume(d, part, &r);
+                if (vol_idx < 0) return r;
+            }
+        }
+    }
+    if (vol_idx < 0) {
         /* No prefix: the current volume (lazily its drive's auto volume). */
         if (strlen(path) >= PATH_LIMIT) return FR_INVALID_NAME;
         if (cur_vol_idx >= 0 && volume_tab[cur_vol_idx].used &&
@@ -904,6 +927,8 @@ static void print_drives(int detailed)
             append_text(line, sizeof(line), &len, part_fs_name(kind));
             append_text(line, sizeof(line), &len, " ");
             append_text(line, sizeof(line), &len, psize);
+            if (kind == FSK_NONE)
+                append_text(line, sizeof(line), &len, " (unformatted)");
             if (!table->is_gpt) {
                 char typebuf[16];
                 unsigned tlen = 0;

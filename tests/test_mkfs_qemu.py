@@ -133,6 +133,15 @@ def scenario(directory):
         cfdisk_create_partition(guest, "sdc")
         cfdisk_create_partition(guest, "sdd")
 
+        # Fresh partitions have no filesystem yet; lsblk marks them
+        # unformatted and bare-name cd hints at mkfs.
+        out = guest.type_command("lsblk")
+        check(b"sdb1" in out and b"(unformatted)" in out,
+              f"lsblk missing unformatted sdb1: {out!r}")
+        out = guest.type_command("cd sdb1")
+        check(b"No supported filesystem" in out and b"mkfs" in out,
+              f"unformatted cd sdb1 hint missing: {out!r}")
+
         # Unsupported types and missing partitions are refused by name.
         out = guest.type_command("mkfs -t ntfs sdb1:")
         check(b"unsupported" in out, f"mkfs -t ntfs not refused: {out!r}")
@@ -158,8 +167,9 @@ def scenario(directory):
         check(b"sdc1" in out and b"DeltaFS" in out,
               f"drives missing DeltaFS volume sdc1: {out!r}")
 
-        # Move onto the exFAT disk and create files/a directory there.
-        guest.type_command("cd sdb1:/")
+        # Move onto the exFAT disk with a bare canonical name and create
+        # files/a directory there.
+        guest.type_command("cd sdb1")
         out = guest.type_command("pwd")
         check(out == b"sdb1:/\n", f"pwd on exFAT volume: {out!r}")
         guest.type_command("touch HELLO.TXT")
