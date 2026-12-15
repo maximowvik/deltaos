@@ -66,4 +66,18 @@ typedef struct boot_info {
 #define FB_FORMAT_BGR 0u /* 0x00RRGGBB (память: B,G,R — GOP PixelBlueGreenRedReserved) */
 #define FB_FORMAT_RGB 1u /* 0x00BBGGRR (память: R,G,B — GOP PixelRedGreenBlueReserved) */
 
+/* boot_info.root_dev: загрузочный носитель, чтобы ядро выбрало правильный
+ * том по умолчанию даже при наличии других дисков. Младший байт — вид
+ * носителя (BOOT_ROOT_*), старшие — номер привода BIOS/UEFI (0, если
+ * неизвестен). */
+#define BOOT_ROOT_UNKNOWN 0u
+#define BOOT_ROOT_KIND_MASK 0xFFu
+#define BOOT_ROOT_FLOPPY 1u
+#define BOOT_ROOT_HDD 2u
+#define BOOT_ROOT_CD 3u
+#define BOOT_ROOT_MAKE(kind, number) \
+    (((uint32_t)(kind) & BOOT_ROOT_KIND_MASK) | ((uint32_t)(number) << 8))
+#define BOOT_ROOT_KIND(root) ((uint32_t)(root) & BOOT_ROOT_KIND_MASK)
+#define BOOT_ROOT_NUMBER(root) ((uint32_t)(root) >> 8)
+
 #endif /* BOOT_BOOTINFO_H */

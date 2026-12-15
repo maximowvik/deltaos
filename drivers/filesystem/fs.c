@@ -8,6 +8,9 @@
 #include "fatmap.h"
 #include "drivers/filesystem/ntfs/ntfs_delta.h"
 #include "iso9660.h"
+#ifdef DELTAFS_KERNEL
+#include "deltafs.h"
+#endif
 
 /* Filesystem layer: physical IDE drive -> volume (whole disk or one
  * MBR/GPT partition) -> FAT12/16/32, exFAT (FatFs), NTFS (read-only,
@@ -45,6 +48,10 @@ typedef struct {
     int ntfs_mounted;
     delta_iso_t iso;
     int iso_mounted;
+#ifdef DELTAFS_KERNEL
+    deltafs_t dfs;
+    int dfs_mounted;
+#endif
     int label_ready;
     char label[32];
 } fs_volume_t;
@@ -156,7 +163,7 @@ static int get_auto_volume(unsigned drive, FRESULT *err)
     const part_table_t *table;
     int kinds[PART_MAX];
     unsigned i;
-    int fat_part = -1, ntfs_part = -1;
+    int fat_part = -1, ntfs_part = -1, deltafs_part = -1;
 
     *err = FR_OK;
     if (drive >= BLOCK_DRIVE_COUNT) { *err = FR_INVALID_DRIVE; return -1; }
@@ -180,9 +187,12 @@ static int get_auto_volume(unsigned drive, FRESULT *err)
             fat_part = (int)i;
         if (ntfs_part < 0 && kinds[i] == FSK_NTFS)
             ntfs_part = (int)i;
+        if (deltafs_part < 0 && kinds[i] == FSK_DELTAFS)
+            deltafs_part = (int)i;
     }
     {
-        int chosen = fat_part >= 0 ? fat_part : ntfs_part;
+        int chosen = fat_part >= 0 ? fat_part
+                   : ntfs_part >= 0 ? ntfs_part : deltafs_part;
         if (chosen >= 0) {
             const part_entry_t *part = &table->parts[chosen];
             int idx = create_volume(drive, part->start, part->slot, part->count,
@@ -235,6 +245,150 @@ static int volume_is_iso(const fs_volume_t *vol)
     return vol->kind == FSK_ISO9660 && !vol->auto_fallback;
 }
 
+#ifdef DELTAFS_KERNEL
+#define DFS_SECTORS_PER_BLOCK (DFS_BLOCK_SIZE / 512u)
+
+static int volume_is_deltafs(const fs_volume_t *vol)
+{
+    return vol->kind == FSK_DELTAFS && !vol->auto_fallback;
+}
+
+static uint32_t deltafs_volume_blocks(const fs_volume_t *vol)
+{
+    uint32_t blocks = vol->count / DFS_SECTORS_PER_BLOCK;
+    if (blocks > DFS_MAX_BLOCKS) blocks = DFS_MAX_BLOCKS;
+    return blocks;
+}
+
+static int deltafs_io_read(void *ctx, uint32_t block, void *buf)
+{
+    fs_volume_t *vol = (fs_volume_t *)ctx;
+    uint8_t *out = (uint8_t *)buf;
+    uint32_t base, i;
+    if (!vol || !buf || block >= deltafs_volume_blocks(vol) ||
+        block >= DFS_MAX_BLOCKS)
+        return -1;
+    base = vol->start + block * DFS_SECTORS_PER_BLOCK;
+    for (i = 0; i < DFS_SECTORS_PER_BLOCK; ++i)
+        if (!block_read(vol->drive, base + i, out + i * 512u))
+            return -1;
+    return 0;
+}
+
+static int deltafs_io_write(void *ctx, uint32_t block, const void *buf)
+{
+    fs_volume_t *vol = (fs_volume_t *)ctx;
+    const uint8_t *in = (const uint8_t *)buf;
+    uint32_t base, i;
+    if (!vol || !buf || block >= deltafs_volume_blocks(vol) ||
+        block >= DFS_MAX_BLOCKS)
+        return -1;
+    base = vol->start + block * DFS_SECTORS_PER_BLOCK;
+    for (i = 0; i < DFS_SECTORS_PER_BLOCK; ++i)
+        if (!block_write(vol->drive, base + i, in + i * 512u))
+            return -1;
+    return 0;
+}
+
+static int deltafs_io_sync(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+static int deltafs_make_bdev(fs_volume_t *vol, deltafs_bdev_t *bdev)
+{
+    uint32_t blocks;
+    if (!vol || !bdev) return 0;
+    blocks = deltafs_volume_blocks(vol);
+    if (blocks < 32) return 0;
+    bdev->ctx = vol;
+    bdev->block_count = blocks;
+    bdev->read = deltafs_io_read;
+    bdev->write = deltafs_io_write;
+    bdev->sync = deltafs_io_sync;
+    return 1;
+}
+
+static FRESULT deltafs_rtof(int rc)
+{
+    switch (rc) {
+    case DFS_OK: return FR_OK;
+    case DFS_ERR_NOTFOUND: return FR_NO_PATH;
+    case DFS_ERR_EXIST: return FR_EXIST;
+    case DFS_ERR_NAMETOOLONG:
+    case DFS_ERR_INVAL:
+    case DFS_ERR_WALK_DEPTH: return FR_INVALID_NAME;
+    case DFS_ERR_NOSPC: return FR_DENIED;
+    case DFS_ERR_NOTDIR: return FR_NO_PATH;
+    case DFS_ERR_ISDIR:
+    case DFS_ERR_NOTEMPTY:
+    case DFS_ERR_NOTSUP:
+    case DFS_ERR_NOKEY: return FR_DENIED;
+    case DFS_ERR_IO:
+    case DFS_ERR_CORRUPT: return FR_DISK_ERR;
+    default: return FR_DENIED;
+    }
+}
+
+static void deltafs_error(int rc)
+{
+    if (rc == DFS_OK) return;
+    if (rc == DFS_ERR_NOTFOUND)
+        output("No such file or directory\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_EXIST)
+        output("File or directory already exists\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_NAMETOOLONG)
+        output("Invalid or too long path (DeltaFS names up to 26 chars)\n",
+               VGA_LIGHTRED);
+    else if (rc == DFS_ERR_NOSPC)
+        output("DeltaFS volume is full or file is too large (max 32768 bytes)\n",
+               VGA_LIGHTRED);
+    else if (rc == DFS_ERR_NOTDIR)
+        output("Not a directory\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_ISDIR)
+        output("Is a directory\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_NOTEMPTY)
+        output("Directory not empty\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_NOTSUP)
+        output("Operation not supported by DeltaFS\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_NOKEY)
+        output("Encrypted file requires a crypt key\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_IO)
+        output("DeltaFS I/O error\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_CORRUPT)
+        output("DeltaFS volume is corrupt\n", VGA_LIGHTRED);
+    else if (rc == DFS_ERR_INVAL || rc == DFS_ERR_WALK_DEPTH)
+        output("Invalid path or name\n", VGA_LIGHTRED);
+    else
+        output("DeltaFS error\n", VGA_LIGHTRED);
+}
+
+/* Split an absolute path into parent directory and final name. */
+static int deltafs_split_last(const char *path, char *parent, unsigned pcap,
+                              char *name, unsigned ncap)
+{
+    const char *p, *last;
+    unsigned nlen, plen;
+    if (!path || path[0] != '/') return 0;
+    last = path + strlen(path);
+    while (last > path && last[-1] == '/') --last;
+    if (last == path) return 0;
+    p = last;
+    while (p > path && p[-1] != '/') --p;
+    nlen = (unsigned)(last - p);
+    if (nlen == 0 || nlen > DFS_NAME_MAX || nlen + 1 > ncap) return 0;
+    memcpy(name, p, nlen);
+    name[nlen] = '\0';
+    plen = (unsigned)(p - path);
+    if (plen == 0) plen = 1;
+    if (plen + 1 > pcap) return 0;
+    memcpy(parent, path, plen);
+    parent[plen] = '\0';
+    return 1;
+}
+#endif
+
 /* NTFS and ISO9660 volumes are read-only. */
 static int volume_is_readonly_fs(const fs_volume_t *vol)
 {
@@ -282,6 +436,16 @@ static FRESULT ensure_mounted(int vol_idx)
         }
         return FR_NO_FILESYSTEM;
     }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        deltafs_bdev_t bdev;
+        if (vol->dfs_mounted) return FR_OK;
+        if (!deltafs_make_bdev(vol, &bdev)) return FR_NO_FILESYSTEM;
+        if (deltafs_mount(&vol->dfs, &bdev) != DFS_OK) return FR_NO_FILESYSTEM;
+        vol->dfs_mounted = 1;
+        return FR_OK;
+    }
+#endif
     if (!volume_is_fat(vol)) return FR_NO_FILESYSTEM;
     if (vol->fat_mounted) return FR_OK;
     if (!assign_fat_logical(vol)) return FR_NOT_ENABLED;
@@ -369,6 +533,17 @@ static FRESULT check_bare_directory(int vol_idx, const char *bare)
         if (!delta_iso_stat(&vol->iso, bare, &is_dir, NULL)) return FR_NO_PATH;
         return is_dir ? FR_OK : FR_NO_PATH;
     }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        uint32_t ino = 0;
+        deltafs_inode_t in;
+        int rc = deltafs_resolve_path(&vol->dfs, bare, &ino);
+        if (rc != DFS_OK) return deltafs_rtof(rc);
+        rc = deltafs_get_inode(&vol->dfs, ino, &in);
+        if (rc != DFS_OK) return deltafs_rtof(rc);
+        return in.type == DFS_INODE_DIR ? FR_OK : FR_NO_PATH;
+    }
+#endif
     {
         char tmp[FS_PATH_CAP];
         build_fat_path(vol, bare, tmp);
@@ -534,7 +709,8 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
     trailing_slash = strlen(segment) > 0 && segment[strlen(segment) - 1] == '/';
     {
         int allow_space = (volume_tab[vol_idx].kind == FSK_NTFS ||
-                           volume_tab[vol_idx].kind == FSK_ISO9660);
+                           volume_tab[vol_idx].kind == FSK_ISO9660 ||
+                           volume_tab[vol_idx].kind == FSK_DELTAFS);
         p = segment;
         while (*p) {
             const char *start;
@@ -851,9 +1027,10 @@ static int update_mbr_partition_type(unsigned drive, unsigned slot,
 }
 
 /* mkfs: format one volume with a filesystem the system knows natively
- * and can write: FAT32 (default) or exFAT (both via FatFs f_mkfs).
- * NTFS is recognised read-only and HFS/ext are not supported at all,
- * so none of them is offered for formatting. The target is a partition
+ * and can write: FAT32 (default), exFAT (both via FatFs f_mkfs) or
+ * DeltaFS (drivers/filesystem/deltafs.c, max 8 MiB / 2048 x 4096-byte
+ * blocks). NTFS is recognised read-only and HFS/ext are not supported at
+ * all, so none of them is offered for formatting. The target is a partition
  * locator ("1p1:"; create it first) or a whole disk
  * without a partition table ("1:"), which becomes a superfloppy.
  * Unlike the file commands this deliberately does not mount first:
@@ -865,6 +1042,7 @@ static void do_mkfs(const char *argument)
     static unsigned char work[512]; /* one sector: FF_MAX_SS == 512 */
     const char *arg = argument ? argument : "";
     int exfat = 0;
+    int deltafs = 0;
     unsigned drive = 0, slot = 0;
     uint32_t start = 0, count = 0;
     const part_table_t *table;
@@ -887,13 +1065,20 @@ static void do_mkfs(const char *argument)
         fstype[n] = '\0';
         if (same_lower(fstype, "exfat")) exfat = 1;
         else if (same_lower(fstype, "fat32")) exfat = 0;
+        else if (same_lower(fstype, "deltafs")) deltafs = 1;
         else {
-            print("mkfs: unsupported filesystem (writable modern types: fat32, exfat)\n");
+            print("mkfs: unsupported filesystem (writable modern types: fat32, exfat, deltafs)\n");
             return;
         }
     }
+#ifndef DELTAFS_KERNEL
+    if (deltafs) {
+        print("mkfs: DeltaFS support is not available in this build\n");
+        return;
+    }
+#endif
     if (!parse_mkfs_target(arg, &drive, &slot)) {
-        print("mkfs: usage: mkfs [-t fat32|exfat] <NpM:|N:>\n");
+        print("mkfs: usage: mkfs [-t fat32|exfat|deltafs] <NpM:|N:>\n");
         return;
     }
     if (drive >= BLOCK_DRIVE_COUNT || !block_present(drive)) {
@@ -934,6 +1119,43 @@ static void do_mkfs(const char *argument)
         print("mkfs: empty volume\n");
         return;
     }
+
+#ifdef DELTAFS_KERNEL
+    if (deltafs) {
+        deltafs_bdev_t bdev;
+        int rc;
+        vol_idx = create_volume(drive, start, slot, count, FSK_DELTAFS, 0);
+        if (vol_idx < 0) {
+            print("mkfs: too many volumes\n");
+            return;
+        }
+        vol = &volume_tab[vol_idx];
+        vol->kind = FSK_DELTAFS;
+        vol->auto_fallback = 0;
+        if (!deltafs_make_bdev(vol, &bdev)) {
+            print("mkfs: volume is too small for DeltaFS "
+                  "(need at least 32 blocks of 4096 bytes)\n");
+            return;
+        }
+        rc = deltafs_format(&bdev, DFS_FLAG_COW);
+        if (rc != DFS_OK) {
+            print("mkfs: formatting failed: ");
+            deltafs_error(rc);
+            fs_invalidate_drive(drive);
+            return;
+        }
+        if (slot && !table->is_gpt &&
+            !update_mbr_partition_type(drive, slot, 0x83)) {
+            print("mkfs: warning: could not update the partition type\n");
+        }
+        print("mkfs: volume formatted as DeltaFS");
+        if (count / DFS_SECTORS_PER_BLOCK > DFS_MAX_BLOCKS)
+            print(" (using the first 2048 blocks, 8 MiB)");
+        print("\n");
+        fs_invalidate_drive(drive);
+        return;
+    }
+#endif
 
     vol_idx = create_volume(drive, start, slot, count,
                             exfat ? FSK_EXFAT : FSK_FAT32, 0);
@@ -981,6 +1203,121 @@ static void do_mkfs(const char *argument)
     fs_invalidate_drive(drive);
 }
 
+#ifdef DELTAFS_KERNEL
+static void deltafs_fs_command(const char *command, const resolved_t *res,
+                               fs_volume_t *vol)
+{
+    deltafs_t *fs = &vol->dfs;
+    int rc = DFS_OK;
+
+    if (same(command, "ls")) {
+        static delta_dirent_t entries[128];
+        uint32_t ino = 0, count = 0, i;
+        deltafs_inode_t in;
+        rc = deltafs_resolve_path(fs, res->bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(fs, ino, &in);
+        if (rc == DFS_OK && in.type != DFS_INODE_DIR) rc = DFS_ERR_NOTDIR;
+        if (rc == DFS_OK) rc = delta_dir_list(fs, ino, entries, 128, &count);
+        if (rc != DFS_OK) {
+            deltafs_error(rc);
+            return;
+        }
+        for (i = 0; i < count && i < 128; ++i) {
+            print(entries[i].type == DFS_INODE_DIR ? "[dir]  " : "[file] ");
+            print(entries[i].name);
+            print("\n");
+        }
+        if (count > 128) print("... (more entries not shown)\n");
+        return;
+    }
+    if (same(command, "cat")) {
+        static char buf[512];
+        delta_file_t file;
+        uint32_t ino = 0, got = 0;
+        deltafs_inode_t in;
+        rc = deltafs_resolve_path(fs, res->bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(fs, ino, &in);
+        if (rc == DFS_OK && in.type == DFS_INODE_DIR) {
+            output("cat: Is a directory\n", VGA_LIGHTRED);
+            return;
+        }
+        if (rc != DFS_OK) {
+            deltafs_error(rc);
+            return;
+        }
+        rc = delta_file_open(fs, res->bare, DFS_O_RDONLY, 0, 0, &file);
+        if (rc != DFS_OK) {
+            deltafs_error(rc);
+            return;
+        }
+        for (;;) {
+            rc = delta_file_read(&file, buf, sizeof(buf) - 1, &got);
+            if (rc != DFS_OK) {
+                deltafs_error(rc);
+                (void)delta_file_close(&file);
+                return;
+            }
+            if (!got) break;
+            buf[got] = '\0';
+            print(buf);
+        }
+        (void)delta_file_close(&file);
+        return;
+    }
+    if (same(command, "mkdir")) {
+        char parent[PATH_LIMIT];
+        char name[DFS_NAME_MAX + 1];
+        uint32_t pino = 0, nino = 0;
+        deltafs_inode_t in;
+        if (!deltafs_split_last(res->bare, parent, sizeof(parent), name,
+                                sizeof(name))) {
+            deltafs_error(DFS_ERR_NAMETOOLONG);
+            return;
+        }
+        rc = deltafs_resolve_path(fs, parent, &pino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(fs, pino, &in);
+        if (rc == DFS_OK && in.type != DFS_INODE_DIR) rc = DFS_ERR_NOTDIR;
+        if (rc == DFS_OK) rc = delta_dir_create(fs, pino, name, &nino);
+        if (rc != DFS_OK) deltafs_error(rc);
+        return;
+    }
+    if (same(command, "touch")) {
+        delta_file_t file;
+        rc = delta_file_open(fs, res->bare, DFS_O_CREAT | DFS_O_WRONLY, 6, 0,
+                             &file);
+        if (rc == DFS_OK) rc = delta_file_close(&file);
+        if (rc != DFS_OK) deltafs_error(rc);
+        return;
+    }
+    if (same(command, "rm -rf")) {
+        uint32_t ino = 0;
+        deltafs_inode_t in;
+        rc = deltafs_resolve_path(fs, res->bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(fs, ino, &in);
+        if (rc == DFS_OK && in.type == DFS_INODE_DIR)
+            rc = delta_dir_delete_recursive(fs, res->bare);
+        else if (rc == DFS_OK)
+            rc = delta_file_delete(fs, res->bare);
+        if (rc != DFS_OK) deltafs_error(rc);
+        return;
+    }
+    if (same(command, "rm")) {
+        uint32_t ino = 0;
+        deltafs_inode_t in;
+        rc = deltafs_resolve_path(fs, res->bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(fs, ino, &in);
+        if (rc == DFS_OK && in.type == DFS_INODE_DIR) {
+            print("rm: directory requires rm -rf\n");
+            return;
+        }
+        if (rc == DFS_OK) rc = delta_file_delete(fs, res->bare);
+        if (rc != DFS_OK) deltafs_error(rc);
+        return;
+    }
+    deltafs_error(DFS_ERR_NOTSUP);
+}
+#endif
+
 void fs_command(const char *command, const char *argument)
 {
     int list = same(command, "ls");
@@ -1014,6 +1351,12 @@ void fs_command(const char *command, const char *argument)
         print("Cannot modify the root directory.\n");
         return;
     }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        deltafs_fs_command(command, &res, vol);
+        return;
+    }
+#endif
 
     if (list) {
         if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
@@ -1161,6 +1504,10 @@ int fs_change_dir(const char *path)
         error(r);
         return 0;
     }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(&volume_tab[res.vol_idx]))
+        (void)delta_dir_change(&volume_tab[res.vol_idx].dfs, res.bare);
+#endif
     cur_vol_idx = res.vol_idx;
     cur_drive = res.drive;
     cur_slot = res.slot_display;
@@ -1210,6 +1557,9 @@ void fs_invalidate_drive(unsigned drive)
             delta_fatmap_size[vol->fat_logical] = 0;
         }
         if (vol->ntfs_mounted) delta_ntfs_unmount(&vol->ntfs);
+#ifdef DELTAFS_KERNEL
+        if (vol->dfs_mounted) deltafs_unmount(&vol->dfs);
+#endif
         memset(vol, 0, sizeof(*vol));
         vol->fat_logical = -1;
     }
@@ -1289,6 +1639,30 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
         if (out_len) *out_len = total;
         return 1;
     }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        deltafs_inode_t in;
+        delta_file_t file;
+        uint32_t ino = 0, got = 0;
+        unsigned total = 0;
+        int rc = deltafs_resolve_path(&vol->dfs, res.bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(&vol->dfs, ino, &in);
+        if (rc != DFS_OK || in.type != DFS_INODE_FILE) return 0;
+        if (in.size > capacity) return 0;
+        rc = delta_file_open(&vol->dfs, res.bare, DFS_O_RDONLY, 0, 0, &file);
+        if (rc != DFS_OK) return 0;
+        while (total < in.size) {
+            rc = delta_file_read(&file, (char *)buffer + total,
+                                 in.size - total, &got);
+            if (rc != DFS_OK || got == 0) break;
+            total += got;
+        }
+        (void)delta_file_close(&file);
+        if (rc != DFS_OK) return 0;
+        if (out_len) *out_len = total;
+        return 1;
+    }
+#endif
 
     {
         FILINFO info;
@@ -1343,6 +1717,18 @@ int fs_stat_path(const char *path, uint32_t *size, int *is_dir)
         if (size) *size = sz > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sz;
         return 1;
     }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        uint32_t ino = 0;
+        deltafs_inode_t in;
+        int rc = deltafs_resolve_path(&vol->dfs, res.bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(&vol->dfs, ino, &in);
+        if (rc != DFS_OK) return 0;
+        if (is_dir) *is_dir = in.type == DFS_INODE_DIR ? 1 : 0;
+        if (size) *size = in.type == DFS_INODE_FILE ? in.size : 0;
+        return 1;
+    }
+#endif
     if (!volume_is_fat(vol)) return 0;
 
     {
@@ -1355,6 +1741,159 @@ int fs_stat_path(const char *path, uint32_t *size, int *is_dir)
     }
 }
 
+static int32_t fs_days_from_civil(int y, unsigned m, unsigned d)
+{
+    int32_t era;
+    unsigned yoe;
+    unsigned doy;
+    unsigned doe;
+    int m2;
+
+    y -= m <= 2u;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = (unsigned)(y - era * 400);
+    m2 = (int)m + (m > 2u ? -3 : 9);
+    doy = (unsigned)((153 * m2 + 2) / 5) + d - 1u;
+    doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097 + (int32_t)doe - 719468;
+}
+
+static uint32_t fs_fat_datetime_to_unix(WORD fdate, WORD ftime)
+{
+    unsigned year, month, day, hour, minute, second;
+    int32_t days;
+    int64_t t;
+
+    if (!fdate)
+        return 0;
+    day = fdate & 31u;
+    month = (fdate >> 5) & 15u;
+    year = 1980u + ((fdate >> 9) & 127u);
+    hour = (ftime >> 11) & 31u;
+    minute = (ftime >> 5) & 63u;
+    second = (ftime & 31u) * 2u;
+    if (month < 1u || month > 12u || day < 1u || day > 31u ||
+        hour > 23u || minute > 59u || second > 59u)
+        return 0;
+    days = fs_days_from_civil((int)year, month, day);
+    t = (int64_t)days * 86400 + (int64_t)hour * 3600 +
+        (int64_t)minute * 60 + (int64_t)second;
+    return t > 0 ? (uint32_t)t : 0;
+}
+
+static uint32_t fs_fat_attrib_to_flags(BYTE fattrib)
+{
+    uint32_t flags = 0;
+
+    if (fattrib & AM_RDO)
+        flags |= FS_ATTR_READONLY;
+    if (fattrib & AM_HID)
+        flags |= FS_ATTR_HIDDEN;
+    if (fattrib & AM_SYS)
+        flags |= FS_ATTR_SYSTEM;
+    if (fattrib & AM_DIR)
+        flags |= FS_ATTR_DIRECTORY;
+    if (fattrib & AM_ARC)
+        flags |= FS_ATTR_ARCHIVE;
+    return flags;
+}
+
+int fs_stat_detailed(const char *path, fs_stat_info_t *out)
+{
+    resolved_t res;
+    fs_volume_t *vol;
+    FRESULT r;
+
+    if (!path || !out)
+        return 0;
+    memset(out, 0, sizeof(*out));
+    r = resolve_path(path, &res, 0);
+    if (r != FR_OK)
+        return 0;
+    vol = &volume_tab[res.vol_idx];
+    out->kind = (uint8_t)vol->kind;
+    out->readonly = volume_is_readonly_fs(vol) ? 1 : 0;
+
+    if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
+        int dir = 0;
+        uint64_t sz = 0;
+        if (!delta_ntfs_stat(&vol->ntfs, res.bare, &dir, &sz))
+            return 0;
+        out->is_dir = dir ? 1 : 0;
+        out->size = sz > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sz;
+        out->attrib = dir ? FS_ATTR_DIRECTORY : 0;
+        return 1;
+    }
+    if (volume_is_iso(vol)) {
+        int dir = 0;
+        uint64_t sz = 0;
+        if (!delta_iso_stat(&vol->iso, res.bare, &dir, &sz))
+            return 0;
+        out->is_dir = dir ? 1 : 0;
+        out->size = sz > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sz;
+        out->attrib = dir ? FS_ATTR_DIRECTORY : 0;
+        return 1;
+    }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        uint32_t ino = 0;
+        deltafs_inode_t in;
+        int rc = deltafs_resolve_path(&vol->dfs, res.bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(&vol->dfs, ino, &in);
+        if (rc != DFS_OK) return 0;
+        out->is_dir = in.type == DFS_INODE_DIR ? 1 : 0;
+        out->size = in.type == DFS_INODE_FILE ? in.size : 0;
+        out->attrib = out->is_dir ? FS_ATTR_DIRECTORY : 0;
+        out->mtime = in.mtime;
+        out->ctime = in.ctime;
+        return 1;
+    }
+#endif
+    if (!volume_is_fat(vol))
+        return 0;
+    {
+        FILINFO info;
+        r = f_stat(res.fatpath, &info);
+        if (r != FR_OK)
+            return 0;
+        out->is_dir = (info.fattrib & AM_DIR) ? 1 : 0;
+        out->size = (uint32_t)info.fsize;
+        out->attrib = fs_fat_attrib_to_flags(info.fattrib);
+        out->mtime = fs_fat_datetime_to_unix(info.fdate, info.ftime);
+        out->ctime = 0;
+        return 1;
+    }
+}
+
+int fs_volume_stat(unsigned drive, unsigned slot, fs_volume_stat_t *out)
+{
+    FRESULT err = FR_OK;
+    int idx;
+    fs_volume_t *vol;
+
+    if (!out || drive >= BLOCK_DRIVE_COUNT)
+        return 0;
+    memset(out, 0, sizeof(*out));
+    if (!block_present(drive))
+        return 0;
+    if (slot == 0)
+        idx = get_auto_volume(drive, &err);
+    else
+        idx = get_partition_volume(drive, slot, &err);
+    if (idx < 0)
+        return 0;
+    vol = &volume_tab[idx];
+    if (ensure_mounted(idx) != FR_OK)
+        return 0;
+    out->drive = vol->drive;
+    out->slot = slot;
+    out->sectors = vol->count;
+    out->kind = (uint8_t)vol->kind;
+    out->readonly = volume_is_readonly_fs(vol) ? 1 : 0;
+    volume_label(idx, out->label, sizeof(out->label));
+    return 1;
+}
+
 int fs_unlink_path(const char *path)
 {
     resolved_t res;
@@ -1365,6 +1904,27 @@ int fs_unlink_path(const char *path)
     r = resolve_path(path, &res, 0);
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        uint32_t ino = 0;
+        deltafs_inode_t in;
+        int rc = deltafs_resolve_path(&vol->dfs, res.bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(&vol->dfs, ino, &in);
+        if (rc != DFS_OK) return 0;
+        if (in.type == DFS_INODE_DIR) {
+            char parent[PATH_LIMIT];
+            char name[DFS_NAME_MAX + 1];
+            uint32_t pino = 0;
+            if (!deltafs_split_last(res.bare, parent, sizeof(parent), name,
+                                    sizeof(name)))
+                return 0;
+            rc = deltafs_resolve_path(&vol->dfs, parent, &pino);
+            if (rc != DFS_OK) return 0;
+            return delta_dir_delete(&vol->dfs, pino, name) == DFS_OK;
+        }
+        return delta_file_delete(&vol->dfs, res.bare) == DFS_OK;
+    }
+#endif
     if (volume_is_readonly_fs(vol) || !volume_is_fat(vol)) return 0;
     return f_unlink(res.fatpath) == FR_OK;
 }
@@ -1379,6 +1939,20 @@ int fs_mkdir_path(const char *path)
     r = resolve_path(path, &res, 0);
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        char parent[PATH_LIMIT];
+        char name[DFS_NAME_MAX + 1];
+        uint32_t pino = 0, nino = 0;
+        int rc;
+        if (!deltafs_split_last(res.bare, parent, sizeof(parent), name,
+                                sizeof(name)))
+            return 0;
+        rc = deltafs_resolve_path(&vol->dfs, parent, &pino);
+        if (rc != DFS_OK) return 0;
+        return delta_dir_create(&vol->dfs, pino, name, &nino) == DFS_OK;
+    }
+#endif
     if (volume_is_readonly_fs(vol) || !volume_is_fat(vol)) return 0;
     return f_mkdir(res.fatpath) == FR_OK;
 }
@@ -1397,6 +1971,10 @@ int fs_rename_path(const char *old_path, const char *new_path)
     if (r != FR_OK) return 0;
     if (src.vol_idx != dst.vol_idx) return 0;
     vol = &volume_tab[src.vol_idx];
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol))
+        return 0; /* DeltaFS API has no rename operation yet */
+#endif
     if (volume_is_readonly_fs(vol) || !volume_is_fat(vol)) return 0;
     return f_rename(src.fatpath, dst.fatpath) == FR_OK;
 }
@@ -1415,6 +1993,26 @@ int fs_write_file_full(const char *path, const void *buffer, unsigned length)
     vol = &volume_tab[res.vol_idx];
     if (volume_is_readonly_fs(vol))
         return 0; /* NTFS and ISO9660 are read-only in DeltaOS */
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        delta_file_t file;
+        uint32_t wrote = 0, done = 0;
+        int rc = delta_file_open(&vol->dfs, res.bare,
+                                 DFS_O_CREAT | DFS_O_TRUNC | DFS_O_WRONLY,
+                                 6, 0, &file);
+        if (rc != DFS_OK) return 0;
+        while (wrote < length) {
+            rc = delta_file_write(&file, (const char *)buffer + wrote,
+                                  length - wrote, &done);
+            if (rc != DFS_OK || done == 0) {
+                (void)delta_file_close(&file);
+                return 0;
+            }
+            wrote += done;
+        }
+        return delta_file_close(&file) == DFS_OK;
+    }
+#endif
 
     r = f_open(&file, res.fatpath, FA_WRITE | FA_CREATE_ALWAYS);
     if (r != FR_OK) return 0;
@@ -1490,6 +2088,25 @@ int fs_list_dir(const char *path, fs_list_cb cb, void *ctx)
         a.ctx = ctx;
         return delta_iso_list(&vol->iso, res.bare, iso_list_adapter, &a) ? 1 : 0;
     }
+#ifdef DELTAFS_KERNEL
+    if (volume_is_deltafs(vol)) {
+        static delta_dirent_t entries[128];
+        uint32_t ino = 0, count = 0, i;
+        deltafs_inode_t in;
+        int rc = deltafs_resolve_path(&vol->dfs, res.bare, &ino);
+        if (rc == DFS_OK) rc = deltafs_get_inode(&vol->dfs, ino, &in);
+        if (rc != DFS_OK || in.type != DFS_INODE_DIR) return 0;
+        rc = delta_dir_list(&vol->dfs, ino, entries, 128, &count);
+        if (rc != DFS_OK) return 0;
+        for (i = 0; i < count && i < 128; ++i) {
+            if (same(entries[i].name, ".") || same(entries[i].name, ".."))
+                continue;
+            cb(entries[i].name, 0,
+               entries[i].type == DFS_INODE_DIR ? 1 : 0, ctx);
+        }
+        return 1;
+    }
+#endif
     if (!volume_is_fat(vol)) return 0;
 
     {

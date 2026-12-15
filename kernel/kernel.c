@@ -24,6 +24,9 @@
 #include "process.h"
 #include "thread.h"
 #include "ipc.h"
+#include "drivers/filesystem/vfs.h"
+#include "drivers/filesystem/devfs.h"
+#include "drivers/filesystem/block.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -254,6 +257,19 @@ int main(void)
     usb_init(); /* UHCI + HID boot keyboard, если контроллер есть */
 
     syscall_init(); /* int 0x80 для пользовательских ELF-программ */
+    {
+        /* Загрузочный носитель из boot_info: при загрузке с CD и
+         * подключённом HDD томом по умолчанию должен быть CD. */
+        unsigned root = BOOT_ROOT_KIND(info->root_dev);
+        unsigned root_kind = BLOCK_BOOT_UNKNOWN;
+        unsigned root_number = BOOT_ROOT_NUMBER(info->root_dev);
+        if (root == BOOT_ROOT_FLOPPY) root_kind = BLOCK_BOOT_FLOPPY;
+        else if (root == BOOT_ROOT_HDD) root_kind = BLOCK_BOOT_HDD;
+        else if (root == BOOT_ROOT_CD) root_kind = BLOCK_BOOT_CD;
+        block_init(root_kind, root_number);
+    }
+    vfs_init();     /* VFS-слой и типизированные object_info_t (1.7.1) */
+    devfs_init();   /* /disks и /dev: устройства и блочные устройства (1.7.5) */
     /* The interactive shell is a separate user-space program (programs/
      * shell/shell.elf). Run it as the init process (pid 1) on the boot
      * task so process/scheduler semantics stay the same as before. */

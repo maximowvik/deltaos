@@ -28,7 +28,6 @@
 #define PX_IS    0x10u
 #define PX_IE    0x14u
 #define PX_CMD   0x18u
-#define PX_TFES  0x1Cu
 #define PX_TFD   0x20u
 #define PX_SIG   0x24u
 #define PX_SSTS  0x28u
@@ -41,12 +40,21 @@
 #define PXCMD_SUD (1u << 1)
 #define PXCMD_POD (1u << 2)
 #define PXCMD_FRE (1u << 4)
-#define PXCMD_CR  (1u << 14)
-#define PXCMD_FR  (1u << 15)
+#define PXCMD_FR  (1u << 14) /* read-only: FIS receive running */
+#define PXCMD_CR  (1u << 15) /* read-only: command list running */
 
 #define TFD_BSY (1u << 7)
 #define TFD_DRQ (1u << 3)
 #define TFD_ERR (1u << 0)
+
+/* PxIS bits (AHCI 1.3.1). TFES is bit 30, not a standalone register. */
+#define PXIS_TFES      (1u << 30)
+#define PXIS_HBDS      (1u << 27)
+#define PXIS_HBFS      (1u << 28)
+#define PXIS_INFS      (1u << 26)
+#define PXIS_IFS       (1u << 27)
+#define PXIS_ERR_MASK  (PXIS_TFES | (1u << 29) | (1u << 28) | \
+                        (1u << 27) | (1u << 26))
 
 #define SIG_ATA   0x00000101u
 #define SIG_ATAPI 0xEB140101u
@@ -54,13 +62,16 @@
 #define ATA_CMD_READ_DMA_EXT  0x25u
 #define ATA_CMD_WRITE_DMA_EXT 0x35u
 #define ATA_CMD_IDENTIFY      0xECu
+#define ATA_CMD_IDENTIFY_PACKET 0xA1u
+#define ATA_CMD_PACKET        0xA0u
 #define ATA_CMD_FLUSH_EXT     0xEAu
 
 struct ahci_port {
     volatile uint32_t *regs; /* HBA MMIO base + 0x100 + n*0x80 */
-    int present;
-    int atapi;
-    uint32_t sectors;
+    int present;             /* ATA disk identified */
+    int atapi;               /* ATAPI packet device identified */
+    uint32_t sectors;        /* ATA: 512-byte sectors */
+    uint32_t atapi_blocks;   /* ATAPI: native 2048-byte blocks (0 unknown) */
     char model[41];
 };
 
@@ -71,7 +82,7 @@ static unsigned port_count;
 static unsigned char cmd_list[1024] __attribute__((aligned(1024)));
 static unsigned char recv_fis[1024] __attribute__((aligned(1024)));
 static unsigned char cmd_table[1024] __attribute__((aligned(1024)));
-static unsigned char bounce[512] __attribute__((aligned(512)));
+static unsigned char bounce[2048] __attribute__((aligned(2048)));
 
 /* Command header (AHCI 1.3.1, 5.2): exactly 32 bytes.
  * DW0: byte0 = CFL(4:0) A(5) W(6) P(7), byte1 = R(0) B(1) C(2) RSVD(3)
@@ -104,7 +115,7 @@ static uint32_t phys(const void *p)
 static int wait_ready(struct ahci_port *port, int with_drq)
 {
     unsigned i;
-    for (i = 0; i < 5000000u; ++i) {
+    for (i = 0; i < 1000000u; ++i) {
         uint32_t tfd = port->regs[PX_TFD / 4];
         if (tfd == 0xFFFFFFFFu) return 0;
         if ((tfd & TFD_BSY) == 0 && (!with_drq || (tfd & TFD_DRQ) == 0))
@@ -113,19 +124,35 @@ static int wait_ready(struct ahci_port *port, int with_drq)
     return 0;
 }
 
-/* Wait for command completion (CI bit clears). Returns 1 on success. */
+/* Wait for command completion (CI bit clears). Returns 1 on success.
+ * PxIS is at 0x10; TFES is bit 30 of PxIS (there is no 0x1C register). */
 static int wait_cmd(struct ahci_port *port, unsigned slot)
 {
     unsigned i;
-    for (i = 0; i < 20000000u; ++i) {
-        if ((port->regs[PX_CI / 4] & (1u << slot)) == 0) break;
-        if (port->regs[PX_TFES / 4] != 0) break;
+    uint32_t bit = 1u << slot;
+    uint32_t status = 0;
+    int completed = 0;
+
+    for (i = 0; i < 1000000u; ++i) {
+        uint32_t ci = port->regs[PX_CI / 4];
+        status = port->regs[PX_IS / 4];
+        if ((ci & bit) == 0) { completed = 1; break; }
+        if (status & PXIS_ERR_MASK) break;
     }
-    if (port->regs[PX_TFES / 4] != 0) {
-        port->regs[PX_TFES / 4] = 0xFFFFFFFFu;
+    if (!completed) {
+        status = port->regs[PX_IS / 4];
+        if ((port->regs[PX_CI / 4] & bit) == 0)
+            completed = 1;
+    }
+    if (status & PXIS_ERR_MASK) completed = 0;
+    if (completed && (port->regs[PX_TFD / 4] & TFD_ERR))
+        completed = 0;
+    /* Write-1-to-clear the status bits observed (including error bits). */
+    port->regs[PX_IS / 4] = 0xFFFFFFFFu;
+    if (!completed) {
+        port->regs[PX_SERR / 4] = 0xFFFFFFFFu;
         return 0;
     }
-    if (port->regs[PX_CI / 4] & (1u << slot)) return 0; /* timeout */
     return 1;
 }
 
@@ -140,7 +167,7 @@ static int ahci_command(struct ahci_port *port, uint8_t command,
     unsigned slot, i;
     uint32_t ci;
 
-    if (!port->present) return 0;
+    if (!port->regs || (!port->present && !port->atapi)) return 0;
     if (!wait_ready(port, 1)) return 0;
 
     ci = port->regs[PX_CI / 4];
@@ -186,8 +213,76 @@ static int ahci_command(struct ahci_port *port, uint8_t command,
     prdt->reserved = 0;
     prdt->flags = 511;          /* byte count - 1, no IRQ */
 
+    __asm__ volatile("" ::: "memory");
     port->regs[PX_IS / 4] = 0xFFFFFFFFu; /* clear pending status */
     port->regs[PX_CI / 4] = (1u << slot);
+    __asm__ volatile("" ::: "memory");
+    if (!wait_cmd(port, slot)) return 0;
+    return wait_ready(port, 1);
+}
+
+/* ATAPI PACKET command over AHCI: CDB goes to the ACMD field at command
+ * table offset 64, data moves through the PRDT into bounce[]. */
+static int ahci_packet(struct ahci_port *port, const uint8_t cdb[12],
+                       unsigned data_len, int write)
+{
+    struct cmd_header *hdr;
+    unsigned char *fis;
+    struct prdt_entry *prdt;
+    unsigned slot, i;
+    uint32_t ci;
+
+    if (!port->regs || !port->atapi) return 0;
+    if (data_len > sizeof(bounce)) return 0;
+    if (!wait_ready(port, 1)) return 0;
+
+    ci = port->regs[PX_CI / 4];
+    slot = 0;
+    while (slot < 32 && (ci & (1u << slot))) ++slot;
+    if (slot >= 32) return 0;
+
+    for (i = 0; i < sizeof(struct cmd_header); ++i)
+        ((unsigned char *)cmd_list)[slot * 32 + i] = 0;
+    for (i = 0; i < sizeof(cmd_table); ++i) cmd_table[i] = 0;
+
+    hdr = (struct cmd_header *)(cmd_list + slot * 32);
+    hdr->byte0 = 5;                              /* CFL: 20-byte FIS */
+    hdr->byte0 |= (uint8_t)(1u << 5);             /* A: ATAPI packet */
+    if (write) hdr->byte0 |= (uint8_t)(1u << 6);  /* W */
+    hdr->byte1 = (uint8_t)(1u << 2);              /* C: clear busy */
+    hdr->prdt_length = data_len ? 1 : 0;
+    hdr->prd_byte_count = 0;
+    hdr->table_base = phys(cmd_table);
+    hdr->table_base_upper = 0;
+
+    fis = cmd_table;
+    fis[0] = 0x27;              /* Register H2D FIS */
+    fis[1] = 0x80;              /* C = 1 */
+    fis[2] = ATA_CMD_PACKET;
+    fis[3] = 0;                 /* features */
+    fis[4] = 0;                 /* LBA low */
+    fis[5] = (unsigned char)data_len;       /* byte count limit low */
+    fis[6] = (unsigned char)(data_len >> 8); /* byte count limit high */
+    fis[7] = 0;                 /* device */
+    fis[8] = 0; fis[9] = 0; fis[10] = 0; fis[11] = 0;
+    fis[12] = 0; fis[13] = 0;   /* count */
+    fis[14] = 0; fis[15] = 0;   /* ICC, control */
+
+    for (i = 0; i < 12; ++i)
+        cmd_table[64 + i] = cdb[i];
+
+    if (data_len) {
+        prdt = (struct prdt_entry *)(cmd_table + 128);
+        prdt->dba = phys(bounce);
+        prdt->dbau = 0;
+        prdt->reserved = 0;
+        prdt->flags = data_len - 1u; /* byte count - 1, no IRQ */
+    }
+
+    __asm__ volatile("" ::: "memory");
+    port->regs[PX_IS / 4] = 0xFFFFFFFFu;
+    port->regs[PX_CI / 4] = (1u << slot);
+    __asm__ volatile("" ::: "memory");
     if (!wait_cmd(port, slot)) return 0;
     return wait_ready(port, 1);
 }
@@ -306,16 +401,28 @@ static int identify(struct ahci_port *port)
     return 1;
 }
 
+static int identify_packet(struct ahci_port *port)
+{
+    uint16_t words[256];
+    unsigned i;
+    if (!ahci_command(port, ATA_CMD_IDENTIFY_PACKET, 0, 0, 0)) return 0;
+    for (i = 0; i < 256; ++i)
+        words[i] = (uint16_t)(bounce[i * 2] | (bounce[i * 2 + 1] << 8));
+    parse_model(words, port->model);
+    return 1;
+}
+
 static void init_port(struct ahci_port *port, volatile uint32_t *regs)
 {
-    uint32_t sig;
+    uint32_t sig, cmd;
     unsigned i;
-    int det;
+    int det, atapi_sig;
 
     port->regs = regs;
     port->present = 0;
     port->atapi = 0;
     port->sectors = 0;
+    port->atapi_blocks = 0;
     port->model[0] = '\0';
 
     /* Spin the port up (SUD+POD in PxCMD). */
@@ -327,14 +434,14 @@ static void init_port(struct ahci_port *port, volatile uint32_t *regs)
 
     sig = regs[PX_SIG / 4];
     if (sig == 0) {
-        /* No device signature: try link init (DET=1 then DET=0). */
+        /* No device signature: issue COMRESET (DET=1 then DET=0). */
         volatile uint16_t *sctl =
             (volatile uint16_t *)((unsigned char *)regs + PX_SCTL);
         uint16_t value = *sctl;
-        *sctl = (uint16_t)((value & ~0xFu) | 1u); /* DET = 1 (disabled) */
+        *sctl = (uint16_t)((value & ~0xFu) | 1u); /* DET=1: COMRESET */
         for (i = 0; i < 100000u; ++i) { }
-        *sctl = (uint16_t)(value & ~0xFu);        /* DET = 0 (init) */
-        for (i = 0; i < 5000000u; ++i) {
+        *sctl = (uint16_t)(value & ~0xFu);        /* DET=0: no action */
+        for (i = 0; i < 1000000u; ++i) {
             sig = regs[PX_SIG / 4];
             det = (int)(regs[PX_SSTS / 4] & 0xFu);
             if (sig != 0 || det == 3) break;
@@ -349,17 +456,23 @@ static void init_port(struct ahci_port *port, volatile uint32_t *regs)
         if ((regs[PX_SSTS / 4] & 0xFu) == 3u) break;
     }
     if ((regs[PX_SSTS / 4] & 0xFu) != 3u) return;
-    if (sig == SIG_ATAPI) { port->atapi = 1; return; }
-
+    sig = regs[PX_SIG / 4];
+    atapi_sig = (sig == SIG_ATAPI);
     /* The spec ATA signature is 0x101, but QEMU's ich9-ahci reports
      * 0x113; any non-ATAPI nonzero signature gets an IDENTIFY attempt. */
     (void)SIG_ATA;
 
     /* Stop the port DMA engine, assign the shared structures. */
-    regs[PX_CMD / 4] &= ~PXCMD_ST;
-    for (i = 0; i < 5000000u; ++i) if ((regs[PX_CMD / 4] & PXCMD_CR) == 0) break;
-    regs[PX_CMD / 4] &= ~PXCMD_FRE;
-    for (i = 0; i < 5000000u; ++i) if ((regs[PX_CMD / 4] & PXCMD_FR) == 0) break;
+    cmd = regs[PX_CMD / 4];
+    cmd &= ~PXCMD_ST;
+    regs[PX_CMD / 4] = cmd;
+    for (i = 0; i < 1000000u; ++i)
+        if ((regs[PX_CMD / 4] & PXCMD_CR) == 0) break;
+    cmd = regs[PX_CMD / 4];
+    cmd &= ~PXCMD_FRE;
+    regs[PX_CMD / 4] = cmd;
+    for (i = 0; i < 1000000u; ++i)
+        if ((regs[PX_CMD / 4] & PXCMD_FR) == 0) break;
 
     regs[PX_CLB / 4] = phys(cmd_list);
     regs[PX_CLBU / 4] = 0;
@@ -368,11 +481,24 @@ static void init_port(struct ahci_port *port, volatile uint32_t *regs)
     regs[PX_IS / 4] = 0xFFFFFFFFu;
     regs[PX_SERR / 4] = 0xFFFFFFFFu; /* clear SERR before enabling FRE */
     regs[PX_IE / 4] = 0; /* polling only */
-    regs[PX_CMD / 4] |= PXCMD_ST | PXCMD_FRE | PXCMD_SUD | PXCMD_POD;
 
-    /* Wait for FRE to take effect (FR bit in PxCMD). */
-    for (i = 0; i < 1000000u; ++i) {
+    /* Start FIS receive first, wait for FR, then start command list (CR). */
+    cmd = regs[PX_CMD / 4];
+    cmd |= PXCMD_FRE | PXCMD_SUD | PXCMD_POD;
+    regs[PX_CMD / 4] = cmd;
+    for (i = 0; i < 1000000u; ++i)
         if (regs[PX_CMD / 4] & PXCMD_FR) break;
+    cmd = regs[PX_CMD / 4];
+    cmd |= PXCMD_ST;
+    regs[PX_CMD / 4] = cmd;
+    for (i = 0; i < 1000000u; ++i)
+        if (regs[PX_CMD / 4] & PXCMD_CR) break;
+
+    if (atapi_sig) {
+        port->atapi = 1;
+        port->present = 0;
+        (void)identify_packet(port);
+        return;
     }
 
     port->present = 1; /* temporary: commands require it */
@@ -391,7 +517,8 @@ static void ahci_found(unsigned bus, unsigned device, unsigned function,
                        void *context)
 {
     struct ahci_search *search = context;
-    uint32_t bar5_lo, abar;
+    uint32_t bar5_lo;
+    uint64_t abar64;
     volatile uint32_t *hba;
     uint32_t pi, cap;
     unsigned n, implemented;
@@ -407,22 +534,19 @@ static void ahci_found(unsigned bus, unsigned device, unsigned function,
     {
         uint16_t cmd = pci_config_read16(bus, device, function, 0x04);
         pci_config_write16(bus, device, function, 0x04,
-                           (uint16_t)(cmd | 0x0007u));
+                           (uint16_t)(cmd | 0x0006u));
     }
     bar5_lo = pci_config_read32(bus, device, function, 0x24);
-    abar = bar5_lo & 0xFFFFFFF0u;
-    if ((bar5_lo & 0x6u) == 0x4u) { /* 64-bit BAR: high dword at 0x28.
-         * The kernel identity-maps the low 4 GiB, so the low dword
-         * alone is the usable base on real hardware too (QEMU puts
-         * ABAR below 4G). */
-        (void)pci_config_read32(bus, device, function, 0x28);
+    abar64 = bar5_lo & 0xFFFFFFF0u;
+    if ((bar5_lo & 0x6u) == 0x4u) {
+        abar64 |= (uint64_t)pci_config_read32(bus, device, function, 0x28) << 32;
     }
-    if (!abar) return;
-    hba = (volatile uint32_t *)(unsigned long)abar;
+    /* The 32-bit kernel identity-maps only [0, 4 GiB). */
+    if (!abar64 || abar64 > 0xFFFFFFFFull) return;
+    hba = (volatile uint32_t *)(unsigned long)(uint32_t)abar64;
 
-    if ((hba[HBA_GHC / 4] & GHC_AE) == 0)
-        hba[HBA_GHC / 4] |= GHC_AE;
-    hba[HBA_GHC / 4] |= GHC_IE; /* global interrupt enable (even if polling) */
+    /* Polled driver: enable AHCI but keep global/port interrupts off. */
+    hba[HBA_GHC / 4] = (hba[HBA_GHC / 4] & ~GHC_IE) | GHC_AE;
 
     pi = hba[HBA_PI / 4];
     cap = hba[HBA_CAP / 4];
@@ -435,6 +559,7 @@ static void ahci_found(unsigned bus, unsigned device, unsigned function,
         ports[port_count].present = 0;
         ports[port_count].atapi = 0;
         ports[port_count].sectors = 0;
+        ports[port_count].atapi_blocks = 0;
         ports[port_count].model[0] = '\0';
         init_port(&ports[port_count], hba + (0x100u + n * 0x80u) / 4);
         ++port_count;
@@ -460,6 +585,11 @@ int ahci_present(unsigned port)
     return port < port_count && ports[port].present;
 }
 
+int ahci_is_atapi(unsigned port)
+{
+    return port < port_count && ports[port].atapi;
+}
+
 uint32_t ahci_sector_count(unsigned port)
 {
     return ahci_present(port) ? ports[port].sectors : 0;
@@ -470,9 +600,76 @@ void ahci_model(unsigned port, char *buffer, unsigned capacity)
     const char *model = "";
     unsigned i = 0;
     if (!buffer || !capacity) return;
-    if (ahci_present(port)) model = ports[port].model;
+    if (port < port_count && (ports[port].present || ports[port].atapi))
+        model = ports[port].model;
     while (model[i] && i + 1 < capacity) { buffer[i] = model[i]; ++i; }
     buffer[i] = '\0';
+}
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static int ahci_atapi_ready(struct ahci_port *port)
+{
+    static const uint8_t tur[12] = {0};
+    static const uint8_t start[12] = {0x1b, 0, 0, 0, 1, 0};
+    unsigned i;
+    if (ahci_packet(port, tur, 0, 0)) return 1;
+    (void)ahci_packet(port, start, 0, 0);
+    for (i = 0; i < 20; ++i) {
+        if (ahci_packet(port, tur, 0, 0)) return 1;
+    }
+    return 0;
+}
+
+uint32_t ahci_atapi_block_count(unsigned port)
+{
+    struct ahci_port *p;
+    uint8_t cdb[12] = {0x25}; /* READ CAPACITY */
+    uint32_t blocks;
+    if (port >= port_count || !ports[port].atapi) return 0;
+    p = &ports[port];
+    if (p->atapi_blocks) return p->atapi_blocks;
+    if (!ahci_atapi_ready(p)) return 0;
+    if (!ahci_packet(p, cdb, 8, 0)) return 0;
+    if (be32(bounce + 4) != 2048u) return 0;
+    blocks = be32(bounce) + 1u; /* last LBA + 1 */
+    if (!blocks) return 0;
+    p->atapi_blocks = blocks;
+    return blocks;
+}
+
+int ahci_atapi_read_blocks(unsigned port, uint32_t lba, unsigned count,
+                           void *buffer)
+{
+    struct ahci_port *p;
+    uint32_t total;
+    unsigned b, i;
+    uint8_t *bytes = (uint8_t *)buffer;
+
+    if (!buffer || !count || port >= port_count || !ports[port].atapi)
+        return 0;
+    p = &ports[port];
+    total = p->atapi_blocks;
+    if (!total) total = ahci_atapi_block_count(port);
+    if (!total || lba >= total || count > total - lba) return 0;
+    if (!ahci_atapi_ready(p)) return 0;
+    for (b = 0; b < count; ++b) {
+        uint32_t blk = lba + b;
+        uint8_t cdb[12] = {
+            0x28, 0,
+            (uint8_t)(blk >> 24), (uint8_t)(blk >> 16),
+            (uint8_t)(blk >> 8), (uint8_t)blk,
+            0, 0, 1, 0, 0, 0
+        };
+        if (!ahci_packet(p, cdb, 2048, 0)) return 0;
+        for (i = 0; i < 2048; ++i)
+            bytes[b * 2048u + i] = bounce[i];
+    }
+    return 1;
 }
 
 static int ahci_rw(unsigned port, uint32_t lba, void *buffer, int write)

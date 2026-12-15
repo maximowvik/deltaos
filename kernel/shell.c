@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/block.h"
+#include "drivers/filesystem/part.h"
 #include "elf.h"
 #include "drivers/video/vga.h"
 #include "drivers/system/power.h"
@@ -239,7 +240,7 @@ static void shell_help(void) {
     dbg_print("  ls [path], mkdir path, touch path, cat file\n  rm file, rm -rf path\n");
     dbg_print("  cd [path]    - Change directory (cd - returns to previous)\n");
     dbg_print("  drives/lsblk - List IDE drives and their partitions (FAT/NTFS)\n");
-    dbg_print("  mkfs [-t fat32|exfat] vol - Format volume, e.g. mkfs -t exfat 1p1:\n");
+    dbg_print("  mkfs [-t fat32|exfat|deltafs] vol - Format volume, e.g. mkfs -t exfat 1p1:\n");
     dbg_print("  pwd          - Show current directory\n");
     dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
@@ -601,8 +602,10 @@ static void run_elf_command(const char *cmd)
         /* Try to interpret the first argument as a device. If it is one,
          * consume it as the drive and keep the tail as program args;
          * otherwise keep the whole tail as args (e.g. a filename). */
-        const char *first = p;
+        const char *first;
         unsigned first_end = 0;
+        while (*p == ' ' || *p == '\t') ++p;
+        first = p;
         while (first[first_end] && first[first_end] != ' ' &&
                first[first_end] != '\t') ++first_end;
         {
@@ -1351,7 +1354,22 @@ static void shell_print_summary(void)
         out(total, VGA_LIGHTGRAY);
         out(" total\n", VGA_LIGHTGRAY);
     } else {
-        out("Disk: no FAT volume\n", VGA_LIGHTGRAY);
+        fs_volume_stat_t vs;
+        unsigned boot = fs_get_cur_drive();
+        if (fs_volume_stat(boot, 0, &vs) && vs.kind == FSK_ISO9660) {
+            shell_size((uint64_t)vs.sectors * 512u, total, sizeof(total));
+            ksnprintf(line, sizeof(line), "CD/DVD %u: ", boot);
+            out(line, VGA_CYAN);
+            out(total, VGA_LIGHTGRAY);
+            out(" ISO9660", VGA_LIGHTGRAY);
+            if (vs.label[0]) {
+                out(" ", VGA_LIGHTGRAY);
+                out(vs.label, VGA_LIGHTGRAY);
+            }
+            out(" (read-only)\n", VGA_LIGHTGRAY);
+        } else {
+            out("Disk: no FAT volume\n", VGA_LIGHTGRAY);
+        }
     }
 }
 

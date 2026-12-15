@@ -8,8 +8,16 @@
 
 - `programs/hello/` — минимальная программа (один файл, без дополнительных
   исходников), на ней удобно проверять сборку и запуск;
-- `programs/cfdisk/` — полноэкранный редактор разделов, переиспользующий
-  ядерный парсер `drivers/filesystem/part.c` через `extra_sources.txt`;
+- `programs/cfdisk/` — полноэкранный редактор разделов с интерфейсом
+  официального util-linux cfdisk (2.42.4): меню, inline-диалоги, справка
+  и дамп таблицы в sfdisk-скрипт; переиспользует ядерный парсер
+  `drivers/filesystem/part.c` через `extra_sources.txt`. Раскладка
+  адаптируется к `vga_screen_cols()`/`vga_screen_rows()`, меню
+  переносится на две строки, а справка/список типов прокручиваются на
+  небольших экранах; поддерживаются MBR и стандартный GPT (создание,
+  удаление и запись с пересчётом CRC primary/backup); при нескольких
+  дисках cfdisk открывает выбор диска (пункт `[Disks]`/клавиша `D`),
+  также понимает `/dev/sdX` в качестве аргумента;
 - `programs/nano/` — текстовый редактор в стиле GNU nano на целых файлах
   (`SYS_FILE_READ`/`SYS_FILE_WRITE`) с Ctrl-хоткеями через `SYS_GET_MODS`;
   имя файла передаётся командной строкой: `./nano.elf /notes.txt`
@@ -31,7 +39,18 @@
   queues; печатает `IPC TEST: PASS`, прогоняется `make test-ipc-qemu`;
 - `programs/deltaipctest/` — тест DeltaIPC: бинарный протокол,
   сериализация, D-Bus адаптер, MQ/SHM и fork-сценарий; печатает
-  `DELTAIPC TEST: PASS`, прогоняется `make test-deltaipc-qemu`.
+  `DELTAIPC TEST: PASS`, прогоняется `make test-deltaipc-qemu`;
+- `programs/vfstest/` — тест VFS: `delta_stat`/`delta_get_type` для файлов,
+  каталогов, томов и отсутствующих объектов; печатает `VFS TEST: PASS`,
+  прогоняется `make test-vfs-qemu`;
+- `programs/deltafstest/` — тест DeltaFS: суперблок, inode table, CoW,
+  journal replay, файловые операции, ACL, xattr и шифрование AES-256-XTS
+  (1.7.3), а также операции с директориями, cwd и рекурсивные create/delete/walk
+  (1.7.4); печатает `DELTAFS TEST: PASS`, прогоняется
+  `make test-deltafs-qemu`;
+- `programs/devtest/` — тест устройств/блочных устройств (1.7.5):
+  `/disks`, `/dev`, `blockdev_info_t` и `delta_device_*`/`delta_blockdev_*`;
+  печатает `DEVICE TEST: PASS`, прогоняется `make test-devfs-qemu`.
 
 ---
 
@@ -142,6 +161,7 @@ int delta_main(unsigned drive)   /* drive — аргумент от shell, см.
 deltaos> cd programs
 deltaos> ./hello.elf
 deltaos> ./cfdisk.elf 1
+deltaos> ./cfdisk.elf /dev/sdd
 deltaos> /programs/cfdisk.elf C
 deltaos> ./nano.elf /notes.txt
 ```
@@ -245,6 +265,8 @@ deltaos> ./nano.elf /notes.txt
 | 95 | `SYS_SHELL_CMD` | (const char *line) → 0 | Выполнить строку команды kernel-бэкендом shell |
 | 96 | `SYS_UI_POLL` | — → wheel delta | Опросить мышь/статус-бар; вернуть и сбросить накопленное колесо мыши |
 | 97 | `SYS_SCROLL` | (lines) → 1/0 | Прокрутить историю консоли (framebuffer); 0 — вернуть «живой» вид |
+| 98 | `SYS_DELTA_STAT` | `(const char *path, object_info_t *out) → 1/0` | Метаданные VFS-объекта |
+| 99 | `SYS_DELTA_GET_TYPE` | `(const char *path) → object_type_t` | Тип VFS-объекта (0 = `UNKNOWN`) |
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
@@ -275,6 +297,17 @@ IPC: `programs/common/libdelta.h` (`delta_pipe`, `delta_signal`, `delta_kill`,
 DeltaIPC: `programs/common/deltaipc.h` (протокол `DIPC`, `dip_writer_t`/
 `dip_reader_t`, `dip_dbus_*`, `dip_send`/`dip_recv`) — см.
 `Documents/os/1.6.2-deltaipc.md`.
+VFS: `programs/common/libdelta.h` и `drivers/filesystem/vfs.h`
+(`object_type_t`, `object_info_t`, `delta_stat`, `delta_get_type`,
+`delta_is_*`) — см. `Documents/os/1.7.1-vfs.md`.
+DeltaFS: `drivers/filesystem/deltafs.h` (формат, inode table, CoW,
+транзакции и журнал; 1.7.3 — файловый API, ACL, xattr; 1.7.4 — API
+директорий, cwd и рекурсивные операции), `deltafs_vfs.h` и `deltafs_crypt.h`
+(AES-256-XTS) — см. `Documents/os/1.7.2-deltafs.md`,
+`Documents/os/1.7.3-files.md` и `Documents/os/1.7.4-dirs.md`.
+Устройства: `drivers/filesystem/devfs.h` и `drivers/filesystem/block.h`
+(`blockdev_info_t`, `delta_device_*`, `delta_blockdev_*`, `/disks`, `/dev`),
+syscall 100–110 — см. `Documents/os/1.7.5-devices.md`.
 Если добавляешь новый сисколл в ядро — см. §9.
 
 ---
@@ -313,7 +346,13 @@ int delta_get_cwd(char *buffer, unsigned capacity); /* текущий катал
 - `vga_print`/`serial_print` пишут в разные места — для отладки вызывай обе;
 - коды клавиш: ASCII для обычных символов, `KEY_UP`…`KEY_DEL` (`0x101`…`0x10A`)
   и `KEY_F1`…`KEY_F12` (`0x10B`…`0x116`), объявлены в `libdelta.h`, для
-  расширенных; Enter — `'\n'`/`'\r'`, ESC — `27`.
+  расширенных; Enter — `'\n'`/`'\r'`, ESC — `27`;
+- полноэкранные программы не должны хардкодить 80×25: `cfdisk` пересчитывает
+  заголовок/таблицу/меню/подсказки от `vga_screen_cols()/rows()`, `mc`
+  пересчитывает геометрию (`update_geometry()`, буфер 160×50) при старте и
+  изменении размера, `nano` берёт `LINES`/`COLS` из VGA и поддерживает
+  `wresize`/`resizeterm`, а shell корректирует перенос строки ввода при
+  прокрутке консоли; строка 0 остаётся статус-баром shell.
 
 ### Блочные устройства
 
@@ -326,6 +365,8 @@ uint32_t block_sector_count(unsigned drive);
 void     block_model(unsigned drive, char *buf, unsigned cap);
 int      block_read(unsigned drive, uint32_t lba, void *buf);
 int      block_write(unsigned drive, uint32_t lba, const void *buf);
+int      block_kind(unsigned drive);              /* enum block_kind */
+void     block_name(unsigned drive, char *buf, unsigned cap); /* "sda", "sde" */
 char     block_letter(unsigned drive);            /* 'C'.. или 0 */
 int      block_drive_for_letter(char letter);     /* слот или -1 */
 unsigned fs_get_cur_drive(void);                  /* текущий диск shell */
@@ -338,9 +379,9 @@ void     fs_invalidate_drive(unsigned drive);     /* после ручной п�
 ### Файлы
 
 С версии с сисколлами 19/20 программa может читать и писать **целые файлы**
-на текущем томе shell (FAT32/exFAT). Пути — как в shell: относительно текущей
-директории, либо с префиксом `N:/...` / `NpM:/...`. NTFS доступна только на
-чтение (запись вернёт 0).
+на текущем томе shell (FAT32/exFAT/DeltaFS). Пути — как в shell: относительно
+текущей директории, либо с префиксом `N:/...` / `NpM:/...`. NTFS доступна
+только на чтение (запись вернёт 0).
 
 ```c
 int fs_file_read(const char *path, void *buffer, unsigned capacity,
@@ -448,6 +489,27 @@ dip_dbus_decode(&frame, body, body_len, &out);
 (CALL/RETURN/SIGNAL/ERROR + path/interface/member/destination/args) и не
 является wire-совместимым с libdbus. Подробности, лимиты и тесты —
 `Documents/os/1.6.2-deltaipc.md`.
+
+### VFS и типизированные объекты (1.7.1)
+
+```c
+#include "libdelta.h"
+
+object_info_t info;
+int ok = delta_stat_into("/path", &info); /* 1/0 */
+object_info_t *p = delta_stat("/path");   /* статический буфер или NULL */
+object_type_t t = delta_get_type("/path"); /* OBJ_TYPE_* */
+if (delta_is_file("/path")) { /* ... */ }
+if (delta_is_directory("/path")) { /* ... */ }
+```
+
+`object_info_t` — POD-структура (`type`, `flags`, `size`, `permissions`,
+`owner_uid/gid`, `created/modified/accessed`, `reserved`, `name[64]`),
+передаваемая через syscall 98; `delta_stat()` возвращает указатель на
+внутренний буфер программы (перезаписывается следующим вызовом).
+`delta_get_type()` возвращает `OBJ_TYPE_UNKNOWN` для отсутствующего пути.
+Типы: `FILE`, `DIRECTORY`, `VOLUME`, `DEVICE`, `BLOCKDEV`, `SOCKET`,
+`PIPE`. Подробности — `Documents/os/1.7.1-vfs.md`.
 
 ### Клавиши-модификаторы
 
@@ -637,7 +699,7 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 | `no such device` | Аргумент не число 0..15 и не буква диска (§3) |
 | Дубли `memcpy`/`memset` при линковке | Своя `string.c` (или своя копия в `extra_sources.txt`): убери дубль — общий `string.o` подмешивается сам (§6.4) |
 | Старая таблица разделов после записи | Забыт `fs_invalidate_drive(drive)` после правки секторов (§5) |
-| Обрезается правый край на графическом экране | Ширина 66 ячеек в 800×600, а не 80: спрашивай `vga_screen_cols()` (§5) |
+| Обрезается правый край на графическом экране | Ширина 66 ячеек в 800×600, а не 80: спрашивай `vga_screen_cols()`/`vga_screen_rows()` и пересчитывай раскладку (§5) |
 | Программа не пересобирается после правки ELF вручную | Есть каталог исходников с тем же именем: он главнее готового ELF (§6.5) |
 
 ---

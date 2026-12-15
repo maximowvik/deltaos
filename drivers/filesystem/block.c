@@ -12,6 +12,7 @@
 struct block_device {
     int present;
     int kind;              /* enum block_kind */
+    int ahci_atapi;        /* BLOCK_KIND_ATAPI served by AHCI, not IDE */
     unsigned sub;          /* driver-local index */
     uint32_t sectors;
     char model[48];
@@ -81,6 +82,16 @@ static int atapi_read512(unsigned sub, uint32_t lba, void *buffer)
     return 1;
 }
 
+static int ahci_atapi_read512(unsigned sub, uint32_t lba, void *buffer)
+{
+    uint32_t native = lba >> 2;
+    unsigned offset = (lba & 3u) * 512u;
+    if (!ahci_atapi_read_blocks(sub, native, 1, atapi_sector_buf))
+        return 0;
+    memcpy(buffer, atapi_sector_buf + offset, 512);
+    return 1;
+}
+
 static int dispatch_read(const struct block_device *dev, uint32_t lba,
                          void *buffer)
 {
@@ -89,7 +100,9 @@ static int dispatch_read(const struct block_device *dev, uint32_t lba,
     case BLOCK_KIND_SATA:   return ahci_read(dev->sub, lba, buffer);
     case BLOCK_KIND_FLOPPY: return floppy_read(dev->sub, lba, buffer);
     case BLOCK_KIND_RAID:   return raid_read(dev->sub, lba, buffer);
-    case BLOCK_KIND_ATAPI:  return atapi_read512(dev->sub, lba, buffer);
+    case BLOCK_KIND_ATAPI:
+        return dev->ahci_atapi ? ahci_atapi_read512(dev->sub, lba, buffer)
+                               : atapi_read512(dev->sub, lba, buffer);
     default:                return 0;
     }
 }
@@ -204,6 +217,26 @@ void block_init(unsigned kind_in, unsigned number_in)
             dev->sectors = ahci_sector_count(port);
             ahci_model(port, dev->model, sizeof(dev->model));
             set_name_sdx(dev->name, 4 + port); /* after IDE sda..sdd */
+        } else if (ahci_is_atapi(port)) {
+            uint32_t blocks = ahci_atapi_block_count(port);
+            if (blocks) {
+                unsigned drive_no = BLOCK_AHCI_BASE + port;
+                dev->present = 1;
+                dev->kind = BLOCK_KIND_ATAPI;
+                dev->ahci_atapi = 1;
+                dev->sectors = blocks * 4u; /* present in 512-byte units */
+                ahci_model(port, dev->model, sizeof(dev->model));
+                dev->name[0] = 's';
+                dev->name[1] = 'r';
+                if (drive_no < 10) {
+                    dev->name[2] = (char)('0' + drive_no);
+                    dev->name[3] = '\0';
+                } else {
+                    dev->name[2] = (char)('0' + drive_no / 10);
+                    dev->name[3] = (char)('0' + drive_no % 10);
+                    dev->name[4] = '\0';
+                }
+            }
         }
     }
 
@@ -317,7 +350,14 @@ void block_name(unsigned drive, char *buffer, unsigned capacity)
             copy_text(buffer, capacity, "md?");
         } else if (dev->kind == BLOCK_KIND_ATAPI) {
             buffer[0] = 's'; buffer[1] = 'r';
-            buffer[2] = (char)('0' + dev->sub); buffer[3] = '\0';
+            if (drive < 10) {
+                buffer[2] = (char)('0' + drive);
+                buffer[3] = '\0';
+            } else {
+                buffer[2] = (char)('0' + drive / 10);
+                buffer[3] = (char)('0' + drive % 10);
+                buffer[4] = '\0';
+            }
         }
     }
 }
@@ -356,14 +396,23 @@ unsigned block_boot_slot(void)
         }
         return BLOCK_FLOPPY_BASE;
     }
+    if (boot_kind == BLOCK_BOOT_CD) {
+        /* Booted from CD/DVD: prefer the ATAPI medium even when an HDD
+         * (e.g. an empty VDI/VMDK) is attached as drive 0. */
+        for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
+            struct block_device *dev = &devices[drive];
+            if (dev->present && dev->kind == BLOCK_KIND_ATAPI)
+                return drive;
+        }
+    }
     for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
         struct block_device *dev = &devices[drive];
         if (dev->present && dev->kind != BLOCK_KIND_FLOPPY &&
             dev->kind != BLOCK_KIND_ATAPI)
             return drive;
     }
-    /* Booted from a CD with no hard disk attached: the CD is the
-     * boot (and therefore default) volume. */
+    /* Booted from a CD with no hard disk attached (or an unknown boot
+     * medium): the CD is the boot (and therefore default) volume. */
     for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
         struct block_device *dev = &devices[drive];
         if (dev->present && dev->kind == BLOCK_KIND_ATAPI)
@@ -381,6 +430,8 @@ int block_read2048(unsigned drive, uint32_t lba, void *buffer)
         return 0;
     if (devices[drive].kind == BLOCK_KIND_ATAPI) {
         if (lba >= devices[drive].sectors / 4u) return 0;
+        if (devices[drive].ahci_atapi)
+            return ahci_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);
         return ata_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);
     }
     for (i = 0; i < 4; ++i) {

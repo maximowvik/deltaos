@@ -120,6 +120,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     efi_memory_descriptor_t *map = 0;
     efi_u64 total_memory = 0;
     boot_info_t *boot_info = (boot_info_t *)(efi_u64)BOOT_INFO_ADDR;
+    unsigned root_kind = BOOT_ROOT_UNKNOWN;
     unsigned i;
 
     g_st = system_table;
@@ -133,6 +134,28 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
                                  (void **)&loaded);
     if (EFI_ERROR(status))
         die("LoadedImage protocol missing", status);
+    /* Определяем загрузочный носитель по Device Path: при загрузке с
+     * ISO и подключённом HDD ядро должно выбрать CD как том по умолчанию. */
+    {
+        efi_device_path_t *dp = 0;
+        status = bs->handle_protocol(loaded->device_handle,
+                                     &EFI_DEVICE_PATH_PROTOCOL_GUID,
+                                     (void **)&dp);
+        if (!EFI_ERROR(status) && dp) {
+            const unsigned char *p = (const unsigned char *)dp;
+            unsigned guard;
+            for (guard = 0; guard < 64; ++guard) {
+                unsigned type = p[0], sub = p[1];
+                unsigned len = (unsigned)p[2] | ((unsigned)p[3] << 8);
+                if (len < 4 || type == 0x7f) break;
+                /* MEDIA_DEVICE_PATH: 1 = Hard Drive, 4 = CD-ROM. */
+                if (type == 4 && sub == 4) root_kind = BOOT_ROOT_CD;
+                else if (type == 4 && sub == 1) root_kind = BOOT_ROOT_HDD;
+                p += len;
+            }
+        }
+    }
+
     status = bs->handle_protocol(loaded->device_handle,
                                  &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, (void **)&fs);
     if (EFI_ERROR(status))
@@ -189,6 +212,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     /* boot_info по 0x5000: то же соглашение, что у BIOS/VBE пути. */
     memset_fwd(boot_info, 0, sizeof(*boot_info));
     boot_info->magic = BOOTINFO_MAGIC;
+    boot_info->root_dev = BOOT_ROOT_MAKE(root_kind, 0);
     boot_info->num_cpu = 1;
     if (gop && gop->mode && gop->mode->info &&
         gop->mode->frame_buffer_base != 0) {

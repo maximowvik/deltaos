@@ -126,7 +126,10 @@ static void probe_atapi(struct ata_device *dev)
     const struct ata_channel *ch = channel_of(dev);
     uint16_t words[256];
 
-    if (in8(ch->base + 4) != 0x14 || in8(ch->base + 5) != 0xeb) return;
+    /* IDENTIFY DEVICE aborted: try IDENTIFY PACKET DEVICE directly.
+     * Do not rely on the 0x14/0xeb signature registers: some firmware
+     * and virtual ATA implementations leave different values after an
+     * aborted IDENTIFY, while 0xA1 still identifies the ATAPI unit. */
     select_drive(dev, 0);
     if (!wait_status(dev, 8, 0, 0)) return;
     for (unsigned i = 2; i <= 5; ++i) out8(ch->base + i, 0);

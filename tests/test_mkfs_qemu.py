@@ -8,10 +8,12 @@ Layout (logical drive numbering used by the shell):
 
 Checks: a partition created with cfdisk on a blank disk can be
 formatted from inside DeltaOS (`mkfs -t exfat 1p1:`, `mkfs 3p1:` for
-the FAT32 default), the volume is then recognised by `drives`, `cd`
-into it works and files/directories can be created there; unknown
-filesystem types (-t ntfs) and missing partitions are refused. The
-guest-written boot sectors are verified on the host images too.
+the FAT32 default, `mkfs -t deltafs 2p1:` on a third blank disk), the
+volume is then recognised by `drives`, `cd` into it works and
+files/directories can be created there (including a DeltaFS volume
+with files, directories and removal); unknown filesystem types
+(-t ntfs) and missing partitions are refused. The guest-written boot
+sectors/superblocks are verified on the host images too.
 
 Run from any directory: python3 tests/test_mkfs_qemu.py
 """
@@ -49,8 +51,15 @@ def run(args, **kwargs):
 def cfdisk_create_partition(guest, drive):
     """Drive cfdisk like the Linux original: n -> ENTER (default size),
     W -> type "yes" -> ENTER, q quits back to the shell prompt."""
-    for ch in f"cfdisk {drive}":
-        guest.key("spc" if ch == " " else ch)
+    for ch in f"./cfdisk.elf {drive}":
+        if ch == " ":
+            guest.key("spc")
+        elif ch == ".":
+            guest.key("dot")
+        elif ch == "/":
+            guest.key("slash")
+        else:
+            guest.key(ch)
         guest.wait_for(re.escape(ch.encode()))
         time.sleep(0.09 * SCALE)
     guest.key("ret")
@@ -95,12 +104,16 @@ def scenario(directory):
     # Drive 3 (secondary slave): 64 MiB blank, formatted FAT32 below.
     fat32_disk = directory / "fat32.img"
     run(["truncate", "-s", "64M", str(fat32_disk)])
+    # Drive 2 (primary slave): 16 MiB blank, formatted DeltaFS below.
+    deltafs_disk = directory / "deltafs.img"
+    run(["truncate", "-s", "16M", str(deltafs_disk)])
 
     serial = directory / "serial.log"
     qmp_path = directory / "qmp.sock"
     command = [T.QEMU, "-machine", "pc,accel=tcg", "-m", "256", "-vga", "std",
                "-display", "none", "-monitor", "none", "-no-reboot",
                "-drive", f"file={boot},format=raw,if=ide,index=0",
+               "-drive", f"file={deltafs_disk},format=raw,if=ide,index=1",
                "-drive", f"file={exfat_disk},format=raw,if=ide,index=2",
                "-drive", f"file={fat32_disk},format=raw,if=ide,index=3",
                "-boot", "order=c",
@@ -115,8 +128,9 @@ def scenario(directory):
         guest.wait_for(re.escape(T.PROMPT), seconds=60)
         print("Booted and reached shell", flush=True)
 
-        # Partition both blank disks with cfdisk (no filesystem yet).
+        # Partition all three blank disks with cfdisk (no filesystem yet).
         cfdisk_create_partition(guest, 1)
+        cfdisk_create_partition(guest, 2)
         cfdisk_create_partition(guest, 3)
 
         # Unsupported types and missing partitions are refused by name.
@@ -125,17 +139,24 @@ def scenario(directory):
         out = guest.type_command("mkfs 1p9:")
         check(b"no such partition" in out, f"mkfs 1p9: not refused: {out!r}")
 
-        # Format drive 1's partition as exFAT, drive 3's as FAT32 (default).
+        # Format drive 1's partition as exFAT, drive 3's as FAT32 (default),
+        # drive 2's as DeltaFS (16 MiB partition -> capped to 8 MiB/2048 blocks).
         out = guest.type_command("mkfs -t exfat 1p1:")
         check(b"formatted as exFAT" in out, f"exFAT mkfs failed: {out!r}")
         out = guest.type_command("mkfs 3p1:")
         check(b"formatted as FAT32" in out, f"FAT32 mkfs failed: {out!r}")
+        out = guest.type_command("mkfs -t deltafs 2p1:")
+        check(b"formatted as DeltaFS" in out, f"DeltaFS mkfs failed: {out!r}")
+        check(b"first 2048 blocks" in out,
+              f"DeltaFS did not report 8 MiB truncation: {out!r}")
 
         out = guest.type_command("drives")
         check(b"1p1" in out and b"exFAT" in out,
               f"drives missing exFAT volume 1p1: {out!r}")
         check(b"3p1" in out and b"FAT32" in out,
               f"drives missing FAT32 volume 3p1: {out!r}")
+        check(b"2p1" in out and b"DeltaFS" in out,
+              f"drives missing DeltaFS volume 2p1: {out!r}")
 
         # Move onto the exFAT disk and create files/a directory there.
         guest.type_command("cd 1p1:/")
@@ -154,6 +175,34 @@ def scenario(directory):
         guest.type_command("touch README.TXT")
         out = guest.type_command("ls")
         check(b"README.TXT" in out, f"ls on FAT32 missing README.TXT: {out!r}")
+
+        # DeltaFS: cd, touch, mkdir, ls, rm and rm -rf through the DFS API.
+        guest.type_command("cd 2p1:/")
+        out = guest.type_command("pwd")
+        check(out == b"2p1:/\n", f"pwd on DeltaFS volume: {out!r}")
+        out = guest.type_command("touch NOTE.TXT")
+        check(b"No such" not in out and b"error" not in out.lower(),
+              f"touch on DeltaFS failed: {out!r}")
+        out = guest.type_command("mkdir DOCS")
+        check(b"No such" not in out and b"error" not in out.lower(),
+              f"mkdir on DeltaFS failed: {out!r}")
+        out = guest.type_command("ls")
+        check(b"NOTE.TXT" in out, f"ls on DeltaFS missing NOTE.TXT: {out!r}")
+        check(b"DOCS" in out, f"ls on DeltaFS missing DOCS dir: {out!r}")
+        out = guest.type_command("cat NOTE.TXT")
+        check(b"No such" not in out and b"error" not in out.lower(),
+              f"cat on DeltaFS empty file failed: {out!r}")
+        out = guest.type_command("rm DOCS")
+        check(b"requires rm -rf" in out,
+              f"rm of DeltaFS directory was not refused: {out!r}")
+        guest.type_command("rm -rf DOCS")
+        out = guest.type_command("ls")
+        check(b"DOCS" not in out, f"rm -rf on DeltaFS did not remove DOCS: {out!r}")
+        check(b"NOTE.TXT" in out, f"NOTE.TXT lost after rm -rf: {out!r}")
+        guest.type_command("rm NOTE.TXT")
+        out = guest.type_command("ls")
+        check(b"NOTE.TXT" not in out,
+              f"rm on DeltaFS did not remove NOTE.TXT: {out!r}")
         guest.type_command("cd 0:/")
     finally:
         if qmp is not None:
@@ -173,6 +222,17 @@ def scenario(directory):
     with open(fat32_disk, "rb") as f:
         check(f.read(SECTOR)[446 + 4] == 0x0C,
               "FAT32 partition type byte is not 0x0C")
+    with open(deltafs_disk, "rb") as f:
+        check(f.read(SECTOR)[446 + 4] == 0x83,
+              "DeltaFS partition type byte is not 0x83")
+    sector = partition_boot_sector(deltafs_disk)
+    magic, version, block_size, total_blocks = struct.unpack_from(
+        "<4sIII", sector, 0)
+    check(magic == b"DFS1", f"DeltaFS superblock magic: {magic!r}")
+    check(version == 0x100, f"DeltaFS superblock version: {version:#x}")
+    check(block_size == 4096, f"DeltaFS block size: {block_size}")
+    check(total_blocks == 2048,
+          f"DeltaFS total_blocks should be capped to 2048, got {total_blocks}")
     sector = partition_boot_sector(exfat_disk)
     check(sector[3:11] == b"EXFAT   ",
           f"exFAT boot sector OEM field: {sector[3:11]!r}")
@@ -193,7 +253,7 @@ def main():
             subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
-    print("PASS: mkfs FAT32/exFAT formatting and file creation in QEMU")
+    print("PASS: mkfs FAT32/exFAT/DeltaFS formatting and file creation in QEMU")
     return 0
 
 

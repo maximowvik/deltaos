@@ -46,6 +46,11 @@ start:
   call print_info
   call set_vbe_mode    ; пробуем включить 800x600x256 (VBE LFB), как в boot/bootloader.asm
   call detect_bios_info ; E820/RSDP в boot_info (паритет с UEFI, boot/biosinfo.asm)
+  ; Загрузочный носитель — CD/DVD (bootinfo.h: BOOT_ROOT_CD = 3).
+  movzx eax, byte [boot_drive]
+  shl eax, 8
+  or eax, 3
+  mov [BOOTINFO_ADDR + 48], eax ; root_dev
   jmp mov_to_pm
 
 .disk_error:

@@ -203,14 +203,12 @@ int block_phys_write(unsigned drive, uint32_t lba, const void *buffer)
 
 int block_kind(unsigned drive)
 {
-    (void)drive;
-    return 0; /* unused by user programs / reused kernel sources */
+    return sys_call1(SYS_BLOCK_KIND, drive);
 }
 
 void block_name(unsigned drive, char *buffer, unsigned capacity)
 {
-    (void)drive;
-    if (buffer && capacity) buffer[0] = '\0'; /* unused by user programs */
+    (void)sys_call3(SYS_BLOCK_NAME, drive, (uint32_t)buffer, capacity);
 }
 
 char block_letter(unsigned drive)
@@ -370,6 +368,51 @@ int fs_stat(const char *path, unsigned *size, int *is_dir)
 {
     return sys_call3(SYS_STAT, (uint32_t)path, (uint32_t)size,
                      (uint32_t)is_dir);
+}
+
+static object_info_t g_delta_stat_info;
+
+int delta_stat_into(const char *path, object_info_t *out)
+{
+    if (!path || !out)
+        return 0;
+    return sys_call2(SYS_DELTA_STAT, (uint32_t)(uintptr_t)path,
+                     (uint32_t)(uintptr_t)out) == 1 ? 1 : 0;
+}
+
+object_info_t *delta_stat(const char *path)
+{
+    if (!delta_stat_into(path, &g_delta_stat_info))
+        return 0;
+    return &g_delta_stat_info;
+}
+
+object_type_t delta_get_type(const char *path)
+{
+    int r = sys_call1(SYS_DELTA_GET_TYPE, (uint32_t)(uintptr_t)path);
+    if (r < 0 || r > OBJ_TYPE_PIPE)
+        return OBJ_TYPE_UNKNOWN;
+    return (object_type_t)r;
+}
+
+int delta_is_file(const char *path)
+{
+    return delta_get_type(path) == OBJ_TYPE_FILE;
+}
+
+int delta_is_directory(const char *path)
+{
+    return delta_get_type(path) == OBJ_TYPE_DIRECTORY;
+}
+
+int delta_is_device(const char *path)
+{
+    return delta_get_type(path) == OBJ_TYPE_DEVICE;
+}
+
+int delta_is_blockdev(const char *path)
+{
+    return delta_get_type(path) == OBJ_TYPE_BLOCKDEV;
 }
 
 int fs_unlink(const char *path)
@@ -708,4 +751,85 @@ int delta_mq_recv(int id, unsigned type, void *data, unsigned capacity)
 int delta_mq_destroy(int id)
 {
     return sys_call1(SYS_MQ_DESTROY, (uint32_t)id) == 0 ? 0 : -1;
+}
+
+/* Devices and block devices (TODO 1.7.5). */
+static blockdev_info_t g_blockdev_info;
+
+int delta_device_open(const char *path, int flags)
+{
+    return sys_call2(SYS_DELTA_DEVICE_OPEN, (uint32_t)(uintptr_t)path,
+                     (uint32_t)flags);
+}
+
+int delta_device_read(int fd, void *buf, unsigned count)
+{
+    return sys_call3(SYS_DELTA_DEVICE_READ, (uint32_t)fd,
+                     (uint32_t)(uintptr_t)buf, count);
+}
+
+int delta_device_write(int fd, const void *buf, unsigned count)
+{
+    return sys_call3(SYS_DELTA_DEVICE_WRITE, (uint32_t)fd,
+                     (uint32_t)(uintptr_t)buf, count);
+}
+
+int delta_device_ioctl(int fd, int request, void *arg)
+{
+    return sys_call3(SYS_DELTA_DEVICE_IOCTL, (uint32_t)fd, (uint32_t)request,
+                     (uint32_t)(uintptr_t)arg);
+}
+
+int delta_device_close(int fd)
+{
+    return sys_call1(SYS_DELTA_DEVICE_CLOSE, (uint32_t)fd);
+}
+
+int delta_blockdev_open(const char *path)
+{
+    return sys_call1(SYS_DELTA_BLOCKDEV_OPEN, (uint32_t)(uintptr_t)path);
+}
+
+int delta_blockdev_read(int fd, void *buf, uint64_t blocks, uint64_t offset)
+{
+    if (blocks > 0xFFFFFFFFu)
+        return -1;
+    return sys_call5(SYS_DELTA_BLOCKDEV_READ, (uint32_t)fd,
+                     (uint32_t)(uintptr_t)buf, (uint32_t)blocks,
+                     (uint32_t)(offset & 0xFFFFFFFFu),
+                     (uint32_t)(offset >> 32));
+}
+
+int delta_blockdev_write(int fd, const void *buf, uint64_t blocks,
+                         uint64_t offset)
+{
+    if (blocks > 0xFFFFFFFFu)
+        return -1;
+    return sys_call5(SYS_DELTA_BLOCKDEV_WRITE, (uint32_t)fd,
+                     (uint32_t)(uintptr_t)buf, (uint32_t)blocks,
+                     (uint32_t)(offset & 0xFFFFFFFFu),
+                     (uint32_t)(offset >> 32));
+}
+
+int delta_blockdev_flush(int fd)
+{
+    return sys_call1(SYS_DELTA_BLOCKDEV_FLUSH, (uint32_t)fd);
+}
+
+int delta_blockdev_close(int fd)
+{
+    return sys_call1(SYS_DELTA_BLOCKDEV_CLOSE, (uint32_t)fd);
+}
+
+int delta_blockdev_info_into(int fd, blockdev_info_t *out)
+{
+    return sys_call2(SYS_DELTA_BLOCKDEV_INFO, (uint32_t)fd,
+                     (uint32_t)(uintptr_t)out);
+}
+
+blockdev_info_t *delta_blockdev_info(int fd)
+{
+    if (!delta_blockdev_info_into(fd, &g_blockdev_info))
+        return 0;
+    return &g_blockdev_info;
 }

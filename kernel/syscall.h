@@ -109,6 +109,25 @@
 #define SYS_UI_POLL             96 /* — -> drain mouse/status, return wheel delta */
 #define SYS_SCROLL              97 /* (lines) -> scroll console history; 0 = live */
 
+/* VFS / typed objects (TODO 1.7.1). */
+#define SYS_DELTA_STAT          98 /* (path, object_info_t *) -> 1/0 */
+#define SYS_DELTA_GET_TYPE      99 /* (path) -> object_type_t (0 = unknown) */
+
+/* Devices / block devices (TODO 1.7.5). Numbers are append-only. */
+#define SYS_DELTA_DEVICE_OPEN        100 /* (path, flags) -> fd/-1 */
+#define SYS_DELTA_DEVICE_READ        101 /* (fd, buf, count) -> bytes/-1 */
+#define SYS_DELTA_DEVICE_WRITE       102 /* (fd, buf, count) -> bytes/-1 */
+#define SYS_DELTA_DEVICE_IOCTL       103 /* (fd, request, arg) -> 0/-1 */
+#define SYS_DELTA_DEVICE_CLOSE       104 /* (fd) -> 0/-1 */
+#define SYS_DELTA_BLOCKDEV_OPEN      105 /* (path) -> fd/-1 */
+#define SYS_DELTA_BLOCKDEV_READ      106 /* (fd, buf, blocks, off_lo, off_hi) -> blocks/-1 */
+#define SYS_DELTA_BLOCKDEV_WRITE     107 /* (fd, buf, blocks, off_lo, off_hi) -> blocks/-1 */
+#define SYS_DELTA_BLOCKDEV_FLUSH     108 /* (fd) -> 0/-1 */
+#define SYS_DELTA_BLOCKDEV_CLOSE     109 /* (fd) -> 0/-1 */
+#define SYS_DELTA_BLOCKDEV_INFO      110 /* (fd, blockdev_info_t *) -> 1/0 */
+#define SYS_BLOCK_KIND               111 /* (drive) -> enum block_kind */
+#define SYS_BLOCK_NAME               112 /* (drive, buffer, capacity) -> writes name */
+
 #define SYS_DIRENT_NAME         64
 
 /* SYS_OPEN flags. */

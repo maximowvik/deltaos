@@ -53,6 +53,16 @@ static const efi_guid_t EFI_ACPI_20_TABLE_GUID =
 /* 09576e92-6d3f-11d2-8e39-00a0c969723b (EFI_FILE_INFO) */
 static const efi_guid_t EFI_FILE_INFO_GUID =
     {0x09576e92u, 0x6d3fu, 0x11d2u, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+/* 09576e91-6d3f-11d2-8e39-00a0c969723b (EFI_DEVICE_PATH_PROTOCOL) */
+static const efi_guid_t EFI_DEVICE_PATH_PROTOCOL_GUID =
+    {0x09576e91u, 0x6d3fu, 0x11d2u, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+
+/* Общий заголовок узла EFI_DEVICE_PATH_PROTOCOL (type, sub_type, length). */
+typedef struct {
+    efi_u8 type;
+    efi_u8 sub_type;
+    efi_u16 length;
+} efi_device_path_t;
 
 typedef struct {
     efi_u64 signature;

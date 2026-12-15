@@ -75,6 +75,7 @@ void block_name(unsigned drive, char *buffer, unsigned capacity);
 char block_letter(unsigned drive);
 int block_drive_for_letter(char letter); /* slot (>=0) or -1 */
 /* Slot of the boot/current device: the boot floppy for floppy boots,
+ * the ATAPI CD/DVD unit for CD boots (even when an HDD is attached),
  * otherwise the first present hard-disk-like device. */
 unsigned block_boot_slot(void);
 
@@ -82,5 +83,21 @@ unsigned block_boot_slot(void);
  * Internal: used by the RAID assembler in drivers/filesystem/raid.c. */
 int block_register_virtual(int kind, unsigned sub_index, uint32_t sectors,
                            const char *model, const char *name);
+
+/* Block-device information (TODO 1.7.5). Sizes are in 512-byte logical
+ * sectors, matching block_read()/block_write() (ATAPI CD/DVD units are
+ * presented in 512-byte units too). free_blocks is 0 when unknown or on
+ * read-only media. */
+typedef struct blockdev_info {
+    uint64_t total_blocks;
+    uint64_t block_size;
+    uint64_t free_blocks;
+    char model[64];
+    char serial[64];
+} blockdev_info_t;
+
+/* Requests for delta_device_ioctl(). */
+#define DELTA_DEV_IOCTL_GET_INFO 1 /* arg = blockdev_info_t *, block-backed only */
+#define DELTA_DEV_IOCTL_FLUSH    2 /* arg ignored; 0 on success */
 
 #endif

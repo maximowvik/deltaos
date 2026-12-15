@@ -81,11 +81,20 @@ static void sh_line_draw(void)
     int cols = (int)vga_screen_cols();
     int rows = (int)vga_screen_rows();
     int i, x, y;
+    int drawn_chars;
+    int scroll = 0;
 
     if (cols <= 0)
         cols = 80;
     if (rows <= 0)
         rows = 25;
+
+    drawn_chars = cmd_len > cmd_drawn ? cmd_len : cmd_drawn;
+    if (drawn_chars > 0) {
+        int last_row = cmd_origin_y + (cmd_origin_x + drawn_chars - 1) / cols;
+        if (last_row >= rows)
+            scroll = last_row - (rows - 1);
+    }
 
     delta_set_cursor(cmd_origin_x, cmd_origin_y);
     for (i = 0; i < cmd_len; i++)
@@ -93,6 +102,12 @@ static void sh_line_draw(void)
     for (i = cmd_len; i < cmd_drawn; i++)
         sh_vga_char(' ');
     cmd_drawn = cmd_len;
+
+    if (scroll > 0) {
+        cmd_origin_y -= scroll;
+        if (cmd_origin_y < 0)
+            cmd_origin_y = 0;
+    }
 
     x = cmd_origin_x + cmd_pos;
     y = cmd_origin_y + x / cols;

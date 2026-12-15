@@ -18,6 +18,8 @@ start:
   call print_info
   call set_vbe_mode    ; пробуем включить 800x600x256 (VBE LFB)
   call detect_bios_info ; E820/RSDP в boot_info (паритет с UEFI, boot/biosinfo.asm)
+  ; Загрузочный носитель — HDD (bootinfo.h: BOOT_ROOT_HDD = 2).
+  mov dword [BOOTINFO_ADDR + 48], 2 ; root_dev
   jmp mov_to_pm
 
 .disk_error:

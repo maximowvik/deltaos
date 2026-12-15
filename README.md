@@ -23,7 +23,7 @@
 - 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `BOOT.BIN` → `KERNEL.BIN` (в protected mode)
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF
-- 🐧 **Ядро (32-bit, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
+- 🐧 **Ядро (32-bit, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь (IntelliMouse-колесо) с SVG-курсором и прокруткой истории консоли в framebuffer
@@ -103,6 +103,7 @@ Headless-запуск (`run-headless`, `test-fs-qemu` и т.д.) использ�
 |:---------------|:-----------|
 | `clang` | Компиляция UEFI-загрузчика (`boot/efi/main.c`, таргет x86_64-windows) |
 | `lld-link` | Линковка `BOOTX64.EFI` (`/SUBSYSTEM:EFI_APPLICATION`) |
+| `parted` | Создание GPT-разметки и ESP на образе `esp.img` |
 | `qemu-system-x86_64` | Запуск UEFI под QEMU/OVMF |
 | Прошивка OVMF (`OVMF*.fd`) | UEFI-прошивка; по умолчанию ожидается `/usr/share/ovmf/x64/OVMF.4m.fd`, переопределяется так: `make run-uefi OVMF_FD=/path/to/OVMF.fd` |
 
@@ -118,7 +119,7 @@ done
 gcc -m32 -print-libgcc-file-name
 
 # Опционально для UEFI
-for t in clang lld-link qemu-system-x86_64; do
+for t in clang lld-link parted qemu-system-x86_64; do
     command -v "$t" >/dev/null || echo "ОТСУТСТВУЕТ (UEFI): $t"
 done
 ls /usr/share/ovmf/x64/OVMF.4m.fd   # или укажите свой OVMF_FD=
@@ -128,11 +129,11 @@ ls /usr/share/ovmf/x64/OVMF.4m.fd   # или укажите свой OVMF_FD=
 
 ```bash
 # Arch Linux
-sudo pacman -S base-devel nasm dosfstools mtools python qemu-full clang lld ovmf
+sudo pacman -S base-devel nasm dosfstools mtools python qemu-full clang lld ovmf parted
 
 # Debian / Ubuntu
 sudo apt install build-essential gcc-multilib nasm dosfstools mtools \
-    python3 qemu-system-x86 clang lld ovmf
+    python3 qemu-system-x86 clang lld ovmf parted
 ```
 
 ### 3.2 Сборка и запуск
@@ -177,11 +178,14 @@ make clean
 | `uefi` / `run-uefi` | Собрать и запустить ESP-образ под OVMF (UEFI) |
 | `run-uefi-headless` | Запуск UEFI без дисплея |
 | `test-boot` | Проверка загрузки FAT32 в QEMU |
-| `test-iso` | Проверка сборки и загрузки ISO |
+| `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, запуск программ с CD) |
 | `test-uefi` | Проверка загрузки UEFI/OVMF |
 | `test-legacy` | Проверка legacy BIOS (FAT32 HDD + ISO, E820/RSDP) |
 | `test-status` | Проверка панели и даты в QEMU |
 | `test-fs` / `test-fs-qemu` | Тесты файловой системы |
+| `test-vfs` / `test-vfs-qemu` | Host- и QEMU-тесты VFS (1.7.1): типы объектов, `object_info_t`, `delta_stat`/`delta_get_type` |
+| `test-deltafs` / `test-deltafs-qemu` | Host- и QEMU-тесты DeltaFS (1.7.2–1.7.4): суперблок, inode table, CoW, журнал, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями, cwd и рекурсивные операции |
+| `test-devfs` / `test-devfs-qemu` | Host- и QEMU-тесты устройств и блочных устройств (1.7.5): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API |
 | `test-nano` | В QEMU: запуск редактора `nano`, отрисовка UI, выход `^X`, запись файла (`distr/simple_disk.img`) |
 | `test-mouse-cursor` / `test-mouse-qemu` | Host-тест генератора SVG-курсора и QEMU-тест PS/2 мыши с курсором |
 | `test-mc-qemu` | QEMU-тест mc: две панели, выбор мышью, курсор, просмотр, выход |

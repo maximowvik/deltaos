@@ -6,7 +6,11 @@
   * в ISO есть загрузочный дескриптор El Torito с валидной контрольной
     суммой и файл KERNEL.BIN;1, байты которого совпадают с собранным ядром;
   * QEMU грузится с этого CD (``-boot order=d``) до приглашения shell
-    и показывает графическую статус-панель, как HDD-загрузка.
+    и показывает графическую статус-панель, как HDD-загрузка;
+  * проверяются две конфигурации: только CD и CD при подключённом пустом
+    HDD (primary master — HDD, secondary master — CD, как в VirtualBox):
+    томом по умолчанию должен остаться загрузочный CD, сводка показывает
+    CD/DVD, а /programs доступен и программа запускается с CD.
 
 Запуск из любого каталога: python3 tests/test_iso_qemu.py
 """
@@ -33,6 +37,49 @@ def descriptor(data, wanted_type):
         if record[0] == wanted_type and record[1:6] == b"CD001":
             return record
     return None
+
+
+def iter_directory(data, extent, size):
+    base = extent * SECTOR
+    directory = data[base : base + size]
+    offset = 0
+    while offset < len(directory):
+        record_len = directory[offset]
+        if record_len == 0:
+            offset = ((offset // SECTOR) + 1) * SECTOR
+            continue
+        record = directory[offset : offset + record_len]
+        if len(record) < 33:
+            break
+        name_len = record[32]
+        name = record[33 : 33 + name_len]
+        record_extent = struct.unpack_from("<I", record, 2)[0]
+        record_size = struct.unpack_from("<I", record, 10)[0]
+        flags = record[25]
+        yield name, record_extent, record_size, flags
+        offset += record_len
+
+
+def decode_plain(name):
+    if name == b"\x00":
+        return "."
+    if name == b"\x01":
+        return ".."
+    text = name.split(b";", 1)[0].decode("ascii", "replace")
+    if text.endswith("."):
+        text = text[:-1]
+    return text
+
+
+def decode_joliet(name):
+    if name == b"\x00\x00":
+        return "."
+    if name == b"\x00\x01":
+        return ".."
+    try:
+        return name.decode("utf-16-be")
+    except UnicodeDecodeError:
+        return "?"
 
 
 def check_iso_structure(iso_path, kernel_path):
@@ -63,33 +110,59 @@ def check_iso_structure(iso_path, kernel_path):
     check(pvd is not None, "no primary volume descriptor")
     root_extent = struct.unpack_from("<I", pvd, 156 + 2)[0]
     root_size = struct.unpack_from("<I", pvd, 156 + 10)[0]
-    root = data[root_extent * SECTOR : root_extent * SECTOR + root_size]
+    root_records = list(iter_directory(data, root_extent, root_size))
     kernel = None
-    offset = 0
-    while offset < len(root):
-        record_len = root[offset]
-        if record_len == 0:
-            break
-        record = root[offset : offset + record_len]
-        extent = struct.unpack_from("<I", record, 2)[0]
-        size = struct.unpack_from("<I", record, 10)[0]
-        file_id = record[33 : 33 + record[32]]
-        if file_id == b"KERNEL.BIN;1":
+    programs = None
+    for name, extent, size, flags in root_records:
+        if name == b"KERNEL.BIN;1":
             kernel = data[extent * SECTOR : extent * SECTOR + size]
-            break
-        offset += record_len
+        if (flags & 2) and decode_plain(name) == "PROGRAMS":
+            programs = (extent, size)
     check(kernel is not None, "KERNEL.BIN;1 not found in ISO root directory")
     check(kernel == kernel_path.read_bytes(), "KERNEL.BIN;1 in ISO differs from built kernel")
-    print("ISO structure: El Torito catalog and KERNEL.BIN;1 verified", flush=True)
+    check(programs is not None, "PROGRAMS directory not found in ISO root directory")
+    plain_names = {decode_plain(name) for name, _, _, _ in iter_directory(data, *programs)}
+    check({"SHELL.ELF", "DELTAFST.ELF"}.issubset(plain_names),
+          f"plain /programs lacks shell/deltafstest: {sorted(plain_names)!r}")
+
+    svd = descriptor(data, 2)
+    check(svd is not None and svd[88:91] == b"%/E",
+          "no Joliet supplementary volume descriptor")
+    joliet_extent = struct.unpack_from("<I", svd, 156 + 2)[0]
+    joliet_size = struct.unpack_from("<I", svd, 156 + 10)[0]
+    joliet_programs = None
+    for name, extent, size, flags in iter_directory(data, joliet_extent, joliet_size):
+        if (flags & 2) and decode_joliet(name) == "programs":
+            joliet_programs = (extent, size)
+    check(joliet_programs is not None,
+          "programs directory not found in Joliet root directory")
+    joliet_names = {decode_joliet(name)
+                    for name, _, _, _ in iter_directory(data, *joliet_programs)}
+    check({"shell.elf", "deltafstest.elf"}.issubset(joliet_names),
+          f"Joliet /programs lacks shell/deltafstest: {sorted(joliet_names)!r}")
+    print("ISO structure: El Torito catalog, Joliet and /programs verified",
+          flush=True)
 
 
-def boot_iso(iso_path, directory):
-    serial = directory / "serial.log"
-    qmp_path = directory / "qmp.sock"
-    qemu_log = directory / "qemu.log"
+def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
+    serial = directory / f"serial-{tag}.log"
+    qmp_path = directory / f"qmp-{tag}.sock"
+    qemu_log = directory / f"qemu-{tag}.log"
+    if with_hdd:
+        # Как в VirtualBox: primary master — пустой HDD, secondary master —
+        # CD/DVD с ISO. Ядро обязано выбрать загрузочный CD, а не HDD.
+        hdd = directory / "blank-hdd.img"
+        with hdd.open("wb") as f:
+            f.truncate(16 * 1024 * 1024)
+        drives = [
+            "-drive", f"if=ide,index=0,format=raw,file={hdd}",
+            "-drive", f"if=ide,index=2,media=cdrom,format=raw,readonly=on,file={iso_path}",
+        ]
+    else:
+        drives = ["-cdrom", str(iso_path)]
     command = [QEMU, "-machine", "pc,accel=tcg", "-m", "256", "-vga", "std",
                "-display", "none", "-monitor", "none", "-no-reboot", "-snapshot",
-               "-cdrom", str(iso_path), "-boot", "order=d",
+               *drives, "-boot", "order=d",
                "-serial", f"file:{serial}", "-qmp", f"unix:{qmp_path},server=on,wait=off"]
     with qemu_log.open("wb") as log:
         process = subprocess.Popen(command, cwd=directory, stdin=subprocess.DEVNULL,
@@ -98,10 +171,25 @@ def boot_iso(iso_path, directory):
         try:
             qmp = QMP(qmp_path, process)
             guest = Guest(qmp, serial, process, directory)
-            guest.wait_for(re.escape(PROMPT), seconds=60)
-            print("Booted ISO and reached shell", flush=True)
-            verify_bar(guest.screenshot(), "iso")
-            print("ISO status bar verified", flush=True)
+            guest.wait_for(re.escape(PROMPT), seconds=90)
+            serial_data = serial.read_bytes() if serial.exists() else b""
+            check(b"CD/DVD" in serial_data and b"no FAT volume" not in serial_data,
+                  f"CD boot summary did not identify the CD volume: {serial_data[-800:]!r}")
+            print(f"Booted ISO and reached shell ({tag})", flush=True)
+            verify_bar(guest.screenshot(), f"iso-{tag}")
+            print(f"ISO status bar verified ({tag})", flush=True)
+            out = guest.type_command("ls")
+            check(b"programs" in out.lower(),
+                  f"ISO root listing lacks programs dir: {out!r}")
+            guest.type_command("cd programs")
+            out = guest.type_command("ls")
+            check(b"shell.elf" in out.lower() and b"deltafstest.elf" in out.lower(),
+                  f"ISO /programs listing incomplete: {out!r}")
+            out = guest.type_command("./deltafstest.elf")
+            check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
+                  f"running program from ISO failed: {out!r}")
+            print(f"Booted ISO ({tag}): /programs accessible and deltafstest ran from CD",
+                  flush=True)
         except Exception:
             if serial.exists():
                 print(f"Serial tail: {serial.read_bytes()[-1500:]!r}", file=sys.stderr)
@@ -124,11 +212,12 @@ def run(directory):
     # Именно из чужого каталога и через абсолютный -f: make iso не должен
     # зависеть от текущего каталога оболочки.
     subprocess.run(["make", "-f", str(ROOT / "Makefile"), f"BUILD_DIR={build}", "iso"],
-                   cwd=directory, check=True, timeout=180 * SCALE)
+                   cwd=directory, check=True, timeout=420 * SCALE)
     iso = build / "deltaos.iso"
     check(iso.is_file(), f"ISO was not created at {iso}")
     check_iso_structure(iso, build / "kernel" / "kernel.bin")
-    boot_iso(iso, directory)
+    boot_iso(iso, directory, with_hdd=False, tag="cd-only")
+    boot_iso(iso, directory, with_hdd=True, tag="cd-hdd")
     print("PASS: ISO boots from CD-ROM", flush=True)
 
 

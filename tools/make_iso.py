@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
-"""Собрать загрузочный ISO9660 (BIOS, El Torito no-emulation) без xorriso.
+"""Собрать загрузочный ISO9660/Joliet (BIOS El Torito, опционально EFI) без xorriso.
 
 Нужен только python3 из стандартной библиотеки: ``make iso`` работает
-на любой машине, где собираются ядро и HDD-образ (nasm/gcc/mkfs.fat/mtools).
+на любой машине, где собираются ядро и программы.
 
 Раскладка (CD-сектор = 2048 байт):
     0..15   системная область (32 КиБ, нули)
-    16      Primary Volume Descriptor
+    16      Primary Volume Descriptor (ISO9660, plain 8.3)
     17      Boot Record Volume Descriptor (El Torito -> каталог загрузки)
-    18      Volume Descriptor Terminator
-    19      путь-таблица типа L (little endian)
-    20      путь-таблица типа M (big endian)
-    21      корневой каталог: BOOT.CAT;1, ISOBOOT.BIN;1, KERNEL.BIN;1
-    22      каталог загрузки El Torito
-    23      ISOBOOT.BIN (boot/iso_boot.asm, один CD-сектор)
-    24..    KERNEL.BIN (плоский бинарник ядра)
+    18      Supplementary Volume Descriptor (Joliet, escape %/E)
+    19      Volume Descriptor Terminator
+    20/21   путь-таблицы PVD (тип L/M, little/big endian)
+    22/23   путь-таблицы Joliet (тип L/M)
+    24      корневой каталог PVD: BOOT.CAT;1, ISOBOOT.BIN;1, KERNEL.BIN;1,
+            PROGRAMS, опционально EFI.IMG;1
+    25      корневой каталог Joliet (UCS-2BE): те же имена + programs
+    26      каталог загрузки El Torito
+    27      ISOBOOT.BIN (boot/iso_boot.asm, один CD-сектор)
+    28..    KERNEL.BIN (плоский бинарник ядра)
+    далее   каталоги /programs (PVD и Joliet), данные программ, EFI.IMG
 
 Перед записью в образ скрипт вписывает в ISOBOOT.BIN LBA и число секторов
 extent'а KERNEL.BIN (сигнатуры 0xDEADBE01/0xDEADBE02 в boot/iso_boot.asm),
 иначе загрузчик с CD не знает, откуда читать ядро.
+
+Joliet-дерево позволяет хранить в /programs полные имена ELF-программ
+(deltafstest.elf и т.п.), а PVD-дерево остаётся корректным plain 8.3 для
+совместимости. Драйвер DeltaOS (drivers/filesystem/iso9660.c) предпочитает
+SVD и видит длинные имена.
 """
 
 import argparse
@@ -33,11 +42,15 @@ SYSTEM_SECTORS = 16
 
 PVD_SECTOR = SYSTEM_SECTORS
 BOOTREC_SECTOR = PVD_SECTOR + 1
-TERMINATOR_SECTOR = BOOTREC_SECTOR + 1
+SVD_SECTOR = BOOTREC_SECTOR + 1
+TERMINATOR_SECTOR = SVD_SECTOR + 1
 PATH_TABLE_L_SECTOR = TERMINATOR_SECTOR + 1
 PATH_TABLE_M_SECTOR = PATH_TABLE_L_SECTOR + 1
-ROOT_DIR_SECTOR = PATH_TABLE_M_SECTOR + 1
-BOOT_CATALOG_SECTOR = ROOT_DIR_SECTOR + 1
+JOLIET_PATH_TABLE_L_SECTOR = PATH_TABLE_M_SECTOR + 1
+JOLIET_PATH_TABLE_M_SECTOR = JOLIET_PATH_TABLE_L_SECTOR + 1
+ROOT_DIR_SECTOR = JOLIET_PATH_TABLE_M_SECTOR + 1
+JOLIET_ROOT_DIR_SECTOR = ROOT_DIR_SECTOR + 1
+BOOT_CATALOG_SECTOR = JOLIET_ROOT_DIR_SECTOR + 1
 BOOT_IMAGE_SECTOR = BOOT_CATALOG_SECTOR + 1
 KERNEL_SECTOR = BOOT_IMAGE_SECTOR + 1  # boot image занимает ровно один сектор
 
@@ -45,7 +58,7 @@ KERNEL_LBA_MAGIC = 0xDEADBE01
 KERNEL_SECTORS_MAGIC = 0xDEADBE02
 
 # Платформа EFI в заголовке секции El Torito; образ --efi-image кладётся
-# сразу за KERNEL.BIN (LBA зависит от размера ядра, считается в build_iso).
+# после программ (LBA зависит от размера ядра и числа программ).
 EFI_PLATFORM = 0xEF
 
 # KERNEL_LIMIT - KERNEL_ADDR из boot/layout.inc: выше ядро не должно лезть.
@@ -55,6 +68,7 @@ BOOT_CATALOG_NAME = b"BOOT.CAT;1"
 BOOT_IMAGE_NAME = b"ISOBOOT.BIN;1"
 KERNEL_NAME = b"KERNEL.BIN;1"
 EFI_NAME = b"EFI.IMG;1"
+JOLIET_ESCAPE = b"%/E"
 
 
 def both16(value):
@@ -117,8 +131,60 @@ def directory_record(extent, size, flags, file_id, date7):
     return bytes(record)
 
 
+def ucs2be(text):
+    """Joliet-имя: UCS-2 big-endian для ASCII-строки."""
+    out = bytearray()
+    for ch in text:
+        code = ord(ch)
+        if code > 0xFFFF:
+            raise ValueError("имя не помещается в UCS-2")
+        out.append((code >> 8) & 0xFF)
+        out.append(code & 0xFF)
+    return bytes(out)
+
+
+def plain_iso_name(filename, used):
+    """ISO9660 plain 8.3 имя с ;1 и уникальностью в пределах каталога."""
+    stem, dot, ext = filename.rpartition(".")
+    if not dot:
+        stem, ext = filename, ""
+    clean = lambda s: "".join(
+        c if (c.isalnum() or c == "_") else "_" for c in s.upper()
+    ) or "_"
+    base = clean(stem)[:8]
+    extension = clean(ext)[:3]
+    number = 0
+    while True:
+        suffix = "" if number == 0 else str(number)
+        b = (base[: 8 - len(suffix)] + suffix) or "_"
+        candidate = f"{b}.{extension};1" if extension else f"{b};1"
+        if candidate not in used:
+            used.add(candidate)
+            return candidate.encode("ascii")
+        number += 1
+
+
+def pack_directory(records):
+    """Упаковать записи каталога в сектора без пересечения границы сектора."""
+    sectors = []
+    current = bytearray(SECTOR)
+    offset = 0
+    for record in records:
+        if len(record) > SECTOR:
+            raise ValueError("запись каталога больше сектора")
+        if offset + len(record) > SECTOR:
+            sectors.append(bytes(current))
+            current = bytearray(SECTOR)
+            offset = 0
+        current[offset : offset + len(record)] = record
+        offset += len(record)
+    if offset > 0 or not sectors:
+        sectors.append(bytes(current))
+    return b"".join(sectors)
+
+
 def path_table(extent, big_endian):
-    """Путь-таблица только с корневым каталогом (всего один каталог)."""
+    """Путь-таблица только с корневым каталогом."""
     fmt32 = ">" if big_endian else "<"
     fmt16 = ">" if big_endian else "<"
     entry = bytearray()
@@ -131,9 +197,12 @@ def path_table(extent, big_endian):
     return bytes(entry)
 
 
-def primary_volume_descriptor(total_sectors, volume_id, when, date7):
+def volume_descriptor(total_sectors, volume_id, when, date7, desc_type,
+                      root_extent, root_size, escape=None,
+                      path_l_sector=PATH_TABLE_L_SECTOR,
+                      path_m_sector=PATH_TABLE_M_SECTOR):
     desc = bytearray(SECTOR)
-    desc[0] = 1  # тип дескриптора
+    desc[0] = desc_type
     desc[1:6] = b"CD001"
     desc[6] = 1  # версия
     desc[8:40] = b"DELTAOS".ljust(32, b" ")
@@ -146,20 +215,21 @@ def primary_volume_descriptor(total_sectors, volume_id, when, date7):
     struct.pack_into(">H", desc, 126, 1)
     struct.pack_into("<H", desc, 128, SECTOR)
     struct.pack_into(">H", desc, 130, SECTOR)
-    path_table_l = path_table(ROOT_DIR_SECTOR, big_endian=False)
+    path_table_l = path_table(root_extent, big_endian=False)
     struct.pack_into("<I", desc, 132, len(path_table_l))
     struct.pack_into(">I", desc, 136, len(path_table_l))
-    struct.pack_into("<I", desc, 140, PATH_TABLE_L_SECTOR)
-    struct.pack_into(">I", desc, 148, PATH_TABLE_M_SECTOR)
-    root_record = directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x00", date7)
+    struct.pack_into("<I", desc, 140, path_l_sector)
+    struct.pack_into(">I", desc, 148, path_m_sector)
+    root_record = directory_record(root_extent, root_size, 2, b"\x00", date7)
     assert len(root_record) == 34
     desc[156:190] = root_record
     desc[190:318] = b"".ljust(128, b" ")
     desc[318:446] = b"".ljust(128, b" ")
     desc[446:574] = b"".ljust(128, b" ")
     desc[574:702] = b"DELTAOS".ljust(128, b" ")
-    # copyright / abstract / bibliographic по 37 байт оставляем пробелами
     desc[702:813] = b"".ljust(111, b" ")
+    if escape:
+        desc[88 : 88 + len(escape)] = escape
     stamp = volume_datetime(when)
     zero_stamp = b"0000000000000000\x00"
     desc[813:830] = stamp
@@ -218,8 +288,6 @@ def boot_catalog(boot_image_lba, boot_image_size,
     catalog[32:64] = entry
 
     if efi_image_lba is not None:
-        # Заголовок секции: последняя секция (0x90), платформа EFI,
-        # одна запись; хвост 28..31 — как у validation entry.
         section = bytearray(32)
         section[0] = 0x90
         section[1] = EFI_PLATFORM
@@ -264,7 +332,7 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors):
     return bytes(image)
 
 
-def build_iso(kernel, boot_image, volume_id, efi_image=None):
+def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -274,13 +342,10 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None):
             f"KERNEL_LIMIT (максимум {KERNEL_MAX_BYTES} байт)"
         )
     if len(boot_image) > SECTOR:
-        # boot/iso_boot.asm собран ровно на один CD-сектор; больший образ
-        # означал бы, что загрузчик не влезет в 2048 байт.
         raise ValueError(
             f"boot-образ ({len(boot_image)} байт) больше одного CD-сектора ({SECTOR})"
         )
 
-    efi_lba = None
     efi_sectors = 0
     if efi_image is not None:
         if not efi_image or len(efi_image) % 512 != 0:
@@ -297,10 +362,126 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None):
     when = build_timestamp()
     date7 = recording_date(when)
     kernel_lba = KERNEL_SECTOR
-    total_sectors = kernel_lba + kernel_sectors
+    next_sector = kernel_lba + kernel_sectors
+
+    program_entries = []
+    used_plain = set()
+    seen_names = set()
+    for name, data in sorted(programs or [], key=lambda item: item[0]):
+        if not name or name in (".", "..") or "/" in name or "\\" in name:
+            raise ValueError(f"недопустимое имя программы: {name!r}")
+        if name in seen_names:
+            raise ValueError(f"дубликат программы: {name}")
+        try:
+            name.encode("ascii")
+        except UnicodeEncodeError:
+            raise ValueError(f"имя программы не ASCII: {name!r}")
+        seen_names.add(name)
+        program_entries.append((name, data, plain_iso_name(name, used_plain)))
+
+    plain_dir_lba = 0
+    plain_dir_size = 0
+    joliet_dir_lba = 0
+    joliet_dir_size = 0
+    data_extents = []
+    if program_entries:
+        dummy_plain = [
+            directory_record(0, SECTOR, 2, b"\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x01", date7),
+        ] + [
+            directory_record(0, len(data), 0, pname, date7)
+            for _, data, pname in program_entries
+        ]
+        dummy_joliet = [
+            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+        ] + [
+            directory_record(0, len(data), 0, ucs2be(name), date7)
+            for name, data, _ in program_entries
+        ]
+        plain_dir_sectors = len(pack_directory(dummy_plain)) // SECTOR
+        joliet_dir_sectors = len(pack_directory(dummy_joliet)) // SECTOR
+        plain_dir_lba = next_sector
+        plain_dir_size = plain_dir_sectors * SECTOR
+        next_sector += plain_dir_sectors
+        joliet_dir_lba = next_sector
+        joliet_dir_size = joliet_dir_sectors * SECTOR
+        next_sector += joliet_dir_sectors
+        for _, data, _ in program_entries:
+            data_extents.append(next_sector)
+            next_sector += (len(data) + SECTOR - 1) // SECTOR
+
+    efi_lba = None
     if efi_image is not None:
-        efi_lba = total_sectors
-        total_sectors += efi_sectors
+        efi_lba = next_sector
+        next_sector += efi_sectors
+    total_sectors = next_sector
+
+    root_plain_records = [
+        directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x00", date7),
+        directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
+        directory_record(BOOT_CATALOG_SECTOR, SECTOR, 0, BOOT_CATALOG_NAME,
+                         date7),
+        directory_record(BOOT_IMAGE_SECTOR, len(boot_image), 0,
+                         BOOT_IMAGE_NAME, date7),
+        directory_record(kernel_lba, len(kernel), 0, KERNEL_NAME, date7),
+    ]
+    root_joliet_records = [
+        directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2, b"\x00\x00", date7),
+        directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2, b"\x00\x01", date7),
+        directory_record(BOOT_CATALOG_SECTOR, SECTOR, 0, ucs2be("BOOT.CAT"),
+                         date7),
+        directory_record(BOOT_IMAGE_SECTOR, len(boot_image), 0,
+                         ucs2be("ISOBOOT.BIN"), date7),
+        directory_record(kernel_lba, len(kernel), 0, ucs2be("KERNEL.BIN"),
+                         date7),
+    ]
+    if efi_image is not None:
+        root_plain_records.append(
+            directory_record(efi_lba, len(efi_image), 0, EFI_NAME, date7)
+        )
+        root_joliet_records.append(
+            directory_record(efi_lba, len(efi_image), 0, ucs2be("EFI.IMG"),
+                             date7)
+        )
+    if program_entries:
+        root_plain_records.append(
+            directory_record(plain_dir_lba, plain_dir_size, 2, b"PROGRAMS",
+                             date7)
+        )
+        root_joliet_records.append(
+            directory_record(joliet_dir_lba, joliet_dir_size, 2,
+                             ucs2be("programs"), date7)
+        )
+    root_plain = pack_directory(root_plain_records)
+    root_joliet = pack_directory(root_joliet_records)
+    if len(root_plain) > SECTOR or len(root_joliet) > SECTOR:
+        raise ValueError("корневой каталог ISO не помещается в один сектор")
+
+    plain_prog_bytes = b""
+    joliet_prog_bytes = b""
+    if program_entries:
+        plain_prog_records = [
+            directory_record(plain_dir_lba, plain_dir_size, 2, b"\x00", date7),
+            directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
+        ] + [
+            directory_record(extent, len(data), 0, pname, date7)
+            for (_, data, pname), extent in zip(program_entries, data_extents)
+        ]
+        joliet_prog_records = [
+            directory_record(joliet_dir_lba, joliet_dir_size, 2, b"\x00\x00",
+                             date7),
+            directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2, b"\x00\x01",
+                             date7),
+        ] + [
+            directory_record(extent, len(data), 0, ucs2be(name), date7)
+            for (name, data, _), extent in zip(program_entries, data_extents)
+        ]
+        plain_prog_bytes = pack_directory(plain_prog_records)
+        joliet_prog_bytes = pack_directory(joliet_prog_records)
+        if len(plain_prog_bytes) != plain_dir_size or \
+           len(joliet_prog_bytes) != joliet_dir_size:
+            raise ValueError("размер каталога /programs изменился при сборке")
 
     image = bytearray(total_sectors * SECTOR)
 
@@ -310,33 +491,27 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None):
 
     put_sector(
         PVD_SECTOR,
-        primary_volume_descriptor(total_sectors, volume_id, when, date7),
+        volume_descriptor(total_sectors, volume_id, when, date7, 1,
+                          ROOT_DIR_SECTOR, SECTOR, None,
+                          PATH_TABLE_L_SECTOR, PATH_TABLE_M_SECTOR),
     )
     put_sector(BOOTREC_SECTOR, boot_record_descriptor())
+    put_sector(
+        SVD_SECTOR,
+        volume_descriptor(total_sectors, volume_id, when, date7, 2,
+                          JOLIET_ROOT_DIR_SECTOR, SECTOR, JOLIET_ESCAPE,
+                          JOLIET_PATH_TABLE_L_SECTOR,
+                          JOLIET_PATH_TABLE_M_SECTOR),
+    )
     put_sector(TERMINATOR_SECTOR, terminator_descriptor())
     put_sector(PATH_TABLE_L_SECTOR, path_table(ROOT_DIR_SECTOR, big_endian=False))
     put_sector(PATH_TABLE_M_SECTOR, path_table(ROOT_DIR_SECTOR, big_endian=True))
-
-    root_dir = b"".join(
-        [
-            directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x00", date7),
-            directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
-            directory_record(
-                BOOT_CATALOG_SECTOR, SECTOR, 0, BOOT_CATALOG_NAME, date7
-            ),
-            directory_record(
-                BOOT_IMAGE_SECTOR, len(boot_image), 0, BOOT_IMAGE_NAME, date7
-            ),
-            directory_record(kernel_lba, len(kernel), 0, KERNEL_NAME, date7),
-        ]
-        + (
-            [directory_record(efi_lba, len(efi_image), 0, EFI_NAME, date7)]
-            if efi_image is not None
-            else []
-        )
-    )
-    put_sector(ROOT_DIR_SECTOR, root_dir)
-
+    put_sector(JOLIET_PATH_TABLE_L_SECTOR,
+               path_table(JOLIET_ROOT_DIR_SECTOR, big_endian=False))
+    put_sector(JOLIET_PATH_TABLE_M_SECTOR,
+               path_table(JOLIET_ROOT_DIR_SECTOR, big_endian=True))
+    put_sector(ROOT_DIR_SECTOR, root_plain)
+    put_sector(JOLIET_ROOT_DIR_SECTOR, root_joliet)
     put_sector(
         BOOT_CATALOG_SECTOR,
         boot_catalog(
@@ -349,6 +524,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None):
     patched = patched_boot_image(boot_image, kernel_lba, kernel_sectors)
     put_sector(BOOT_IMAGE_SECTOR, patched)
     put_sector(kernel_lba, kernel)
+    if program_entries:
+        put_sector(plain_dir_lba, plain_prog_bytes)
+        put_sector(joliet_dir_lba, joliet_prog_bytes)
+        for (_, data, _), extent in zip(program_entries, data_extents):
+            put_sector(extent, data)
     if efi_image is not None:
         put_sector(efi_lba, efi_image)
     return bytes(image)
@@ -356,7 +536,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Собрать загрузочный BIOS ISO (El Torito) из kernel.bin и boot-образа"
+        description="Собрать загрузочный BIOS/UEFI ISO (El Torito/Joliet) "
+                    "из kernel.bin, boot-образа и программ"
     )
     parser.add_argument("--kernel", required=True, help="плоский бинарник ядра (KERNEL.BIN)")
     parser.add_argument(
@@ -367,6 +548,12 @@ def main(argv=None):
         default=None,
         help="необязательный ESP-образ (FAT, \\EFI\\BOOT\\BOOTX64.EFI): "
         "добавляет в каталог El Torito EFI-секцию для загрузки из UEFI",
+    )
+    parser.add_argument(
+        "--program",
+        action="append",
+        default=[],
+        help="ELF-программа для /programs/<имя> (можно повторять)",
     )
     parser.add_argument("--output", required=True, help="куда записать .iso")
     parser.add_argument(
@@ -391,11 +578,15 @@ def main(argv=None):
         efi_image = (
             Path(args.efi_image).read_bytes() if args.efi_image else None
         )
+        programs = []
+        for program_path in args.program:
+            path = Path(program_path)
+            programs.append((path.name, path.read_bytes()))
     except OSError as exc:
         return fail(str(exc))
 
     try:
-        iso = build_iso(kernel, boot_image, volume_id, efi_image)
+        iso = build_iso(kernel, boot_image, volume_id, efi_image, programs)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 
@@ -410,7 +601,8 @@ def main(argv=None):
 
     print(
         f"ISO создан: {output} ({len(iso)} байт, "
-        f"kernel LBA {KERNEL_SECTOR}, boot catalog LBA {BOOT_CATALOG_SECTOR}"
+        f"kernel LBA {KERNEL_SECTOR}, boot catalog LBA {BOOT_CATALOG_SECTOR}, "
+        f"программ {len(programs)}"
         f"{', есть EFI-секция El Torito' if efi_image else ''})"
     )
     return 0

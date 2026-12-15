@@ -288,13 +288,30 @@ int mvwin(WINDOW *win, int y, int x) {
 }
 
 int wresize(WINDOW *win, int nlines, int ncols) {
-    if (!win) return ERR;
+    if (!win || nlines < 1 || ncols < 1) return ERR;
+    if (nlines == win->maxy && ncols == win->maxx) return OK;
+
     size_t new_cells = (size_t)nlines * (size_t)ncols;
-    chtype *newbuf = realloc(win->cells, new_cells * sizeof(chtype));
+    chtype *newbuf = calloc(new_cells, sizeof(chtype));
     if (!newbuf) return ERR;
+
+    int copy_y = win->maxy < nlines ? win->maxy : nlines;
+    int copy_x = win->maxx < ncols ? win->maxx : ncols;
+    for (int y = 0; y < nlines; y++) {
+        for (int x = 0; x < ncols; x++) {
+            if (y < copy_y && x < copy_x)
+                newbuf[y * ncols + x] = win->cells[y * win->maxx + x];
+            else
+                newbuf[y * ncols + x] = win->bkgd_ch;
+        }
+    }
+
+    free(win->cells);
     win->cells = newbuf;
     win->maxy = nlines;
     win->maxx = ncols;
+    if (win->cury >= nlines) win->cury = nlines - 1;
+    if (win->curx >= ncols) win->curx = ncols - 1;
     return OK;
 }
 
@@ -733,4 +750,18 @@ const char *keyname(int key) {
 int set_escdelay(int ms) { return OK; }
 int define_key(const char *str, int keycode) { return OK; }
 bool key_defined(const char *str) { return FALSE; }
-int resizeterm(int lines, int cols) { return ERR; }
+int resizeterm(int lines, int cols) {
+    if (lines < 1 || cols < 1) return ERR;
+    if (lines == LINES && cols == COLS) return OK;
+    if (!stdscr || !curscr || !newscr) {
+        LINES = lines;
+        COLS = cols;
+        return OK;
+    }
+    if (wresize(stdscr, lines, cols) == ERR) return ERR;
+    if (wresize(curscr, lines, cols) == ERR) return ERR;
+    if (wresize(newscr, lines, cols) == ERR) return ERR;
+    LINES = lines;
+    COLS = cols;
+    return OK;
+}

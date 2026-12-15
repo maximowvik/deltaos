@@ -42,6 +42,41 @@ int fs_usage(unsigned *drive, uint64_t *used_bytes, uint64_t *total_bytes);
  * *is_dir (either may be NULL). Returns 1 when the path exists. Works
  * on FAT, NTFS and ISO9660 (read-only for the latter two). */
 int fs_stat_path(const char *path, uint32_t *size, int *is_dir);
+
+/* Portable attribute bits for fs_stat_detailed(). These intentionally
+ * mirror the most useful FAT attribute bits without exposing FatFs. */
+#define FS_ATTR_READONLY   0x01u
+#define FS_ATTR_HIDDEN     0x02u
+#define FS_ATTR_SYSTEM     0x04u
+#define FS_ATTR_DIRECTORY  0x10u
+#define FS_ATTR_ARCHIVE    0x20u
+#define FS_ATTR_VOLUME     0x08u
+
+/* Driver-level metadata used by the VFS layer (TODO 1.7.1). */
+typedef struct fs_stat_info {
+    uint32_t size;       /* bytes; 0 for directories */
+    uint32_t attrib;     /* FS_ATTR_* mask */
+    uint32_t mtime;      /* Unix seconds, 0 if unavailable */
+    uint32_t ctime;      /* Unix seconds, 0 if unavailable */
+    uint8_t is_dir;
+    uint8_t readonly;    /* filesystem/volume is read-only */
+    uint8_t kind;        /* enum fs_kind */
+    uint8_t reserved;
+} fs_stat_info_t;
+int fs_stat_detailed(const char *path, fs_stat_info_t *out);
+
+/* Volume locator information for "N:" / "NpM:" paths. The volume is
+ * mounted lazily; returns 1 on success. */
+typedef struct fs_volume_stat {
+    unsigned drive;
+    unsigned slot;       /* 0 = auto/whole disk, >=1 partition slot */
+    uint32_t sectors;
+    uint8_t kind;        /* enum fs_kind */
+    uint8_t readonly;
+    uint16_t reserved;
+    char label[32];
+} fs_volume_stat_t;
+int fs_volume_stat(unsigned drive, unsigned slot, fs_volume_stat_t *out);
 /* Enumerate a directory (FAT/exFAT, NTFS, ISO9660).  Calls cb for every
  * entry except "." and ".."; cb receives name, size (0 for NTFS/ISO),
  * is_dir flag and the caller context.  Returns 1 on success. */

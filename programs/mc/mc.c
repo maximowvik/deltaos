@@ -32,8 +32,8 @@ static unsigned view_size;
 static int view_top;
 static int view_lines;
 static int view_truncated;
-#define MC_MAX_COLS 80
-#define MC_MAX_ROWS 48
+#define MC_MAX_COLS 160
+#define MC_MAX_ROWS 50
 static char cell_ch[MC_MAX_ROWS][MC_MAX_COLS];
 static unsigned short cell_fg[MC_MAX_ROWS][MC_MAX_COLS];
 static unsigned short cell_bg[MC_MAX_ROWS][MC_MAX_COLS];
@@ -139,6 +139,63 @@ static void compose_begin(void)
             cell_bg[y][x] = VGA_BLACK;
         }
     }
+}
+
+static void invalidate_shown(void)
+{
+    int x, y;
+    for (y = 0; y < MC_MAX_ROWS; y++) {
+        for (x = 0; x < MC_MAX_COLS; x++) {
+            shown_ch[y][x] = 0;
+            shown_fg[y][x] = 0xFFFF;
+            shown_bg[y][x] = 0xFFFF;
+        }
+    }
+}
+
+static int update_geometry(void)
+{
+    int nc = (int)vga_screen_cols();
+    int nr = (int)vga_screen_rows();
+    int changed;
+
+    if (nc <= 0) nc = 80;
+    if (nr <= 0) nr = 25;
+    if (nc > MC_MAX_COLS) nc = MC_MAX_COLS;
+    if (nr > MC_MAX_ROWS) nr = MC_MAX_ROWS;
+
+    changed = (nc != cols || nr != rows);
+    cols = nc;
+    rows = nr;
+
+    left_x = 1;
+    if (cols >= 15) {
+        panel_width = (cols - 3) / 2;
+        right_x = left_x + panel_width + 2;
+    } else {
+        panel_width = (cols - 1) / 2;
+        right_x = left_x + panel_width + 1;
+    }
+    if (panel_width < 2)
+        panel_width = 2;
+    if (right_x + panel_width > cols)
+        right_x = cols - panel_width;
+    if (right_x < left_x + panel_width)
+        right_x = left_x + panel_width;
+
+    menu_y = 1;
+    panel_top = 2;
+    panel_bottom = rows - 3;
+    if (panel_bottom < panel_top + 1)
+        panel_bottom = panel_top + 1;
+    msg_y = rows - 2;
+    if (msg_y < 0) msg_y = 0;
+    bar_y = rows - 1;
+    if (bar_y < 0) bar_y = 0;
+
+    if (changed)
+        invalidate_shown();
+    return changed;
 }
 
 static void flush_screen(void)
@@ -288,12 +345,15 @@ static void panel_draw(const panel_t *p, int index)
     int row, i;
     char header[MAX_PATH + 8];
 
+    if (w < 2 || x < 0 || x >= cols) return;
+
     fill_row(panel_top, x, x + w, '-', border_fg, panel_bg);
     put_cell(x, panel_top, '+', border_fg, panel_bg);
     put_cell(x + w - 1, panel_top, '+', border_fg, panel_bg);
     header[0] = ' ';
     scopy(header + 1, p->path, sizeof(header) - 2);
-    draw_text(x + 2, panel_top, header, inner - 2, border_fg, panel_bg);
+    if (inner > 2)
+        draw_text(x + 2, panel_top, header, inner - 2, border_fg, panel_bg);
 
     for (row = list_top; row < panel_bottom; row++)
         fill_row(row, x, x + w, ' ', fg, panel_bg);
@@ -305,6 +365,7 @@ static void panel_draw(const panel_t *p, int index)
         char label[80];
         char size[24];
         unsigned len = 0;
+        int size_len = 0;
         int name_w;
         if (idx >= p->count) break;
         e = &p->entries[idx];
@@ -316,7 +377,21 @@ static void panel_draw(const panel_t *p, int index)
         } else {
             append_text(label, sizeof(label), &len, e->name);
         }
-        name_w = inner - 10;
+        if (!e->is_dir) {
+            size[0] = '\0';
+            len = 0;
+            append_u32(size, sizeof(size), &len, e->size);
+            size_len = (int)len;
+        }
+        name_w = inner;
+        if (size_len > 0) {
+            int reserved = size_len + 1;
+            if (inner - reserved >= 1)
+                name_w = inner - reserved;
+            else
+                size_len = 0;
+        }
+        if (name_w < 1) name_w = 1;
         if (idx == p->selected) {
             fill_row(y, x + 1, x + w - 1, ' ', VGA_BLACK, VGA_LIGHTCYAN);
             draw_text(x + 1, y, label, name_w, VGA_BLACK, VGA_LIGHTCYAN);
@@ -324,13 +399,12 @@ static void panel_draw(const panel_t *p, int index)
             unsigned short nfg = e->is_dir ? VGA_LIGHTGREEN : fg;
             draw_text(x + 1, y, label, name_w, nfg, panel_bg);
         }
-        if (!e->is_dir) {
-            size[0] = '\0';
-            len = 0;
-            append_u32(size, sizeof(size), &len, e->size);
-            draw_text(x + w - 1 - (int)len - 1, y, size, (int)len,
-                      idx == p->selected ? VGA_BLACK : VGA_CYAN,
-                      idx == p->selected ? VGA_LIGHTCYAN : panel_bg);
+        if (size_len > 0) {
+            int sx = x + w - 1 - size_len - 1;
+            if (sx > x)
+                draw_text(sx, y, size, size_len,
+                          idx == p->selected ? VGA_BLACK : VGA_CYAN,
+                          idx == p->selected ? VGA_LIGHTCYAN : panel_bg);
         }
     }
 
@@ -347,9 +421,11 @@ static void draw_panels(void)
 {
     compose_begin();
     fill_row(menu_y, 0, cols, ' ', VGA_BLACK, VGA_LIGHTCYAN);
-    draw_text(1, menu_y, " Left   File   Command   Options   Right", cols - 2,
-              VGA_BLACK, VGA_LIGHTCYAN);
-    draw_text(cols - 18, menu_y, "Midnight Commander", 18, VGA_BLACK, VGA_LIGHTCYAN);
+    draw_text(1, menu_y, " Left   File   Command   Options   Right",
+              cols > 2 ? cols - 2 : 0, VGA_BLACK, VGA_LIGHTCYAN);
+    if (cols >= 60)
+        draw_text(cols - 18, menu_y, "Midnight Commander", 18,
+                  VGA_BLACK, VGA_LIGHTCYAN);
 
     fill_row(bar_y, 0, cols, ' ', VGA_BLACK, VGA_LIGHTCYAN);
     draw_text(0, bar_y,
@@ -358,10 +434,12 @@ static void draw_panels(void)
 
     fill_row(msg_y, 0, cols, ' ', VGA_BLACK, VGA_LIGHTGRAY);
     if (message[0])
-        draw_text(1, msg_y, message, cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
+        draw_text(1, msg_y, message, cols > 2 ? cols - 2 : 0,
+                  VGA_BLACK, VGA_LIGHTGRAY);
     else
-        draw_text(1, msg_y, "Use arrows/Tab, Enter, F3 view, F10 quit; mouse click selects",
-                  cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
+        draw_text(1, msg_y,
+                  "Use arrows/Tab, Enter, F3 view, F10 quit; mouse click selects",
+                  cols > 2 ? cols - 2 : 0, VGA_BLACK, VGA_LIGHTGRAY);
 
     panel_draw(&panels[0], 0);
     panel_draw(&panels[1], 1);
@@ -393,6 +471,7 @@ static void view_draw(void)
     int list_top = 2;
     int list_rows = rows - 4;
     int pos = 0;
+    if (list_rows < 0) list_rows = 0;
     char header[MAX_PATH + 32];
     unsigned len = 0;
     compose_begin();
@@ -431,10 +510,10 @@ static void view_draw(void)
     }
     fill_row(rows - 2, 0, cols, ' ', VGA_BLACK, VGA_LIGHTGRAY);
     draw_text(1, rows - 2, "F3/ESC/Q: back   Up/Down/PgUp/PgDn: scroll",
-              cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
+              cols > 2 ? cols - 2 : 0, VGA_BLACK, VGA_LIGHTGRAY);
     fill_row(rows - 1, 0, cols, ' ', VGA_BLACK, VGA_LIGHTCYAN);
-    draw_text(1, rows - 1, "Midnight Commander viewer", cols - 2,
-              VGA_BLACK, VGA_LIGHTCYAN);
+    draw_text(1, rows - 1, "Midnight Commander viewer",
+              cols > 2 ? cols - 2 : 0, VGA_BLACK, VGA_LIGHTCYAN);
     flush_screen();
 }
 
@@ -486,16 +565,26 @@ static void help_draw(void)
     draw_centered(1, " Midnight Commander 4.8.33 (DeltaOS port) ", VGA_BLACK, VGA_LIGHTCYAN);
     for (y = 2; y < rows - 1; y++)
         fill_row(y, 0, cols, ' ', VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 3, "Left/Right/Tab  switch panel", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 4, "Up/Down/PgUp/PgDn/Home/End  move selection", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 5, "Enter  enter directory / view file", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 6, "Backspace  go to parent directory", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 7, "F3  view file", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 8, "F7  create directory", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 9, "F8  delete file / empty directory", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 10, "F10 or ESC  quit", cols - 6, VGA_LIGHTGRAY, VGA_BLUE);
-    draw_text(3, 12, "Mouse: click a panel row to select it;", cols - 6, VGA_YELLOW, VGA_BLUE);
-    draw_text(3, 13, "left click activates a panel and selects a row.", cols - 6, VGA_YELLOW, VGA_BLUE);
+    draw_text(3, 3, "Left/Right/Tab  switch panel",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 4, "Up/Down/PgUp/PgDn/Home/End  move selection",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 5, "Enter  enter directory / view file",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 6, "Backspace  go to parent directory",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 7, "F3  view file",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 8, "F7  create directory",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 9, "F8  delete file / empty directory",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 10, "F10 or ESC  quit",
+              cols > 6 ? cols - 6 : 0, VGA_LIGHTGRAY, VGA_BLUE);
+    draw_text(3, 12, "Mouse: click a panel row to select it;",
+              cols > 6 ? cols - 6 : 0, VGA_YELLOW, VGA_BLUE);
+    draw_text(3, 13, "left click activates a panel and selects a row.",
+              cols > 6 ? cols - 6 : 0, VGA_YELLOW, VGA_BLUE);
     fill_row(rows - 1, 0, cols, ' ', VGA_BLACK, VGA_LIGHTCYAN);
     draw_centered(rows - 1, " Press any key to return ", VGA_BLACK, VGA_LIGHTCYAN);
     flush_screen();
@@ -504,35 +593,50 @@ static void help_draw(void)
 static int prompt_input(const char *prompt, char *out, unsigned cap)
 {
     unsigned len = 0;
+    int offset = 0;
+    int plen;
     out[0] = '\0';
     set_message(prompt);
-    fill_row(msg_y, 0, cols, ' ', VGA_BLACK, VGA_LIGHTGRAY);
-    draw_text(1, msg_y, prompt, cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
-    flush_screen();
-    while (1) {
-        int key = keyboard_poll_key();
-        if (key == 0) {
-            delta_sleep(2);
-            continue;
-        }
-        if (key == '\n' || key == '\r') return 1;
-        if (key == 27) return 0;
-        if (key == '\b' || key == 0x7F) {
-            if (len > 0) {
-                len--;
-                out[len] = '\0';
-                put_cell((int)len + 1 + (int)slen(prompt), msg_y, ' ',
-                         VGA_BLACK, VGA_LIGHTGRAY);
-                flush_screen();
+    for (;;) {
+        int base_x, avail;
+        update_geometry();
+        plen = (int)slen(prompt);
+        base_x = 1 + plen;
+        avail = cols - base_x;
+        if (avail < 1) avail = 1;
+        if ((int)len - offset >= avail)
+            offset = (int)len - avail + 1;
+        if (offset > (int)len) offset = (int)len;
+        if (offset < 0) offset = 0;
+        fill_row(msg_y, 0, cols, ' ', VGA_BLACK, VGA_LIGHTGRAY);
+        if (cols > 2)
+            draw_text(1, msg_y, prompt, cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
+        if (base_x < cols && (int)len > offset)
+            draw_text(base_x, msg_y, out + offset, cols - base_x,
+                      VGA_BLACK, VGA_LIGHTGRAY);
+        flush_screen();
+        while (1) {
+            int key = keyboard_poll_key();
+            if (key == 0) {
+                if (update_geometry()) break;
+                delta_sleep(2);
+                continue;
             }
-            continue;
-        }
-        if (key >= 32 && key < 127 && len + 1 < cap) {
-            out[len++] = (char)key;
-            out[len] = '\0';
-            put_cell((int)slen(prompt) + (int)len, msg_y, (char)key,
-                     VGA_BLACK, VGA_LIGHTGRAY);
-            flush_screen();
+            if (key == '\n' || key == '\r') return 1;
+            if (key == 27) return 0;
+            if (key == '\b' || key == 0x7F) {
+                if (len > 0) {
+                    len--;
+                    out[len] = '\0';
+                    if (offset > (int)len) offset = (int)len;
+                }
+                break;
+            }
+            if (key >= 32 && key < 127 && len + 1 < cap) {
+                out[len++] = (char)key;
+                out[len] = '\0';
+            }
+            break;
         }
     }
 }
@@ -540,17 +644,22 @@ static int prompt_input(const char *prompt, char *out, unsigned cap)
 static int confirm_dialog(const char *prompt)
 {
     set_message(prompt);
-    fill_row(msg_y, 0, cols, ' ', VGA_BLACK, VGA_LIGHTGRAY);
-    draw_text(1, msg_y, prompt, cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
-    flush_screen();
-    while (1) {
-        int key = keyboard_poll_key();
-        if (key == 0) {
-            delta_sleep(2);
-            continue;
+    for (;;) {
+        update_geometry();
+        fill_row(msg_y, 0, cols, ' ', VGA_BLACK, VGA_LIGHTGRAY);
+        if (cols > 2)
+            draw_text(1, msg_y, prompt, cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
+        flush_screen();
+        while (1) {
+            int key = keyboard_poll_key();
+            if (key == 0) {
+                if (update_geometry()) break;
+                delta_sleep(2);
+                continue;
+            }
+            if (key == 'y' || key == 'Y') return 1;
+            if (key == 'n' || key == 'N' || key == 27) return 0;
         }
-        if (key == 'y' || key == 'Y') return 1;
-        if (key == 'n' || key == 'N' || key == 27) return 0;
     }
 }
 
@@ -764,6 +873,7 @@ static int handle_view_key(int key)
 {
     int list_rows = rows - 4;
     int max_top;
+    if (list_rows < 1) list_rows = 1;
     if (key == 27 || key == KEY_F3 || key == 'q' || key == 'Q') {
         mode = MODE_PANELS;
         show_panel_message();
@@ -800,17 +910,7 @@ int delta_main(unsigned drive)
     int running = 1;
     (void)drive;
 
-    cols = (int)vga_screen_cols();
-    rows = (int)vga_screen_rows();
-    panel_width = (cols - 3) / 2;
-    if (panel_width < 20) panel_width = cols / 2;
-    left_x = 1;
-    right_x = left_x + panel_width + 2;
-    menu_y = 1;
-    panel_top = 2;
-    panel_bottom = rows - 3;
-    msg_y = rows - 2;
-    bar_y = rows - 1;
+    update_geometry();
     if (panel_bottom <= panel_top + 2) return 0;
 
     if (delta_get_cwd(cwd, sizeof(cwd)) < 0 || cwd[0] != '/')
@@ -831,7 +931,16 @@ int delta_main(unsigned drive)
     last_buttons = mi.buttons;
 
     while (running) {
-        int key = keyboard_poll_key();
+        int key;
+        if (update_geometry()) {
+            if (mode == MODE_VIEW)
+                view_draw();
+            else if (mode == MODE_HELP)
+                help_draw();
+            else
+                draw_panels();
+        }
+        key = keyboard_poll_key();
         handle_mouse_click();
         if (!key) {
             delta_yield();

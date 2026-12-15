@@ -119,3 +119,13 @@ int block_write(unsigned drive, uint32_t lba, const void *buffer)
 {
     return phys_transfer(drive, (void *)buffer, lba, 1, 1) == RES_OK;
 }
+int block_read2048(unsigned drive, uint32_t lba, void *buffer)
+{
+    (void)drive; (void)lba; (void)buffer;
+    return 0; /* host FS tests only exercise FAT/NTFS via 512-byte blocks */
+}
+int block_kind(unsigned drive)
+{
+    return drive == 0 ? BLOCK_KIND_IDE : BLOCK_KIND_NONE;
+}
+unsigned block_boot_slot(void) { return 0; }

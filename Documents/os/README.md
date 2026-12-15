@@ -147,6 +147,46 @@
   1.6.1 без новых syscall; программа `programs/deltaipctest/`; тесты
   `test-deltaipc` и `test-deltaipc-qemu`.
 
+## Пункт 1.7.1 «VFS»
+
+- [VFS: типизированные объекты и object_info_t](1.7.1-vfs.md) —
+  `drivers/filesystem/vfs.{h,c}`: модель `object_type_t` (FILE/DIRECTORY/
+  VOLUME/DEVICE/BLOCKDEV/SOCKET/PIPE), `object_info_t` (POD, 104 байта),
+  таблица монтирований и `vfs_ops_t` (`stat`/`list`), root-бэкенд
+  `deltafs`; `fs_stat_detailed()`/`fs_volume_stat()` в `fs.c`;
+  syscall 98–99; `delta_stat()`/`delta_get_type()`/`delta_is_*`;
+  программа `programs/vfstest/`; тесты `test-vfs` и `test-vfs-qemu`.
+
+## Пункт 1.7.2 «DeltaFS»
+
+- [DeltaFS: суперблок, inode table, CoW и журналирование](1.7.2-deltafs.md) —
+  `drivers/filesystem/deltafs.{h,c}`: superblock `DFS1` с CRC32,
+  inode-таблица (128 байт/inode), bitmap-аллокация с CoW и отложенным
+  освобождением, redo-журнал `DFSJRNL1`/`DFSREC01` с PREPARE/DEFER/FULL,
+  replay и checkpoint; `deltafs_vfs.{h,c}` — VFS `stat`/`list`;
+  программа `programs/deltafstest/`; тесты `test-deltafs` и
+  `test-deltafs-qemu`.
+
+## Пункт 1.7.3 «Файловые операции»
+
+- [DeltaFS: файловые операции, ACL, xattr и AES-256-XTS](1.7.3-files.md) —
+  `drivers/filesystem/deltafs.{h,c}`: inode v2 (поля в резерве 64..127:
+  `acl`, `xattr_block`, `dflags`), `delta_file_open/read/write/close/seek/tell`,
+  `delta_file_create/delete/truncate` (отложенное удаление при открытом
+  файле), ACL owner/group/other/mask и xattr-блок на файл;
+  `drivers/filesystem/deltafs_crypt.{h,c}` — AES-256-XTS для блоков данных;
+  тесты `test-deltafs` (`189 checks`) и `test-deltafs-qemu`.
+
+## Пункт 1.7.4 «Операции с директориями»
+
+- [DeltaFS: операции с директориями, cwd и рекурсивные операции](1.7.4-dirs.md) —
+  `drivers/filesystem/deltafs.{h,c}`: `delta_dir_create/delete/list/change`,
+  `deltafs_resolve_path` (абсолютные/относительные пути, `.`/`..`), cwd в
+  `deltafs_t`, `delta_dir_is_empty`, рекурсивные
+  `delta_dir_create_recursive`, `delta_dir_delete_recursive` и
+  `delta_dir_walk`; on-disk формат 1.7.2–1.7.3 не изменён (`.`/`..` не
+  хранятся); тесты `test-deltafs` (`279 checks`) и `test-deltafs-qemu`.
+
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
@@ -154,6 +194,16 @@
   в блочном слое, проба `FSK_ISO9660` в `part.c`, read-only драйвер
   `drivers/filesystem/iso9660.c` (Joliet при наличии) и интеграция
   томов в `fs.c`; пути вида `1:/...`, запись запрещена везде.
+
+## Пункт 1.7.5 «Устройства»: API устройств и самодостаточный ISO
+
+- [Устройства, блочные устройства, /disks и самодостаточный ISO](1.7.5-devices.md) —
+  `drivers/filesystem/devfs.{h,c}` (VFS `/disks` и `/dev`), `blockdev_info_t`
+  и API `delta_device_*`/`delta_blockdev_*` (syscall 100–110, обёртки
+  `libdelta`), программа `programs/devtest/`, тесты `test-devfs`,
+  `test-devfs-qemu`; `tools/make_iso.py` — Joliet SVD и `/programs/*.elf`,
+  самодостаточная загрузка с CD с доступом к файлам и запуском программ;
+  `test-iso` проверяет структуру ISO и запуск `deltafstest.elf` с CD.
 
 ## Драйверы: структура и USB-клавиатура
 
@@ -230,9 +280,9 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | Цель Makefile | Файл теста | Что проверяет |
 |---|---|---|
 | `make test-boot` | `tests/test_boot_fat32_qemu.py` | FAT32: фрагментированные файлы, многокластерный корень |
-| `make test-iso` | `tests/test_iso_qemu.py` | ISO/El Torito грузится с CD до shell |
+| `make test-iso` | `tests/test_iso_qemu.py` | ISO/El Torito грузится с CD до shell; Joliet, `/programs` и запуск программы с CD |
 | `make test-legacy` | `tests/test_legacy_qemu.py` | порядок маркеров `GMAPKC` на HDD- и ISO-путях (E820+RSDP) |
-| `make test-uefi` | `tests/test_uefi_qemu.py` | маркеры `UFGXPKC` + скриндамп GOP-консоли |
+| `make test-uefi` | `tests/test_uefi_qemu.py` | маркеры `UFGXPKC`, GOP-консоль, GPT-диск по AHCI/SATA и загрузка UEFI ISO с SATA CD (`/programs`, `deltafstest.elf`) |
 | `make test-status` | `tests/test_status_qemu.py` | статус-бар/RTC и shell в QEMU |
 | `make test-printk` | `tests/printk_test.c` | host: форматтер printk, уровни, кольцо klog |
 | `make test-printk-qemu` | `tests/test_printk_qemu.py` | printk-баннер и boot_info в debugcon после `K`/`C` |
@@ -263,6 +313,12 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-ipc-qemu` | `tests/test_ipc_qemu.py` | QEMU: `./iptest.elf` (pipes/signals/shm/mq), очистка `proc` и `schedtest` |
 | `make test-deltaipc` | `tests/test_deltaipc.c` | host: протокол DeltaIPC, сериализация, D-Bus адаптер и реестр имён |
 | `make test-deltaipc-qemu` | `tests/test_deltaipc_qemu.py` | QEMU: `./deltaipctest.elf` (inline, SHM, D-Bus, fork-сценарий), `proc` и `schedtest` |
+| `make test-vfs` | `tests/vfs_host_test.c` | host (FAT16/FAT32): VFS stat/list, типы объектов, `object_info_t`, тома, монтирования, `/dev`-фикстура |
+| `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `./vfstest.elf` (`delta_stat`/`delta_get_type`), `proc` и `schedtest` |
+| `make test-deltafs` | `tests/deltafs_host_test.c` | host: superblock, inode table, CoW on/off, журнал/replay, VFS-адаптер DeltaFS, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями/cwd/рекурсия (279 checks) |
+| `make test-deltafs-qemu` | `tests/test_deltafs_qemu.py` | QEMU: `./deltafstest.elf` (superblock/inode/CoW/journal + файлы/ACL/xattr/crypto + директории/cwd/рекурсия), `proc` и `schedtest` |
+| `make test-devfs` | `tests/devfs_host_test.c` | host: `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 16 слотов (101 checks) |
+| `make test-devfs-qemu` | `tests/test_devfs_qemu.py` | QEMU: `./devtest.elf` (sda/sr1, `/dev`, blockdev/device API), `proc` и `schedtest` |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`

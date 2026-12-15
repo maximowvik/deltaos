@@ -16,6 +16,7 @@
 #include "kernel/ipc.h"
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/part.h"
+#include "drivers/filesystem/vfs.h"
 #include "drivers/filesystem/fatfs/string.h"
 
 /* Entry point a program must define (called by crt0.S with the
@@ -176,9 +177,40 @@ int fs_close(int fd);
 int fs_seek(int fd, int offset, int whence);
 /* Metadata without opening: 1 when the path exists. */
 int fs_stat(const char *path, unsigned *size, int *is_dir);
+
+/* VFS typed objects (TODO 1.7.1). delta_stat() returns a pointer to an
+ * internal per-program object_info_t (valid until the next delta_stat),
+ * or NULL when missing. delta_get_type() returns OBJ_TYPE_UNKNOWN when
+ * missing. */
+int delta_stat_into(const char *path, object_info_t *out);
+object_info_t *delta_stat(const char *path);
+object_type_t delta_get_type(const char *path);
+int delta_is_file(const char *path);
+int delta_is_directory(const char *path);
+int delta_is_device(const char *path);
+int delta_is_blockdev(const char *path);
 int fs_unlink(const char *path);
 int fs_mkdir(const char *path);
 int fs_rename(const char *old_path, const char *new_path);
+
+/* Devices and block devices (TODO 1.7.5). Device paths: /disks/<name>
+ * (sda, sr1, fd0, md0; блоки — в 512-байтных секторах), /dev/null,
+ * /dev/zero. Ошибки — отрицательные значения (fd — это отдельное
+ * пространство дескрипторов device/blockdev). blockdev_info_t
+ * определён в drivers/filesystem/block.h. */
+int delta_device_open(const char *path, int flags);
+int delta_device_read(int fd, void *buf, unsigned count);
+int delta_device_write(int fd, const void *buf, unsigned count);
+int delta_device_ioctl(int fd, int request, void *arg);
+int delta_device_close(int fd);
+int delta_blockdev_open(const char *path);
+int delta_blockdev_read(int fd, void *buf, uint64_t blocks, uint64_t offset);
+int delta_blockdev_write(int fd, const void *buf, uint64_t blocks,
+                         uint64_t offset);
+int delta_blockdev_flush(int fd);
+int delta_blockdev_close(int fd);
+int delta_blockdev_info_into(int fd, blockdev_info_t *out);
+blockdev_info_t *delta_blockdev_info(int fd);
 
 /* Move the console cursor to cell (x, y); an active cursor is drawn as a
  * yellow underline in the framebuffer backend. Used by TUI programs. */

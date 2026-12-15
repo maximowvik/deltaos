@@ -16,7 +16,9 @@
 #include "drivers/video/vga.h"
 #include "input/keyboard/ps2.h"
 #include "drivers/filesystem/block.h"
+#include "drivers/filesystem/devfs.h"
 #include "drivers/filesystem/fs.h"
+#include "drivers/filesystem/vfs.h"
 #include "drivers/input/keyboard/keyboard.h"
 #include "drivers/input/mouse/mouse.h"
 #include "elf.h"
@@ -507,6 +509,13 @@ void syscall_dispatch(struct syscall_regs *regs)
         block_model(a1, (char *)(uintptr_t)a2, a3);
         ret = 0;
         break;
+    case SYS_BLOCK_KIND:
+        ret = (uint32_t)block_kind(a1);
+        break;
+    case SYS_BLOCK_NAME:
+        block_name(a1, (char *)(uintptr_t)a2, a3);
+        ret = 0;
+        break;
     case SYS_FS_INVALIDATE:
         fs_invalidate_drive(a1);
         ret = 0;
@@ -947,6 +956,62 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_SCROLL:
         ret = (uint32_t)vga_scrollback((int)a1);
+        break;
+    case SYS_DELTA_STAT: {
+        const char *path = (const char *)(uintptr_t)a1;
+        object_info_t *out = (object_info_t *)(uintptr_t)a2;
+        if (!path || !out)
+            ret = (uint32_t)-1;
+        else
+            ret = vfs_stat(path, out) ? 1u : 0u;
+        break;
+    }
+    case SYS_DELTA_GET_TYPE:
+        ret = (uint32_t)vfs_get_type((const char *)(uintptr_t)a1);
+        break;
+    case SYS_DELTA_DEVICE_OPEN:
+        ret = (uint32_t)devfs_device_open((const char *)(uintptr_t)a1,
+                                          (int)a2);
+        break;
+    case SYS_DELTA_DEVICE_READ:
+        ret = (uint32_t)devfs_device_read((int)a1, (void *)(uintptr_t)a2, a3);
+        break;
+    case SYS_DELTA_DEVICE_WRITE:
+        ret = (uint32_t)devfs_device_write((int)a1,
+                                           (const void *)(uintptr_t)a2, a3);
+        break;
+    case SYS_DELTA_DEVICE_IOCTL:
+        ret = (uint32_t)devfs_device_ioctl((int)a1, (int)a2,
+                                           (void *)(uintptr_t)a3);
+        break;
+    case SYS_DELTA_DEVICE_CLOSE:
+        ret = (uint32_t)devfs_device_close((int)a1);
+        break;
+    case SYS_DELTA_BLOCKDEV_OPEN:
+        ret = (uint32_t)devfs_blockdev_open((const char *)(uintptr_t)a1);
+        break;
+    case SYS_DELTA_BLOCKDEV_READ: {
+        uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
+        ret = (uint32_t)devfs_blockdev_read((int)a1,
+                                            (void *)(uintptr_t)a2, a3, off);
+        break;
+    }
+    case SYS_DELTA_BLOCKDEV_WRITE: {
+        uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
+        ret = (uint32_t)devfs_blockdev_write((int)a1,
+                                             (const void *)(uintptr_t)a2,
+                                             a3, off);
+        break;
+    }
+    case SYS_DELTA_BLOCKDEV_FLUSH:
+        ret = (uint32_t)devfs_blockdev_flush((int)a1);
+        break;
+    case SYS_DELTA_BLOCKDEV_CLOSE:
+        ret = (uint32_t)devfs_blockdev_close((int)a1);
+        break;
+    case SYS_DELTA_BLOCKDEV_INFO:
+        ret = (uint32_t)devfs_blockdev_info((int)a1,
+                                            (blockdev_info_t *)(uintptr_t)a2);
         break;
     default:
         break;

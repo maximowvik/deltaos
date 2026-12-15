@@ -45,6 +45,14 @@ static int classify_boot_sector(const unsigned char *sec)
     uint16_t bps = rd16(sec + 11);
     unsigned spc = sec[13];
 
+    /* DeltaFS superblock has no 0x55AA boot signature: magic "DFS1" at 0,
+     * version 0x100 at 4, 4096-byte block size at 8, total blocks at 12. */
+    if (rd32(sec) == 0x31534644u && rd32(sec + 4) == 0x00000100u &&
+        rd32(sec + 8) == 4096u) {
+        uint32_t total = rd32(sec + 12);
+        if (total >= 32u && total <= 2048u) return FSK_DELTAFS;
+        return FSK_UNKNOWN;
+    }
     if (sec[510] != 0x55 || sec[511] != 0xaa) return FSK_NONE;
     if (same_bytes(sec + 3, "NTFS    ", 8)) {
         if (is_power_of_two(bps) && bps >= 256 && bps <= 4096 &&
@@ -108,6 +116,7 @@ const char *part_fs_name(int kind)
     case FSK_EXFAT: return "exFAT";
     case FSK_NTFS: return "NTFS";
     case FSK_ISO9660: return "ISO9660";
+    case FSK_DELTAFS: return "DeltaFS";
     case FSK_UNKNOWN: return "unknown";
     default: return "none";
     }

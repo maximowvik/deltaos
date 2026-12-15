@@ -143,6 +143,7 @@ SMP_C          := $(SRC_DIR)/kernel/smp.c
 PROCESS_C      := $(SRC_DIR)/kernel/process.c
 THREAD_C       := $(SRC_DIR)/kernel/thread.c
 IPC_C          := $(SRC_DIR)/kernel/ipc.c
+VFS_C          := $(SRC_DIR)/drivers/filesystem/vfs.c
 PS2_C          := $(SRC_DIR)/drivers/input/keyboard/ps2.c
 KB_C           := $(SRC_DIR)/drivers/input/keyboard/keyboard.c
 USB_UHCI_C     := $(SRC_DIR)/drivers/usb/uhci.c
@@ -171,6 +172,8 @@ SMP_O          := $(KERNEL_DIR)/smp.o
 PROCESS_O      := $(KERNEL_DIR)/process.o
 THREAD_O       := $(KERNEL_DIR)/thread.o
 IPC_O          := $(KERNEL_DIR)/ipc.o
+VFS_O          := $(KERNEL_DIR)/vfs.o
+DEVFS_O        := $(KERNEL_DIR)/devfs.o
 PS2_O          := $(KERNEL_DIR)/ps2.o
 KB_O           := $(KERNEL_DIR)/keyboard.o
 USB_UHCI_O     := $(KERNEL_DIR)/uhci.o
@@ -225,8 +228,8 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
-                  $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
-                  $(KERNEL_DIR)/iso9660.o \
+                  $(VFS_O) $(DEVFS_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
+                  $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
@@ -234,8 +237,8 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(VGA_O) $(POWER_O) $(KERNEL
 # Compiler flags and object lists live here; rebuild objects when they change.
 $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
 
-$(KERNEL_DIR)/fs.o: $(SRC_DIR)/drivers/filesystem/fs.c $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/fatmap.h $(SRC_DIR)/drivers/filesystem/ntfs/ntfs_delta.h $(SRC_DIR)/drivers/filesystem/iso9660.h | $(KERNEL_DIR)
-	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
+$(KERNEL_DIR)/fs.o: $(SRC_DIR)/drivers/filesystem/fs.c $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/fatmap.h $(SRC_DIR)/drivers/filesystem/ntfs/ntfs_delta.h $(SRC_DIR)/drivers/filesystem/iso9660.h $(SRC_DIR)/drivers/filesystem/deltafs.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -DDELTAFS_KERNEL -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
 
 $(KERNEL_DIR)/block.o: $(SRC_DIR)/drivers/filesystem/block.c $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/storage/ata.h $(SRC_DIR)/drivers/storage/ahci.h $(SRC_DIR)/drivers/storage/floppy.h $(SRC_DIR)/drivers/filesystem/raid.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -257,7 +260,13 @@ $(KERNEL_DIR)/fshelp.o: $(SRC_DIR)/drivers/filesystem/ntfs/fshelp.c $(NTFS_SHIM_
 $(KERNEL_DIR)/grub_shim.o: $(SRC_DIR)/drivers/filesystem/ntfs/shim/grub_shim.c $(SRC_DIR)/drivers/filesystem/block.h $(NTFS_SHIM_H) | $(KERNEL_DIR)
 	$(CC) $(NTFS_CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(VFS_O): $(VFS_C) $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DEVFS_O): $(SRC_DIR)/drivers/filesystem/devfs.c $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/vfs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
@@ -294,6 +303,12 @@ $(KERNEL_DIR)/keyinput.o: $(SRC_DIR)/kernel/keyinput.c $(SRC_DIR)/kernel/keyinpu
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/iso9660.o: $(SRC_DIR)/drivers/filesystem/iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/deltafs.o: $(SRC_DIR)/drivers/filesystem/deltafs.c $(SRC_DIR)/drivers/filesystem/deltafs.h $(SRC_DIR)/drivers/filesystem/deltafs_crypt.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/deltafs_crypt.o: $(SRC_DIR)/drivers/filesystem/deltafs_crypt.c $(SRC_DIR)/drivers/filesystem/deltafs_crypt.h $(SRC_DIR)/drivers/filesystem/deltafs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(CPU_O): $(CPU_C) $(SRC_DIR)/kernel/cpu.h | $(KERNEL_DIR)
@@ -362,7 +377,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -539,6 +554,24 @@ test-fs:
 test-fs-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_fs_qemu.py
 
+test-vfs:
+	sh $(SRC_DIR)/tests/run_vfs_test.sh
+
+test-vfs-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_vfs_qemu.py
+
+test-deltafs:
+	sh $(SRC_DIR)/tests/run_deltafs_test.sh
+
+test-deltafs-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_deltafs_qemu.py
+
+test-devfs:
+	sh $(SRC_DIR)/tests/run_devfs_test.sh
+
+test-devfs-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_devfs_qemu.py
+
 test-nano:
 	$(PYTHON) $(SRC_DIR)/tests/test_nano_qemu.py
 
@@ -640,11 +673,11 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+$(SHELL_O): $(SHELL_C) $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -732,10 +765,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(ALL_PROGRAM_ELFS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(ALL_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -753,25 +786,29 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 	    $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o
 	@ls -lh "$@"
 
-# ESP-образ: FAT32 с \EFI\BOOT\BOOTX64.EFI и корневым KERNEL.BIN.
-# OVMF находит fallback-приложение на обычном FAT-диске без BootOrder.
+# UEFI-диск: GPT с EFI System Partition (FAT32), \EFI\BOOT\BOOTX64.EFI
+# и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
+# прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
+# разделов. ESP начинается с 1 МиБ (LBA 2048).
 $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
-	@echo "📀 Creating UEFI ESP image..."
+	@echo "📀 Creating UEFI GPT/ESP image..."
+	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
-	    : > "$$img"; truncate -s 64M "$$img"; \
-	    mkfs.fat -F 32 "$$img" >/dev/null; \
-	    mmd -i "$$img" ::EFI; \
-	    mmd -i "$$img" ::EFI/BOOT; \
-	    mcopy -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
-	    mcopy -i "$$img" "$(KERNEL_BIN)" ::KERNEL.BIN; \
+	    : > "$$img"; truncate -s 80M "$$img"; \
+	    parted -s "$$img" mklabel gpt mkpart ESP fat32 1MiB 72MiB set 1 esp on >/dev/null; \
+	    mkfs.fat -F 32 --offset 2048 "$$img" >/dev/null; \
+	    mmd -i "$$img@@1048576" ::EFI; \
+	    mmd -i "$$img@@1048576" ::EFI/BOOT; \
+	    mcopy -i "$$img@@1048576" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
+	    mcopy -i "$$img@@1048576" "$(KERNEL_BIN)" ::KERNEL.BIN; \
 	    if [ -n "$(ALL_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$img" ::programs || true; \
+	        mmd -i "$$img@@1048576" ::programs || true; \
 	        for elf in $(ALL_PROGRAM_ELFS); do \
-	            mcopy -i "$$img" "$$elf" "::programs/$$(basename $$elf)"; \
+	            mcopy -i "$$img@@1048576" "$$elf" "::programs/$$(basename $$elf)"; \
 	        done; \
 	    fi; \
 	    mv "$$img" "$@"
-	@echo "ESP-образ создан: $@"
+	@echo "UEFI GPT/ESP-образ создан: $@"
 
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
@@ -882,24 +919,30 @@ help:
 	@echo ""
 	@echo "Targets:"
 	@echo "  all, build, image - Создать загрузочный образ диска FAT32 (default)"
-	@echo "  iso               - Создать загрузочный ISO (BIOS/CD, нужен только python3)"
+	@echo "  iso               - Создать загрузочный ISO (BIOS/UEFI, Joliet, /programs, нужен только python3)"
 	@echo "  run, qemu         - Собрать и запустить в QEMU (GTK)"
 	@echo "  run-headless      - Запуск без дисплея с debugcon в stdio"
 	@echo "  run-iso           - Запустить ISO в QEMU как CD-ROM (GTK)"
 	@echo "  run-iso-headless  - Запуск ISO без дисплея с debugcon в stdio"
-	@echo "  uefi              - Создать ESP-образ (UEFI, нужен clang/lld-link + mkfs.fat/mcopy)"
+	@echo "  uefi              - Создать GPT/ESP-образ (UEFI, нужен clang/lld-link, parted, mkfs.fat/mcopy)"
 	@echo "  run-uefi          - Запустить ESP-образ в QEMU под OVMF (GTK)"
 	@echo "  run-uefi-headless - Запуск UEFI без дисплея с debugcon в stdio"
 	@echo "  run-debug         - Отладка ядра под GDB (QEMU -s -S + .gdbinit)"
 	@echo "  test-rtc, test-rtc-format, test-rtc-format-gnu, test-fs - Тесты"
 	@echo "  test-fs           - Тесты путей файловой системы (host)"
 	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"
+	@echo "  test-vfs          - Host-тест VFS: типы объектов, object_info_t, монтирования"
+	@echo "  test-vfs-qemu     - Проверка VFS и /programs/vfstest.elf в QEMU"
+	@echo "  test-deltafs      - Host-тест DeltaFS: суперблок, inode, CoW, журнал, файлы, ACL, xattr, AES-256-XTS, директории"
+	@echo "  test-deltafs-qemu - Проверка DeltaFS (1.7.2–1.7.4) и /programs/deltafstest.elf в QEMU"
+	@echo "  test-devfs        - Host-тест устройств/блочных устройств (1.7.5): /disks, /dev, blockdev/device API"
+	@echo "  test-devfs-qemu   - Проверка /disks, blockdev/device API и /programs/devtest.elf в QEMU"
 	@echo "  test-iso9660      - Host-тест ISO9660/Joliet драйвера CD/DVD (read-only)"
 	@echo "  test-cdrom        - Проверка чтения ISO9660 с CD в QEMU (ls, read-only)"
 	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
 	@echo "  test-boot         - Проверка загрузки FAT32 в QEMU"
-	@echo "  test-iso          - Проверка сборки и загрузки ISO в QEMU"
-	@echo "  test-uefi         - Проверка загрузки UEFI/OVMF в QEMU"
+	@echo "  test-iso          - Проверка сборки и загрузки самодостаточного ISO (Joliet, /programs) в QEMU"
+	@echo "  test-uefi         - Проверка UEFI/OVMF: GPT-диск и SATA CD ISO в QEMU"
 	@echo "  test-legacy       - Проверка legacy BIOS-загрузки (FAT32 HDD и ISO, E820/RSDP)"
 	@echo "  test-status       - Проверка панели и date в QEMU"
 	@echo "  test-printk       - Host-тесты раннего printk/klog (пункт 1.1.4)"
@@ -942,6 +985,6 @@ help:
 	@echo "  $(DISK_IMG) - Загрузочный образ BIOS-диска с разделом FAT32"
 	@echo "  $(ISO_IMG) - Загрузочный ISO-образ BIOS/CD (El Torito, KERNEL.BIN внутри)"
 	@echo "  $(KERNEL_ELF) - Ядро ELF с символами (для отладки)"
-	@echo "  $(ESP_IMG) - ESP-образ FAT32 (BOOTX64.EFI + KERNEL.BIN)"
+	@echo "  $(ESP_IMG) - GPT-образ с FAT32 ESP (BOOTX64.EFI + KERNEL.BIN)"
 	@echo "  $(KERNEL_BIN) - Плоский бинарник ядра"
 	@echo "  programs/*.elf    - Пользовательские программы (собранные или готовые; на диск - в /programs/)"

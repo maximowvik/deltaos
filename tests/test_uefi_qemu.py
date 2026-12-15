@@ -32,6 +32,9 @@ import time
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_status_qemu as T
+
 SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
 if SCALE <= 0:
     raise SystemExit("TIMEOUT_SCALE must be positive")
@@ -222,10 +225,71 @@ def run(directory):
         wait_markers(debug, process)
         print(f"PASS: markers {MARKERS.decode()} in debugcon", flush=True)
         wait_prompt(serial, process)
+        serial_data = serial.read_bytes() if serial.exists() else b""
+        check(b"Disk 4:" in serial_data,
+              f"UEFI SATA disk summary missing: {serial_data[-800:]!r}")
         qmp = QMP(qmp_path, process)
         qmp.command("screendump", {"filename": str(shot)})
         check_screendump(shot)
+        guest = T.Guest(qmp, serial, process, directory)
+        guest.pos = len(serial_data)
+        out = guest.type_command("ls")
+        check(b"programs" in out.lower() and b"kernel.bin" in out.lower(),
+              f"SATA/AHCI directory listing failed: {out!r}")
         print("PASS: GOP 32bpp console rendered (cyan summary)", flush=True)
+        print("PASS: UEFI GPT disk loaded over AHCI/SATA", flush=True)
+    finally:
+        if qmp is not None:
+            qmp.close()
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+    subprocess.run(["make", f"BUILD_DIR={build}", "iso"], cwd=ROOT, check=True,
+                   timeout=180 * SCALE)
+    iso = build / "deltaos.iso"
+    check(iso.is_file(), "deltaos.iso was not created")
+    boot_iso_uefi(iso, directory)
+    print("PASS: UEFI boot (GPT disk and SATA CD ISO)", flush=True)
+
+
+def boot_iso_uefi(iso_path, directory):
+    debug = directory / "iso-debug.log"
+    serial = directory / "iso-serial.log"
+    shot = directory / "iso-shot.ppm"
+    qmp_path = directory / "iso-qmp.sock"
+    command = [QEMU, "-machine", "q35,accel=tcg", "-m", "256", "-display", "none",
+               "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot",
+               "-snapshot", "-vga", "std", "-cdrom", str(iso_path),
+               "-boot", "order=d", "-debugcon", f"file:{debug}",
+               "-qmp", f"unix:{qmp_path},server,nowait"]
+    command[1:1] = find_ovmf(directory)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+    qmp = None
+    try:
+        wait_markers(debug, process)
+        wait_prompt(serial, process)
+        serial_data = serial.read_bytes() if serial.exists() else b""
+        check(b"CD/DVD" in serial_data and b"no FAT volume" not in serial_data,
+              f"UEFI ISO/SATA CD summary missing CD/DVD: {serial_data[-800:]!r}")
+        qmp = QMP(qmp_path, process)
+        qmp.command("screendump", {"filename": str(shot)})
+        check_screendump(shot)
+        guest = T.Guest(qmp, serial, process, directory)
+        guest.pos = len(serial_data)
+        out = guest.type_command("ls")
+        check(b"programs" in out.lower(),
+              f"UEFI ISO root listing lacks programs: {out!r}")
+        guest.type_command("cd programs")
+        out = guest.type_command("ls")
+        check(b"shell.elf" in out.lower() and b"deltafstest.elf" in out.lower(),
+              f"UEFI ISO /programs listing incomplete: {out!r}")
+        out = guest.type_command("./deltafstest.elf")
+        check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
+              f"running program from UEFI ISO failed: {out!r}")
+        print("PASS: UEFI ISO boots from SATA CD and /programs works", flush=True)
     finally:
         if qmp is not None:
             qmp.close()

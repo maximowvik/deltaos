@@ -192,13 +192,24 @@ def scenario(directory):
             check(b"Read-only" in out, f"NTFS write must be refused: {out!r}")
             guest.type_command("cd 0:/")
 
+        # Make sure ./cfdisk.elf resolves through the current volume's
+        # /programs fallback even when the NTFS checks above were skipped.
+        guest.type_command("cd 0:/")
+
         # cfdisk on the blank drive 3, driven exactly like the Linux
         # original: n (new) -> ENTER accepts the default partition size,
         # W (write) -> type "yes" -> ENTER confirms, q quits.
         # Type the command line by hand: type_command would wait for the
         # next prompt, which only returns after cfdisk quits.
-        for ch in "cfdisk 3":
-            guest.key("spc" if ch == " " else ch)
+        for ch in "./cfdisk.elf 3":
+            if ch == " ":
+                guest.key("spc")
+            elif ch == ".":
+                guest.key("dot")
+            elif ch == "/":
+                guest.key("slash")
+            else:
+                guest.key(ch)
             guest.wait_for(re.escape(ch.encode()))
             time.sleep(0.09 * SCALE)
         guest.key("ret")
