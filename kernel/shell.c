@@ -16,6 +16,8 @@
 #include "status.h"
 #include "version.h"
 #include "sched.h"
+#include "smp.h"
+#include "process.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -240,8 +242,13 @@ static void shell_help(void) {
     dbg_print("  vmem         - Show virtual memory / paging status (1.2.2)\n");
     dbg_print("  heap         - Show kernel slab allocator statistics (1.2.3)\n");
     dbg_print("  exc          - Show CPU exception statistics (1.3.2)\n");
-    dbg_print("  sched        - Show scheduler tasks, switches and timer preemptions\n");
-    dbg_print("  schedtest    - Run two kernel workers and check round-robin preemption\n");
+    dbg_print("  sched        - Show MLFQ tasks, priorities, queues and timer preemptions\n");
+    dbg_print("  schedtest    - Run two kernel workers and check timer preemption\n");
+    dbg_print("  mlfqtest     - Run high/low workers and check MLFQ demotion/aging\n");
+    dbg_print("  smp          - Show CPU topology, per-CPU queues and affinity status\n");
+    dbg_print("  smptest      - Check CPU affinity and load balancing (needs 2+ CPUs)\n");
+    dbg_print("  proc         - Show process table (pid/ppid/pgid/state/exit)\n");
+    dbg_print("  proctest     - Check fork/exec/wait/exit and process groups\n");
     dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
@@ -661,12 +668,18 @@ static void run_elf_command(const char *cmd)
     out("\n", VGA_LIGHTRED);
 }
 
-/* --- Scheduler self-test (TODO 1.4.1) ------------------------------ */
+/* --- Scheduler self-test and MLFQ check (TODO 1.4.1/1.4.2) ---------- */
 
 static volatile uint32_t sched_test_a;
 static volatile uint32_t sched_test_b;
 static volatile int sched_test_done_a;
 static volatile int sched_test_done_b;
+static volatile uint32_t mlfq_test_high;
+static volatile uint32_t mlfq_test_low;
+static volatile int mlfq_test_done_high;
+static volatile int mlfq_test_done_low;
+static volatile int mlfq_test_first;
+static volatile int mlfq_test_started;
 
 static void sched_test_worker_a(void *arg)
 {
@@ -686,22 +699,54 @@ static void sched_test_worker_b(void *arg)
 
 static void shell_sched(void)
 {
-    char buf[192];
+    char buf[256];
 
     ksnprintf(buf, sizeof(buf),
-              "SCHED: current=%d tasks=%d switches=%u preempts=%u ticks=%u\n",
+              "SCHED: current=%d tasks=%d switches=%u preempts=%u ticks=%u "
+              "ready=%d top=%d prom=%u dem=%u aging=%u cpus=%d\n",
               sched_current_id(), sched_task_count(),
-              sched_switch_count(), sched_preempt_count(), sched_ticks());
+              sched_switch_count(), sched_preempt_count(), sched_ticks(),
+              sched_ready_count(), sched_highest_ready_priority(),
+              sched_promotion_count(), sched_demotion_count(),
+              sched_aging_count(), sched_cpu_count());
     out(buf, VGA_LIGHTCYAN);
     for (int slot = 0; slot < SCHED_MAX_TASKS; slot++) {
         const sched_task_t *t = sched_task_at(slot);
         if (!t || t->state == SCHED_STATE_FREE)
             continue;
         ksnprintf(buf, sizeof(buf),
-                  "  slot=%d id=%d name=%s state=%s esp=0x%x q=%u sw=%u ticks=%u\n",
+                  "  slot=%d id=%d name=%s state=%s esp=0x%x q=%u sw=%u "
+                  "ticks=%u prio=%d base=%d wait=%u prom=%u dem=%u "
+                  "cpu=%d aff=0x%x\n",
                   slot, t->id, t->name ? t->name : "-",
                   sched_state_name(t->state), (unsigned)t->esp,
-                  t->quantum_left, t->switches, t->ticks);
+                  t->quantum_left, t->switches, t->ticks,
+                  t->priority, t->base_priority, t->wait_ticks,
+                  t->promotions, t->demotions, t->cpu, t->affinity_mask);
+        out(buf, VGA_LIGHTGRAY);
+    }
+}
+
+static void shell_smp(void)
+{
+    char buf[256];
+
+    ksnprintf(buf, sizeof(buf),
+              "SMP: cpus=%d present=%d online=%d hw=%d madt=%d apic=0x%x\n",
+              smp_cpu_count(), smp_present_count(), smp_online_count(),
+              smp_hw_count(), smp_madt_found(), smp_apic_base());
+    out(buf, VGA_LIGHTCYAN);
+    for (int i = 0; i < smp_cpu_count(); i++) {
+        const smp_cpu_t *c = smp_cpu_at(i);
+        if (!c)
+            continue;
+        ksnprintf(buf, sizeof(buf),
+                  "  cpu=%d apic=%u present=%d enabled=%d online=%d hw=%d "
+                  "source=%s cur=%d ready=%d load=%d\n",
+                  c->cpu_id, c->apic_id, c->present, c->enabled, c->online,
+                  c->hw_started, c->source ? c->source : "-",
+                  sched_cpu_current_id(i), sched_cpu_ready_count(i),
+                  sched_cpu_load(i));
         out(buf, VGA_LIGHTGRAY);
     }
 }
@@ -730,6 +775,262 @@ static void shell_schedtest(void)
               ok ? "PASS" : "FAIL",
               (unsigned)sched_test_a, (unsigned)sched_test_b,
               sched_switch_count(), sched_preempt_count());
+    out(buf, ok ? VGA_LIGHTGREEN : VGA_LIGHTRED);
+}
+
+static void mlfq_test_worker_high(void *arg)
+{
+    (void)arg;
+    if (mlfq_test_first == 0)
+        mlfq_test_first = 1;
+    while (!mlfq_test_started)
+        sched_yield();
+    for (uint32_t i = 0; i < 2000000u; i++)
+        mlfq_test_high++;
+    mlfq_test_done_high = 1;
+}
+
+static void mlfq_test_worker_low(void *arg)
+{
+    (void)arg;
+    if (mlfq_test_first == 0)
+        mlfq_test_first = 2;
+    while (!mlfq_test_started)
+        sched_yield();
+    for (uint32_t i = 0; i < 2000000u; i++)
+        mlfq_test_low++;
+    mlfq_test_done_low = 1;
+}
+
+static void shell_mlfqtest(void)
+{
+    uint32_t dem_before = sched_demotion_count();
+    uint32_t prom_before = sched_promotion_count();
+    uint32_t age_before = sched_aging_count();
+    int idh, idl, ok;
+    char buf[256];
+
+    mlfq_test_high = mlfq_test_low = 0;
+    mlfq_test_done_high = mlfq_test_done_low = 0;
+    mlfq_test_first = 0;
+    mlfq_test_started = 0;
+
+    idh = sched_create_task_prio("mlfq-high", mlfq_test_worker_high, 0,
+                                 SCHED_PRIO_DEFAULT - 50);
+    idl = sched_create_task_prio("mlfq-low", mlfq_test_worker_low, 0,
+                                 SCHED_PRIO_MAX);
+    if (idh < 0 || idl < 0) {
+        out("MLFQ TEST: FAIL create\n", VGA_LIGHTRED);
+        return;
+    }
+    mlfq_test_started = 1;
+    while (!mlfq_test_done_high || !mlfq_test_done_low)
+        sched_yield();
+
+    ok = mlfq_test_first == 1 &&
+         mlfq_test_high > 0 && mlfq_test_low > 0 &&
+         sched_demotion_count() > dem_before &&
+         sched_promotion_count() > prom_before &&
+         sched_aging_count() > age_before;
+    ksnprintf(buf, sizeof(buf),
+              "MLFQ TEST: %s first=%d hi=%u lo=%u dem=%u prom=%u aging=%u\n",
+              ok ? "PASS" : "FAIL", mlfq_test_first,
+              (unsigned)mlfq_test_high, (unsigned)mlfq_test_low,
+              (unsigned)sched_demotion_count(),
+              (unsigned)sched_promotion_count(),
+              (unsigned)sched_aging_count());
+    out(buf, ok ? VGA_LIGHTGREEN : VGA_LIGHTRED);
+}
+
+/* --- SMP affinity/load-balancing self-test (TODO 1.4.3) ------------ */
+
+static volatile uint32_t smp_test_counts[3];
+static volatile int smp_test_done[3];
+
+static void smp_test_worker(void *arg)
+{
+    uint32_t idx = (uint32_t)(uintptr_t)arg;
+    if (idx >= 3)
+        return;
+    for (uint32_t i = 0; i < 200000u; i++)
+        smp_test_counts[idx]++;
+    smp_test_done[idx] = 1;
+}
+
+static void shell_smptest(void)
+{
+    int cpus = sched_cpu_count();
+    int ids[3];
+    uint32_t moved_before = sched_balance_count();
+    uint32_t moved_delta;
+    int ok = 1;
+    char buf[256];
+
+    if (cpus < 2) {
+        ksnprintf(buf, sizeof(buf), "SMP TEST: SKIP cpus=%d\n", cpus);
+        out(buf, VGA_YELLOW);
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        smp_test_counts[i] = 0;
+        smp_test_done[i] = 0;
+        ids[i] = sched_create_task("smp-worker", smp_test_worker,
+                                   (void *)(uintptr_t)i);
+        if (ids[i] < 0)
+            ok = 0;
+    }
+    if (!ok) {
+        out("SMP TEST: FAIL create\n", VGA_LIGHTRED);
+        return;
+    }
+
+    for (int i = 0; i < 3; i++) {
+        if (sched_set_affinity(ids[i], 0x2u) != 0)
+            ok = 0;
+    }
+    if (sched_cpu_ready_count(1) != 3 || sched_cpu_ready_count(0) != 0)
+        ok = 0;
+    for (int i = 0; i < 3; i++) {
+        if (sched_set_affinity(ids[i], 0x3u) != 0)
+            ok = 0;
+    }
+    (void)sched_balance();
+    moved_delta = sched_balance_count() - moved_before;
+    if (moved_delta == 0 || sched_cpu_ready_count(0) < 1 ||
+        sched_cpu_ready_count(1) < 1)
+        ok = 0;
+
+    for (int i = 0; i < 3; i++) {
+        if (sched_set_affinity(ids[i], 0x1u) != 0)
+            ok = 0;
+    }
+    if (sched_cpu_ready_count(1) != 0 || sched_cpu_ready_count(0) != 3)
+        ok = 0;
+
+    while (!smp_test_done[0] || !smp_test_done[1] || !smp_test_done[2])
+        sched_yield();
+    if (smp_test_counts[0] == 0 || smp_test_counts[1] == 0 ||
+        smp_test_counts[2] == 0)
+        ok = 0;
+
+    ksnprintf(buf, sizeof(buf),
+              "SMP TEST: %s cpus=%d moved=%u ready0=%d ready1=%d\n",
+              ok ? "PASS" : "FAIL", cpus, moved_delta,
+              sched_cpu_ready_count(0), sched_cpu_ready_count(1));
+    out(buf, ok ? VGA_LIGHTGREEN : VGA_LIGHTRED);
+}
+
+/* --- Process management diagnostics/self-test (TODO 1.5.1) --------- */
+
+static void shell_proc(void)
+{
+    char buf[256];
+
+    ksnprintf(buf, sizeof(buf),
+              "PROC: count=%d current=%d last_exit=%d\n",
+              proc_count(), proc_current_pid(), proc_last_exit_status());
+    out(buf, VGA_LIGHTCYAN);
+    for (int slot = 0; slot < PROC_MAX; slot++) {
+        const process_t *p = proc_at(slot);
+        if (!p || p->state == PROC_STATE_FREE)
+            continue;
+        ksnprintf(buf, sizeof(buf),
+                  "  slot=%d pid=%d ppid=%d pgid=%d state=%s task=%d "
+                  "prio=%d exit=%d name=%s\n",
+                  slot, p->pid, p->ppid, p->pgid,
+                  proc_state_name(p->state), p->task_id, p->priority,
+                  p->exit_code, p->name);
+        out(buf, VGA_LIGHTGRAY);
+    }
+}
+
+static volatile uint32_t proc_test_ran_a;
+static volatile uint32_t proc_test_ran_b;
+
+static int proc_test_worker_a(void *arg)
+{
+    (void)arg;
+    proc_test_ran_a++;
+    return 11;
+}
+
+static int proc_test_worker_b(void *arg)
+{
+    (void)arg;
+    proc_test_ran_b++;
+    return 22;
+}
+
+static void shell_proctest(void)
+{
+    int p1 = -1, p2 = -1, status = 0;
+    int reaped = 0, seen_a = 0, seen_b = 0, started = 0;
+    int ok = 1;
+    int guard = 0;
+    char buf[256];
+
+    proc_test_ran_a = proc_test_ran_b = 0;
+    if (proc_current_pid() != 1)
+        ok = 0;
+    p1 = proc_fork(proc_current_pid());
+    p2 = proc_fork(proc_current_pid());
+    if (p1 <= 1 || p2 <= 1 || p1 == p2)
+        ok = 0;
+    if (ok) {
+        if (proc_getppid(p1) != 1 || proc_getppid(p2) != 1)
+            ok = 0;
+        if (proc_exec(p1, "proc-a", proc_test_worker_a, 0) != 0)
+            ok = 0;
+        if (proc_exec(p2, "proc-b", proc_test_worker_b, 0) != 0)
+            ok = 0;
+        if (proc_setpgid(1, p1, p1) != 0)
+            ok = 0;
+        if (proc_setpgid(1, p2, p1) != 0)
+            ok = 0;
+        if (proc_getpgid(p1) != p1 || proc_getpgid(p2) != p1 ||
+            proc_group_count(p1) != 2)
+            ok = 0;
+        if (proc_start(p1, SCHED_PRIO_DEFAULT) >= 0)
+            started++;
+        else
+            ok = 0;
+        if (proc_start(p2, SCHED_PRIO_DEFAULT) >= 0)
+            started++;
+        else
+            ok = 0;
+    }
+
+    while (reaped < started && guard < 2000000) {
+        int r = proc_wait(1, -p1, &status);
+        if (r > 0) {
+            reaped++;
+            if (status == 11)
+                seen_a = 1;
+            else if (status == 22)
+                seen_b = 1;
+            else
+                ok = 0;
+        } else if (r == 0) {
+            sched_yield();
+            guard++;
+        } else {
+            break;
+        }
+    }
+    if (started != 2 || reaped != 2 || !seen_a || !seen_b)
+        ok = 0;
+    if (proc_test_ran_a != 1 || proc_test_ran_b != 1)
+        ok = 0;
+    if (proc_group_count(p1) != 0)
+        ok = 0;
+    if (proc_wait(1, -p1, &status) != -1)
+        ok = 0;
+    if (proc_current_pid() != 1)
+        ok = 0;
+
+    ksnprintf(buf, sizeof(buf),
+              "PROC TEST: %s forked=2 exec=2 waited=%d pgid=%d\n",
+              ok ? "PASS" : "FAIL", reaped, p1);
     out(buf, ok ? VGA_LIGHTGREEN : VGA_LIGHTRED);
 }
 
@@ -800,6 +1101,16 @@ static void shell_execute(const char* cmd) {
         shell_sched();
     } else if (str_eq(cmd, "schedtest")) {
         shell_schedtest();
+    } else if (str_eq(cmd, "mlfqtest")) {
+        shell_mlfqtest();
+    } else if (str_eq(cmd, "smp")) {
+        shell_smp();
+    } else if (str_eq(cmd, "smptest")) {
+        shell_smptest();
+    } else if (str_eq(cmd, "proc")) {
+        shell_proc();
+    } else if (str_eq(cmd, "proctest")) {
+        shell_proctest();
     } else if (str_eq(cmd, "usb")) {
         char buf[112];
         int present = usb_keyboard_present();

@@ -24,6 +24,7 @@
 #include "heap.h"
 #include "keyinput.h"
 #include "sched.h"
+#include "process.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -31,6 +32,12 @@ extern void syscall_entry(void);
 
 /* Set by the SYS_EXIT case; consumed by the asm stub after popal. */
 volatile int syscall_exit_requested;
+/* SYS_EXEC redirect: consumed by syscall_entry before it touches the old
+ * user stack again. esp points at a 13-dword scheduler frame in the new
+ * address space, cr3 is its page directory and space is its vm_space_t. */
+volatile uint32_t syscall_redirect_esp;
+volatile uint32_t syscall_redirect_cr3;
+volatile void *syscall_redirect_space;
 
 /* Таблица IDT живёт в kernel/idt.c: idt_init() ставит все векторы,
  * включая 0x80 -> syscall_entry. Здесь приватной таблицы больше нет,
@@ -386,10 +393,16 @@ void syscall_dispatch(struct syscall_regs *regs)
     uint32_t ret = (uint32_t)-1; /* -ENOSYS for unknown numbers */
 
     switch (regs->eax) {
-    case SYS_EXIT:
+    case SYS_EXIT: {
+        int is_user = proc_current_is_user();
+        proc_exit_current((int)a1);
+        if (is_user) {
+            sched_exit_current(); /* switch away; never returns */
+        }
         syscall_exit_requested = 1;
         ret = 0;
         break;
+    }
     case SYS_PUT_CELL:
         vga_put_cell((int)a1, (int)a2, (char)a3,
                      (unsigned short)a4, (unsigned short)a5);
@@ -509,7 +522,7 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_GETPID:
-        ret = (uint32_t)sched_current_id();
+        ret = (uint32_t)proc_current_pid();
         break;
     case SYS_SLEEP:
         sys_sleep_ms(a1);
@@ -645,8 +658,64 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = i;
         break;
     }
+    case SYS_GETPPID:
+        ret = (uint32_t)proc_getppid(proc_current_pid());
+        break;
+    case SYS_SETPGID: {
+        int caller = proc_current_pid();
+        int pid = a1 ? (int)a1 : caller;
+        int pgid = (int)a2;
+        ret = proc_setpgid(caller, pid, pgid) == 0 ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_GETPGID: {
+        int pid = a1 ? (int)a1 : proc_current_pid();
+        int pgid = proc_getpgid(pid);
+        ret = pgid >= 0 ? (uint32_t)pgid : (uint32_t)-1;
+        break;
+    }
+    case SYS_FORK:
+        ret = (uint32_t)proc_user_fork_current(regs);
+        break;
+    case SYS_EXEC: {
+        uint32_t cr3 = 0, frame = 0;
+        const char *path = (const char *)(uintptr_t)a1;
+        const process_t *p;
+        if (proc_user_exec_current(path, fs_get_cur_drive(), &cr3, &frame) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        p = proc_find(proc_current_pid());
+        syscall_redirect_cr3 = cr3;
+        syscall_redirect_esp = frame;
+        syscall_redirect_space = p ? p->vm : 0;
+        ret = 0;
+        break;
+    }
+    case SYS_WAIT: {
+        int pid = proc_current_pid();
+        int target = (int)a1;
+        int status_out = 0;
+        int r;
+        for (;;) {
+            r = proc_wait(pid, target, &status_out);
+            if (r > 0) {
+                if (a2)
+                    *(int *)(uintptr_t)a2 = status_out;
+                ret = (uint32_t)r;
+                break;
+            }
+            if (r < 0) {
+                ret = (uint32_t)-1;
+                break;
+            }
+            sched_yield();
+        }
+        break;
+    }
     default:
         break;
     }
-    regs->eax = ret;
+    if (!syscall_redirect_esp)
+        regs->eax = ret;
 }

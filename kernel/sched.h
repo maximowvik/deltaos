@@ -3,18 +3,31 @@
 
 #include <stdint.h>
 
-/* kernel/sched.h — базовый вытесняющий планировщик задач (TODO 1.4.1).
+/* kernel/sched.h — вытесняющий MLFQ-планировщик задач (TODO 1.4.1–1.4.3).
  *
- * Задачи — kernel threads в плоском ring-0 адресном пространстве.
- * Каждая задача имеет собственный стек и сохраняет полный кадр
- * прерывания (pushal + CPU iret-рамка), поэтому переключение работает
- * одинаково из таймерного IRQ0 и из кооперативного yield (int 0x81).
+ * Поддерживаются 140 очередей READY по приоритетам 0..139, динамическая
+ * корректировка приоритета (demotion при исчерпании кванта), aging и
+ * SMP-модель: до SCHED_MAX_CPUS логических CPU с собственными очередями,
+ * текущей задачей и статистикой, масками affinity у задач и балансировкой
+ * READY-задач между CPU. Задачи — kernel threads ring 0 с собственным
+ * стеком; контекст сохраняется как кадр pushal + CPU iret-рамка.
  */
 
-#define SCHED_MAX_TASKS      8
-#define SCHED_STACK_SIZE     4096u
-#define SCHED_QUANTUM_TICKS  2u
-#define SCHED_YIELD_VECTOR   0x81u
+#define SCHED_MAX_TASKS       8
+#define SCHED_MAX_CPUS        8
+#define SCHED_STACK_SIZE      4096u
+#define SCHED_QUANTUM_TICKS   2u
+#define SCHED_YIELD_VECTOR    0x81u
+#define SCHED_BALANCE_INTERVAL 16u
+
+/* Приоритеты MLFQ (меньшее число — более высокий приоритет). */
+#define SCHED_PRIO_MIN        0
+#define SCHED_PRIO_MAX        139
+#define SCHED_PRIO_COUNT      140
+#define SCHED_PRIO_DEFAULT    120
+#define SCHED_DEMOTE_STEP     10
+#define SCHED_AGING_STEP      20
+#define SCHED_AGING_TICKS     8
 
 typedef enum {
     SCHED_STATE_FREE = 0,
@@ -32,44 +45,134 @@ typedef struct sched_task {
     uintptr_t stack_base;           /* stack memory, 0 for kernel task */
     uint32_t stack_size;
     uint32_t quantum_left;          /* ticks until preemption */
+    int base_priority;              /* priority assigned explicitly */
+    int priority;                   /* effective MLFQ priority 0..139 */
+    uint32_t wait_ticks;            /* ticks spent READY (aging) */
+    uint32_t promotions;            /* aging promotions of this task */
+    uint32_t demotions;             /* quantum-expiry demotions */
     uint32_t switches;              /* how often this task was scheduled */
     uint32_t ticks;                 /* timer ticks spent running */
+    int cpu;                        /* CPU index owning this task */
+    uint32_t affinity_mask;         /* allowed CPU bitmask */
+    int migrate_pending;            /* RUNNING task must move when preempted */
     void (*entry)(void *);          /* kernel entry point */
     void *arg;
+    void *vm_space;                 /* vm_space_t* for user process */
+    uint32_t page_dir;              /* CR3 for user process, 0 = kernel */
 } sched_task_t;
 
+/* Configure number of logical CPUs before sched_init() (1..SCHED_MAX_CPUS).
+ * Default is 1; kernel calls this with result of smp_init(). Host tests may
+ * call it before sched_init() to model an SMP machine. */
+void sched_configure_cpus(int cpu_count);
+
 /* Initialize the scheduler and register the boot context as task 0
- * (id 1, name "kernel"). Call once after heap_init() and before sti. */
+ * (id 1, name "kernel", priority SCHED_PRIO_DEFAULT, CPU 0). Call once after
+ * heap_init() and before sti. */
 void sched_init(void);
 
-/* Create a READY kernel task on its own stack. Returns the 1-based task
- * id (>= 2), or -1 if all PCB slots are busy / no memory. */
+/* Create a READY kernel task on its own stack with default priority 120.
+ * The task is placed on the least-loaded CPU allowed by the current default
+ * affinity mask. Returns the 1-based task id (>= 2), or -1 if all PCB slots
+ * are busy / no memory. */
 int sched_create_task(const char *name, void (*entry)(void *), void *arg);
+
+/* Same as sched_create_task(), but with an explicit MLFQ priority
+ * (clamped to 0..139). */
+int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
+                           int priority);
+
+/* Create a READY user task whose first trap/iret frame is already built at
+ * user_frame_esp in the process address space identified by vm_space and
+ * page_dir. No kernel stack is needed because user code runs ring 0 on its
+ * own stack; scheduler switches CR3 before restoring the frame. */
+int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
+                           void *vm_space, uint32_t page_dir, int priority);
+
+/* Update the current task's address space and saved user frame pointer
+ * (used by SYS_EXEC before syscall_entry redirects to the new image). */
+void sched_current_set_space(void *vm_space, uint32_t page_dir,
+                             uintptr_t frame_esp);
+
+/* Change the base and effective priority of a live task (clamped to
+ * 0..139). Moves a READY task to the corresponding queue on its CPU.
+ * Returns 0 on success, -1 for an unknown/terminated task. */
+int sched_set_priority(int task_id, int priority);
+int sched_get_priority(int task_id);
+
+/* CPU affinity. Mask bits correspond to CPU indices 0..cpu_count-1 and are
+ * clipped to valid CPUs; a zero mask is rejected (-1). A READY task whose
+ * affinity no longer includes its CPU is migrated immediately to the
+ * least-loaded allowed CPU; a RUNNING task is migrated when it next becomes
+ * READY (migrate_pending). Returns 0 or -1. */
+int sched_set_affinity(int task_id, uint32_t mask);
+uint32_t sched_get_affinity(int task_id);
+int sched_task_cpu(int task_id);
+
+/* Default affinity for tasks created without explicit affinity (kernel
+ * sets it to CPU 0 because only BSP actually executes tasks). */
+void sched_set_default_affinity(uint32_t mask);
+uint32_t sched_default_affinity(void);
+
+/* Load balancing: move READY tasks from overloaded CPU queues to
+ * under-loaded CPUs allowed by their affinity (when load difference > 1).
+ * Returns number of migrated tasks and accumulates sched_balance_count().
+ * Also invoked periodically from timer ticks when more than one CPU is
+ * configured. */
+int sched_balance(void);
+uint32_t sched_balance_count(void);
 
 /* Called by idt.c for timer IRQ0 (passes the interrupt frame), and for
  * software yield vector 0x81. */
 void sched_set_irq_frame(uint32_t *regs);
 void sched_handle_yield_trap(uint32_t *regs);
 
-/* Timer hook, invoked from irq0_handler() after EOI. */
+/* Timer hook, invoked from irq0_handler() after EOI. Ticks CPU 0 and
+ * performs an actual context switch request via sched_switch_esp. */
 void sched_tick(void);
 
+/* Per-CPU scheduling entry points for SMP tests/logical CPUs. They update
+ * that CPU's current task and queues without touching sched_switch_esp
+ * (hardware context switch only happens on the BSP trap path). Returns the
+ * current 1-based task id on that CPU, or 0 if it is idle. */
+int sched_tick_cpu(int cpu);
+int sched_yield_cpu(int cpu);
+
 /* Cooperative yield: executes int 0x81; returns after this task is
- * scheduled again. */
+ * scheduled again. Does not demote the yielding task. */
 void sched_yield(void);
 
 /* Terminate the current task and switch away (never returns). */
 void sched_exit_current(void) __attribute__((noreturn));
 
-/* Observability. */
-int sched_current_id(void);         /* 1-based current task id */
-int sched_current_slot(void);       /* 0-based slot or -1 */
+/* Observability (global aggregates and CPU 0 compatibility helpers). */
+int sched_current_id(void);         /* 1-based current task id on active CPU */
+int sched_current_slot(void);       /* 0-based slot on active CPU or -1 */
+int sched_current_cpu(void);        /* active CPU (BSP = 0) */
+int sched_cpu_count(void);
 int sched_task_count(void);         /* occupied PCB slots */
 const sched_task_t *sched_task_at(int slot);
 uint32_t sched_switch_count(void);  /* all context switches */
 uint32_t sched_preempt_count(void); /* switches caused by timer IRQ */
 uint32_t sched_ticks(void);
+uint32_t sched_demotion_count(void); /* quantum-expiry demotions */
+uint32_t sched_promotion_count(void); /* aging promotions */
+uint32_t sched_aging_count(void);     /* aging events (same as promotions) */
+int sched_ready_count(void);         /* READY tasks on all CPUs */
+int sched_queue_depth(int priority); /* READY tasks at priority on all CPUs */
+int sched_highest_ready_priority(void); /* 0..139 or -1 across all CPUs */
 const char *sched_state_name(sched_state_t state);
+
+/* Per-CPU observability. */
+int sched_cpu_current_id(int cpu);   /* 1-based id on CPU or 0 if idle */
+int sched_cpu_current_slot(int cpu);
+int sched_cpu_ready_count(int cpu);
+int sched_cpu_load(int cpu);         /* ready + running (0..tasks) */
+int sched_cpu_queue_depth(int cpu, int priority);
+int sched_cpu_highest_ready_priority(int cpu);
+uint32_t sched_cpu_ticks(int cpu);
+uint32_t sched_cpu_switch_count(int cpu);
+uint32_t sched_cpu_preempt_count(int cpu);
 
 /* Assembly entry (kernel/sched_asm.S); also stubbed by host tests. */
 void sched_task_trampoline(void);
@@ -78,5 +181,10 @@ void sched_task_trampoline(void);
  * by idt_common_stub after idt_exception_handler returns. Defined in
  * kernel/sched_asm.S (or by a host test). */
 extern volatile uintptr_t sched_switch_esp;
+/* CR3 and vm_space selected for the same hard switch (sched.c). The
+ * assembly stubs load CR3 and call vmem_set_current_space after moving
+ * ESP to the next task's frame (safe with shared kernel mappings). */
+extern volatile uint32_t sched_switch_cr3;
+extern volatile void *sched_switch_space;
 
 #endif /* KERNEL_SCHED_H */

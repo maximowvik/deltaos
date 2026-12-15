@@ -132,6 +132,12 @@ uint32_t delta_time(void);
 /* Calendar snapshot; weekday 0=Sunday. Returns 1 on success. */
 int delta_datetime(struct sys_datetime *out);
 int delta_getpid(void);
+int delta_getppid(void);
+int delta_setpgid(int pid, int pgid);
+int delta_getpgid(int pid);
+int delta_fork(void);
+int delta_exec(const char *path);
+int delta_wait(int pid, int *status);
 void delta_sleep(unsigned milliseconds);
 void delta_yield(void);
 

@@ -39,7 +39,7 @@
 
 #define SYS_GET_TIME            23 /* -> Unix time in seconds (local RTC), 0 on error */
 #define SYS_GET_DATETIME        24 /* (struct sys_datetime *) -> 1 ok */
-#define SYS_GETPID              25 /* -> current scheduler task id (1-based) */
+#define SYS_GETPID              25 /* -> current process id (kernel/process.c) */
 #define SYS_SLEEP               26 /* (milliseconds) busy-wait on PIT channel 2 */
 #define SYS_YIELD               27 /* cooperative yield; -> 0 after reschedule */
 #define SYS_MEM_ALLOC           28 /* (size) -> kernel heap pointer or 0 */
@@ -61,6 +61,14 @@
 #define SYS_READ_DIR            44 /* (path, dirents, max) -> entries or -1 */
 #define SYS_MOUSE_STATE         45 /* (struct sys_mouse_info *) -> 1 */
 #define SYS_GET_CWD             46 /* (buffer, capacity) -> length */
+
+/* Process management (TODO 1.5.1, user-space fork/exec isolation). */
+#define SYS_GETPPID             47 /* — -> parent pid (0 for init) */
+#define SYS_SETPGID             48 /* (pid, pgid) -> 0/-1; pid 0 = current, pgid 0 = pid */
+#define SYS_GETPGID             49 /* (pid) -> pgid/-1; pid 0 = current */
+#define SYS_FORK                50 /* — -> child pid in parent, 0 in child, -1 error */
+#define SYS_EXEC                51 /* (path) -> replaces image; only returns -1 on error */
+#define SYS_WAIT                52 /* (pid, *status) -> reaped pid, -1 no child */
 
 #define SYS_DIRENT_NAME         64
 

@@ -1,12 +1,28 @@
 #ifndef DELTA_ELF_H
 #define DELTA_ELF_H
 
-/* Load a 32-bit x86 ELF executable (ET_EXEC, PT_LOAD segments) from the
- * filesystem and run it on a private stack (see kernel/elf.c and
- * kernel/syscall_asm.S). The argument is handed to the program in EBX
- * with a kernel "resume" return address on its stack and normally
- * leaves via the SYS_EXIT syscall. Returns 0 when the program ran to
- * completion, -1 when loading failed (nothing was executed). */
+#include <stdint.h>
+#include "vmem.h"
+
+/* User program virtual layout (one private PDE, VM_USER_PD_INDEX = 1):
+ * code/data/BSS at 0x400000..ELF_LOAD_LIMIT, stack below ELF_STACK_TOP
+ * and a dedicated fork-resume context page at ELF_CTX_PAGE. */
+#define ELF_PROG_BASE        0x400000u
+#define ELF_LOAD_LIMIT       0x7EE000u
+#define ELF_STACK_TOP        0x7FE000u
+#define ELF_STACK_PAGES      16u
+#define ELF_CTX_PAGE         0x7FE000u
+/* 13-dword pushal+vector+errcode+iret frame for initial process entry. */
+#define ELF_INITIAL_FRAME_ESP (ELF_STACK_TOP - 13u * 4u)
+
+/* Load ELF32 PT_LOAD segments into a fresh user vm_space (allocating and
+ * mapping every page); also maps the user stack and fork context page.
+ * Returns 0 and the entry point, or -1 with an error printed. */
+int elf_load_into_space(const char *path, vm_space_t *space,
+                        uint32_t *entry_out);
+
+/* Spawn an isolated user process for an ELF file, wait for its exit and
+ * reap it. Returns 0 when the program ran to completion, -1 on load error. */
 int elf_load_and_run(const char *path, unsigned int arg);
 
 /* Command-line tail for the running program (see SYS_GET_ARGS). The

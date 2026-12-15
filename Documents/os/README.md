@@ -79,6 +79,39 @@
   через `int 0x81` и `SYS_YIELD`, `SYS_GETPID`; команды shell `sched`
   и `schedtest`, тесты `test-sched` и `test-sched-qemu`.
 
+## Пункт 1.4.2 «Многоуровневые очереди (MLFQ)»
+
+- [MLFQ: приоритеты 0–139, очереди, demotion и aging](1.4.2-mlfq.md) —
+  `kernel/sched.{h,c}`: 140 FIFO-очередей по приоритетам 0..139,
+  `sched_create_task_prio()`/`sched_set_priority()`, понижение на 10
+  при исчерпании кванта, aging (8 тиков ожидания → повышение на 20),
+  счётчики `prom`/`dem`/`aging`, shell-команды `sched` и `mlfqtest`;
+  host-тест `test-sched` и QEMU-тест `test-sched-qemu`.
+
+## Пункт 1.4.3 «SMP-поддержка»
+
+- [SMP: топология CPU, per-CPU scheduling, affinity, load balancing](1.4.3-smp.md) —
+  `kernel/smp.{h,c}`: обнаружение CPU по ACPI MADT (RSDT/XSDT) с
+  fallback на CPUID/`boot_info->num_cpu`, `smp_cpu_t`, счётчики
+  `present/online/hw`; `kernel/sched.{h,c}`: очереди и текущая задача на
+  CPU, `sched_tick_cpu()`/`sched_yield_cpu()`, `sched_set_affinity()`,
+  `sched_balance()` (порог разницы load > 1); shell `smp`/`smptest`,
+  тесты `test-smp`, `test-sched`, `test-smp-qemu`. Аппаратный запуск AP
+  (SIPI/LAPIC) пока не реализован — задачи исполняет BSP.
+
+## Пункт 1.5.1 «Управление процессами»
+
+- [Процессы: fork/exec/wait/exit, группы процессов и изоляция ELF](1.5.1-processes.md) —
+  `kernel/process.{h,c}`: таблица до 16 PCB (`pid/ppid/pgid/state/
+  exit_code/task_id`), `proc_fork()`, `proc_exec()`, `proc_start()`,
+  `proc_wait()`, `proc_exit()`, группы процессов; shell-команды `proc` и
+  `proctest`; syscall `SYS_GETPPID`/`SYS_SETPGID`/`SYS_GETPGID`,
+  `SYS_FORK`/`SYS_EXEC`/`SYS_WAIT` и код возврата `SYS_EXIT`; тесты
+  `test-process`, `test-process-qemu`, `test-userfork-qemu`. Каждый ELF
+  запускается в отдельном адресном пространстве (собственный PDE index 1
+  и CR3), поддерживаются user-space `fork`/`exec`/`wait`; привилегии
+  остаются ring 0.
+
 ## Пункт 1.7.5 «Устройства»: CD/DVD (ISO9660)
 
 - [CD/DVD ISO9660 поверх ATAPI](1.7.5-iso9660.md) — детект ATAPI и
@@ -174,8 +207,13 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
 | `make test-mc-qemu` | `tests/test_mc_qemu.py` | QEMU: mc — две панели, выбор мышью, курсор, просмотр файла, F3/ESC/F10 |
-| `make test-sched` | `tests/test_sched.c` | host: PCB, начальные кадры, round-robin, таймерная преемпция, yield, переиспользование слота/стека |
-| `make test-sched-qemu` | `tests/test_sched_qemu.py` | QEMU: `sched`/`schedtest`, таймерная преемпция (`preempts > 0`), yield и отзывчивость shell |
+| `make test-sched` | `tests/test_sched.c` | host: PCB, кадры, MLFQ-очереди 0–139, выбор приоритета, demotion, aging, SMP per-CPU/affinity/balance |
+| `make test-sched-qemu` | `tests/test_sched_qemu.py` | QEMU: `sched`/`schedtest`/`mlfqtest`, преемпция, приоритеты, demotion/aging и отзывчивость shell |
+| `make test-smp` | `tests/test_smp.c` | host: разбор ACPI MADT (enabled/disabled CPU, LAPIC override, BSP), счётчики топологии |
+| `make test-smp-qemu` | `tests/test_smp_qemu.py` | QEMU `-smp 2`: `smp` (MADT, 2 CPU), `smptest` (affinity/load balance), `schedtest` |
+| `make test-process` | `tests/test_process.c` | host: fork/exec/wait/exit, зомби, переподчинение, группы процессов, task binding |
+| `make test-process-qemu` | `tests/test_process_qemu.py` | QEMU: `proc`/`proctest` ×2, очистка таблицы и `schedtest` после процессов |
+| `make test-userfork-qemu` | `tests/test_userfork_qemu.py` | QEMU: изоляция ELF (глобалы после fork), user `fork`/`exec`/`wait`, очистка процессов и `schedtest` |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.

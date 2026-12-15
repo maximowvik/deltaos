@@ -23,7 +23,7 @@
 - 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `BOOT.BIN` → `KERNEL.BIN` (в protected mode)
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF
-- 🐧 **Ядро (32-bit, freestanding):** базовый вытесняющий планировщик задач (round-robin, таймерная преемпция, yield), VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
+- 🐧 **Ядро (32-bit, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь с SVG-курсором в framebuffer, оболочка (`shell.c`) с командами
@@ -184,7 +184,10 @@ make clean
 | `test-nano` | В QEMU: запуск редактора `nano`, отрисовка UI, выход `^X`, запись файла (`distr/simple_disk.img`) |
 | `test-mouse-cursor` / `test-mouse-qemu` | Host-тест генератора SVG-курсора и QEMU-тест PS/2 мыши с курсором |
 | `test-mc-qemu` | QEMU-тест mc: две панели, выбор мышью, курсор, просмотр, выход |
-| `test-sched` / `test-sched-qemu` | Host- и QEMU-тесты базового планировщика (пункт 1.4.1): PCB, таймерная преемпция, yield |
+| `test-sched` / `test-sched-qemu` | Host- и QEMU-тесты планировщика (1.4.1/1.4.2): PCB, MLFQ 0–139, demotion, aging, преемпция, yield |
+| `test-smp` / `test-smp-qemu` | Host- и QEMU-тесты SMP (1.4.3): MADT/топология CPU, per-CPU планирование, affinity, load balancing |
+| `test-process` / `test-process-qemu` | Host- и QEMU-тесты процессов (1.5.1): fork/exec/wait/exit, группы процессов |
+| `test-userfork-qemu` | QEMU-тест изоляции ELF и user-space fork/exec/wait (`userfork.elf` + `execchild.elf`) |
 | `test-panic` | Тест функции паники ядра |
 | `test-printk` / `test-printk-qemu` | Host- и QEMU-тесты раннего printk/klog (пункт 1.1.4) |
 | `clean` | Удалить артефакты сборки |

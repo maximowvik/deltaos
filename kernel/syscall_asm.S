@@ -24,12 +24,29 @@ syscall_entry:
 	pushl	%eax
 	call	syscall_dispatch
 	addl	$4, %esp
+	cmpl	$0, syscall_redirect_esp
+	jne	.Lsyscall_redirect
 	popal
 	cmpl	$0, syscall_exit_requested
 	je	1f
 	movl	$0, syscall_exit_requested
 	jmp	elf_kernel_resume	/* discards the int frame + user stack */
 1:	iret
+
+	/* SYS_EXEC: syscall_dispatch prepared a 13-dword iret/pushal frame in
+	 * the new address space. Load its CR3, switch to that frame, then
+	 * update vmem_current_space and return straight into the new image. */
+.Lsyscall_redirect:
+	movl	syscall_redirect_esp, %edx
+	movl	$0, syscall_redirect_esp
+	movl	syscall_redirect_cr3, %eax
+	movl	%eax, %cr3
+	movl	%edx, %esp
+	movl	syscall_redirect_space, %eax
+	movl	%eax, vmem_current_ptr
+	popal
+	addl	$8, %esp
+	iret
 
 	.globl	elf_run_entry
 elf_run_entry:

@@ -18,6 +18,7 @@ _start:
 	pushl	%ebx			/* drive argument for delta_main */
 	call	delta_main
 	addl	$4, %esp
+	movl	%eax, %ebx		/* exit status -> SYS_EXIT arg1 */
 	movl	$1, %eax		/* SYS_EXIT (kernel/syscall.h) */
 	int	$0x80
 1:	hlt

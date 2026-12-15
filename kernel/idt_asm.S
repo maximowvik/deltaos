@@ -24,7 +24,14 @@ idt_common_stub:
 	testl	%eax, %eax
 	jz	.Lno_sched_switch
 	movl	$0, sched_switch_esp
+	movl	sched_switch_cr3, %ecx
+	testl	%ecx, %ecx
+	jz	.Lno_cr3_switch
+	movl	%ecx, %cr3
+.Lno_cr3_switch:
 	movl	%eax, %esp
+	movl	sched_switch_space, %eax
+	movl	%eax, vmem_current_ptr
 .Lno_sched_switch:
 	popal
 	addl	$8, %esp		/* снять vector+errcode */

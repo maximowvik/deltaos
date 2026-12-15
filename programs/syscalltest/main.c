@@ -42,7 +42,11 @@ int delta_main(unsigned drive)
 
     (void)drive;
 
-    check(delta_getpid() == 1, "getpid");
+    int my_pid = delta_getpid();
+    check(my_pid >= 2, "getpid");
+    check(delta_getppid() == 1, "getppid");
+    check(delta_getpgid(0) == 1, "getpgid");
+    check(delta_setpgid(0, 0) == 0 && delta_getpgid(0) == my_pid, "setpgid");
     check(delta_time() > 0, "get_time");
     check(delta_datetime(&dt) == 1 && dt.year >= 2000, "get_datetime");
 

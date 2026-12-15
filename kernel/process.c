@@ -1,0 +1,770 @@
+/* kernel/process.c — таблица процессов, fork/exec/wait/exit и группы. */
+
+#include "process.h"
+
+#include <stddef.h>
+
+#ifdef PROC_HOST_TEST
+static int g_host_current_pid = 1;
+#else
+#include "sched.h"
+#include "vmem.h"
+#include "heap.h"
+#include "elf.h"
+#include "syscall.h"
+
+extern void user_resume_ctx(void);
+
+static uint32_t proc_irq_save(void)
+{
+    uint32_t flags;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void proc_irq_restore(uint32_t flags)
+{
+    if (flags & 0x200u)
+        __asm__ volatile("sti" : : : "memory");
+}
+#endif
+
+static process_t g_procs[PROC_MAX];
+static int g_next_pid = 2;
+static int g_last_exit_status;
+
+static void proc_copy_name(char *dst, const char *src)
+{
+    unsigned i = 0;
+
+    if (!dst)
+        return;
+    if (!src)
+        src = "";
+    while (src[i] && i + 1 < PROC_NAME_MAX) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void proc_clear_slot(process_t *p)
+{
+    p->pid = 0;
+    p->ppid = 0;
+    p->pgid = 0;
+    p->state = PROC_STATE_FREE;
+    p->exit_code = 0;
+    p->task_id = 0;
+    p->priority = 0;
+    p->name[0] = '\0';
+    p->entry = 0;
+    p->arg = 0;
+    p->is_user = 0;
+    p->vm = 0;
+    p->vm_old = 0;
+    p->page_dir = 0;
+}
+
+static void proc_release_user_vm(process_t *p)
+{
+#ifdef PROC_HOST_TEST
+    (void)p;
+#else
+    if (!p)
+        return;
+    if (p->vm) {
+        vm_space_destroy((vm_space_t *)p->vm);
+        kfree(p->vm);
+        p->vm = 0;
+    }
+    if (p->vm_old) {
+        vm_space_destroy((vm_space_t *)p->vm_old);
+        kfree(p->vm_old);
+        p->vm_old = 0;
+    }
+    p->is_user = 0;
+    p->page_dir = 0;
+#endif
+}
+
+#ifndef PROC_HOST_TEST
+static void proc_free_old_vm(process_t *p)
+{
+    if (!p || !p->is_user || !p->vm_old)
+        return;
+    vm_space_destroy((vm_space_t *)p->vm_old);
+    kfree(p->vm_old);
+    p->vm_old = 0;
+}
+#endif
+
+static process_t *proc_find_mut(int pid)
+{
+    if (pid <= 0)
+        return 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state != PROC_STATE_FREE && g_procs[i].pid == pid)
+            return &g_procs[i];
+    }
+    return 0;
+}
+
+static int proc_alloc_slot(void)
+{
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state == PROC_STATE_FREE)
+            return i;
+    }
+    return -1;
+}
+
+static int proc_alloc_pid(void)
+{
+    for (int tries = 0; tries < PROC_MAX * 2; tries++) {
+        int pid = g_next_pid++;
+        if (g_next_pid < 2)
+            g_next_pid = 2;
+        if (pid <= 1) {
+            pid = 2;
+            g_next_pid = 3;
+        }
+        if (!proc_find_mut(pid))
+            return pid;
+    }
+    return -1;
+}
+
+void proc_init(void)
+{
+    for (int i = 0; i < PROC_MAX; i++)
+        proc_clear_slot(&g_procs[i]);
+    g_next_pid = 2;
+    g_last_exit_status = 0;
+#ifdef PROC_HOST_TEST
+    g_host_current_pid = 1;
+#endif
+    g_procs[0].pid = PROC_PID_INIT;
+    g_procs[0].ppid = 0;
+    g_procs[0].pgid = PROC_PID_INIT;
+    g_procs[0].state = PROC_STATE_RUNNING;
+    g_procs[0].exit_code = 0;
+    g_procs[0].task_id = 1;
+    g_procs[0].priority = 120;
+    proc_copy_name(g_procs[0].name, "init");
+}
+
+int proc_current_pid(void)
+{
+#ifdef PROC_HOST_TEST
+    return g_host_current_pid;
+#else
+    int task = sched_current_id();
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state != PROC_STATE_FREE &&
+            g_procs[i].task_id == task)
+            return g_procs[i].pid;
+    }
+    return PROC_PID_INIT;
+#endif
+}
+
+int proc_last_exit_status(void)
+{
+    return g_last_exit_status;
+}
+
+int proc_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < PROC_MAX; i++)
+        if (g_procs[i].state != PROC_STATE_FREE)
+            n++;
+    return n;
+}
+
+const process_t *proc_find(int pid)
+{
+    return proc_find_mut(pid);
+}
+
+const process_t *proc_at(int slot)
+{
+    if (slot < 0 || slot >= PROC_MAX)
+        return 0;
+    return &g_procs[slot];
+}
+
+const char *proc_state_name(proc_state_t state)
+{
+    switch (state) {
+    case PROC_STATE_FREE:    return "free";
+    case PROC_STATE_READY:   return "ready";
+    case PROC_STATE_RUNNING: return "running";
+    case PROC_STATE_ZOMBIE:  return "zombie";
+    default:                 return "?";
+    }
+}
+
+int proc_task_id(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+    if (!p)
+        return -1;
+    return p->task_id;
+}
+
+int proc_bind_task(int pid, int task_id)
+{
+    process_t *p = proc_find_mut(pid);
+    if (!p || task_id < 0)
+        return -1;
+    p->task_id = task_id;
+    return 0;
+}
+
+int proc_fork(int parent_pid)
+{
+    process_t *parent = proc_find_mut(parent_pid);
+    process_t *child;
+    int slot;
+    int pid;
+
+    if (!parent || parent->state == PROC_STATE_FREE ||
+        parent->state == PROC_STATE_ZOMBIE)
+        return -1;
+    slot = proc_alloc_slot();
+    if (slot < 0)
+        return -1;
+    pid = proc_alloc_pid();
+    if (pid < 0)
+        return -1;
+    child = &g_procs[slot];
+    child->pid = pid;
+    child->ppid = parent->pid;
+    child->pgid = parent->pgid;
+    child->state = PROC_STATE_READY;
+    child->exit_code = 0;
+    child->task_id = 0;
+    child->priority = parent->priority;
+    proc_copy_name(child->name, parent->name);
+    child->entry = parent->entry;
+    child->arg = parent->arg;
+    return pid;
+}
+
+int proc_exec(int pid, const char *name, proc_entry_t entry, void *arg)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state != PROC_STATE_READY || p->task_id != 0)
+        return -1;
+    if (!name || !entry)
+        return -1;
+    proc_copy_name(p->name, name);
+    p->entry = entry;
+    p->arg = arg;
+    p->exit_code = 0;
+    return 0;
+}
+
+int proc_exit(int pid, int status)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return -1;
+    if (p->state == PROC_STATE_ZOMBIE)
+        return 0;
+    p->state = PROC_STATE_ZOMBIE;
+    p->exit_code = status;
+    p->task_id = 0; /* scheduler slot is free to reuse; zombie keeps pid only */
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state != PROC_STATE_FREE &&
+            g_procs[i].pid != pid && g_procs[i].ppid == pid)
+            g_procs[i].ppid = PROC_PID_INIT;
+    }
+    return 0;
+}
+
+void proc_exit_current(int status)
+{
+    int pid = proc_current_pid();
+
+    if (pid > PROC_PID_INIT) {
+        if (proc_exit(pid, status) != 0)
+            g_last_exit_status = status;
+    } else {
+        g_last_exit_status = status;
+    }
+}
+
+int proc_wait(int parent_pid, int target, int *status_out)
+{
+    process_t *parent = proc_find_mut(parent_pid);
+
+    if (!parent || parent->state == PROC_STATE_FREE)
+        return -1;
+    for (int i = 0; i < PROC_MAX; i++) {
+        process_t *p = &g_procs[i];
+        int matches;
+        if (p->state == PROC_STATE_FREE || p->ppid != parent_pid)
+            continue;
+        if (target > 0)
+            matches = (p->pid == target);
+        else if (target < 0)
+            matches = (p->pgid == -target);
+        else
+            matches = 1;
+        if (!matches)
+            continue;
+        if (p->state == PROC_STATE_ZOMBIE) {
+            int cpid = p->pid;
+            if (status_out)
+                *status_out = p->exit_code;
+            proc_release_user_vm(p);
+            proc_clear_slot(p);
+            return cpid;
+        }
+        if (target > 0)
+            return 0;
+        /* Any matching live child means wait would block. */
+        int live = 0;
+        for (int j = i; j < PROC_MAX; j++) {
+            process_t *q = &g_procs[j];
+            if (q->state == PROC_STATE_FREE || q->ppid != parent_pid)
+                continue;
+            if (target < 0 && q->pgid != -target)
+                continue;
+            if (q->state == PROC_STATE_ZOMBIE) {
+                int cpid = q->pid;
+                if (status_out)
+                    *status_out = q->exit_code;
+                proc_release_user_vm(q);
+                proc_clear_slot(q);
+                return cpid;
+            }
+            live = 1;
+        }
+        return live ? 0 : -1;
+    }
+    return -1;
+}
+
+int proc_getppid(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+    if (!p)
+        return -1;
+    return p->ppid;
+}
+
+int proc_group_count(int pgid)
+{
+    int count = 0;
+
+    if (pgid <= 0)
+        return 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state != PROC_STATE_FREE &&
+            g_procs[i].pgid == pgid)
+            count++;
+    }
+    return count;
+}
+
+int proc_setpgid(int caller_pid, int pid, int pgid)
+{
+    process_t *caller = proc_find_mut(caller_pid);
+    process_t *target;
+    int pg_exists;
+
+    if (!caller || caller->state == PROC_STATE_FREE ||
+        caller->state == PROC_STATE_ZOMBIE)
+        return -1;
+    if (pid == 0)
+        pid = caller_pid;
+    target = proc_find_mut(pid);
+    if (!target || target->state == PROC_STATE_FREE ||
+        target->state == PROC_STATE_ZOMBIE)
+        return -1;
+    if (target->pid != caller_pid && target->ppid != caller_pid)
+        return -1;
+    if (pgid == 0)
+        pgid = target->pid;
+    if (pgid < 0)
+        return -1;
+    pg_exists = (pgid == target->pid);
+    if (!pg_exists) {
+        process_t *leader = proc_find_mut(pgid);
+        if (leader && leader->state != PROC_STATE_FREE)
+            pg_exists = 1;
+        if (proc_group_count(pgid) > 0)
+            pg_exists = 1;
+    }
+    if (!pg_exists)
+        return -1;
+    target->pgid = pgid;
+    return 0;
+}
+
+int proc_getpgid(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return -1;
+    return p->pgid;
+}
+
+#ifdef PROC_HOST_TEST
+int proc_spawn_elf(const char *path, unsigned drive)
+{
+    (void)path;
+    (void)drive;
+    return -1;
+}
+
+int proc_current_is_user(void)
+{
+    return 0;
+}
+
+int proc_user_fork_current(void *syscall_regs)
+{
+    (void)syscall_regs;
+    return -1;
+}
+
+int proc_user_exec_current(const char *path, unsigned drive,
+                           uint32_t *cr3_out, uint32_t *frame_out)
+{
+    (void)path;
+    (void)drive;
+    (void)cr3_out;
+    (void)frame_out;
+    return -1;
+}
+
+void proc_set_host_current(int pid)
+{
+    g_host_current_pid = pid;
+}
+#else
+
+/* Layout must match user_resume_ctx in kernel/sched_asm.S. */
+typedef struct user_fork_ctx {
+    uint32_t edi;
+    uint32_t esi;
+    uint32_t ebp;
+    uint32_t ebx;
+    uint32_t edx;
+    uint32_t ecx;
+    uint32_t eax;
+    uint32_t eip;
+    uint32_t eflags;
+    uint32_t esp;
+} user_fork_ctx_t;
+
+static void proc_set_name_from_path(process_t *p, const char *path)
+{
+    const char *base = path ? path : "user";
+    const char *q;
+    for (q = base; *q; q++)
+        if (*q == '/')
+            base = q + 1;
+    proc_copy_name(p->name, base);
+}
+
+static int proc_write_user_frame(vm_space_t *vm, uint32_t entry, uint32_t arg)
+{
+    uint32_t frame_virt = ELF_INITIAL_FRAME_ESP;
+    uint32_t phys = 0;
+    uint32_t *frame;
+    unsigned i;
+
+    if (!vm_translate(vm, frame_virt, &phys, 0))
+        return -1;
+    frame = (uint32_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
+                                    (frame_virt & (VM_PAGE_SIZE - 1u)));
+    for (i = 0; i < 13; i++)
+        frame[i] = 0;
+    frame[4] = arg;        /* EBX: drive argument for crt0/delta_main */
+    frame[10] = entry;     /* EIP */
+    frame[11] = 0x08u;     /* CS */
+    frame[12] = 0x202u;    /* EFLAGS: IF=1 */
+    return 0;
+}
+
+/* Copy the private user PDE (ELF image, stack, context page) into a fresh
+ * address space without marking the parent's pages read-only. Ring-0
+ * programs execute kernel code on their user stack, so a CoW write on a
+ * stack page would need an alternate exception stack; eager copying keeps
+ * both spaces immediately writable while preserving isolation. */
+static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
+{
+    uint32_t va;
+
+    if (vm_user_space_create(child) != VM_OK)
+        return -1;
+    for (va = ELF_PROG_BASE; va < 0x800000u; va += VM_PAGE_SIZE) {
+        uint32_t pphys = 0, cphys = 0;
+        uint8_t *src, *dst;
+        unsigned i;
+
+        if (!vm_translate(parent, va, &pphys, 0))
+            continue;
+        if (vm_user_ensure_page(child, va,
+                                VM_PAGE_WRITABLE | VM_PAGE_USER,
+                                &cphys) != VM_OK)
+            return -1;
+        src = (uint8_t *)(uintptr_t)(pphys & VM_PAGE_MASK);
+        dst = (uint8_t *)(uintptr_t)(cphys & VM_PAGE_MASK);
+        for (i = 0; i < VM_PAGE_SIZE; i++)
+            dst[i] = src[i];
+    }
+    return 0;
+}
+
+static int proc_prepare_fork_space(vm_space_t *space,
+                                   const struct syscall_regs *regs)
+{
+    const uint32_t *raw = (const uint32_t *)(const void *)regs;
+    uint32_t phys = 0, flags = 0;
+    uint8_t *page;
+    uint32_t *frame;
+    user_fork_ctx_t *ctx;
+    unsigned i;
+
+    if (!vm_translate(space, ELF_CTX_PAGE, &phys, &flags) ||
+        !(flags & VM_PAGE_WRITABLE))
+        return -1;
+    page = (uint8_t *)(uintptr_t)(phys & VM_PAGE_MASK);
+    for (i = 0; i < VM_PAGE_SIZE; i++)
+        page[i] = 0;
+
+    /* 13-dword frame: enter user_resume_ctx with EBX = fork context. */
+    frame = (uint32_t *)(void *)page;
+    frame[4] = ELF_CTX_PAGE + 0x100u;
+    frame[10] = (uint32_t)(uintptr_t)user_resume_ctx;
+    frame[11] = 0x08u;
+    frame[12] = 0x002u; /* IF=0 while restoring; user EFLAGS has IF=1 */
+
+    ctx = (user_fork_ctx_t *)(void *)(page + 0x100u);
+    ctx->edi = regs->edi;
+    ctx->esi = regs->esi;
+    ctx->ebp = regs->ebp;
+    ctx->ebx = regs->ebx;
+    ctx->edx = regs->edx;
+    ctx->ecx = regs->ecx;
+    ctx->eax = 0; /* fork() returns 0 in the child */
+    ctx->eip = raw[8];
+    ctx->eflags = raw[10];
+    ctx->esp = (uint32_t)(uintptr_t)regs + 44u; /* after popal+iret */
+    return 0;
+}
+
+int proc_spawn_elf(const char *path, unsigned drive)
+{
+    int pid;
+    process_t *p;
+    vm_space_t *vm;
+    uint32_t entry = 0;
+    uint32_t flags;
+    int tid;
+
+    if (!path || !*path || !vmem_paging_enabled())
+        return -1;
+    pid = proc_fork(PROC_PID_INIT);
+    if (pid <= 0)
+        return -1;
+    p = proc_find_mut(pid);
+    if (!p) {
+        return -1;
+    }
+    vm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
+    if (!vm) {
+        proc_clear_slot(p);
+        return -1;
+    }
+    if (vm_user_space_create(vm) != VM_OK) {
+        kfree(vm);
+        proc_clear_slot(p);
+        return -1;
+    }
+    if (elf_load_into_space(path, vm, &entry) != 0) {
+        vm_space_destroy(vm);
+        kfree(vm);
+        proc_clear_slot(p);
+        return -1;
+    }
+    if (proc_write_user_frame(vm, entry, drive) != 0) {
+        vm_space_destroy(vm);
+        kfree(vm);
+        proc_clear_slot(p);
+        return -1;
+    }
+    proc_set_name_from_path(p, path);
+    p->entry = 0;
+    p->arg = 0;
+    flags = proc_irq_save();
+    tid = sched_create_user_task(p->name, ELF_INITIAL_FRAME_ESP, vm,
+                                 vm->pd_phys, p->priority);
+    if (tid < 0) {
+        proc_irq_restore(flags);
+        vm_space_destroy(vm);
+        kfree(vm);
+        proc_clear_slot(p);
+        return -1;
+    }
+    p->task_id = tid;
+    p->is_user = 1;
+    p->vm = vm;
+    p->page_dir = vm->pd_phys;
+    p->state = PROC_STATE_READY;
+    proc_irq_restore(flags);
+    return pid;
+}
+
+int proc_current_is_user(void)
+{
+    int pid = proc_current_pid();
+    process_t *p = proc_find_mut(pid);
+    return p && p->is_user ? 1 : 0;
+}
+
+int proc_user_fork_current(void *syscall_regs)
+{
+    int ppid = proc_current_pid();
+    process_t *parent = proc_find_mut(ppid);
+    process_t *child;
+    vm_space_t *cvm;
+    int cpid, tid;
+    uint32_t flags;
+
+    if (!parent || !parent->is_user || !parent->vm)
+        return -1;
+    cpid = proc_fork(ppid);
+    if (cpid <= 0)
+        return -1;
+    child = proc_find_mut(cpid);
+    if (!child) {
+        return -1;
+    }
+    cvm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
+    if (!cvm) {
+        proc_clear_slot(child);
+        return -1;
+    }
+    if (proc_clone_user_space((const vm_space_t *)parent->vm, cvm) != 0) {
+        vm_space_destroy(cvm);
+        kfree(cvm);
+        proc_clear_slot(child);
+        return -1;
+    }
+    if (proc_prepare_fork_space(cvm,
+                                (const struct syscall_regs *)syscall_regs) != 0) {
+        vm_space_destroy(cvm);
+        kfree(cvm);
+        proc_clear_slot(child);
+        return -1;
+    }
+    flags = proc_irq_save();
+    tid = sched_create_user_task(child->name, ELF_CTX_PAGE, cvm,
+                                 cvm->pd_phys, parent->priority);
+    if (tid < 0) {
+        proc_irq_restore(flags);
+        vm_space_destroy(cvm);
+        kfree(cvm);
+        proc_clear_slot(child);
+        return -1;
+    }
+    child->task_id = tid;
+    child->is_user = 1;
+    child->vm = cvm;
+    child->page_dir = cvm->pd_phys;
+    child->priority = parent->priority;
+    child->state = PROC_STATE_READY;
+    proc_irq_restore(flags);
+    return cpid;
+}
+
+int proc_user_exec_current(const char *path, unsigned drive,
+                           uint32_t *cr3_out, uint32_t *frame_out)
+{
+    int pid = proc_current_pid();
+    process_t *p = proc_find_mut(pid);
+    vm_space_t *nvm;
+    vm_space_t *old;
+    uint32_t entry = 0;
+
+    if (!p || !p->is_user || !p->vm || !path || !*path ||
+        !cr3_out || !frame_out)
+        return -1;
+    proc_free_old_vm(p);
+    nvm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
+    if (!nvm)
+        return -1;
+    if (vm_user_space_create(nvm) != VM_OK) {
+        kfree(nvm);
+        return -1;
+    }
+    if (elf_load_into_space(path, nvm, &entry) != 0) {
+        vm_space_destroy(nvm);
+        kfree(nvm);
+        return -1;
+    }
+    if (proc_write_user_frame(nvm, entry, drive) != 0) {
+        vm_space_destroy(nvm);
+        kfree(nvm);
+        return -1;
+    }
+    old = (vm_space_t *)p->vm;
+    p->vm = nvm;
+    p->page_dir = nvm->pd_phys;
+    p->vm_old = old;
+    p->is_user = 1;
+    p->exit_code = 0;
+    p->entry = 0;
+    proc_set_name_from_path(p, path);
+    sched_current_set_space(nvm, nvm->pd_phys, ELF_INITIAL_FRAME_ESP);
+    *cr3_out = nvm->pd_phys;
+    *frame_out = ELF_INITIAL_FRAME_ESP;
+    return 0;
+}
+
+static void proc_task_entry(void *arg)
+{
+    int pid = (int)(uintptr_t)arg;
+    process_t *p = proc_find_mut(pid);
+    int status = 0;
+
+    proc_bind_task(pid, sched_current_id());
+    if (p) {
+        p->state = PROC_STATE_RUNNING;
+        if (p->entry)
+            status = p->entry(p->arg);
+    }
+    proc_exit(pid, status);
+    sched_exit_current();
+}
+
+int proc_start(int pid, int priority)
+{
+    process_t *p = proc_find_mut(pid);
+    int tid;
+    int prio;
+
+    if (!p || p->state != PROC_STATE_READY || p->task_id != 0)
+        return -1;
+    prio = priority < 0 ? p->priority : priority;
+    tid = sched_create_task_prio(p->name, proc_task_entry,
+                                 (void *)(uintptr_t)pid, prio);
+    if (tid < 0)
+        return -1;
+    p->priority = prio;
+    p->task_id = tid;
+    return tid;
+}
+
+#endif /* PROC_HOST_TEST */

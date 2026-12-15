@@ -36,9 +36,14 @@ little-endian), который ядро загружает в память по 
 
 Важные ограничения текущей реализации (не баг, а устройство):
 
-- привилегий и изоляции пока нет: загрузчик прыгает в программу в том же
-  ring 0, без отдельной адресной области; указатели в сисколлах ядро не
-  проверяет. Падение программы = зависание/паника всей системы;
+- привилегии остаются ring 0 (без TSS/ring3): каждый ELF получает
+  отдельное адресное пространство (собственный PDE index 1, свой CR3),
+  но mapping ядра доступен из программы, а указатели в сисколлах ядро не
+  проверяет; падение программы = зависание/паника всей системы;
+- user-space `fork`/`exec`/`wait` доступны через `delta_fork()`,
+  `delta_exec()`, `delta_wait()`; `fork` копирует пользовательские
+  страницы (без CoW); `exec` принимает только путь; `pid` shell — 1, у
+  запущенного ELF — `pid >= 2`;
 - файловый ввод-вывод есть в двух видах: целыми файлами
   (`SYS_FILE_READ`/`SYS_FILE_WRITE`) и через дескрипторы
   (`SYS_OPEN`/`SYS_READ`/`SYS_WRITE`/`SYS_CLOSE`/`SYS_LSEEK`, §5) — файл
@@ -147,7 +152,7 @@ deltaos> ./nano.elf /notes.txt
 
 | № | Имя | Аргументы → результат | Смысл |
 |---|---|---|---|
-| 1 | `SYS_EXIT` | — → не возвращается | Завершить программу, вернуться в shell |
+| 1 | `SYS_EXIT` | (status) → не возвращается | Завершить программу с кодом status (фиксируется в `last_exit`), вернуться в shell |
 | 2 | `SYS_PUT_CELL` | (x, y, char, fg, bg) | Написать одну текстовую ячейку VGA |
 | 3 | `SYS_SCREEN_COLS` | — → cols | Видимая ширина консоли в ячейках |
 | 4 | `SYS_SCREEN_ROWS` | — → rows | Высота консоли в ячейках |
@@ -171,7 +176,7 @@ deltaos> ./nano.elf /notes.txt
 | 22 | `SYS_GET_ARGS` | (buffer, capacity) → len | Строка-хвост командной строки после `<program.elf> [device]`, напр. имя файла для nano |
 | 23 | `SYS_GET_TIME` | — → seconds | Unix-время по локальным часам RTC (0 при ошибке) |
 | 24 | `SYS_GET_DATETIME` | (`struct sys_datetime *`) → 1/0 | Календарная дата/время и день недели (0=вс) |
-| 25 | `SYS_GETPID` | — → id | Идентификатор текущей задачи планировщика (task 0/kernel — 1) |
+| 25 | `SYS_GETPID` | — → pid | Идентификатор текущего процесса (init/shell и ELF — 1) |
 | 26 | `SYS_SLEEP` | (milliseconds) | Ожидание на PIT channel 2 |
 | 27 | `SYS_YIELD` | — → 0 | Уступить процессор другой READY-задаче (кооперативный yield, `int 0x81`) |
 | 28 | `SYS_MEM_ALLOC` | (size) → ptr/0 | Выделить память из кучи ядра |
@@ -193,8 +198,19 @@ deltaos> ./nano.elf /notes.txt
 | 44 | `SYS_READ_DIR` | (path, struct sys_dirent *, max_entries) → count/-1 | Перечислить каталог (имя/размер/is_dir) |
 | 45 | `SYS_MOUSE_STATE` | (struct sys_mouse_info *) → 1/0 | Позиция, кнопки и счётчик пакетов PS/2-мыши |
 | 46 | `SYS_GET_CWD` | (buffer, capacity) → len | Текущий каталог shell (абсолютный путь на томе) |
+| 47 | `SYS_GETPPID` | — → ppid | PID родителя текущего процесса (0 для init) |
+| 48 | `SYS_SETPGID` | (pid, pgid) → 0/-1 | Сменить группу процессов (pid 0 = текущий, pgid 0 = pid) |
+| 49 | `SYS_GETPGID` | (pid) → pgid/-1 | Группа процесса (pid 0 = текущий) |
+| 50 | `SYS_FORK` | — → pid/0/-1 | Создать процесс-потомок (0 в потомке) |
+| 51 | `SYS_EXEC` | (path) → -1 при ошибке | Заменить образ текущего ELF (успех не возвращается) |
+| 52 | `SYS_WAIT` | (pid, *status) → pid/-1 | Дождаться и пожинать потомка |
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
+Kernel-API процессов (`proc_fork`/`proc_exec`/`proc_start`/`proc_wait`/
+`proc_exit`, `proc_spawn_elf`/`proc_user_fork_current`/`proc_user_exec_current`)
+находится в `kernel/process.h`; пользовательские ELF работают в
+изолированных адресных пространствах с `pid >= 2` и общаются с ядром
+через `int 0x80` (см. `Documents/os/1.5.1-processes.md`).
 Если добавляешь новый сисколл в ядро — см. §9.
 
 ---
@@ -309,7 +325,10 @@ void *delta_realloc(void *ptr, unsigned size);
 
 uint32_t delta_time(void);          /* Unix-время по RTC, 0 при ошибке */
 int delta_datetime(struct sys_datetime *out);  /* weekday: 0=вс */
-int delta_getpid(void);             /* 1 */
+int delta_getpid(void);             /* PID текущего процесса */
+int delta_getppid(void);            /* PID родителя (0 у init) */
+int delta_setpgid(int pid, int pgid); /* сменить группу процессов */
+int delta_getpgid(int pid);         /* группа процесса */
 void delta_sleep(unsigned milliseconds);
 void delta_yield(void);
 ```

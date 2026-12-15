@@ -253,6 +253,36 @@ int delta_getpid(void)
     return sys_call1(SYS_GETPID, 0);
 }
 
+int delta_getppid(void)
+{
+    return sys_call1(SYS_GETPPID, 0);
+}
+
+int delta_setpgid(int pid, int pgid)
+{
+    return sys_call2(SYS_SETPGID, (uint32_t)pid, (uint32_t)pgid);
+}
+
+int delta_getpgid(int pid)
+{
+    return sys_call1(SYS_GETPGID, (uint32_t)pid);
+}
+
+int delta_fork(void)
+{
+    return sys_call1(SYS_FORK, 0);
+}
+
+int delta_exec(const char *path)
+{
+    return sys_call1(SYS_EXEC, (uint32_t)path);
+}
+
+int delta_wait(int pid, int *status)
+{
+    return sys_call2(SYS_WAIT, (uint32_t)pid, (uint32_t)status);
+}
+
 void delta_sleep(unsigned milliseconds)
 {
     (void)sys_call1(SYS_SLEEP, milliseconds);

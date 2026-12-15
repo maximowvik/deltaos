@@ -1,34 +1,26 @@
-/* kernel/elf.c — minimal ELF32 loader for user programs (the ELF programs in programs/).
+/* kernel/elf.c — minimal ELF32 loader for isolated user programs.
  *
  * The whole file is read into a scratch buffer high above the program
- * area, each PT_LOAD segment is copied to its p_vaddr and the BSS tail
- * (p_memsz > p_filesz) is zeroed, then control jumps to e_entry on the
- * program stack via elf_run_entry (kernel/syscall_asm.S). There is no
- * paging and no ring separation yet: segments keep their link
-
- * and talk to the kernel through int 0x80 (kernel/syscall.c).
- *
- * The previous kernel/elf.c in this repository was never linked into
- * the kernel and misparsed ELF headers; this replaces it.
+ * area, each PT_LOAD segment is copied into pages of a fresh user
+ * address space (mapped through vm_user_ensure_page) and the BSS tail
+ * (p_memsz > p_filesz) is zeroed. User stack and fork context page are
+ * mapped too. process.c then creates a scheduler task for the process;
+ * its instruction fetch/data accesses use the private PDE index 1 while
+ * kernel mappings stay shared for syscalls and interrupts.
  */
 #include "elf.h"
 #include "drivers/video/vga.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/fatfs/string.h"
 #include "physmem.h"
+#include "process.h"
+#include "sched.h"
 #include <stddef.h>
 #include <stdint.h>
 
-/* Program load area: 0x400000..0x800000. The top 64 KiB are stack. */
-#define PROG_BASE       0x400000u
-#define PROG_STACK_TOP  0x800000u
-#define PROG_LOAD_LIMIT (PROG_STACK_TOP - 0x10000u)
 /* Scratch area for the raw file, well clear of the program area. */
 #define ELF_FILE_BUF    ((void *)(uintptr_t)0x1000000u)
 #define ELF_FILE_CAP    0x200000u /* 2 MiB */
-
-extern void elf_run_entry(unsigned int entry, unsigned int stack_top,
-                          unsigned int arg);
 
 /* Command-line tail forwarded to the user program (the shell parses the
  * "<program.elf> <args>" line). The current contract keeps `arg` as the
@@ -57,7 +49,9 @@ const char *elf_get_prog_args(void)
 
 void elf_reserve_memory(void)
 {
-    physmem_reserve(PROG_BASE, PROG_STACK_TOP);
+    /* Keep kernel frames out of PDE index 1 (0x400000..0x7FFFFF) so
+     * identity accesses to physical frames never alias user virtual pages. */
+    physmem_reserve(0x400000u, 0x800000u);
     physmem_reserve((uint32_t)(uintptr_t)ELF_FILE_BUF,
                     (uint32_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
 }
@@ -103,14 +97,55 @@ static void elf_error(const char *what, const char *path)
     print_string("\n", VGA_LIGHTRED, COLOR_DEFAULT);
 }
 
-int elf_load_and_run(const char *path, unsigned int arg)
+static int elf_ensure_segment_pages(vm_space_t *space, uint32_t start,
+                                    uint32_t end)
+{
+    uint32_t va = start & VM_PAGE_MASK;
+
+    while (va < end) {
+        if (vm_user_ensure_page(space, va,
+                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK)
+            return -1;
+        if (va > 0xFFFFFFFFu - VM_PAGE_SIZE)
+            break;
+        va += VM_PAGE_SIZE;
+    }
+    return 0;
+}
+
+static int elf_copy_to_space(vm_space_t *space, uint32_t vaddr,
+                             const uint8_t *src, uint32_t len)
+{
+    uint32_t off = 0;
+
+    while (off < len) {
+        uint32_t va = vaddr + off;
+        uint32_t phys = 0, chunk;
+        uint8_t *dst;
+
+        if (!vm_translate(space, va, &phys, 0))
+            return -1;
+        chunk = VM_PAGE_SIZE - (va & (VM_PAGE_SIZE - 1u));
+        if (chunk > len - off)
+            chunk = len - off;
+        dst = (uint8_t *)(uintptr_t)phys;
+        for (uint32_t i = 0; i < chunk; i++)
+            dst[i] = src ? src[i] : 0;
+        off += chunk;
+    }
+    return 0;
+}
+
+int elf_load_into_space(const char *path, vm_space_t *space,
+                        uint32_t *entry_out)
 {
     elf32_ehdr_t *ehdr;
     unsigned int file_len = 0;
     unsigned int i;
     int entry_ok = 0;
 
-    if (!path || !*path) return -1;
+    if (!path || !*path || !space || !entry_out)
+        return -1;
     if (!fs_read_file_full(path, ELF_FILE_BUF, ELF_FILE_CAP, &file_len)) {
         elf_error("cannot open or read file", path);
         return -1;
@@ -145,12 +180,10 @@ int elf_load_and_run(const char *path, unsigned int arg)
             (const elf32_phdr_t *)((const uint8_t *)ELF_FILE_BUF +
                                    ehdr->e_phoff +
                                    i * sizeof(elf32_phdr_t));
-        uint8_t *dst;
         const uint8_t *src;
+        uint32_t seg_end;
+
         if (ph->p_type != PT_LOAD) continue;
-        /* Empty segment (e.g. a program with no .data/.bss gets a
-         * zero-length RW PT_LOAD at vaddr 0 from the linker): it maps
-         * no bytes, so skip it before the load-area bounds check. */
         if (ph->p_memsz == 0 && ph->p_filesz == 0) continue;
         if (ph->p_filesz > ph->p_memsz ||
             ph->p_offset > file_len ||
@@ -158,16 +191,30 @@ int elf_load_and_run(const char *path, unsigned int arg)
             elf_error("segment extends past end of file", path);
             return -1;
         }
-        if (ph->p_vaddr < PROG_BASE || ph->p_vaddr > PROG_LOAD_LIMIT ||
-            ph->p_memsz > PROG_LOAD_LIMIT - ph->p_vaddr) {
+        if (ph->p_vaddr < ELF_PROG_BASE || ph->p_vaddr >= ELF_LOAD_LIMIT ||
+            ph->p_memsz > ELF_LOAD_LIMIT - ph->p_vaddr) {
             elf_error("segment outside the program load area", path);
             return -1;
         }
-        dst = (uint8_t *)(uintptr_t)ph->p_vaddr;
+        if (ph->p_memsz == 0)
+            continue;
+        seg_end = ph->p_vaddr + ph->p_memsz;
+        if (elf_ensure_segment_pages(space, ph->p_vaddr, seg_end) != 0) {
+            elf_error("out of memory mapping segments", path);
+            return -1;
+        }
         src = (const uint8_t *)ELF_FILE_BUF + ph->p_offset;
-        memcpy(dst, src, ph->p_filesz);
-        if (ph->p_memsz > ph->p_filesz)
-            memset(dst + ph->p_filesz, 0, ph->p_memsz - ph->p_filesz);
+        if (ph->p_filesz &&
+            elf_copy_to_space(space, ph->p_vaddr, src, ph->p_filesz) != 0) {
+            elf_error("segment copy failed", path);
+            return -1;
+        }
+        if (ph->p_memsz > ph->p_filesz &&
+            elf_copy_to_space(space, ph->p_vaddr + ph->p_filesz, 0,
+                              ph->p_memsz - ph->p_filesz) != 0) {
+            elf_error("bss zeroing failed", path);
+            return -1;
+        }
         if (ehdr->e_entry >= ph->p_vaddr &&
             ehdr->e_entry < ph->p_vaddr + ph->p_filesz)
             entry_ok = 1;
@@ -177,6 +224,41 @@ int elf_load_and_run(const char *path, unsigned int arg)
         return -1;
     }
 
-    elf_run_entry(ehdr->e_entry, PROG_STACK_TOP, arg);
+    for (i = 0; i < ELF_STACK_PAGES; i++) {
+        uint32_t va = ELF_STACK_TOP - (i + 1u) * VM_PAGE_SIZE;
+        if (vm_user_ensure_page(space, va,
+                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+            elf_error("out of memory mapping stack", path);
+            return -1;
+        }
+    }
+    if (vm_user_ensure_page(space, ELF_CTX_PAGE,
+                            VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+        elf_error("out of memory mapping context page", path);
+        return -1;
+    }
+    *entry_out = ehdr->e_entry;
     return 0;
+}
+
+int elf_load_and_run(const char *path, unsigned int arg)
+{
+    int pid;
+
+    if (!vmem_paging_enabled()) {
+        elf_error("paging is required to run programs", path ? path : "?");
+        return -1;
+    }
+    pid = proc_spawn_elf(path, arg);
+    if (pid < 0)
+        return -1;
+    for (;;) {
+        int status = 0;
+        int r = proc_wait(PROC_PID_INIT, pid, &status);
+        if (r == pid)
+            return 0;
+        if (r < 0)
+            return -1;
+        sched_yield();
+    }
 }

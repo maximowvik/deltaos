@@ -171,6 +171,8 @@ int vm_space_create(vm_space_t *space, const vm_ops_t *ops)
     space->pd_phys = 0;
     space->ops = *ops;
     space->ready = false;
+    for (uint32_t i = 0; i < VM_PD_ENTRIES; i++)
+        space->owned_pd[i] = 0;
 
     phys = alloc_frame_zeroed(space);
     if (phys == 0)
@@ -188,6 +190,8 @@ int vm_space_init(vm_space_t *space, uint32_t pd_phys, const vm_ops_t *ops)
     space->pd_phys = pd_phys;
     space->ops = *ops;
     space->ready = true;
+    for (uint32_t i = 0; i < VM_PD_ENTRIES; i++)
+        space->owned_pd[i] = 1;
     return VM_OK;
 }
 
@@ -204,7 +208,7 @@ void vm_space_destroy(vm_space_t *space)
         for (i = 0; i < VM_PD_ENTRIES; i++) {
             uint32_t pde = pd->entries[i];
             vm_page_table_t *pt;
-            if (!(pde & VM_PAGE_PRESENT))
+            if (!(pde & VM_PAGE_PRESENT) || !space->owned_pd[i])
                 continue;
             pt = pt_of(space, pde);
             if (pt) {
@@ -257,6 +261,7 @@ int map_memory(vm_space_t *space, uint32_t virt, uint32_t phys, uint32_t flags)
             return VM_ERR_NOMEM;
         pd->entries[idx] = pt_phys | VM_PAGE_PRESENT | VM_PAGE_WRITABLE |
                            (flags & VM_PAGE_USER);
+        space->owned_pd[idx] = 1;
         pt = pt_of(space, pd->entries[idx]);
     } else {
         pt = pt_of(space, pde);
@@ -302,9 +307,12 @@ int unmap_memory(vm_space_t *space, uint32_t virt)
     *pte = 0;
     release_entry(space, entry);
     if (pt_is_empty(pt)) {
-        pd->entries[pd_index(virt)] = 0;
-        if (space->ops.free_frame)
-            space->ops.free_frame(space->ops.ud, pt_phys);
+        uint32_t idx = pd_index(virt);
+        if (space->owned_pd[idx]) {
+            pd->entries[idx] = 0;
+            if (space->ops.free_frame)
+                space->ops.free_frame(space->ops.ud, pt_phys);
+        }
     }
     vm_tlb_flush_page(virt);
     return VM_OK;
@@ -417,6 +425,8 @@ static void fork_rollback(vm_space_t *parent, vm_space_t *child)
     if (cpd && ppd) {
         for (i = 0; i < VM_PD_ENTRIES; i++) {
             vm_page_table_t *cpt, *ppt;
+            if (!child->owned_pd[i] || !parent->owned_pd[i])
+                continue;
             if (!(cpd->entries[i] & VM_PAGE_PRESENT) ||
                 !(ppd->entries[i] & VM_PAGE_PRESENT))
                 continue;
@@ -452,6 +462,8 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
     child->pd_phys = 0;
     child->ops = parent->ops;
     child->ready = false;
+    for (i = 0; i < VM_PD_ENTRIES; i++)
+        child->owned_pd[i] = 0;
     child->pd_phys = alloc_frame_zeroed(child);
     if (child->pd_phys == 0)
         return VM_ERR_NOMEM;
@@ -471,6 +483,11 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
 
         if (!(ppde & VM_PAGE_PRESENT))
             continue;
+        if (!parent->owned_pd[i]) {
+            cpd->entries[i] = ppde;
+            child->owned_pd[i] = 0;
+            continue;
+        }
         ppt = pt_of(parent, ppde);
         if (!ppt) {
             fork_rollback(parent, child);
@@ -544,6 +561,7 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
         cpd->entries[i] = child_pt_phys |
             (ppde & (VM_PAGE_PRESENT | VM_PAGE_WRITABLE | VM_PAGE_USER |
                      VM_PAGE_PWT | VM_PAGE_PCD | VM_PAGE_ACCESSED));
+        child->owned_pd[i] = 1;
     }
     rc = VM_OK;
     return rc;
@@ -642,6 +660,7 @@ bool vm_handle_page_fault(vm_space_t *space, uint32_t addr, uint32_t err_code)
 #include "printk.h"
 
 static vm_space_t g_kernel_space;
+vm_space_t *volatile vmem_current_ptr;
 static bool g_vmem_ready;
 static bool g_paging_on;
 
@@ -661,6 +680,75 @@ static void kernel_free_frame(void *ud, uint32_t phys)
 {
     (void)ud;
     free_page(phys);
+}
+
+int vm_user_space_create(vm_space_t *space)
+{
+    vm_page_directory_t *ppd, *cpd;
+    uint32_t phys, i;
+
+    if (!space || !g_vmem_ready || !g_paging_on)
+        return VM_ERR_INVAL;
+    if (!g_kernel_space.ready)
+        return VM_ERR_INVAL;
+    space->pd_phys = 0;
+    space->ops = g_kernel_space.ops;
+    space->ready = false;
+    for (i = 0; i < VM_PD_ENTRIES; i++)
+        space->owned_pd[i] = 0;
+    phys = alloc_frame_zeroed(space);
+    if (phys == 0)
+        return VM_ERR_NOMEM;
+    space->pd_phys = phys;
+    space->ready = true;
+    ppd = pd_of(&g_kernel_space);
+    cpd = pd_of(space);
+    if (!ppd || !cpd) {
+        vm_space_destroy(space);
+        return VM_ERR_INVAL;
+    }
+    for (i = 0; i < VM_PD_ENTRIES; i++) {
+        if (i == VM_USER_PD_INDEX) {
+            cpd->entries[i] = 0;
+            space->owned_pd[i] = 0;
+        } else if (ppd->entries[i] & VM_PAGE_PRESENT) {
+            cpd->entries[i] = ppd->entries[i];
+            space->owned_pd[i] = 0;
+        } else {
+            cpd->entries[i] = 0;
+            space->owned_pd[i] = 0;
+        }
+    }
+    return VM_OK;
+}
+
+int vm_user_ensure_page(vm_space_t *space, uint32_t virt, uint32_t flags,
+                        uint32_t *phys_out)
+{
+    uint32_t phys, existing, fl;
+    int rc;
+
+    if (!space || !space->ready)
+        return VM_ERR_INVAL;
+    virt &= VM_PAGE_MASK;
+    if (vm_translate(space, virt, &existing, &fl)) {
+        if (phys_out)
+            *phys_out = existing & VM_PAGE_MASK;
+        return VM_OK;
+    }
+    phys = alloc_frame_zeroed(space);
+    if (phys == 0)
+        return VM_ERR_NOMEM;
+    rc = map_memory(space, virt, phys,
+                    flags | VM_PAGE_WRITABLE | VM_PAGE_USER);
+    if (rc != VM_OK) {
+        if (space->ops.free_frame)
+            space->ops.free_frame(space->ops.ud, phys);
+        return rc;
+    }
+    if (phys_out)
+        *phys_out = phys;
+    return VM_OK;
 }
 
 /* Замапить identity-диапазон [start, end) целиком, по одной таблице
@@ -801,12 +889,32 @@ bool vmem_paging_enabled(void)
 
 vm_space_t *vmem_current_space(void)
 {
+    if (!g_vmem_ready)
+        return 0;
+    return vmem_current_ptr ? vmem_current_ptr : &g_kernel_space;
+}
+
+vm_space_t *vmem_kernel_space(void)
+{
     return g_vmem_ready ? &g_kernel_space : 0;
 }
 
 uint32_t vmem_kernel_pd_phys(void)
 {
     return g_vmem_ready ? g_kernel_space.pd_phys : 0;
+}
+
+void vmem_set_current_space(vm_space_t *space)
+{
+    vmem_current_ptr = space ? space : (g_vmem_ready ? &g_kernel_space : 0);
+}
+
+void vmem_switch_space(vm_space_t *space)
+{
+    if (!space || !space->ready || !g_paging_on)
+        return;
+    __asm__ volatile("mov %0, %%cr3" : : "r"(space->pd_phys) : "memory");
+    vmem_current_ptr = space;
 }
 
 bool vmem_init(void)
@@ -850,6 +958,7 @@ bool vmem_init(void)
     if (vm_space_create(&g_kernel_space, &ops) != VM_OK)
         return false;
     g_vmem_ready = true; /* обработчик #PF уже может спрашивать пространство */
+    vmem_current_ptr = &g_kernel_space;
 
     /* Полная identity-карта [0, 4 GiB): все существующие драйверы
      * (ACPI с таблицами у верха RAM, AHCI/MMIO выше RAM, ELF-области,
@@ -871,6 +980,7 @@ bool vmem_init(void)
         klog_print(KLOG_ERR, "[vmem] identity map failed, paging stays off\n");
         vm_space_destroy(&g_kernel_space);
         g_vmem_ready = false;
+        vmem_current_ptr = 0;
         return false;
     }
 
@@ -889,6 +999,7 @@ bool vmem_init(void)
             klog_print(KLOG_ERR, "[vmem] framebuffer map failed, paging stays off\n");
             vm_space_destroy(&g_kernel_space);
             g_vmem_ready = false;
+            vmem_current_ptr = 0;
             return false;
         }
     }

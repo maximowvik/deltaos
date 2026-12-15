@@ -20,6 +20,8 @@
 #include "pic.h"
 #include "timer.h"
 #include "sched.h"
+#include "smp.h"
+#include "process.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
@@ -214,9 +216,21 @@ int main(void)
         }
     }
 
-    /* Базовый планировщик (пункт 1.4.1): регистрируем boot-контекст как
-     * task 0 (id 1) до включения таймерных прерываний. */
-    sched_init();
+    /* SMP-топология (пункт 1.4.3): CPU из ACPI MADT/CPUID; per-CPU
+     * планировщик инициализируется до включения таймерных прерываний.
+     * Фактически исполняет задачи BSP, поэтому новые задачи по умолчанию
+     * привязаны к CPU 0. */
+    {
+        int cpu_count = smp_init();
+        sched_configure_cpus(cpu_count);
+        sched_init();
+        sched_set_default_affinity(0x1u);
+        proc_init();
+        klog_print(KLOG_INFO,
+                   "[smp] cpus=%d present=%d online=%d hw=%d madt=%d apic=0x%x\n",
+                   smp_cpu_count(), smp_present_count(), smp_online_count(),
+                   smp_hw_count(), smp_madt_found(), smp_apic_base());
+    }
 
     /* PIC (пункт 1.3.1 TODO): настраиваем 8259A, включаем IRQ0 (таймер). */
     pic_init();

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""QEMU integration test for the basic preemptive scheduler (TODO 1.4.1).
+"""QEMU integration test for the scheduler (TODO 1.4.1/1.4.2).
 
-Boots the default image, checks the `sched` diagnostic command and runs
-`schedtest` twice. The test workers are kernel tasks with their own
-stacks; they spin without yielding, so the observed `preempts` counter
-proves that the timer IRQ0 actually preempts running tasks. The second
-run also exercises reuse of terminated PCB slots/stacks.
+Boots the default image, checks the `sched` diagnostic command, runs
+`schedtest` twice and then `mlfqtest`. The test workers are kernel tasks
+with their own stacks; they spin without yielding, so the observed
+`preempts` counter proves that timer IRQ0 preempts running tasks. The
+second `schedtest` run exercises reuse of terminated PCB slots/stacks.
+`mlfqtest` checks high/low priority ordering, demotion and aging.
 
 Only the Python standard library is used; QMP/serial helpers come from
 test_status_qemu.py. Run from any directory:
@@ -66,10 +67,12 @@ def run(directory):
 
             out = guest.type_command("sched")
             check(re.search(rb"SCHED: current=1 tasks=1 switches=0 "
-                            rb"preempts=0 ticks=\d+", out) is not None,
+                            rb"preempts=0 ticks=\d+ ready=0 top=-1 "
+                            rb"prom=0 dem=0 aging=0", out) is not None,
                   f"unexpected initial `sched` output: {out!r}")
-            check(b"name=kernel state=running" in out,
-                  f"kernel task not listed as running: {out!r}")
+            check(b"name=kernel state=running" in out and
+                  b"prio=120 base=120 wait=0" in out,
+                  f"kernel task not listed as running at priority 120: {out!r}")
 
             for run_no in (1, 2):
                 out = guest.type_command("schedtest")
@@ -84,12 +87,24 @@ def run(directory):
                 check(switches > 0 and preempts > 0,
                       f"run {run_no}: no timer preemption observed: {out!r}")
 
+            out = guest.type_command("mlfqtest")
+            match = re.search(
+                rb"MLFQ TEST: PASS first=1 hi=(\d+) lo=(\d+) "
+                rb"dem=(\d+) prom=(\d+) aging=(\d+)", out)
+            check(match is not None,
+                  f"mlfqtest failed: {out!r}")
+            hi, lo, dem, prom, aging = (int(x) for x in match.groups())
+            check(hi > 0 and lo > 0,
+                  f"mlfq workers did not run: {out!r}")
+            check(dem > 0 and prom > 0 and aging > 0,
+                  f"no MLFQ demotion/aging observed: {out!r}")
+
             # The shell must remain responsive and still be task 1.
             out = guest.type_command("sched")
             check(re.search(rb"SCHED: current=1 ", out) is not None and
                   b"name=kernel state=running" in out,
-                  f"shell not healthy after schedtest: {out!r}")
-            print("PASS: scheduler timer preemption and cooperative yield",
+                  f"shell not healthy after tests: {out!r}")
+            print("PASS: scheduler timer preemption, yield and MLFQ aging",
                   flush=True)
         finally:
             process.terminate()

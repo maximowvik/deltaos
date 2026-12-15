@@ -1,4 +1,4 @@
-/* Host tests for the basic scheduler policy (TODO 1.4.1).
+/* Host tests for the scheduler policy (TODO 1.4.1/1.4.2).
  *
  * Compiled with -DSCHED_HOST_TEST together with kernel/sched.c. The
  * architecture-dependent parts (stack switch in idt_asm.S, int 0x81,
@@ -162,6 +162,291 @@ static int test_cooperative_yield(void)
     return 0;
 }
 
+static int test_mlfq_priority_queues(void)
+{
+    uint32_t frame[13];
+    reset_host_stacks();
+    sched_init();
+    CHECK(sched_ready_count() == 0, "no ready tasks after init");
+    CHECK(sched_highest_ready_priority() == -1, "no highest priority");
+    CHECK(sched_task_at(0)->priority == SCHED_PRIO_DEFAULT &&
+          sched_task_at(0)->base_priority == SCHED_PRIO_DEFAULT,
+          "kernel default priority");
+
+    int high = sched_create_task_prio("high", worker_a, 0, 10);
+    int mid = sched_create_task_prio("mid", worker_a, 0, 90);
+    int low = sched_create_task_prio("low", worker_a, 0, 139);
+    CHECK(high == 2 && mid == 3 && low == 4, "priority task ids");
+    CHECK(sched_ready_count() == 3, "ready count after create");
+    CHECK(sched_queue_depth(10) == 1 && sched_queue_depth(90) == 1 &&
+          sched_queue_depth(139) == 1, "per-priority queue depths");
+    CHECK(sched_highest_ready_priority() == 10, "highest ready priority");
+    CHECK(sched_task_at(high - 1)->priority == 10 &&
+          sched_task_at(mid - 1)->priority == 90 &&
+          sched_task_at(low - 1)->priority == 139, "task priorities");
+    CHECK(sched_get_priority(high) == 10 &&
+          sched_get_priority(low) == 139, "get priority");
+    CHECK(sched_set_priority(high, -100) == 0 &&
+          sched_task_at(high - 1)->priority == SCHED_PRIO_MIN &&
+          sched_queue_depth(SCHED_PRIO_MIN) == 1 &&
+          sched_queue_depth(10) == 0, "clamp low priority");
+    CHECK(sched_set_priority(high, 1000) == 0 &&
+          sched_task_at(high - 1)->priority == SCHED_PRIO_MAX &&
+          sched_queue_depth(SCHED_PRIO_MAX) == 2 &&
+          sched_queue_depth(SCHED_PRIO_MIN) == 0, "clamp high priority");
+    CHECK(sched_set_priority(999, 50) == -1, "invalid priority id");
+    CHECK(sched_get_priority(999) == -1, "get invalid priority id");
+
+    /* Restore distinct priorities: 10 (high), 90 (mid), 139 (low). */
+    CHECK(sched_set_priority(high, 10) == 0, "restore high priority");
+    CHECK(sched_get_priority(1) == SCHED_PRIO_DEFAULT, "kernel priority query");
+    CHECK(sched_set_priority(1, 139) == 0, "move kernel to lowest priority");
+    sched_set_irq_frame(frame);
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == high, "highest priority runs first");
+    sched_switch_esp = 0;
+
+    CHECK(sched_set_priority(high, 139) == 0, "demote running high task");
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == mid, "middle priority runs next");
+    sched_switch_esp = 0;
+
+    CHECK(sched_set_priority(mid, 139) == 0, "demote running middle task");
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == low, "lowest priority runs after demotions");
+    sched_switch_esp = 0;
+
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == 1, "yield returns to kernel");
+    sched_switch_esp = 0;
+
+    /* A READY task changes queue when its priority changes. */
+    CHECK(sched_queue_depth(139) == 3, "three tasks at priority 139");
+    CHECK(sched_set_priority(low, 5) == 0, "boost READY low task");
+    CHECK(sched_queue_depth(139) == 2 && sched_queue_depth(5) == 1,
+          "queue moved on priority change");
+    CHECK(sched_highest_ready_priority() == 5, "boosted task is highest");
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == low, "priority change affects selection");
+    sched_switch_esp = 0;
+    return 0;
+}
+
+static int test_mlfq_demotion(void)
+{
+    uint32_t frame[13];
+    reset_host_stacks();
+    sched_init();
+
+    int a = sched_create_task_prio("a", worker_a, 0, 95);
+    int b = sched_create_task_prio("b", worker_a, 0, 100);
+    CHECK(a == 2 && b == 3, "demotion task ids");
+    sched_set_irq_frame(frame);
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == a, "yield to A (95)");
+    sched_switch_esp = 0;
+
+    sched_tick();
+    CHECK(sched_current_id() == a && sched_task_at(a - 1)->priority == 95 &&
+          sched_demotion_count() == 0, "no demotion before quantum expiry");
+    sched_tick();
+    CHECK(sched_current_id() == b, "demoted A gives way to B (100)");
+    CHECK(sched_task_at(a - 1)->priority == 105 &&
+          sched_task_at(a - 1)->demotions == 1,
+          "A demoted by SCHED_DEMOTE_STEP");
+    CHECK(sched_demotion_count() == 1, "global demotion count");
+    CHECK(sched_preempt_count() == 1 && sched_switch_count() == 2,
+          "preempt and switch counts after demotion");
+
+    /* A lone running task must not be demoted on quantum expiry. */
+    reset_host_stacks();
+    sched_init();
+    sched_set_irq_frame(frame);
+    sched_tick();
+    sched_tick();
+    CHECK(sched_current_id() == 1, "lone task stays current");
+    CHECK(sched_task_at(0)->priority == SCHED_PRIO_DEFAULT &&
+          sched_demotion_count() == 0, "lone task is not demoted");
+    return 0;
+}
+
+static int test_mlfq_aging(void)
+{
+    uint32_t frame[13];
+    reset_host_stacks();
+    sched_init();
+
+    int high = sched_create_task_prio("high", worker_a, 0, 0);
+    int low = sched_create_task_prio("low", worker_a, 0, 100);
+    CHECK(high == 2 && low == 3, "aging task ids");
+    sched_set_irq_frame(frame);
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == high, "high priority starts");
+    sched_switch_esp = 0;
+
+    sched_tick();
+    CHECK(sched_task_at(low - 1)->wait_ticks == 1,
+          "READY task wait ticks increment");
+    CHECK(sched_task_at(low - 1)->priority == 100,
+          "no aging before threshold");
+
+    for (int i = 1; i < (int)SCHED_AGING_TICKS; i++) {
+        sched_tick();
+        sched_switch_esp = 0;
+    }
+    CHECK(sched_current_id() == high, "high priority still runs");
+    CHECK(sched_task_at(low - 1)->wait_ticks == 0,
+          "aging wait counter reset");
+    CHECK(sched_task_at(low - 1)->priority == 80,
+          "low priority promoted by SCHED_AGING_STEP");
+    CHECK(sched_task_at(low - 1)->promotions == 1,
+          "per-task promotion count");
+    CHECK(sched_aging_count() >= 1 && sched_promotion_count() >= 1,
+          "global aging/promotion counters");
+    CHECK(sched_demotion_count() >= 1,
+          "high task demoted while running");
+
+    /* Aging guarantees that the low-priority task eventually runs. */
+    int ran_low = 0;
+    for (int i = 0; i < 64; i++) {
+        sched_tick();
+        sched_switch_esp = 0;
+        if (sched_current_id() == low) {
+            ran_low = 1;
+            break;
+        }
+    }
+    CHECK(ran_low, "aging prevents starvation of low-priority task");
+    sched_tick();
+    sched_switch_esp = 0;
+    CHECK(sched_task_at(low - 1)->ticks > 0,
+          "aged low-priority task receives CPU time");
+    return 0;
+}
+
+static int test_smp_per_cpu_scheduling(void)
+{
+    reset_host_stacks();
+    sched_configure_cpus(2);
+    sched_init();
+    CHECK(sched_cpu_count() == 2, "two logical CPUs");
+    CHECK(sched_current_id() == 1 && sched_current_cpu() == 0,
+          "BSP running kernel task");
+    CHECK(sched_cpu_current_id(1) == 0 && sched_cpu_load(1) == 0,
+          "second CPU idle");
+    CHECK(sched_default_affinity() == 0x3u, "default affinity all CPUs");
+
+    int a = sched_create_task("a", worker_a, 0);
+    int b = sched_create_task("b", worker_b, 0);
+    CHECK(a == 2 && b == 3, "SMP task ids");
+    CHECK(sched_task_at(a - 1)->cpu == 1,
+          "first task placed on least-loaded CPU 1");
+    CHECK(sched_task_at(b - 1)->cpu == 0,
+          "second task placed on CPU 0");
+    CHECK(sched_get_affinity(a) == 0x3u, "default affinity mask");
+    CHECK(sched_cpu_ready_count(1) == 1 && sched_cpu_ready_count(0) == 1,
+          "per-CPU READY queues");
+
+    /* Move B to CPU 1 to have two READY tasks on that CPU. */
+    CHECK(sched_set_affinity(b, 0x2u) == 0, "pin B to CPU 1");
+    CHECK(sched_task_at(b - 1)->cpu == 1 &&
+          sched_cpu_ready_count(1) == 2 &&
+          sched_cpu_ready_count(0) == 0, "B migrated to CPU 1");
+    CHECK(sched_task_at(b - 1)->affinity_mask == 0x2u, "B affinity stored");
+
+    CHECK(sched_tick_cpu(1) == a, "CPU 1 starts first queued task A");
+    CHECK(sched_cpu_current_id(1) == a && sched_current_id() == 1,
+          "per-CPU current tasks are independent");
+    CHECK(sched_task_at(a - 1)->state == SCHED_STATE_RUNNING &&
+          sched_task_at(b - 1)->state == SCHED_STATE_READY,
+          "states after logical CPU 1 tick");
+    CHECK(sched_switch_esp == 0,
+          "logical CPU tick does not touch BSP switch_esp");
+
+    CHECK(sched_yield_cpu(1) == b, "CPU 1 yield switches to B");
+    CHECK(sched_cpu_current_id(1) == b, "CPU 1 current is B");
+    CHECK(sched_yield_cpu(1) == a, "CPU 1 yield round-robins back to A");
+    CHECK(sched_cpu_current_id(1) == a, "CPU 1 current is A");
+    CHECK(sched_switch_esp == 0,
+          "logical CPU yield does not touch BSP switch_esp");
+    CHECK(sched_cpu_current_id(0) == 1 && sched_current_id() == 1,
+          "CPU 0 still runs kernel task");
+
+    /* CPU 0 timer tick stays independent of CPU 1. */
+    sched_tick();
+    CHECK(sched_current_id() == 1 && sched_cpu_current_id(1) == a,
+          "CPU 0 tick leaves CPU 1 current unchanged");
+    return 0;
+}
+
+static int test_smp_affinity_balance(void)
+{
+    reset_host_stacks();
+    sched_configure_cpus(2);
+    sched_init();
+    sched_set_default_affinity(0x1u);
+    CHECK(sched_default_affinity() == 0x1u, "default affinity CPU 0");
+
+    int tasks[4];
+    for (int i = 0; i < 4; i++) {
+        tasks[i] = sched_create_task("w", worker_a, 0);
+        CHECK(tasks[i] == i + 2, "balanced task id");
+        CHECK(sched_task_at(tasks[i] - 1)->cpu == 0,
+              "new task starts on default CPU 0");
+        CHECK(sched_get_affinity(tasks[i]) == 0x1u,
+              "new task affinity from default");
+    }
+    CHECK(sched_cpu_ready_count(0) == 4 && sched_cpu_ready_count(1) == 0,
+          "all READY tasks on CPU 0");
+    CHECK(sched_set_affinity(tasks[0], 0) == -1, "zero affinity rejected");
+    CHECK(sched_set_affinity(999, 0x3u) == -1, "invalid affinity task");
+
+    for (int i = 0; i < 4; i++) {
+        CHECK(sched_set_affinity(tasks[i], 0x3u) == 0,
+              "widen affinity to both CPUs");
+        CHECK(sched_task_at(tasks[i] - 1)->cpu == 0,
+              "widening affinity keeps READY task on CPU 0");
+    }
+    CHECK(sched_cpu_ready_count(0) == 4 && sched_cpu_ready_count(1) == 0,
+          "imbalanced before balancing");
+
+    uint32_t before = sched_balance_count();
+    int moved = sched_balance();
+    CHECK(moved > 0, "load balancer moves READY tasks");
+    CHECK(sched_balance_count() == before + (uint32_t)moved,
+          "balance counter updated");
+    CHECK(sched_cpu_ready_count(0) > 0 && sched_cpu_ready_count(1) > 0,
+          "tasks distributed across CPUs");
+    CHECK(sched_cpu_ready_count(0) + sched_cpu_ready_count(1) == 4,
+          "all tasks preserved during balance");
+    int load0 = sched_cpu_load(0);
+    int load1 = sched_cpu_load(1);
+    CHECK(load0 - load1 <= 1 && load1 - load0 <= 1,
+          "load difference at most 1 after balance");
+    CHECK(sched_cpu_current_id(1) == 0, "CPU 1 still idle before tick");
+
+    /* Shrinking affinity migrates all READY tasks back to CPU 0. */
+    for (int i = 0; i < 4; i++) {
+        CHECK(sched_set_affinity(tasks[i], 0x1u) == 0,
+              "pin task back to CPU 0");
+        CHECK(sched_task_at(tasks[i] - 1)->cpu == 0,
+              "task migrated back to CPU 0");
+        CHECK(sched_get_affinity(tasks[i]) == 0x1u,
+              "affinity mask updated");
+    }
+    CHECK(sched_cpu_ready_count(0) == 4 && sched_cpu_ready_count(1) == 0,
+          "all tasks back on CPU 0");
+
+    /* Affinity masks are clipped to configured CPUs. */
+    CHECK(sched_set_affinity(tasks[0], 0xFFFFFFFFu) == 0,
+          "wide affinity accepted");
+    CHECK(sched_get_affinity(tasks[0]) == 0x3u,
+          "affinity clipped to configured CPUs");
+    CHECK(sched_get_affinity(999) == 0 && sched_task_cpu(999) == -1,
+          "invalid affinity queries");
+    return 0;
+}
+
 int main(void)
 {
     if (test_init_and_create() != 0)
@@ -170,6 +455,16 @@ int main(void)
         return 1;
     if (test_cooperative_yield() != 0)
         return 1;
-    printf("PASS: scheduler PCB, frames, round-robin and preemption\n");
+    if (test_mlfq_priority_queues() != 0)
+        return 1;
+    if (test_mlfq_demotion() != 0)
+        return 1;
+    if (test_mlfq_aging() != 0)
+        return 1;
+    if (test_smp_per_cpu_scheduling() != 0)
+        return 1;
+    if (test_smp_affinity_balance() != 0)
+        return 1;
+    printf("PASS: scheduler PCB, frames, MLFQ, SMP per-CPU, affinity and balance\n");
     return 0;
 }

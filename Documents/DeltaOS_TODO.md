@@ -292,29 +292,73 @@
   два запуска worker’ов и отзывчивость shell после них
 
 
-- [ ] **1.4.2** Многоурoвневыe oчереди (MLFQ)  
-    
-  - [ ] Реализовать приоритеты (0-139)  
-  - [ ] Hапиcaть quеue managemеnt  
-  - [ ] Дoбавить dynаmіс рriοrіty аdјuѕtmеnt  
-  - [ ] Реализовать aging (предотвращение starvation)
+- [x] **1.4.2** Многоуровневые очереди (MLFQ)
+
+  - [x] **1.4.2.1** Реализовать приоритеты (0–139) и 140 очередей READY
+  - [x] **1.4.2.2** Написать queue management (`sched_ready_push/remove/pop_highest`, `sched_queue_depth`, `sched_highest_ready_priority`)
+  - [x] **1.4.2.3** Добавить dynamic priority adjustment: demotion на 10 при исчерпании кванта, `sched_set_priority()`
+  - [x] **1.4.2.4** Реализовать aging (8 тиков ожидания → повышение на 20, предотвращение starvation)
+  - [x] **1.4.2.5** Интеграция и наблюдаемость: `sched` показывает `prio/base/wait/prom/dem/aging`, добавлена команда `mlfqtest`; описание в `Documents/os/1.4.2-mlfq.md` и индексе `Documents/os/README.md`
+
+### Тесты по пункту 1.4.2
+
+- [x] **1.4.2.T1** Host-тест (`tests/test_sched.c`, `make test-sched`):
+  приоритетные очереди 0–139, выбор наивысшего приоритета, ограничение
+  диапазона, `sched_set_priority()`/перемещение очереди, demotion при
+  исчерпании кванта, отсутствие demotion у одиночной задачи, aging и
+  гарантированное получение CPU низкоприоритетной задачей
+- [x] **1.4.2.T2** QEMU-тест (`tests/test_sched_qemu.py`,
+  `make test-sched-qemu`): начальный `sched` с `prio=120 base=120`,
+  `schedtest` ×2, `mlfqtest` (`MLFQ TEST: PASS first=1 ...`, рост
+  dem/prom/aging), отзывчивость shell
 
 
-- [ ] **1.4.3** ЅΜΡ пoддержкa  
-    
-  - [ ] Инициaлизиpoвать дοпοлнительные CΡU  
-  - [ ] Pеализовaть реr-СPU schedulіng  
-  - [ ] Ηаписать CРU аffinіty  
-  - [ ] Дoбавить load bаlanсіng
+- [x] **1.4.3** SMP-поддержка
+
+  - [x] **1.4.3.1** Инициализировать CPU/ per-CPU контексты: `kernel/smp.{h,c}` — обнаружение по ACPI MADT (RSDT/XSDT) с fallback CPUID/`boot_info->num_cpu`, `smp_cpu_t`, счётчики `present/online/hw`, `SMP_MAX_CPUS=8` (аппаратный SIPI/LAPIC bring-up AP не входит в итерацию, см. `1.4.3-smp.md`)
+  - [x] **1.4.3.2** Per-CPU scheduling: в `kernel/sched.c` отдельные очереди MLFQ, текущая задача и статистика на CPU; `sched_tick_cpu()`/`sched_yield_cpu()` для логических CPU, путь BSP сохраняет `sched_switch_esp`
+  - [x] **1.4.3.3** CPU affinity: `sched_set_affinity()`/`sched_get_affinity()`, `affinity_mask`/`migrate_pending`, немедленная миграция READY-задач и отложенная для RUNNING
+  - [x] **1.4.3.4** Load balancing: `sched_balance()` (порог разницы load > 1, учёт affinity), периодический вызов каждые 16 тиков, счётчик `sched_balance_count()`
+  - [x] **1.4.3.5** Интеграция и наблюдаемость: `smp_init()`/`sched_configure_cpus()`/`sched_init()` в `kernel/kernel.c`, default affinity CPU 0, shell-команды `smp` и `smptest`, поля `cpus`/`cpu`/`aff` в `sched`; описание в `Documents/os/1.4.3-smp.md` и индексе `Documents/os/README.md`
+
+### Тесты по пункту 1.4.3
+
+- [x] **1.4.3.T1** Host-тест топологии (`tests/test_smp.c`, `make test-smp`):
+  ACPI MADT (enabled/disabled CPU, LAPIC override), BSP/дубликаты,
+  счётчики present/online/hw, отказ на обрезанной таблице/неверной сигнатуре
+- [x] **1.4.3.T2** Host-тест планировщика (`tests/test_sched.c`, `make test-sched`):
+  per-CPU размещение и независимые tick/yield, отсутствие влияния на
+  `sched_switch_esp`, `sched_set_affinity()`/миграция, `sched_balance()`
+- [x] **1.4.3.T3** QEMU-тест (`tests/test_smp_qemu.py`, `make test-smp-qemu`):
+  загрузка с `-smp 2`, `smp` (MADT, 2 CPU, hw=1), `smptest` (migrated и
+  load balance), `sched`, `schedtest`
+
 
 ### 1.5 Пpоцeccы и пοтοки (2 недели)
 
-- [ ] **1.5.1** Управление пpοцессами  
-    
-  - [ ] Реализовать fork()  
-  - [ ] Написать exec()  
-  - [ ] Добавить wait(), exit()  
-  - [ ] Реализοвать proсеѕѕ grοups
+- [x] **1.5.1** Управление процессами
+
+  - [x] **1.5.1.1** Реализовать `fork()`: `kernel/process.{h,c}` — `proc_fork()` клонирует PCB/образ процесса (`pid`, `ppid`, `pgid`, имя, entry/arg, приоритет), потомок READY с новым `pid`
+  - [x] **1.5.1.2** Написать `exec()`: `proc_exec()` заменяет имя/entry/arg READY-процесса без задачи, сохраняя `pid/ppid/pgid`, сбрасывает `exit_code`
+  - [x] **1.5.1.3** Добавить `wait()` и `exit()`: `proc_exit()` → ZOMBIE + код возврата + переподчинение детей init; `proc_wait()` (any/pid/группа, неблокирующий) пожинает зомби; `proc_start()` запускает kernel-процесс задачей планировщика
+  - [x] **1.5.1.4** Реализовать группы процессов: `proc_setpgid()`/`proc_getpgid()`/`proc_group_count()`, создание/вход в группу, запрет для не-потомков и зомби, `proc_wait()` с отрицательным `pgid`
+  - [x] **1.5.1.5** Интеграция и наблюдаемость: `proc_init()` после `sched_init()`; syscall `SYS_GETPPID`/`SYS_GETPGID`/`SYS_SETPGID` и код выхода `SYS_EXIT` (crt0 передаёт статус); shell `proc` и `proctest`; описание в `Documents/os/1.5.1-processes.md` и индексе `Documents/os/README.md`
+  - [x] **1.5.1.6** Изоляция запуска ELF и user-space fork/exec: `vm_user_space_create()`/`vm_user_ensure_page()` (собственный PDE index 1, shared kernel PDE), per-task `vm_space`/`page_dir` и переключение CR3 в `idt_asm.S`, `elf_load_into_space()`, `proc_spawn_elf()`, user `fork/exec/wait` (`SYS_FORK=50`, `SYS_EXEC=51`, `SYS_WAIT=52`), `user_resume_ctx`, `libdelta` wrappers, `programs/userfork` и `programs/execchild`; ограничение: ring 0 без привилегированной изоляции, user fork — eager copy
+
+### Тесты по пункту 1.5.1
+
+- [x] **1.5.1.T1** Host-тест (`tests/test_process.c`, `make test-process`):
+  init, fork и переполнение таблицы, exec, exit/zombie, wait
+  (any/pid/группа), переподчинение детей, группы процессов, task binding,
+  `proc_exit_current`/`last_exit`
+- [x] **1.5.1.T2** QEMU-тест (`tests/test_process_qemu.py`, `make test-process-qemu`):
+  `proc` до/после, два прогона `proctest`, очистка таблицы и `schedtest`
+- [x] **1.5.1.T3** `tests/test_syscall_qemu.py`: проверка `getpid`,
+  `getpid >= 2`, `getppid`, `getpgid`, `setpgid` из пользовательского ELF
+- [x] **1.5.1.T4** QEMU-тест (`tests/test_userfork_qemu.py`, `make test-userfork-qemu`):
+  `./userfork.elf` — изоляция глобалов после `fork`, `wait`/код возврата,
+  `exec("/programs/execchild.elf")`, очистка таблицы процессов и
+  `schedtest` после возврата в shell
 
 
 - [ ] **1.5.2** Потоки (threads)  

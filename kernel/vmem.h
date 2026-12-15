@@ -40,6 +40,9 @@
 #define VM_PD_ENTRIES 1024u
 #define VM_PT_ENTRIES 1024u
 
+/* PD-индекс пользовательской области ELF 0x400000..0x7FFFFF. */
+#define VM_USER_PD_INDEX 1u
+
 #define VM_PAGE_PRESENT  0x001u /* P: запись действительна */
 #define VM_PAGE_WRITABLE 0x002u /* R/W */
 #define VM_PAGE_USER     0x004u /* U/S: доступна кольцу 3 */
@@ -107,6 +110,9 @@ typedef struct vm_space {
     uint32_t pd_phys;   /* физический адрес page directory */
     vm_ops_t ops;       /* копия ops вызывающего при создании */
     bool ready;         /* true между create/init и destroy */
+    /* Для каждого PDE: принадлежит ли PT этому пространству (1) или
+     * разделяется с ядром (0, user-space копирует kernel PDE). */
+    uint8_t owned_pd[VM_PD_ENTRIES];
 } vm_space_t;
 
 /* Создать пространство: выделить и обнулить PD через ops.alloc_frame.
@@ -126,6 +132,17 @@ void vm_space_destroy(vm_space_t *space);
  * read-only + VM_PAGE_COW. Требует refcount'ов родителя. При ошибке
  * откатывает уже обработанное и уничтожает ребёнка. */
 int vm_space_fork(const vm_space_t *parent, vm_space_t *child);
+
+/* Создать пространство пользовательского процесса: новый PD, PDE кроме
+ * VM_USER_PD_INDEX разделяются с ядром (owned_pd=0), пользовательская
+ * область private (owned_pd=1 при маппинге). Уничтожение освобождает
+ * только собственные PT/страницы. */
+int vm_user_space_create(vm_space_t *space);
+
+/* Выделить и замапить страницу в user-пространстве (или вернуть уже
+ * замапленную) для ELF-загрузчика/стека. Возвращает VM_OK и phys. */
+int vm_user_ensure_page(vm_space_t *space, uint32_t virt, uint32_t flags,
+                        uint32_t *phys_out);
 
 /* --- Map / unmap --------------------------------------------------------- */
 
@@ -195,5 +212,12 @@ bool vmem_paging_enabled(void);   /* CR0.PG установлен и проба �
  * спрашивает обработчик #PF). NULL до успешного vmem_init. */
 vm_space_t *vmem_current_space(void);
 uint32_t vmem_kernel_pd_phys(void); /* 0, если пространство не создано */
+vm_space_t *vmem_kernel_space(void);
+/* Адрес текущего пространства для обработчика #PF. Ассемблерные стабы
+ * переключения задач/exec пишут его напрямую после загрузки CR3, чтобы не
+ * использовать стек старого/нового пространства до его активации. */
+extern vm_space_t *volatile vmem_current_ptr;
+void vmem_set_current_space(vm_space_t *space); /* без загрузки CR3 */
+void vmem_switch_space(vm_space_t *space);      /* загрузить CR3 и текущее */
 
 #endif /* KERNEL_VMEM_H */

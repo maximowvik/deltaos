@@ -21,6 +21,25 @@ sched_task_trampoline:
 	hlt
 	jmp	1b
 
+	/* Resume a forked user context: EBX points to user_fork_ctx_t in the
+	 * child's context page. Restore ESP first, build an iret frame on the
+	 * user stack (same privilege), restore GP registers and iret. */
+	.globl	user_resume_ctx
+user_resume_ctx:
+	movl	36(%ebx), %esp		/* ctx->esp */
+	movl	32(%ebx), %eax		/* ctx->eflags */
+	pushl	%eax
+	pushl	$0x08			/* kernel/user code selector */
+	pushl	28(%ebx)		/* ctx->eip */
+	movl	0(%ebx), %edi
+	movl	4(%ebx), %esi
+	movl	8(%ebx), %ebp
+	movl	16(%ebx), %edx
+	movl	20(%ebx), %ecx
+	movl	24(%ebx), %eax
+	movl	12(%ebx), %ebx
+	iret
+
 	.data
 	.globl	sched_switch_esp
 	.align	4
