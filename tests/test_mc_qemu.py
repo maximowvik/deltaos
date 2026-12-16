@@ -119,14 +119,18 @@ def run(directory):
             check(pixel(shot, 10, 10) != pixel(shot, T.SCREEN_W - 10, T.SCREEN_H - 10),
                   "mc panels did not render a colored UI")
 
-            # Cursor starts at (512,384); left panel row 5 -> BOOT.BIN.
-            mouse_click(guest, qmp, -392, -252, rb"MC SELECT BOOT\.BIN\n")
+            # Cursor starts at (512,384); left panel row 5 -> system.
+            mouse_click(guest, qmp, -392, -252, rb"MC SELECT system\n")
             shot = guest.screenshot()
             cursor_box_has_icon(shot, 120, 132)
 
-            # Right panel row 4 -> programs directory, row 5 -> BOOT.BIN.
+            # Right panel row 4 -> programs, row 5 -> system; enter /system
+            # and select BOOT.BIN on the same row.
             mouse_click(guest, qmp, 480, -24, rb"MC SELECT programs\n")
-            mouse_click(guest, qmp, 0, 24, rb"MC SELECT BOOT\.BIN\n")
+            mouse_click(guest, qmp, 0, 24, rb"MC SELECT system\n")
+            guest.key("ret")
+            guest.wait_for(rb"MC PATH /system\n", seconds=5)
+            mouse_click(guest, qmp, 0, 0, rb"MC SELECT BOOT\.BIN\n")
 
             guest.key("f3")
             guest.wait_for(rb"MC VIEW ", seconds=5)

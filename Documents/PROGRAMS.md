@@ -319,15 +319,15 @@ deltaos> ./nano.elf /notes.txt
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
-(задача 1, имя `init`) через `proc_start_init_elf("/programs/shell.elf")`.
+(задача 1, имя `init`) через `proc_start_init_elf("/system/shell.elf")`.
 Приглашение shell показывает текущий том и каталог: `[sda1:/] deltaos> `
 (длинный путь слева укорачивается как `[...tail] deltaos> `).
 
 Программа решает prompt, редактирование строки, историю (10 записей),
 разбор и запуск команд, а привилегированные команды выполняет kernel-бэкенд
 `kernel/shell.c` (`shell_boot`/`shell_run_command`) через `SYS_SHELL_INIT` и
-`SYS_SHELL_CMD`. Если ELF недоступен (например, CD-only загрузка без
-`/programs`), ядро откатывается на компактный встроенный цикл shell
+`SYS_SHELL_CMD`. Если ELF недоступен (например, медиа без
+`/system/shell.elf`), ядро откатывается на компактный встроенный цикл shell
 (`shell_main`). Колесико PS/2-мыши (IntelliMouse, 4-байтные пакеты)
 прокручивает историю консоли: `SYS_UI_POLL` отдаёт накопленную дельту, а
 `vga_scrollback()` (`SYS_SCROLL`) перерисовывает framebuffer. В shell также

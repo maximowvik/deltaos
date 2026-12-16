@@ -101,54 +101,31 @@ fat32_init:
 
 ; DS=0, SI = адрес 11-байтного имени 8.3, DX = сегмент назначения,
 ; ECX = ёмкость буфера в байтах (кратна 512). CF=1 при любой ошибке.
-; Прочие регистры не сохраняются. Загрузка только из корневого каталога.
+; Файл ищется в каталоге /SYSTEM (8.3 "SYSTEM").
 fat32_load_file:
   cld
-  mov [name_ptr], si
+  mov [target_name_ptr], si
   mov [dest_segment], dx
   mov [file_limit], ecx
-  mov eax, [last_cluster]
-  dec eax
-  mov [root_left], eax          ; ограничение обхода повреждённой цепочки каталога
+
   mov eax, [BPB_ROOT_CLUSTER]
   and eax, 0x0FFFFFFF
-
-.root_cluster:
-  mov [cluster], eax
-  call cluster_lba
+  mov si, system_name
+  call fat32_find_entry
   jc .fail
-  mov bp, [cluster_size]
-.root_sector:
-  call read_buffer
-  jc .fail
-  mov di, FAT32_BUFFER
-.scan:
-  cmp byte [di], 0              ; конец каталога
-  je .fail
-  cmp byte [di], 0xE5           ; удалённая запись
-  je .next_entry
-  test byte [di + 11], 0x18     ; пропускаем метки тома, LFN и подкаталоги
-  jnz .next_entry
-  push di
-  mov si, [name_ptr]
-  mov cx, 11
-  repe cmpsb
-  pop di
-  je .found
-.next_entry:
-  add di, 32
-  cmp di, FAT32_BUFFER + SECTOR_SIZE
-  jb .scan
-  inc eax
-  dec bp
-  jnz .root_sector
-  dec dword [root_left]
+  test byte [di + 11], 0x10     ; SYSTEM должен быть каталогом
   jz .fail
-  call fat_next
-  jc .fail
-  jmp .root_cluster
+  movzx eax, word [di + 20]
+  shl eax, 16
+  mov ax, [di + 26]
+  and eax, 0x0FFFFFFF
 
-.found:
+  mov si, [target_name_ptr]
+  call fat32_find_entry
+  jc .fail
+  test byte [di + 11], 0x10     ; искомый файл не должен быть каталогом
+  jnz .fail
+
   mov eax, [di + 28]            ; размер файла в байтах
   test eax, eax
   jz .fail
@@ -194,6 +171,58 @@ fat32_load_file:
   stc
   ret
 
+; EAX = первый кластер каталога, SI = адрес 11-байтного имени 8.3.
+; CF=0: DI указывает на найденную запись каталога в FAT32_BUFFER.
+; CF=1: не найдено или ошибка чтения/цепочки.
+fat32_find_entry:
+  cld
+  mov [name_ptr], si
+  mov [cluster], eax
+  mov eax, [last_cluster]
+  dec eax
+  mov [root_left], eax          ; ограничение обхода повреждённой цепочки каталога
+.find_cluster:
+  mov eax, [cluster]
+  call cluster_lba
+  jc .fail
+  mov bp, [cluster_size]
+.find_sector:
+  call read_buffer
+  jc .fail
+  mov di, FAT32_BUFFER
+.scan_entry:
+  cmp byte [di], 0              ; конец каталога
+  je .fail
+  cmp byte [di], 0xE5           ; удалённая запись
+  je .next_entry
+  test byte [di + 11], 0x0F     ; пропускаем LFN и метки тома
+  jnz .next_entry
+  push di
+  mov si, [name_ptr]
+  mov cx, 11
+  repe cmpsb
+  pop di
+  je .found
+.next_entry:
+  add di, 32
+  cmp di, FAT32_BUFFER + SECTOR_SIZE
+  jb .scan_entry
+  inc eax
+  dec bp
+  jnz .find_sector
+  dec dword [root_left]
+  jz .fail
+  call fat_next
+  jc .fail
+  mov [cluster], eax
+  jmp .find_cluster
+.found:
+  clc
+  ret
+.fail:
+  stc
+  ret
+
 ; EAX: номер кластера -> LBA его первого сектора (CF=1 для недопустимого номера).
 cluster_lba:
   cmp eax, 2
@@ -233,6 +262,7 @@ read_buffer:
 
 boot_drive   db 0
 boot_name    db 'BOOT    BIN'
+system_name  db 'SYSTEM     '
 volume_error db 'FAT32: invalid boot volume', 13, 10, 0
 file_error   db 'FAT32: cannot load BOOT.BIN', 13, 10, 0
 
@@ -244,6 +274,7 @@ cluster      dd 0
 root_left    dd 0
 file_limit   dd 0
 name_ptr     dw 0
+target_name_ptr dw 0
 dest_segment dw 0
 sectors_left dw 0
 

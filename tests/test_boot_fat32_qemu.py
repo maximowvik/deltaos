@@ -64,17 +64,32 @@ class Fat32Fixture:
         return entry
 
     def fragment(self, root_tail, boot_head, kernel_head):
-        head = self.read(self.cluster(self.root), SECTOR)
-        entries = {head[i:i + 11]: head[i:i + 32] for i in range(0, SECTOR, 32)}
+        root_data = bytearray(self.read(self.cluster(self.root), SECTOR))
+        system_off = None
+        for off in range(0, SECTOR, 32):
+            if root_data[off:off + 11] == b"SYSTEM     ":
+                system_off = off
+                break
+        check(system_off is not None, "SYSTEM directory entry is missing in root")
+        system_entry = bytes(root_data[system_off:system_off + 32])
+        sys_cluster = ((struct.unpack_from("<H", system_entry, 20)[0] << 16) |
+                       struct.unpack_from("<H", system_entry, 26)[0])
+        sys_data = self.read(self.cluster(sys_cluster), SECTOR)
+        entries = {sys_data[i:i + 11]: sys_data[i:i + 32]
+                   for i in range(0, SECTOR, 32)}
         boot = self.move_head(entries[b"BOOT    BIN"], boot_head)
         kernel = self.move_head(entries[b"KERNEL  BIN"], kernel_head)
         check(self.fat(root_tail) == 0, "root tail cluster is not free")
-        self.set_fat(self.root, root_tail)
+        # У SYSTEM один кластер: переносим каталог в удалённый кластер,
+        # чтобы загрузчик прошёл цепочку каталогов и затем цепочки файлов.
         self.set_fat(root_tail, EOC)
-        # Leave no end marker in the first cluster so both lookups need the FAT.
-        self.write(self.cluster(self.root), (b"\xe5" + bytes(31)) * 16)
+        self.set_fat(sys_cluster, 0)
         self.write(self.cluster(root_tail), (boot + kernel).ljust(SECTOR, b"\0"))
-
+        system_entry = bytearray(system_entry)
+        struct.pack_into("<H", system_entry, 20, root_tail >> 16)
+        struct.pack_into("<H", system_entry, 26, root_tail & 0xFFFF)
+        root_data[system_off:system_off + 32] = system_entry
+        self.write(self.cluster(self.root), bytes(root_data))
 
 def boot_expect(disk, directory, marker):
     debug = directory / "debug.log"
@@ -123,8 +138,8 @@ def run(directory):
     subprocess.run(["nasm", "-f", "bin", str(probe), "-o", str(binary)], check=True)
     with disk.open("rb") as image:
         volume = f"{disk}@@{Fat32Fixture(image).part}"
-    subprocess.run(["mattrib", "-r", "-i", volume, "::KERNEL.BIN"], check=True)
-    subprocess.run(["mcopy", "-o", "-i", volume, str(binary), "::KERNEL.BIN"], check=True)
+    subprocess.run(["mattrib", "-r", "-i", volume, "::system/KERNEL.BIN"], check=True)
+    subprocess.run(["mcopy", "-o", "-i", volume, str(binary), "::system/KERNEL.BIN"], check=True)
 
     # Clusters and their absolute sector numbers are above 16-bit range.
     root_tail, boot_head, kernel_head = 65536, 65538, 65540

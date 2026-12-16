@@ -234,8 +234,12 @@ def run(directory):
         guest = T.Guest(qmp, serial, process, directory)
         guest.pos = len(serial_data)
         out = guest.type_command("ls")
-        check(b"programs" in out.lower() and b"kernel.bin" in out.lower(),
-              f"SATA/AHCI directory listing failed: {out!r}")
+        check(b"programs" in out.lower() and b"system" in out.lower(),
+              f"SATA/AHCI root listing failed: {out!r}")
+        guest.type_command("cd system")
+        out = guest.type_command("ls")
+        check(b"kernel.bin" in out.lower() and b"shell.elf" in out.lower(),
+              f"SATA/AHCI /system listing failed: {out!r}")
         print("PASS: GOP 32bpp console rendered (cyan summary)", flush=True)
         print("PASS: UEFI GPT disk loaded over AHCI/SATA", flush=True)
     finally:
@@ -280,11 +284,15 @@ def boot_iso_uefi(iso_path, directory):
         guest = T.Guest(qmp, serial, process, directory)
         guest.pos = len(serial_data)
         out = guest.type_command("ls")
-        check(b"programs" in out.lower(),
-              f"UEFI ISO root listing lacks programs: {out!r}")
-        guest.type_command("cd programs")
+        check(b"programs" in out.lower() and b"system" in out.lower(),
+              f"UEFI ISO root listing lacks programs/system: {out!r}")
+        guest.type_command("cd system")
         out = guest.type_command("ls")
-        check(b"shell.elf" in out.lower() and b"debug" in out.lower(),
+        check(b"kernel.bin" in out.lower() and b"shell.elf" in out.lower(),
+              f"UEFI ISO /system listing incomplete: {out!r}")
+        guest.type_command("cd /programs")
+        out = guest.type_command("ls")
+        check(b"debug" in out.lower(),
               f"UEFI ISO /programs listing incomplete: {out!r}")
         guest.type_command("cd debug")
         out = guest.type_command("ls")

@@ -34,7 +34,7 @@ CD/DVD (`sr0:`) доступен только для чтения. Раньше 
 Если writable-тома нет, `posixtest`, `syscalltest` и `deltatest` печатают
 `NOTE: read-only media: ... checks skipped` и пропускают файловые проверки,
 но по-прежнему проверяют `mmap`, `ioctl`, `fork/execv`, устройства и IPC.
-`vfstest` использует `/KERNEL.BIN` и первый доступный том, поэтому работает
+`vfstest` использует `/system/KERNEL.BIN` и первый доступный том, поэтому работает
 и с HDD, и с CD. `kernel/process.c` перед `spawn`/`exec` тихо проверяет
 существование файла (`fs_stat_path`), чтобы отсутствие ELF не печатало
 лишнюю ошибку загрузчика.

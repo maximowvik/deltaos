@@ -3,7 +3,7 @@
  *
  * Что делает:
  *   1. Находит собственный том (ESP, с которого загрузился) через
- *      LoadedImage и читает \KERNEL.BIN (плоский бинарник ядра).
+ *      LoadedImage и читает \system\KERNEL.BIN (плоский бинарник ядра).
  *   2. Запрашивает GOP: физический framebuffer, разрешение и шаг строки.
  *   3. Кладёт ядро по 0x10000, заполняет boot_info_t по 0x5000
  *      (magic, GOP framebuffer 32 bpp, RSDP из конфигурационных таблиц),
@@ -147,11 +147,11 @@ static int open_kernel_on(efi_boot_services_t *bs, efi_handle_t dev,
     status = fs->open_volume(fs, &root);
     if (EFI_ERROR(status) || !root)
         return 0;
-    status = root->open(root, &file, (const efi_u16 *)L"\\KERNEL.BIN",
+    status = root->open(root, &file, (const efi_u16 *)L"\\system\\KERNEL.BIN",
                         EFI_FILE_MODE_READ, 0);
     if (EFI_ERROR(status) || !file) {
         file = 0;
-        status = root->open(root, &file, (const efi_u16 *)L"\\KERNEL.BIN;1",
+        status = root->open(root, &file, (const efi_u16 *)L"\\system\\KERNEL.BIN;1",
                             EFI_FILE_MODE_READ, 0);
         if (EFI_ERROR(status) || !file) {
             root->close(root);
@@ -224,7 +224,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
             (void)bs->free_pool(handles);
         }
         if (!root || !kernel_file)
-            die("KERNEL.BIN not found on any filesystem", EFI_LOAD_ERROR);
+            die("/system/KERNEL.BIN not found on any filesystem", EFI_LOAD_ERROR);
         {
             unsigned kind = root_kind_from_handle(bs, kernel_dev);
             if (kind != BOOT_ROOT_UNKNOWN)
@@ -235,10 +235,10 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     info_size = sizeof(info_buf);
     status = kernel_file->get_info(kernel_file, &EFI_FILE_INFO_GUID, &info_size, info);
     if (EFI_ERROR(status))
-        die("Cannot stat KERNEL.BIN", status);
+        die("Cannot stat /system/KERNEL.BIN", status);
     kernel_size = info->file_size;
     if (kernel_size == 0 || kernel_size > KERNEL_MAX_SIZE)
-        die("KERNEL.BIN size out of range", EFI_LOAD_ERROR);
+        die("/system/KERNEL.BIN size out of range", EFI_LOAD_ERROR);
 
     kernel_pages = (kernel_size + 0xFFFu) / 0x1000u;
     status = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_CODE, kernel_pages,
@@ -259,7 +259,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
             efi_u64 chunk = kernel_size - got;
             status = kernel_file->read(kernel_file, &chunk, dst + got);
             if (EFI_ERROR(status) || chunk == 0)
-                die("Cannot read KERNEL.BIN", status);
+                die("Cannot read /system/KERNEL.BIN", status);
             got += chunk;
         }
     }

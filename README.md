@@ -20,7 +20,7 @@
 
 ### 1.1 Что реализовано на данный момент
 
-- 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `BOOT.BIN` → `KERNEL.BIN` (переход в long mode через `boot/longmode.asm`)
+- 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `/system/BOOT.BIN` → `/system/KERNEL.BIN` (переход в long mode через `boot/longmode.asm`)
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF; прямой long-mode переход в ядро
 - 🐧 **Ядро (x86_64 long mode, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), 4-уровневый paging и физический аллокатор с поддержкой RAM >4 ГиБ, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, 64-битные системные вызовы (int 0x80), паника, статус-панель
@@ -33,7 +33,7 @@
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF64 x86_64 (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь (IntelliMouse-колесо) с SVG-курсором и прокруткой истории консоли в framebuffer
-- 🐚 **Пользовательская программа:** `shell` — интерактивная оболочка (`programs/shell/shell.elf`), запускается при старте как pid 1; prompt, история команд и прокрутка колесом/PgUp/PgDn, команды делегируются kernel-бэкенду (`kernel/shell.c`)
+- 🐚 **Пользовательская программа:** `shell` — интерактивная оболочка (`/system/shell.elf`), запускается при старте как pid 1; prompt, история команд и прокрутка колесом/PgUp/PgDn, команды делегируются kernel-бэкенду (`kernel/shell.c`)
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
 - 🗂 **Пользовательская программа:** `mc` — двухпанельный файловый менеджер в стиле Midnight Commander с мышью, просмотрщиком и базовыми операциями (`mkdir`/удаление)
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
@@ -90,7 +90,7 @@
 | `ld`, `objcopy` | `binutils` | Линковка ядра (скрипт `kernel/kernel.ld`) и конвертация ELF → бинарный образ |
 | `dd`, `truncate` | GNU coreutils | Создание образа диска и запись загрузочных секторов |
 | `mkfs.fat` | `dosfstools` | Форматирование FAT32-раздела образа |
-| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN` и программ из `programs/*.elf` в `/programs/` (приложения) и `/programs/debug/` (тесты) образа |
+| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN`, `shell.elf` в `/system/`, программ — в `/programs/` (приложения) и `/programs/debug/` (тесты) |
 | `qemu-system-x86_64` | `qemu-system-x86` / `qemu-full` | Запуск в QEMU (цели `run`, `run-headless`) — только для запуска, сборке не нужен |
 
 > ⚠️ Ядро и пользовательские программы собираются под x86_64 (`-m64`); `Makefile` линкует их с 64-битной `libgcc` (`$(CC) -m64 -print-libgcc-file-name`), пакет `gcc-multilib` больше не нужен.

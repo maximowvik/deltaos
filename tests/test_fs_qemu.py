@@ -3,7 +3,7 @@
 
 Boots a freshly built image (primary master, index=0) with a second
 FAT32 image on the secondary master (index=2, logical drive 1), then
-drives the PS/2 shell over QMP: `ls` must show BOOT.BIN/KERNEL.BIN,
+drives the PS/2 shell over QMP: root shows system/programs, /system holds kernel and shell,
 mkdir/touch/cd/pwd must work relative and absolute, `sdb:/...` must
 address the data disk (boot disk is sda), `cd -` must return across
 drives, and created entries must be visible on the host images afterwards.
@@ -74,8 +74,12 @@ def scenario(directory):
         print("Booted and reached shell", flush=True)
 
         out = guest.type_command("ls")
-        check(b"[file] BOOT.BIN\n" in out and b"[file] KERNEL.BIN\n" in out,
-              f"ls on the boot drive must show BOOT.BIN/KERNEL.BIN, got {out!r}")
+        check(b"[dir]  system\n" in out and b"[dir]  programs\n" in out,
+              f"ls on the boot drive must show system/programs, got {out!r}")
+        out = guest.type_command("ls /system")
+        for name in (b"[file] BOOT.BIN\n", b"[file] KERNEL.BIN\n",
+                     b"[file] shell.elf\n", b"[dir]  drivers\n"):
+            check(name in out, f"ls /system missing {name!r}: {out!r}")
 
         check(guest.type_command("mkdir NEWDIR") == b"", "mkdir printed unexpectedly")
         check(guest.type_command("touch NEWDIR/NOTE.TXT") == b"",

@@ -333,7 +333,7 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors):
 
 
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
-              debug_programs=None):
+              debug_programs=None, system_shell=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -457,10 +457,51 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             next_sector += (len(data) + SECTOR - 1) // SECTOR
         data_extents = list(app_extents) + list(debug_extents)
 
+    shell_extent = None
+    if system_shell is not None:
+        shell_extent = next_sector
+        next_sector += (len(system_shell) + SECTOR - 1) // SECTOR
+
     efi_lba = None
     if efi_image is not None:
         efi_lba = next_sector
         next_sector += efi_sectors
+
+    # /system: KERNEL.BIN и (если передана) shell.elf — в обоих деревьях.
+    system_plain_names = []
+    system_plain_used = set()
+    system_plain_names.append(
+        (plain_iso_name("KERNEL.BIN", system_plain_used), kernel_lba, len(kernel))
+    )
+    if system_shell is not None:
+        system_plain_names.append(
+            (plain_iso_name("shell.elf", system_plain_used), shell_extent,
+             len(system_shell))
+        )
+    system_joliet_names = [("KERNEL.BIN", kernel_lba, len(kernel))]
+    if system_shell is not None:
+        system_joliet_names.append(("shell.elf", shell_extent, len(system_shell)))
+
+    dummy_system_plain = [
+        directory_record(0, SECTOR, 2, b"\x00", date7),
+        directory_record(0, SECTOR, 2, b"\x01", date7),
+    ] + [
+        directory_record(0, size, 0, name, date7)
+        for name, _, size in system_plain_names
+    ]
+    dummy_system_joliet = [
+        directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+        directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+    ] + [
+        directory_record(0, size, 0, ucs2be(name), date7)
+        for name, _, size in system_joliet_names
+    ]
+    system_plain_lba = next_sector
+    system_plain_size = len(pack_directory(dummy_system_plain))
+    next_sector += system_plain_size // SECTOR
+    system_joliet_lba = next_sector
+    system_joliet_size = len(pack_directory(dummy_system_joliet))
+    next_sector += system_joliet_size // SECTOR
     total_sectors = next_sector
 
     root_plain_records = [
@@ -470,7 +511,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
                          date7),
         directory_record(BOOT_IMAGE_SECTOR, len(boot_image), 0,
                          BOOT_IMAGE_NAME, date7),
-        directory_record(kernel_lba, len(kernel), 0, KERNEL_NAME, date7),
+        directory_record(system_plain_lba, system_plain_size, 2,
+                         b"SYSTEM", date7),
     ]
     root_joliet_records = [
         directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2, b"\x00\x00", date7),
@@ -479,8 +521,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
                          date7),
         directory_record(BOOT_IMAGE_SECTOR, len(boot_image), 0,
                          ucs2be("ISOBOOT.BIN"), date7),
-        directory_record(kernel_lba, len(kernel), 0, ucs2be("KERNEL.BIN"),
-                         date7),
+        directory_record(system_joliet_lba, system_joliet_size, 2,
+                         ucs2be("system"), date7),
     ]
     if efi_image is not None:
         root_plain_records.append(
@@ -563,6 +605,27 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
            len(joliet_prog_bytes) != joliet_dir_size:
             raise ValueError("размер каталога /programs изменился при сборке")
 
+    system_plain_records = [
+        directory_record(system_plain_lba, system_plain_size, 2, b"\x00", date7),
+        directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
+    ] + [
+        directory_record(extent, size, 0, name, date7)
+        for name, extent, size in system_plain_names
+    ]
+    system_joliet_records = [
+        directory_record(system_joliet_lba, system_joliet_size, 2, b"\x00\x00",
+                         date7),
+        directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2, b"\x00\x01", date7),
+    ] + [
+        directory_record(extent, size, 0, ucs2be(name), date7)
+        for name, extent, size in system_joliet_names
+    ]
+    system_plain_bytes = pack_directory(system_plain_records)
+    system_joliet_bytes = pack_directory(system_joliet_records)
+    if len(system_plain_bytes) != system_plain_size or \
+       len(system_joliet_bytes) != system_joliet_size:
+        raise ValueError("размер каталога /system изменился при сборке")
+
     image = bytearray(total_sectors * SECTOR)
 
     def put_sector(number, data):
@@ -604,6 +667,10 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     patched = patched_boot_image(boot_image, kernel_lba, kernel_sectors)
     put_sector(BOOT_IMAGE_SECTOR, patched)
     put_sector(kernel_lba, kernel)
+    put_sector(system_plain_lba, system_plain_bytes)
+    put_sector(system_joliet_lba, system_joliet_bytes)
+    if system_shell is not None:
+        put_sector(shell_extent, system_shell)
     if has_programs:
         put_sector(plain_dir_lba, plain_prog_bytes)
         put_sector(joliet_dir_lba, joliet_prog_bytes)
@@ -632,6 +699,11 @@ def main(argv=None):
         default=None,
         help="необязательный ESP-образ (FAT, \\EFI\\BOOT\\BOOTX64.EFI): "
         "добавляет в каталог El Torito EFI-секцию для загрузки из UEFI",
+    )
+    parser.add_argument(
+        "--system-shell",
+        default=None,
+        help="ELF shell для /system/shell.elf",
     )
     parser.add_argument(
         "--program",
@@ -668,6 +740,9 @@ def main(argv=None):
         efi_image = (
             Path(args.efi_image).read_bytes() if args.efi_image else None
         )
+        system_shell = (
+            Path(args.system_shell).read_bytes() if args.system_shell else None
+        )
         programs = []
         for program_path in args.program:
             path = Path(program_path)
@@ -681,7 +756,7 @@ def main(argv=None):
 
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
-                        debug_programs)
+                        debug_programs, system_shell)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

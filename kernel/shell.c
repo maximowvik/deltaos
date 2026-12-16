@@ -1078,7 +1078,7 @@ int shell_run_command(const char *cmd) {
     return 0;
 }
 
-/* Fallback in-kernel shell loop, used only when /programs/shell.elf cannot
+/* Fallback in-kernel shell loop, used only when /system/shell.elf cannot
  * be loaded (e.g. a CD-only boot whose ISO carries no programs). */
 void shell_main(void) {
     shell_boot();

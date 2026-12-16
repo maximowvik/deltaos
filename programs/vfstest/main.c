@@ -39,15 +39,15 @@ int delta_main(unsigned drive)
 
     (void)drive;
 
-    check(delta_stat_into("/KERNEL.BIN", &info) == 1, "stat_into kernel.bin");
+    check(delta_stat_into("/system/KERNEL.BIN", &info) == 1, "stat_into kernel.bin");
     check(info.type == OBJ_TYPE_FILE, "kernel.bin type file");
     check(info.reserved == 0, "kernel.bin reserved zero");
     check(str_eq(info.name, "KERNEL.BIN"), "kernel.bin name");
     check(info.size > 0, "kernel.bin size");
     check((info.permissions & VFS_PERM_READ) != 0, "kernel.bin readable");
-    check(delta_is_file("/KERNEL.BIN") == 1, "is_file kernel.bin");
-    check(delta_is_directory("/KERNEL.BIN") == 0, "not directory kernel.bin");
-    check(delta_get_type("/KERNEL.BIN") == OBJ_TYPE_FILE, "get_type kernel.bin");
+    check(delta_is_file("/system/KERNEL.BIN") == 1, "is_file kernel.bin");
+    check(delta_is_directory("/system/KERNEL.BIN") == 0, "not directory kernel.bin");
+    check(delta_get_type("/system/KERNEL.BIN") == OBJ_TYPE_FILE, "get_type kernel.bin");
 
     p = delta_stat("/programs");
     check(p != 0, "delta_stat pointer");

@@ -59,6 +59,8 @@ ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 TEST_PROGRAM_NAMES := testmenu
 TEST_PROGRAM_ELFS := $(sort $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST_PROGRAM_NAMES))))
 APP_PROGRAM_ELFS  := $(filter-out $(TEST_PROGRAM_ELFS),$(ALL_PROGRAM_ELFS))
+SYSTEM_SHELL_ELF := $(PROGRAMS_DIR)/shell.elf
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF),$(APP_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -125,7 +127,7 @@ endif
 # Для headless-проверок используйте make run-headless.
 QEMU_FLAGS   := -m $(QEMU_MEM) -display gtk -vga std $(QEMU_FLAGS_EXTRA)
 
-# Образ диска: MBR, затем FAT32 с BOOT.BIN и KERNEL.BIN в корне.
+# Образ диска: MBR, затем FAT32; загрузчик и ядро лежат в /system.
 FAT32_PART_LBA     := 2048
 FAT32_PART_SECTORS := 131072
 # Зарезервированные сектора FAT32 (относительно VBR): FSInfo в 1, копии в 6–7,
@@ -230,7 +232,7 @@ ISO_IMG        := $(BUILD_DIR)/deltaos.iso
 # загрузки с CD из UEFI; собирается только при наличии clang/lld-link.
 ISO_EFI_IMG    := $(BUILD_DIR)/efi_boot.img
 
-# UEFI-образ: ESP (FAT32) с \EFI\BOOT\BOOTX64.EFI и \KERNEL.BIN в корне.
+# UEFI-образ: ESP (FAT32) с \EFI\BOOT\BOOTX64.EFI и \system\KERNEL.BIN.
 # Приложение собирается clang/lld-link под x86_64-windows (PE32+ EFI),
 # gnu-efi не требуется. Прошивка: OVMF_CODE/OVMF_VARS или единый
 # OVMF*.fd (переопределение: make uefi OVMF_FD=/path/to/OVMF.fd).
@@ -869,21 +871,22 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 	    done; \
 	    $(DD) if="$(FAT32_BIN)" of="$$img" bs=512 seek=$$(( $(FAT32_PART_LBA) + $(FAT32_EXT_SECTOR) )) conv=notrunc status=none; \
 	    volume="$$img@@$$(( $(FAT32_PART_LBA) * 512 ))"; \
-	    mcopy -i "$$volume" "$(BOOT_BIN)" ::BOOT.BIN; \
-	    mcopy -i "$$volume" "$(KERNEL_BIN)" ::KERNEL.BIN; \
-	    if [ -n "$(APP_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$volume" ::programs || true; \
-	        for elf in $(APP_PROGRAM_ELFS); do \
+	    mmd -i "$$volume" ::system </dev/null || true; \
+	    mcopy -o -i "$$volume" "$(BOOT_BIN)" ::system/BOOT.BIN </dev/null; \
+	    mcopy -o -i "$$volume" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
+	    mcopy -o -i "$$volume" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mmd -i "$$volume" ::programs </dev/null || true; \
+	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
+	        for elf in $(USER_PROGRAM_ELFS); do \
 	            echo "📦 programs: $$elf -> /programs/$$(basename $$elf)"; \
-	            mcopy -i "$$volume" "$$elf" "::programs/$$(basename $$elf)"; \
+	            mcopy -o -i "$$volume" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
 	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$volume" ::programs || true; \
-	        mmd -i "$$volume" ::programs/debug || true; \
+	        mmd -i "$$volume" ::programs/debug </dev/null || true; \
 	        for elf in $(TEST_PROGRAM_ELFS); do \
 	            echo "📦 debug: $$elf -> /programs/debug/$$(basename $$elf)"; \
-	            mcopy -i "$$volume" "$$elf" "::programs/debug/$$(basename $$elf)"; \
+	            mcopy -o -i "$$volume" "$$elf" "::programs/debug/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$volume" "$(BUILD_DIR)/system/drivers"; \
@@ -896,7 +899,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 $(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(ALL_PROGRAM_ELFS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(APP_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -925,21 +928,22 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS
 	    : > "$$img"; truncate -s 80M "$$img"; \
 	    parted -s "$$img" mklabel gpt mkpart ESP fat32 1MiB 72MiB set 1 esp on >/dev/null; \
 	    mkfs.fat -F 32 --offset 2048 "$$img" >/dev/null; \
-	    mmd -i "$$img@@1048576" ::EFI; \
-	    mmd -i "$$img@@1048576" ::EFI/BOOT; \
-	    mcopy -i "$$img@@1048576" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
-	    mcopy -i "$$img@@1048576" "$(KERNEL_BIN)" ::KERNEL.BIN; \
-	    if [ -n "$(APP_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$img@@1048576" ::programs || true; \
-	        for elf in $(APP_PROGRAM_ELFS); do \
-	            mcopy -i "$$img@@1048576" "$$elf" "::programs/$$(basename $$elf)"; \
+	    mmd -i "$$img@@1048576" ::EFI </dev/null; \
+	    mmd -i "$$img@@1048576" ::EFI/BOOT </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI </dev/null; \
+	    mmd -i "$$img@@1048576" ::system </dev/null || true; \
+	    mcopy -o -i "$$img@@1048576" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mmd -i "$$img@@1048576" ::programs </dev/null || true; \
+	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
+	        for elf in $(USER_PROGRAM_ELFS); do \
+	            mcopy -o -i "$$img@@1048576" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
 	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$img@@1048576" ::programs || true; \
-	        mmd -i "$$img@@1048576" ::programs/debug || true; \
+	        mmd -i "$$img@@1048576" ::programs/debug </dev/null || true; \
 	        for elf in $(TEST_PROGRAM_ELFS); do \
-	            mcopy -i "$$img@@1048576" "$$elf" "::programs/debug/$$(basename $$elf)"; \
+	            mcopy -o -i "$$img@@1048576" "$$elf" "::programs/debug/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img@@1048576" "$(BUILD_DIR)/system/drivers"; \
@@ -954,21 +958,22 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TAR
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
 	    mkfs.fat -F 16 "$$img" >/dev/null; \
-	    mmd -i "$$img" ::EFI; \
-	    mmd -i "$$img" ::EFI/BOOT; \
-	    mcopy -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI; \
-	    mcopy -i "$$img" "$(KERNEL_BIN)" ::KERNEL.BIN; \
-	    if [ -n "$(APP_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$img" ::programs || true; \
-	        for elf in $(APP_PROGRAM_ELFS); do \
-	            mcopy -i "$$img" "$$elf" "::programs/$$(basename $$elf)"; \
+	    mmd -i "$$img" ::EFI </dev/null; \
+	    mmd -i "$$img" ::EFI/BOOT </dev/null; \
+	    mcopy -o -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI </dev/null; \
+	    mmd -i "$$img" ::system </dev/null || true; \
+	    mcopy -o -i "$$img" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mmd -i "$$img" ::programs </dev/null || true; \
+	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
+	        for elf in $(USER_PROGRAM_ELFS); do \
+	            mcopy -o -i "$$img" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
 	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$img" ::programs || true; \
-	        mmd -i "$$img" ::programs/debug || true; \
+	        mmd -i "$$img" ::programs/debug </dev/null || true; \
 	        for elf in $(TEST_PROGRAM_ELFS); do \
-	            mcopy -i "$$img" "$$elf" "::programs/debug/$$(basename $$elf)"; \
+	            mcopy -o -i "$$img" "$$elf" "::programs/debug/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img" "$(BUILD_DIR)/system/drivers"; \
@@ -1188,6 +1193,6 @@ help:
 	@echo "  $(DISK_IMG) - Загрузочный образ BIOS-диска с разделом FAT32"
 	@echo "  $(ISO_IMG) - Загрузочный ISO-образ BIOS/CD (El Torito, KERNEL.BIN внутри)"
 	@echo "  $(KERNEL_ELF) - Ядро ELF с символами (для отладки)"
-	@echo "  $(ESP_IMG) - GPT-образ с FAT32 ESP (BOOTX64.EFI + KERNEL.BIN)"
+	@echo "  $(ESP_IMG) - GPT-образ с FAT32 ESP (BOOTX64.EFI + /system/KERNEL.BIN)"
 	@echo "  $(KERNEL_BIN) - Плоский бинарник ядра"
 	@echo "  programs/*.elf    - Пользовательские программы (собранные или готовые; на диск - в /programs/)"

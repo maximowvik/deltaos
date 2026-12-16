@@ -113,18 +113,27 @@ def check_iso_structure(iso_path, kernel_path):
     root_records = list(iter_directory(data, root_extent, root_size))
     kernel = None
     programs = None
+    system = None
     for name, extent, size, flags in root_records:
-        if name == b"KERNEL.BIN;1":
-            kernel = data[extent * SECTOR : extent * SECTOR + size]
+        if (flags & 2) and decode_plain(name) == "SYSTEM":
+            system = (extent, size)
         if (flags & 2) and decode_plain(name) == "PROGRAMS":
             programs = (extent, size)
-    check(kernel is not None, "KERNEL.BIN;1 not found in ISO root directory")
-    check(kernel == kernel_path.read_bytes(), "KERNEL.BIN;1 in ISO differs from built kernel")
+    check(system is not None, "SYSTEM directory not found in ISO root directory")
     check(programs is not None, "PROGRAMS directory not found in ISO root directory")
+    system_entries = {decode_plain(name): (extent, size, flags)
+                      for name, extent, size, flags in iter_directory(data, *system)}
+    check("KERNEL.BIN" in system_entries,
+          f"plain /system lacks KERNEL.BIN: {sorted(system_entries)!r}")
+    check("SHELL.ELF" in system_entries,
+          f"plain /system lacks SHELL.ELF: {sorted(system_entries)!r}")
+    extent, size, _flags = system_entries["KERNEL.BIN"]
+    kernel = data[extent * SECTOR : extent * SECTOR + size]
+    check(kernel == kernel_path.read_bytes(), "KERNEL.BIN in ISO /system differs from built kernel")
     plain_entries = {decode_plain(name): (extent, size, flags)
                      for name, extent, size, flags in iter_directory(data, *programs)}
-    check({"SHELL.ELF", "DEBUG"}.issubset(plain_entries.keys()),
-          f"plain /programs lacks shell/debug: {sorted(plain_entries)!r}")
+    check("DEBUG" in plain_entries,
+          f"plain /programs lacks debug: {sorted(plain_entries)!r}")
     dbg_extent, dbg_size, dbg_flags = plain_entries["DEBUG"]
     check((dbg_flags & 2) != 0, "plain /programs/DEBUG is not a directory")
     plain_debug_names = {decode_plain(name)
@@ -138,15 +147,24 @@ def check_iso_structure(iso_path, kernel_path):
     joliet_extent = struct.unpack_from("<I", svd, 156 + 2)[0]
     joliet_size = struct.unpack_from("<I", svd, 156 + 10)[0]
     joliet_programs = None
+    joliet_system = None
     for name, extent, size, flags in iter_directory(data, joliet_extent, joliet_size):
         if (flags & 2) and decode_joliet(name) == "programs":
             joliet_programs = (extent, size)
+        if (flags & 2) and decode_joliet(name) == "system":
+            joliet_system = (extent, size)
     check(joliet_programs is not None,
           "programs directory not found in Joliet root directory")
+    check(joliet_system is not None,
+          "system directory not found in Joliet root directory")
+    joliet_system_entries = {decode_joliet(name): (extent, size, flags)
+                             for name, extent, size, flags in iter_directory(data, *joliet_system)}
+    check({"KERNEL.BIN", "shell.elf"}.issubset(joliet_system_entries.keys()),
+          f"Joliet /system lacks KERNEL.BIN/shell.elf: {sorted(joliet_system_entries)!r}")
     joliet_entries = {decode_joliet(name): (extent, size, flags)
                       for name, extent, size, flags in iter_directory(data, *joliet_programs)}
-    check({"shell.elf", "debug"}.issubset(joliet_entries.keys()),
-          f"Joliet /programs lacks shell/debug: {sorted(joliet_entries)!r}")
+    check("debug" in joliet_entries,
+          f"Joliet /programs lacks debug: {sorted(joliet_entries)!r}")
     jdbg_extent, jdbg_size, jdbg_flags = joliet_entries["debug"]
     check((jdbg_flags & 2) != 0, "Joliet /programs/debug is not a directory")
     joliet_debug_names = {decode_joliet(name)
@@ -192,11 +210,15 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
             verify_bar(guest.screenshot(), f"iso-{tag}")
             print(f"ISO status bar verified ({tag})", flush=True)
             out = guest.type_command("ls")
-            check(b"programs" in out.lower(),
-                  f"ISO root listing lacks programs dir: {out!r}")
-            guest.type_command("cd programs")
+            check(b"programs" in out.lower() and b"system" in out.lower(),
+                  f"ISO root listing lacks programs/system dir: {out!r}")
+            guest.type_command("cd system")
             out = guest.type_command("ls")
-            check(b"shell.elf" in out.lower() and b"debug" in out.lower(),
+            check(b"kernel.bin" in out.lower() and b"shell.elf" in out.lower(),
+                  f"ISO /system listing incomplete: {out!r}")
+            guest.type_command("cd /programs")
+            out = guest.type_command("ls")
+            check(b"debug" in out.lower(),
                   f"ISO /programs listing incomplete: {out!r}")
             guest.type_command("cd debug")
             out = guest.type_command("ls")

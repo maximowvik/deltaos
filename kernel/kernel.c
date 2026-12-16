@@ -911,12 +911,12 @@ int main(void)
     }
 
     /* The interactive shell is a separate user-space program (programs/
-     * shell/shell.elf). Run it as the init process (pid 1) on the boot
+     * /system/shell.elf). Run it as the init process (pid 1) on the boot
      * task so process/scheduler semantics stay the same as before. */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'S'), "Nd"((uint16_t)0xE9));
-    if (proc_start_init_elf("/programs/shell.elf") != 0) {
+    if (proc_start_init_elf("/system/shell.elf") != 0) {
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));
-        /* Media without /programs (e.g. a CD-only boot): fall back to the
+        /* Media without /system/shell.elf (e.g. a CD-only boot): fall back to the
          * built-in shell so the system stays usable. */
         shell_main(); /* does not return */
     }

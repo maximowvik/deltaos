@@ -7,7 +7,7 @@
 ## Boot-самотестирование
 
 `kernel/kernel.c` (`boot_selftest_run()`) выполняет проверки подсистем загрузки
-до переключения в VBE-графику и до запуска `/programs/shell.elf` (в BIOS-ветке —
+до переключения в VBE-графику и до запуска `/system/shell.elf` (в BIOS-ветке —
 в монохромном VGA-тексте 80×25; вывод дублируется в COM1). Список этапов —
 `boot_stages`; для каждого проверяется реальная готовность подсистемы
 (память: выделение/освобождение и запись-чтение двух страниц; paging:
@@ -30,7 +30,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 ## Пункт 1.1.2 «Реализовать загрузчик»
 
 - [UEFI bootloader](1.1.2-uefi-bootloader.md) — `boot/efi/main.c`,
-  `efi.h`, `pm32.S`; загрузка `KERNEL.BIN` из ESP, GOP, ExitBootServices.
+  `efi.h`, `pm32.S`; загрузка `/system/KERNEL.BIN` из ESP, GOP, ExitBootServices.
 - [Legacy BIOS bootloader](1.1.2-legacy-bootloader.md) — MBR→VBR→FAT32
   и El Torito ISO; текстовый старт 80×25 (`boot/vbe.asm`), переключение
   в VBE 1024×748/1024×768 в ядре (`kernel/vbe.c`, `kernel/vbe_tramp.asm`),
@@ -380,7 +380,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `SYS_MOUSE_STATE`, новые сисколлы `SYS_READ_DIR`/`SYS_GET_CWD`;
   тест `make test-mc-qemu`.
 - **Shell как отдельная программа** — интерактивная оболочка вынесена в
-  `programs/shell/shell.elf` и запускается ядром при старте как pid 1
+  `/system/shell.elf` и запускается ядром при старте как pid 1
   (`proc_start_init_elf`); prompt/редактирование/история и запуск команд в
   пользовательской программе, привилегированные команды — через
   `SYS_SHELL_INIT`/`SYS_SHELL_CMD` (`kernel/shell.c`). PS/2-мышь поддерживает

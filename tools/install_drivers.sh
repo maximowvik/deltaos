@@ -8,18 +8,28 @@ if [ "$#" -ne 2 ]; then
 fi
 VOL="$1"
 PKGS="$2"
-mmd -i "$VOL" ::system 2>/dev/null || true
-mmd -i "$VOL" ::system/drivers 2>/dev/null || true
+
+ensure_dir() {
+    mdir -i "$VOL" "::/$1" >/dev/null 2>&1 && return 0
+    parent=${1%/*}
+    if [ "$parent" != "$1" ]; then
+        ensure_dir "$parent"
+    fi
+    mmd -i "$VOL" "::/$1" </dev/null
+}
+
+ensure_dir system
+ensure_dir system/drivers
 if [ ! -d "$PKGS" ]; then
     exit 0
 fi
 for pkg in "$PKGS"/*; do
     [ -d "$pkg" ] || continue
     name=$(basename "$pkg")
-    mmd -i "$VOL" "::system/drivers/$name" 2>/dev/null || true
+    ensure_dir "system/drivers/$name"
     for f in "$pkg"/*; do
         [ -f "$f" ] || continue
         [ "$(basename "$f")" = "package.stamp" ] && continue
-        mcopy -i "$VOL" "$f" "::system/drivers/$name/$(basename "$f")"
+        mcopy -o -i "$VOL" "$f" "::system/drivers/$name/$(basename "$f")" </dev/null
     done
 done

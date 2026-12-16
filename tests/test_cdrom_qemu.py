@@ -71,9 +71,11 @@ def stop_guest(qmp, process):
 
 
 def check_iso_listing(out, where):
-    for name in (b"KERNEL.BIN", b"ISOBOOT.BIN", b"BOOT.CAT", b"EFI.IMG"):
+    for name in (b"ISOBOOT.BIN", b"BOOT.CAT", b"EFI.IMG"):
         check(b"[file] " + name + b"\n" in out,
               f"{where} must list {name.decode()}, got {out!r}")
+    check(b"[dir]  system\n" in out,
+          f"{where} must list system directory, got {out!r}")
 
 
 def scenario_hdd_boot(directory, boot_img, iso_img):
@@ -90,6 +92,9 @@ def scenario_hdd_boot(directory, boot_img, iso_img):
 
         out = guest.type_command("ls sr0:/")
         check_iso_listing(out, "ls sr0:/")
+        out = guest.type_command("ls sr0:/system")
+        for name in (b"[file] KERNEL.BIN\n", b"[file] shell.elf\n"):
+            check(name in out, f"ISO /system missing {name!r}: {out!r}")
 
         guest.type_command("cd sr0:/")
         out = guest.type_command("pwd")
@@ -116,6 +121,9 @@ def scenario_cd_boot(directory, iso_img):
         print("Booted from CD alone", flush=True)
         out = guest.type_command("ls")
         check_iso_listing(out, "bare ls on CD-only boot (default drive)")
+        out = guest.type_command("ls /system")
+        for name in (b"[file] KERNEL.BIN\n", b"[file] shell.elf\n"):
+            check(name in out, f"CD-only /system missing {name!r}: {out!r}")
 
         out = guest.type_command("touch NEW.TXT")
         check(b"Read-only" in out,
