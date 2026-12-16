@@ -31,6 +31,8 @@
 #include "thread.h"
 #include "ipc.h"
 #include "driver.h"
+#include "usrdrv.h"
+#include "lcompat.h"
 #include "bsod.h"
 #include "shell.h"
 #include "selftest.h"
@@ -530,6 +532,20 @@ void syscall_dispatch(struct syscall_regs *regs)
     uint64_t a1 = regs->ebx, a2 = regs->ecx, a3 = regs->edx;
     uint64_t a4 = regs->esi, a5 = regs->edi;
     uint64_t ret = (uint64_t)-1; /* -ENOSYS for unknown numbers */
+    int cur_pid = proc_current_pid();
+    int drv_id;
+
+    usrdrv_poll();
+    lcompat_poll();
+    drv_id = proc_driver_id(cur_pid);
+    if (drv_id > 0 && !usrdrv_syscall_allowed((int)regs->eax)) {
+        usrdrv_sandbox_deny(drv_id);
+        if (!syscall_redirect_esp) {
+            regs->eax = (uint64_t)-1;
+            ipc_signal_deliver(cur_pid);
+        }
+        return;
+    }
 
     switch ((uint32_t)regs->eax) {
     case SYS_EXIT: {
@@ -1195,6 +1211,42 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_SET_PROG_ARGS:
         elf_set_prog_args((const char *)(uintptr_t)a1);
         ret = 0;
+        break;
+    case SYS_USERDRV_REGISTER:
+        ret = (uint32_t)usrdrv_register((const char *)(uintptr_t)a1,
+                                        (const char *)(uintptr_t)a2,
+                                        (const char *)(uintptr_t)a3,
+                                        (unsigned)a4, (unsigned)a5);
+        break;
+    case SYS_USERDRV_LOAD:
+        ret = (uint32_t)usrdrv_load((const char *)(uintptr_t)a1,
+                                    (unsigned)a2);
+        break;
+    case SYS_USERDRV_UNLOAD:
+        ret = usrdrv_unload((const char *)(uintptr_t)a1) == 0 ? 0u
+                                                             : (uint32_t)-1;
+        break;
+    case SYS_USERDRV_INFO:
+        ret = (uint32_t)usrdrv_info(
+            (const char *)(uintptr_t)a1,
+            (struct sys_userdrv_info *)(uintptr_t)a2);
+        break;
+    case SYS_LXMOD_REGISTER:
+        ret = (uint32_t)lcompat_register_module(
+            (const struct sys_lxmod_desc *)(uintptr_t)a1);
+        break;
+    case SYS_LXMOD_LOAD:
+        ret = lcompat_load_module((const char *)(uintptr_t)a1) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_LXMOD_UNLOAD:
+        ret = lcompat_unload_module((const char *)(uintptr_t)a1) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_LXMOD_INFO:
+        ret = (uint32_t)lcompat_module_info(
+            (const char *)(uintptr_t)a1,
+            (struct sys_lxmod_info *)(uintptr_t)a2);
         break;
     default:
         break;

@@ -24,6 +24,12 @@
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF; прямой long-mode переход в ядро
 - 🐧 **Ядро (x86_64 long mode, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), 4-уровневый paging и физический аллокатор с поддержкой RAM >4 ГиБ, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, 64-битные системные вызовы (int 0x80), паника, статус-панель
+- 🧱 **Базовый HAL (2.1.1):** реестр устройств (`hal_register_device`/`hal_unregister_device`), дескрипторы `hal_device_t`, `hal_device_open/close/ioctl/read/write`, мост к devfs и fallback для `/dev`/`/disks`-путей (`kernel/hal.{h,c}`)
+- 🔌 **User-space драйверы (2.1.2):** менеджер `usrdrv` (`kernel/usrdrv.{h,c}`): загрузка ELF-драйверов отдельными процессами, версионирование (`major.minor[.patch]`) и ABI, sandbox-allowlist syscall, кооперативная выгрузка через IPC и crash recovery с лимитом перезапусков; syscall 130–133 и обёртки `delta_userdrv_*`
+- 🧩 **Linux Driver Compatibility Layer (2.2.1):** `kernel/lcompat.{h,c}` — конвертер `linuxk_open/read/write/ioctl/close` → HAL и адаптер Linux `file_operations` → `hal_device_ops_t`, менеджер user-space модулей с зависимостями/циклами и таблица символов (встроенные `linuxk_*`, импорты/экспорты модулей); syscall 134–137 и `delta_lxmod_*`
+- 🎛 **Типы драйверов (2.2.2):** `kernel/lcompat_types.{h,c}` — реестры и адаптеры input (события `EV_KEY/REL/ABS`), DRM/KMS (`mode_set/page_flip/dpms`), ALSA PCM (`set_params/read/write/trigger`, встроенный `sndnull`) и network netdev (MAC/MTU/TX/RX, встроенный loopback `lo`); поле `driver_type` в метаданных модулей
+- 📁 **Структура драйверов (2.3.1):** канонические каталоги `drivers/input/`, `drivers/block/`, `drivers/net/`, `drivers/gpu/`, `drivers/audio/`, `drivers/usb/` с README; legacy-пути `drivers/storage/` и `drivers/video/` сохранены
+- 📦 **Внешние пакеты драйверов:** `/system/drivers/<name>/` с `manifest.json`, ELF64 `<name>.drv`, `*.conf` и доп. файлами; сборка `make drivers`, загрузка и проверка при старте, BSOD `0xC0`/`0xC1`/`0xC2` при битом пакете, sandbox-нарушении или падении драйвера; при пустом `/system/drivers/` shell работает на встроенных драйверах ядра
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF64 x86_64 (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь (IntelliMouse-колесо) с SVG-курсором и прокруткой истории консоли в framebuffer
@@ -188,6 +194,15 @@ make clean
 | `test-vfs` / `test-vfs-qemu` | Host- и QEMU-тесты VFS (1.7.1): типы объектов, `object_info_t`, `delta_stat`/`delta_get_type` |
 | `test-deltafs` / `test-deltafs-qemu` | Host- и QEMU-тесты DeltaFS (1.7.2–1.7.4): суперблок, inode table, CoW, журнал, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями, cwd и рекурсивные операции |
 | `test-devfs` / `test-devfs-qemu` | Host- и QEMU-тесты устройств и блочных устройств (1.7.5): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API |
+| `test-hal` | Host-тест базового HAL (2.1.1): реестр устройств, `hal_device_open/close/ioctl/read/write`, devfs-мост и fallback, регистрация устройств |
+| `test-usrdrv-qemu` | QEMU-тест user-space драйверов (2.1.2): версионирование, загрузка/выгрузка `udrv.elf`, sandbox-отказы, crash recovery и очистка процессов |
+| `test-lcompat` | Host-тест Linux Driver Compatibility Layer (2.2.1): транслятор Linux API → HAL, адаптер ops, таблица символов, зависимости/циклы/импорты модулей (87 checks) |
+| `test-lcompat-types` | Host-тест типов драйверов (2.2.2): input, DRM/KMS, ALSA PCM, встроенный `sndnull`, network netdev и loopback `lo` (107 checks) |
+| `test-driver-dirs` | Host-тест структуры драйверов (2.3.1): канонические каталоги, README, существующие драйверы и legacy-пути (55 checks) |
+| `test-driver-pkg` | Host-тест разбора `manifest.json` внешних драйверов (27 checks) |
+| `test-driverpkg-qemu` | QEMU-тест `/system/drivers/<name>/`: загрузка `*.drv`/`.conf`/доп. файлов, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
+| `test-lxcompat-qemu` | QEMU-тест 2.2.1: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` через `lxdrv.elf`, проверяет порядок, импорты, выгрузку/перезагрузку, `proc` и `schedtest` |
+| `test-lxtypes-qemu` | QEMU-тест 2.2.2: `/programs/lxtypetest.elf` регистрирует и загружает модули типов `input/drm_kms/alsa/net`, проверяет `driver_type`, очистку `proc` и `schedtest` |
 | `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |
 | `test-deltatest-qemu` | QEMU-тест DeltaOS-вызовов (1.8.2): `delta_spawn`, `delta_ipc_send`, `delta_create_*`, `delta_driver_load/unload` |
 | `test-bsod-qemu` | QEMU-тест BSOD, `/programs/debug/testmenu.elf bsod`, перезагрузки по Ctrl+Alt+Del и ACPI-выключения (обычный режим и BSOD) |
@@ -241,11 +256,15 @@ deltaos/
 │   ├── printk.c, printk.h                    # Ранний printk/klog в debugcon, журнал (1.1.4)
 │   ├── elf.c, elf.h            # Загрузка пользовательских ELF-программ
 │   └── version.h
-├── drivers/              # Драйверы по подсистемам
-│   ├── video/            # VGA/framebuffer-консоль и шрифт
-│   ├── input/keyboard/   # PS/2 и общий диспетчер клавиатуры
+├── drivers/              # Драйверы по классам и пакеты *.drv (README)
+│   ├── input/            # Ввод: PS/2-клавиатура и мышь
+│   ├── block/            # Класс блочных устройств (README)
+│   ├── net/              # Класс сетевых устройств (README)
+│   ├── gpu/              # Класс GPU-драйверов (README)
+│   ├── audio/            # Класс звуковых драйверов (README)
 │   ├── usb/              # UHCI host + USB HID boot-клавиатура
-│   ├── storage/          # ATA/ATAPI, AHCI, floppy
+│   ├── video/            # Legacy VGA/framebuffer-консоль и шрифт
+│   ├── storage/          # Legacy ATA/ATAPI, AHCI, floppy
 │   ├── bus/              # PCI
 │   ├── acpi/             # ACPI (RSDP, события питания)
 │   ├── rtc/              # Real-Time Clock

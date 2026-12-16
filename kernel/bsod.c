@@ -36,6 +36,12 @@ static const bsod_stop_t g_bsod_stops[] = {
     { 0x00000003u, "DEBUG_TRIGGER", "Debug BSOD program was invoked." },
     { 0x00000050u, "PAGE_FAULT_IN_NONPAGED_AREA",
       "Invalid memory was referenced." },
+    { 0x000000C0u, "DRIVER_PACKAGE_INVALID",
+      "A driver package in /system/drivers is broken or invalid." },
+    { 0x000000C1u, "DRIVER_SANDBOX_VIOLATION",
+      "A driver attempted a forbidden operation." },
+    { 0x000000C2u, "DRIVER_CRASHED",
+      "A loaded driver terminated unexpectedly." },
     { 0x0000007Bu, "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
       "A driver accessed an invalid address." },
     { 0x000000D1u, "IRQL_NOT_LESS_OR_EQUAL",
@@ -228,6 +234,10 @@ static void bsod_draw(uint32_t code, const char *detail,
         bsod_serial_line(marker);
         ksnprintf(marker, sizeof(marker), "DETAIL: %s", desc);
         bsod_serial_line(marker);
+        if (detail && detail[0]) {
+            ksnprintf(marker, sizeof(marker), "NOTE: %s", detail);
+            bsod_serial_line(marker);
+        }
     }
 }
 

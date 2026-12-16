@@ -956,6 +956,55 @@ int delta_set_prog_args(const char *args)
     return sys_call1(SYS_SET_PROG_ARGS, (uint32_t)(uintptr_t)args) == 0 ? 0 : -1;
 }
 
+int delta_userdrv_register(const char *name, const char *version,
+                           const char *path, unsigned api_version,
+                           unsigned max_restarts)
+{
+    return sys_call5(SYS_USERDRV_REGISTER, (uint32_t)(uintptr_t)name,
+                     (uint32_t)(uintptr_t)version, (uint32_t)(uintptr_t)path,
+                     api_version, max_restarts);
+}
+
+int delta_userdrv_load(const char *name, unsigned arg)
+{
+    return sys_call2(SYS_USERDRV_LOAD, (uint32_t)(uintptr_t)name, arg);
+}
+
+int delta_userdrv_unload(const char *name)
+{
+    return sys_call1(SYS_USERDRV_UNLOAD, (uint32_t)(uintptr_t)name) == 0
+               ? 0 : -1;
+}
+
+int delta_userdrv_info(const char *name, struct sys_userdrv_info *out)
+{
+    return sys_call2(SYS_USERDRV_INFO, (uint32_t)(uintptr_t)name,
+                     (uint32_t)(uintptr_t)out);
+}
+
+int delta_lxmod_register(const struct sys_lxmod_desc *desc)
+{
+    return sys_call1(SYS_LXMOD_REGISTER, (uint32_t)(uintptr_t)desc);
+}
+
+int delta_lxmod_load(const char *name)
+{
+    return sys_call1(SYS_LXMOD_LOAD, (uint32_t)(uintptr_t)name) == 0
+               ? 0 : -1;
+}
+
+int delta_lxmod_unload(const char *name)
+{
+    return sys_call1(SYS_LXMOD_UNLOAD, (uint32_t)(uintptr_t)name) == 0
+               ? 0 : -1;
+}
+
+int delta_lxmod_info(const char *name, struct sys_lxmod_info *out)
+{
+    return sys_call2(SYS_LXMOD_INFO, (uint32_t)(uintptr_t)name,
+                     (uint32_t)(uintptr_t)out);
+}
+
 /* Devices and block devices (TODO 1.7.5). */
 static blockdev_info_t g_blockdev_info;
 

@@ -1,0 +1,424 @@
+/* kernel/usrdrv.c — менеджер user-space драйверов (TODO 2.1.2). */
+
+#include "usrdrv.h"
+
+#include <stddef.h>
+
+#include "process.h"
+#include "ipc.h"
+#include "sched.h"
+#include "bsod.h"
+
+typedef struct usrdrv_entry {
+    int used;
+    char name[USRDRV_NAME_MAX];
+    char version[USRDRV_VERSION_MAX];
+    char path[USRDRV_PATH_MAX];
+    unsigned ver_major;
+    unsigned ver_minor;
+    unsigned ver_patch;
+    unsigned api_version;
+    unsigned max_restarts;
+    unsigned restarts;
+    unsigned crashes;
+    unsigned sandbox_denials;
+    int state;
+    int pid;
+    int last_status;
+    unsigned arg;
+    int unload_requested;
+    int critical;
+} usrdrv_entry_t;
+
+static usrdrv_entry_t g_usrdrv[USRDRV_MAX];
+static int g_usrdrv_ready;
+
+static unsigned usrdrv_strlen(const char *s)
+{
+    unsigned n = 0;
+
+    if (!s)
+        return 0;
+    while (s[n])
+        n++;
+    return n;
+}
+
+static void usrdrv_copy_text(char *dst, unsigned cap, const char *src)
+{
+    unsigned i = 0;
+
+    if (!dst || cap == 0)
+        return;
+    if (src) {
+        while (src[i] && i + 1 < cap) {
+            dst[i] = src[i];
+            i++;
+        }
+    }
+    dst[i] = '\0';
+}
+
+static void usrdrv_clear_entry(usrdrv_entry_t *e)
+{
+    e->used = 0;
+    e->name[0] = '\0';
+    e->version[0] = '\0';
+    e->path[0] = '\0';
+    e->ver_major = 0;
+    e->ver_minor = 0;
+    e->ver_patch = 0;
+    e->api_version = 0;
+    e->max_restarts = 0;
+    e->restarts = 0;
+    e->crashes = 0;
+    e->sandbox_denials = 0;
+    e->state = USRDRV_STATE_STOPPED;
+    e->pid = 0;
+    e->last_status = 0;
+    e->arg = 0;
+    e->unload_requested = 0;
+    e->critical = 0;
+}
+
+static usrdrv_entry_t *usrdrv_find(const char *name, int *idx_out)
+{
+    unsigned i;
+
+    if (!name || !name[0])
+        return NULL;
+    for (i = 0; i < USRDRV_MAX; i++) {
+        if (g_usrdrv[i].used &&
+            usrdrv_strlen(g_usrdrv[i].name) == usrdrv_strlen(name)) {
+            const char *a = g_usrdrv[i].name;
+            const char *b = name;
+            while (*a && *a == *b) {
+                a++;
+                b++;
+            }
+            if (*a == '\0' && *b == '\0') {
+                if (idx_out)
+                    *idx_out = (int)i;
+                return &g_usrdrv[i];
+            }
+        }
+    }
+    return NULL;
+}
+
+int usrdrv_version_parse(const char *s, unsigned *major, unsigned *minor,
+                         unsigned *patch)
+{
+    unsigned parts[3] = { 0, 0, 0 };
+    int part = 0;
+    int digits = 0;
+
+    if (!s || !major || !minor || !patch)
+        return -1;
+    for (; *s; s++) {
+        char c = *s;
+        if (c == '.') {
+            if (!digits || part >= 2)
+                return -1;
+            part++;
+            digits = 0;
+            continue;
+        }
+        if (c < '0' || c > '9')
+            return -1;
+        if (parts[part] > 999u)
+            return -1;
+        parts[part] = parts[part] * 10u + (unsigned)(c - '0');
+        if (parts[part] > 999u)
+            return -1;
+        digits++;
+    }
+    if (!digits || part < 1)
+        return -1;
+    if (part < 2)
+        parts[2] = 0;
+    *major = parts[0];
+    *minor = parts[1];
+    *patch = parts[2];
+    return 0;
+}
+
+int usrdrv_version_compare(unsigned a_major, unsigned a_minor, unsigned a_patch,
+                           unsigned b_major, unsigned b_minor,
+                           unsigned b_patch)
+{
+    if (a_major != b_major)
+        return a_major > b_major ? 1 : -1;
+    if (a_minor != b_minor)
+        return a_minor > b_minor ? 1 : -1;
+    if (a_patch != b_patch)
+        return a_patch > b_patch ? 1 : -1;
+    return 0;
+}
+
+void usrdrv_init(void)
+{
+    unsigned i;
+
+    g_usrdrv_ready = 0;
+    for (i = 0; i < USRDRV_MAX; i++)
+        usrdrv_clear_entry(&g_usrdrv[i]);
+    g_usrdrv_ready = 1;
+}
+
+int usrdrv_ready(void)
+{
+    return g_usrdrv_ready;
+}
+
+int usrdrv_register(const char *name, const char *version, const char *path,
+                    unsigned api_version, unsigned max_restarts)
+{
+    unsigned major, minor, patch;
+    unsigned i;
+    int idx = -1;
+    usrdrv_entry_t *e;
+
+    if (!g_usrdrv_ready || !name || !version || !path)
+        return -1;
+    if (!name[0] || path[0] != '/')
+        return -1;
+    if (usrdrv_strlen(name) >= USRDRV_NAME_MAX ||
+        usrdrv_strlen(version) >= USRDRV_VERSION_MAX ||
+        usrdrv_strlen(path) >= USRDRV_PATH_MAX)
+        return -1;
+    if (api_version != USRDRV_ABI_VERSION)
+        return -1;
+    if (max_restarts > USRDRV_RESTART_LIMIT)
+        return -1;
+    if (usrdrv_version_parse(version, &major, &minor, &patch) != 0)
+        return -1;
+
+    e = usrdrv_find(name, &idx);
+    if (e) {
+        if (e->state == USRDRV_STATE_RUNNING || e->pid > 0)
+            return -1;
+        if (usrdrv_version_compare(major, minor, patch,
+                                   e->ver_major, e->ver_minor,
+                                   e->ver_patch) <= 0)
+            return -1;
+        usrdrv_copy_text(e->version, sizeof(e->version), version);
+        usrdrv_copy_text(e->path, sizeof(e->path), path);
+        e->ver_major = major;
+        e->ver_minor = minor;
+        e->ver_patch = patch;
+        e->api_version = api_version;
+        e->max_restarts = max_restarts;
+        e->restarts = 0;
+        e->crashes = 0;
+        e->sandbox_denials = 0;
+        e->last_status = 0;
+        e->unload_requested = 0;
+        e->critical = 0;
+        e->state = USRDRV_STATE_STOPPED;
+        return idx + 1;
+    }
+
+    for (i = 0; i < USRDRV_MAX; i++) {
+        if (!g_usrdrv[i].used) {
+            e = &g_usrdrv[i];
+            usrdrv_clear_entry(e);
+            usrdrv_copy_text(e->name, sizeof(e->name), name);
+            usrdrv_copy_text(e->version, sizeof(e->version), version);
+            usrdrv_copy_text(e->path, sizeof(e->path), path);
+            e->ver_major = major;
+            e->ver_minor = minor;
+            e->ver_patch = patch;
+            e->api_version = api_version;
+            e->max_restarts = max_restarts;
+            e->used = 1;
+            return (int)i + 1;
+        }
+    }
+    return -1;
+}
+
+int usrdrv_load(const char *name, unsigned arg)
+{
+    usrdrv_entry_t *e;
+    int idx = -1;
+    int pid;
+
+    if (!g_usrdrv_ready)
+        return -1;
+    e = usrdrv_find(name, &idx);
+    if (!e || e->state != USRDRV_STATE_STOPPED || e->pid > 0)
+        return -1;
+    e->restarts = 0;
+    e->crashes = 0;
+    e->sandbox_denials = 0;
+    e->last_status = 0;
+    e->unload_requested = 0;
+    e->arg = arg;
+    pid = proc_spawn_elf_driver(PROC_PID_INIT, e->path, arg, idx + 1);
+    if (pid <= 0) {
+        e->state = USRDRV_STATE_FAILED;
+        e->pid = 0;
+        return -1;
+    }
+    e->state = USRDRV_STATE_RUNNING;
+    e->pid = pid;
+    return pid;
+}
+
+int usrdrv_unload(const char *name)
+{
+    usrdrv_entry_t *e = usrdrv_find(name, NULL);
+
+    if (!e)
+        return -1;
+    if (e->state == USRDRV_STATE_RUNNING && e->pid > 0) {
+        e->unload_requested = 1;
+        (void)ipc_mail_send(e->pid, USRDRV_MSG_UNLOAD, NULL, 0);
+        return 0;
+    }
+    if (e->state == USRDRV_STATE_CRASHED && e->pid > 0) {
+        /* Пусть usrdrv_poll() сначала пожнёт zombie, а затем остановит
+         * драйвер без перезапуска и без учёта как crash. */
+        e->unload_requested = 1;
+        return 0;
+    }
+    e->state = USRDRV_STATE_STOPPED;
+    e->pid = 0;
+    e->unload_requested = 0;
+    return 0;
+}
+
+int usrdrv_info(const char *name, struct sys_userdrv_info *out)
+{
+    usrdrv_entry_t *e;
+    int idx = -1;
+
+    if (!out)
+        return 0;
+    e = usrdrv_find(name, &idx);
+    if (!e)
+        return 0;
+    out->id = (uint32_t)(idx + 1);
+    out->state = e->state;
+    out->pid = e->pid;
+    out->api_version = e->api_version;
+    out->max_restarts = e->max_restarts;
+    out->restarts = e->restarts;
+    out->crashes = e->crashes;
+    out->sandbox_denials = e->sandbox_denials;
+    out->last_status = e->last_status;
+    out->reserved = 0;
+    usrdrv_copy_text(out->name, sizeof(out->name), e->name);
+    usrdrv_copy_text(out->version, sizeof(out->version), e->version);
+    usrdrv_copy_text(out->path, sizeof(out->path), e->path);
+    return 1;
+}
+
+int usrdrv_set_critical(const char *name, int critical)
+{
+    usrdrv_entry_t *e = usrdrv_find(name, NULL);
+
+    if (!e)
+        return -1;
+    e->critical = critical ? 1 : 0;
+    return 0;
+}
+
+int usrdrv_syscall_allowed(int nr)
+{
+    switch (nr) {
+    case SYS_EXIT:
+    case SYS_GETPID:
+    case SYS_GET_TIME:
+    case SYS_SLEEP:
+    case SYS_YIELD:
+    case SYS_WRITE_SERIAL:
+    case SYS_GET_ARGS:
+    case SYS_DELTA_IPC_SEND:
+    case SYS_DELTA_IPC_RECV:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+void usrdrv_sandbox_deny(int id)
+{
+    usrdrv_entry_t *e;
+
+    if (id < 1 || id > (int)USRDRV_MAX)
+        return;
+    e = &g_usrdrv[id - 1];
+    if (!e->used)
+        return;
+    e->sandbox_denials++;
+    if (e->critical)
+        bsod_fatal(BSOD_STOP_DRIVER_SANDBOX_VIOLATION, e->name, 0, 0);
+}
+
+void usrdrv_on_process_exit(int pid, int status)
+{
+    unsigned i;
+
+    if (!g_usrdrv_ready || pid <= 0)
+        return;
+    for (i = 0; i < USRDRV_MAX; i++) {
+        usrdrv_entry_t *e = &g_usrdrv[i];
+        if (!e->used || e->pid != pid || e->state != USRDRV_STATE_RUNNING)
+            continue;
+        e->state = USRDRV_STATE_CRASHED;
+        e->last_status = status;
+        if (e->critical && !e->unload_requested)
+            bsod_fatal(BSOD_STOP_DRIVER_CRASHED, e->name, 0, 0);
+        return;
+    }
+}
+
+void usrdrv_poll(void)
+{
+    unsigned i;
+
+    if (!g_usrdrv_ready)
+        return;
+    for (i = 0; i < USRDRV_MAX; i++) {
+        usrdrv_entry_t *e = &g_usrdrv[i];
+        const process_t *p;
+        int pid;
+        int status;
+        int newpid;
+
+        if (!e->used || e->state != USRDRV_STATE_CRASHED ||
+            e->pid <= 0)
+            continue;
+        pid = e->pid;
+        p = proc_find(pid);
+        if (p && p->state != PROC_STATE_ZOMBIE)
+            continue;
+        status = p ? p->exit_code : e->last_status;
+        (void)proc_reap_pid(pid, &status);
+        e->last_status = status;
+        e->pid = 0;
+        if (e->unload_requested) {
+            e->state = USRDRV_STATE_STOPPED;
+            e->unload_requested = 0;
+            continue;
+        }
+        e->crashes++;
+        if (e->restarts < e->max_restarts) {
+            e->restarts++;
+            newpid = proc_spawn_elf_driver(PROC_PID_INIT, e->path, e->arg,
+                                           (int)i + 1);
+            if (newpid > 0) {
+                e->state = USRDRV_STATE_RUNNING;
+                e->pid = newpid;
+            } else {
+                e->state = USRDRV_STATE_FAILED;
+                e->pid = 0;
+            }
+        } else {
+            e->state = USRDRV_STATE_FAILED;
+            e->pid = 0;
+        }
+    }
+}

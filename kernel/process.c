@@ -14,6 +14,7 @@ static int g_host_current_pid = 1;
 #include "thread.h"
 #include "ipc.h"
 #include "syscall.h"
+#include "usrdrv.h"
 #include "drivers/filesystem/fs.h"
 
 extern void user_resume_ctx(void);
@@ -64,6 +65,7 @@ static void proc_clear_slot(process_t *p)
     p->entry = 0;
     p->arg = 0;
     p->is_user = 0;
+    p->driver_id = 0;
     p->vm = 0;
     p->vm_old = 0;
     p->page_dir = 0;
@@ -265,6 +267,8 @@ int proc_fork(int parent_pid)
     proc_copy_name(child->name, parent->name);
     child->entry = parent->entry;
     child->arg = parent->arg;
+    child->is_user = 0;
+    child->driver_id = 0;
     child->mmap_count = parent->mmap_count;
     for (int i = 0; i < PROC_MMAP_MAX; i++)
         child->mmaps[i] = parent->mmaps[i];
@@ -302,6 +306,9 @@ int proc_exit(int pid, int status)
             g_procs[i].pid != pid && g_procs[i].ppid == pid)
             g_procs[i].ppid = PROC_PID_INIT;
     }
+#ifndef PROC_HOST_TEST
+    usrdrv_on_process_exit(pid, status);
+#endif
     return 0;
 }
 
@@ -449,6 +456,32 @@ int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
     (void)path;
     (void)drive;
     return -1;
+}
+
+int proc_spawn_elf_driver(int parent_pid, const char *path, unsigned drive,
+                          int driver_id)
+{
+    (void)parent_pid;
+    (void)path;
+    (void)drive;
+    (void)driver_id;
+    return -1;
+}
+
+int proc_reap_pid(int pid, int *status_out)
+{
+    (void)pid;
+    (void)status_out;
+    return -1;
+}
+
+int proc_driver_id(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return 0;
+    return p->driver_id;
 }
 
 int proc_start_init_elf(const char *path)
@@ -647,7 +680,8 @@ static int proc_prepare_fork_space(vm_space_t *space,
     return 0;
 }
 
-int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
+static int proc_spawn_elf_common(int parent_pid, const char *path,
+                                 unsigned drive, int driver_id)
 {
     int pid;
     process_t *p;
@@ -657,7 +691,8 @@ int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
     int tid;
     int main_tid;
 
-    if (!path || !*path || !vmem_paging_enabled() || parent_pid <= 0)
+    if (!path || !*path || !vmem_paging_enabled() || parent_pid <= 0 ||
+        driver_id < 0)
         return -1;
     if (!proc_find_mut(parent_pid))
         return -1;
@@ -721,6 +756,7 @@ int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
     (void)thread_set_task_stack(main_tid, tid, 0, 0);
     p->task_id = tid;
     p->is_user = 1;
+    p->driver_id = driver_id;
     p->vm = vm;
     p->page_dir = vm->pd_phys;
     p->state = PROC_STATE_READY;
@@ -728,9 +764,46 @@ int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
     return pid;
 }
 
+int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
+{
+    return proc_spawn_elf_common(parent_pid, path, drive, 0);
+}
+
+int proc_spawn_elf_driver(int parent_pid, const char *path, unsigned drive,
+                          int driver_id)
+{
+    if (driver_id <= 0)
+        return -1;
+    return proc_spawn_elf_common(parent_pid, path, drive, driver_id);
+}
+
 int proc_spawn_elf(const char *path, unsigned drive)
 {
     return proc_spawn_elf_from(PROC_PID_INIT, path, drive);
+}
+
+int proc_reap_pid(int pid, int *status_out)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p)
+        return -1;
+    if (p->state != PROC_STATE_ZOMBIE)
+        return 0;
+    if (status_out)
+        *status_out = p->exit_code;
+    proc_release_user_vm(p);
+    proc_clear_slot(p);
+    return pid;
+}
+
+int proc_driver_id(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return 0;
+    return p->driver_id;
 }
 
 int proc_start_init_elf(const char *path)

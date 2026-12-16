@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "name": "crashdrv",
+  "version": "1.0.0",
+  "type": "generic",
+  "max_restarts": 0
+}

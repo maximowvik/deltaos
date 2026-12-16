@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "name": "okdrv",
+  "version": "1.0.0",
+  "binary": "okdrv.drv",
+  "conf": "okdrv.conf",
+  "type": "net",
+  "max_restarts": 0,
+  "description": "DeltaOS external driver integration test"
+}

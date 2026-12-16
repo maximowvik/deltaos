@@ -92,6 +92,10 @@ void vga_mouse_get_pos(int *x, int *y);
 void vga_screen_save(void);
 void vga_screen_restore(void);
 
+/* Allocate the framebuffer scrollback ring in kernel heap. Call after
+ * heap_init(); safe to call again (keeps existing buffers). */
+void vga_scrollback_init(void);
+
 /* Console scrollback (framebuffer backend). vga_scrollback(lines) shifts the
  * visible console view: positive scrolls up into history (older output),
  * negative scrolls back down towards live output, and 0 returns to the live

@@ -16,7 +16,9 @@
 PIC IRQ0; SMP, планировщик, процессы, потоки с mutex/sem и kernel-thread;
 IPC: запись/чтение через pipe; таймер; RTC; ACPI; клавиатура, мышь, USB;
 syscall: шлюз int 0x80; блочное устройство: чтение сектора 0; VFS + проверка
-тома; devfs: `/dev/null` и `/dev/zero`; драйверы: load/unload). Формат строк
+тома; devfs: `/dev/null` и `/dev/zero` через devfs и HAL-мост; драйверы:
+load/unload, готовность `usrdrv`, `lcompat` и реестров типов
+`lcompat_types` (встроенные `sndnull`/`lo`)). Формат строк
 Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 отсутствующего опционального оборудования и `[fail] ...` при ошибке; итог —
 `BOOT SELF-TEST: PASS/FAIL (done=... failed=... skipped=...)`. После вывода
@@ -256,6 +258,78 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `programs/deltatest/` + `programs/msgchild/`; тест
   `make test-deltatest-qemu`.
 
+## Пункт 2.1.1 «Базовый HAL»
+
+- [Базовый HAL](2.1.1-hal.md) — `kernel/hal.{h,c}`: реестр устройств
+  (`hal_register_device()`/`hal_unregister_device()`, до 16 устройств),
+  непрозрачные дескрипторы `hal_device_t`, `hal_device_open*()`/`close()`,
+  `hal_device_read/write/ioctl()`, интроспекция реестра; мост к devfs для
+  `/dev/null`, `/dev/zero` и прозрачный fallback для остальных
+  `/dev`/`/disks`-путей; `hal_init()` вызывается после `devfs_init()` в
+  `kernel/kernel.c`, HAL проверяется в boot-этапе `devfs`; host-тест
+  `make test-hal`, QEMU-регрессии `test-status`/`test-devfs-qemu`.
+
+## Пункт 2.1.2 «User-space драйверы»
+
+- [User-space драйверы](2.1.2-usrdrv.md) — `kernel/usrdrv.{h,c}`: реестр
+  из 8 драйверов, загрузка ELF как изолированного процесса с `driver_id`,
+  версионирование `major.minor[.patch]` и проверка ABI, sandbox-allowlist
+  syscall с учётом `sandbox_denials`, кооперативная выгрузка по IPC
+  `USRDRV_MSG_UNLOAD`, отложенный crash recovery через
+  `usrdrv_on_process_exit()`/`usrdrv_poll()` (без постоянного kthread) и
+  `proc_reap_pid()`; syscall 130–133 и `delta_userdrv_*`; демо-драйвер
+  `programs/udrv/`, тест `programs/usrdrvtest/`, QEMU-тест
+  `make test-usrdrv-qemu`.
+
+## Пункт 2.2.1 «Транслятор API»
+
+- [Linux Driver Compatibility Layer](2.2.1-linux-compat.md) —
+  `kernel/lcompat.{h,c}`: обёртки `linuxk_open/read/write/ioctl/close`
+  над HAL и адаптер `linuxk_file_operations_t` → `hal_device_ops_t`;
+  таблица символов (встроенные `linuxk_*`, экспорты/импорты модулей);
+  менеджер модулей с DFS-разрешением зависимостей, обнаружением циклов,
+  проверкой импортов до запуска ELF и отказом выгрузки используемой
+  зависимости; фактическая загрузка идёт через `usrdrv`, syscall 134–137
+  и `delta_lxmod_*`; демо-модуль `programs/lxdrv/`, тест
+  `programs/lxmodtest/`, host-тест `make test-lcompat`, QEMU-тест
+  `make test-lxcompat-qemu`.
+
+## Пункт 2.2.2 «Типы драйверов»
+
+- [Типы драйверов](2.2.2-driver-types.md) — `kernel/lcompat_types.{h,c}`:
+  реестры и адаптеры input (`linuxk_input_*`, события `EV_KEY/REL/ABS`,
+  очередь), DRM/KMS (`linuxk_drm_*`, `mode_set/page_flip/dpms`), ALSA PCM
+  (`linuxk_alsa_*`, `set_params/read/write/trigger`, встроенный `sndnull`)
+  и network netdev (`linuxk_netdev_*`, MAC/MTU/TX/RX, статистика,
+  встроенный loopback `lo`); поле `driver_type` в метаданных модулей
+  `lcompat`; `lcompat_types_init()` и проверка в boot-этапе `drivers`;
+  демо-проверка `programs/lxtypetest/`, host-тест `make test-lcompat-types`,
+  QEMU-тест `make test-lxtypes-qemu`. Scrollback-буферы VGA перенесены в
+  кучу (`vga_scrollback_init()`), чтобы освободить `.bss` под реестры.
+
+## Внешние пакеты драйверов `/system/drivers/`
+
+- [Внешние пакеты драйверов](2.3.2-driver-packages.md) — `kernel/driverpkg_parse.{h,c}`,
+  `kernel/driverpkg.{h,c}`: пакеты `/system/drivers/<name>/` с
+  `manifest.json`, ELF64 `<name>.drv`, `*.conf` и вспомогательными
+  файлами; сборка `make drivers` / `make test-driver-packages` и укладка
+  через `tools/install_drivers.sh`; загрузка при старте в этапе `drivers`
+  через `lcompat`/`usrdrv`; ошибки пакета → BSOD `0xC0`
+  (`DRIVER_PACKAGE_INVALID`), sandbox-нарушение → BSOD `0xC1`
+  (`DRIVER_SANDBOX_VIOLATION`), падение критического драйвера → BSOD
+  `0xC2` (`DRIVER_CRASHED`); пустой `/system/drivers/` оставляет shell
+  на встроенных драйверах ядра; команда shell `drivers`; host-тест
+  `make test-driver-pkg`, QEMU-тест `make test-driverpkg-qemu`.
+
+## Пункт 2.3.1 «Структура директории /drivers/»
+
+- [Структура директории drivers](2.3.1-driver-dirs.md) — канонические
+  каталоги классов `drivers/input/`, `drivers/block/`, `drivers/net/`,
+  `drivers/gpu/`, `drivers/audio/`, `drivers/usb/` с README-описаниями;
+  существующие реализации PS/2, USB, storage и video сохранены, legacy-пути
+  `drivers/storage/` и `drivers/video/` зафиксированы; host-тест
+  `make test-driver-dirs`.
+
 ## Отладка: `/programs/debug`, тесты и синий экран смерти (BSOD)
 
 - [Отладочные программы и BSOD](bsod-debug.md) — все тестовые ELF
@@ -275,10 +349,13 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 
 ## Драйверы: структура и USB-клавиатура
 
-- Драйверы сгруппированы по подсистемам: `drivers/video/` (VGA и
-  framebuffer), `drivers/input/keyboard/` (PS/2 и единый диспетчер
-  событий), `drivers/usb/` (UHCI, USB-хабы и HID boot-клавиатура),
-  `drivers/storage/` (ATA/ATAPI, AHCI, floppy), `drivers/bus/` (PCI),
+- Канонические каталоги классов драйверов: `drivers/input/`,
+  `drivers/block/`, `drivers/net/`, `drivers/gpu/`, `drivers/audio/`,
+  `drivers/usb/` (README и `make test-driver-dirs`). Драйверы сгруппированы
+  по подсистемам: `drivers/video/` (legacy VGA/framebuffer),
+  `drivers/input/keyboard/` (PS/2 и единый диспетчер событий),
+  `drivers/usb/` (UHCI, USB-хабы и HID boot-клавиатура),
+  `drivers/storage/` (legacy ATA/ATAPI, AHCI, floppy), `drivers/bus/` (PCI),
   `drivers/acpi/`, `drivers/rtc/`, `drivers/system/` и
   `drivers/filesystem/`.
 - USB-подсистема работает в polled-режиме: `uhci.c` находит PCI-контроллер
@@ -390,6 +467,15 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-deltafs-qemu` | `tests/test_deltafs_qemu.py` | QEMU: `./testmenu.elf deltafstest` (superblock/inode/CoW/journal + файлы/ACL/xattr/crypto + директории/cwd/рекурсия), `proc` и `./testmenu.elf schedtest` |
 | `make test-devfs` | `tests/devfs_host_test.c` | host: `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 16 слотов, динамические узлы (126 checks) |
 | `make test-devfs-qemu` | `tests/test_devfs_qemu.py` | QEMU: `./testmenu.elf devtest` (sda/sr1, `/dev`, blockdev/device API), `proc` и `./testmenu.elf schedtest` |
+| `make test-hal` | `tests/hal_host_test.c` | host: реестр устройств HAL, встроенные `/dev/null` и `/dev/zero`, devfs-мост и fallback, `open/read/write/ioctl/close`, лимиты таблиц, регистрация кастомного устройства (72 checks) |
+| `make test-usrdrv-qemu` | `tests/test_usrdrv_qemu.py` | QEMU: `/programs/usrdrvtest.elf` — версии/ABI, load/unload `udrv.elf`, sandbox-отказы, crash recovery (`max_restarts=2`, `crashes=3`, `restarts=2`, `last_status=42`), `proc` и `schedtest` |
+| `make test-lcompat` | `tests/lcompat_host_test.c`, `tests/run_lcompat_test.sh` | host: транслятор Linux API → HAL, адаптер ops → `hal_device_ops_t`, таблица символов, зависимости/циклы/импорты, load/unload/poll (87 checks) |
+| `make test-lcompat-types` | `tests/lcompat_types_host_test.c`, `tests/run_lcompat_types_test.sh` | host: input-события, DRM/KMS режимы и page flip/DPMS, ALSA PCM и `sndnull`, netdev и loopback `lo` (107 checks) |
+| `make test-driver-dirs` | `tests/test_driver_dirs.py` | host: канонические каталоги `drivers/{input,block,net,gpu,audio,usb}`, README, существующие драйверы и legacy-пути (55 checks) |
+| `make test-driver-pkg` | `tests/driverpkg_parse_test.c`, `tests/run_driverpkg_parse_test.sh` | host: разбор `manifest.json` внешних драйверов (27 checks) |
+| `make test-driverpkg-qemu` | `tests/test_driverpkg_qemu.py` | QEMU: `/system/drivers/<name>/` — загрузка `*.drv`, `.conf` и доп. файлов, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
+| `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
+| `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/lxtypetest.elf` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`

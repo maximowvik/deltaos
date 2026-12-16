@@ -270,4 +270,18 @@ void delta_bsod(uint32_t code);
 int delta_selftest(unsigned int id);
 int delta_set_prog_args(const char *args);
 
+/* User-space driver manager (TODO 2.1.2). */
+int delta_userdrv_register(const char *name, const char *version,
+                           const char *path, unsigned api_version,
+                           unsigned max_restarts);
+int delta_userdrv_load(const char *name, unsigned arg);
+int delta_userdrv_unload(const char *name);
+int delta_userdrv_info(const char *name, struct sys_userdrv_info *out);
+
+/* Linux Driver Compatibility Layer (TODO 2.2.1). */
+int delta_lxmod_register(const struct sys_lxmod_desc *desc);
+int delta_lxmod_load(const char *name);
+int delta_lxmod_unload(const char *name);
+int delta_lxmod_info(const char *name, struct sys_lxmod_info *out);
+
 #endif /* DELTA_LIBDELTA_H */

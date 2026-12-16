@@ -149,6 +149,51 @@
 #define SYS_SELFTEST                 128 /* (selftest id) -> 0 pass, 1 fail, 2 skip, -1 unknown */
 #define SYS_SET_PROG_ARGS            129 /* (const char *args) -> 0/-1; args for self-spawn/exec */
 
+/* User-space drivers (TODO 2.1.2). Numbers are append-only. */
+#define SYS_USERDRV_REGISTER         130 /* (name, version, path, api_ver, max_restarts) -> id/-1 */
+#define SYS_USERDRV_LOAD             131 /* (name, arg) -> pid/-1 */
+#define SYS_USERDRV_UNLOAD           132 /* (name) -> 0/-1 */
+#define SYS_USERDRV_INFO             133 /* (name, struct sys_userdrv_info *) -> 1/0 */
+
+#define USRDRV_ABI_VERSION           1u
+#define USRDRV_NAME_MAX              32u
+#define USRDRV_VERSION_MAX           16u
+#define USRDRV_PATH_MAX              64u
+#define USRDRV_RESTART_LIMIT         8u
+#define USRDRV_STATE_STOPPED         0
+#define USRDRV_STATE_RUNNING         1
+#define USRDRV_STATE_CRASHED         2
+#define USRDRV_STATE_FAILED          3
+#define USRDRV_MSG_UNLOAD            0x55AAu
+
+/* Linux Driver Compatibility Layer (TODO 2.2.1). Numbers are append-only. */
+#define SYS_LXMOD_REGISTER           134 /* (const struct sys_lxmod_desc *) -> id/-1 */
+#define SYS_LXMOD_LOAD               135 /* (name) -> 0/-1 (с зависимостями) */
+#define SYS_LXMOD_UNLOAD             136 /* (name) -> 0/-1 */
+#define SYS_LXMOD_INFO               137 /* (name, struct sys_lxmod_info *) -> 1/0 */
+
+#define LCOMPAT_MODULE_MAX           8u
+#define LCOMPAT_NAME_MAX             32u
+#define LCOMPAT_VERSION_MAX          16u
+#define LCOMPAT_PATH_MAX             64u
+#define LCOMPAT_DEPS_MAX             4u
+#define LCOMPAT_SYMBOLS_MAX          8u
+#define LCOMPAT_SYMBOL_NAME_MAX      32u
+#define LCOMPAT_SYMBOL_TABLE_MAX     64u
+#define LCOMPAT_STATE_STOPPED        0
+#define LCOMPAT_STATE_RUNNING        1
+#define LCOMPAT_STATE_CRASHED        2
+#define LCOMPAT_STATE_FAILED         3
+#define LCOMPAT_SYMBOL_MODULE        1u
+
+/* Типы драйверов (TODO 2.2.2). */
+#define LCOMPAT_DRV_GENERIC          0u
+#define LCOMPAT_DRV_INPUT            1u
+#define LCOMPAT_DRV_DRM_KMS          2u
+#define LCOMPAT_DRV_ALSA             3u
+#define LCOMPAT_DRV_NET              4u
+#define LCOMPAT_DRV_TYPE_MAX         LCOMPAT_DRV_NET
+
 #define SYS_DIRENT_NAME         64
 
 /* SYS_OPEN flags. */
@@ -245,6 +290,55 @@ struct sys_mouse_info {
     int32_t y;
     uint32_t buttons;
     uint32_t packets;
+};
+
+struct sys_userdrv_info {
+    uint32_t id;
+    int32_t state;
+    int32_t pid;
+    uint32_t api_version;
+    uint32_t max_restarts;
+    uint32_t restarts;
+    uint32_t crashes;
+    uint32_t sandbox_denials;
+    int32_t last_status;
+    uint32_t reserved;
+    char name[USRDRV_NAME_MAX];
+    char version[USRDRV_VERSION_MAX];
+    char path[USRDRV_PATH_MAX];
+};
+
+struct sys_lxmod_desc {
+    char name[LCOMPAT_NAME_MAX];
+    char version[LCOMPAT_VERSION_MAX];
+    char path[LCOMPAT_PATH_MAX];
+    uint32_t arg;
+    uint32_t max_restarts;
+    uint32_t dep_count;
+    uint32_t import_count;
+    uint32_t export_count;
+    uint32_t driver_type;
+    char deps[LCOMPAT_DEPS_MAX][LCOMPAT_NAME_MAX];
+    char imports[LCOMPAT_SYMBOLS_MAX][LCOMPAT_SYMBOL_NAME_MAX];
+    char exports[LCOMPAT_SYMBOLS_MAX][LCOMPAT_SYMBOL_NAME_MAX];
+};
+
+struct sys_lxmod_info {
+    uint32_t id;
+    int32_t state;
+    int32_t usrdrv_id;
+    int32_t pid;
+    uint32_t dep_count;
+    uint32_t deps_loaded;
+    uint32_t import_count;
+    uint32_t export_count;
+    uint32_t load_seq;
+    uint32_t max_restarts;
+    uint32_t arg;
+    uint32_t driver_type;
+    char name[LCOMPAT_NAME_MAX];
+    char version[LCOMPAT_VERSION_MAX];
+    char path[LCOMPAT_PATH_MAX];
 };
 
 /* Saved registers at the int 0x80 entry, in stack order (pushal).

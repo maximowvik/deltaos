@@ -25,6 +25,11 @@
 #include "thread.h"
 #include "ipc.h"
 #include "driver.h"
+#include "hal.h"
+#include "usrdrv.h"
+#include "lcompat.h"
+#include "lcompat_types.h"
+#include "driverpkg.h"
 #include "drivers/filesystem/vfs.h"
 #include "drivers/filesystem/devfs.h"
 #include "drivers/filesystem/block.h"
@@ -433,6 +438,7 @@ static int boot_probe_devfs(void)
     char zeros[4] = { 1, 2, 3, 4 };
     int fd;
     int i;
+    hal_device_t *hdev;
 
     fd = devfs_device_open("/dev/null", 2);
     if (fd < 0)
@@ -463,6 +469,39 @@ static int boot_probe_devfs(void)
     }
     if (devfs_device_close(fd) != 0)
         return 1;
+
+    if (!hal_ready() || hal_device_count() < 2 ||
+        !hal_device_is_registered("/dev/null") ||
+        !hal_device_is_registered("/dev/zero"))
+        return 1;
+
+    hdev = hal_device_open_flags("/dev/null", SYS_O_RDWR);
+    if (!hdev)
+        return 1;
+    if (hal_device_write(hdev, &byte, 1) != 1 ||
+        hal_device_read(hdev, buf, 1) != 0 ||
+        hal_device_ioctl(hdev, DELTA_DEV_IOCTL_FLUSH, NULL) != 0) {
+        hal_device_close(hdev);
+        return 1;
+    }
+    hal_device_close(hdev);
+
+    hdev = hal_device_open("/dev/zero");
+    if (!hdev)
+        return 1;
+    for (i = 0; i < (int)sizeof(zeros); i++)
+        zeros[i] = (char)0xFF;
+    if (hal_device_read(hdev, zeros, sizeof(zeros)) != (int)sizeof(zeros)) {
+        hal_device_close(hdev);
+        return 1;
+    }
+    for (i = 0; i < (int)sizeof(zeros); i++) {
+        if (zeros[i] != 0) {
+            hal_device_close(hdev);
+            return 1;
+        }
+    }
+    hal_device_close(hdev);
     return 0;
 }
 
@@ -478,6 +517,40 @@ static int boot_probe_drivers(void)
     }
     if (driver_unload(id) != 0)
         return 1;
+    if (!usrdrv_ready() || !lcompat_ready() || !lcompat_types_ready())
+        return 1;
+    {
+        linuxk_alsa_info_t ai;
+        linuxk_alsa_params_t ap;
+        linuxk_netdev_info_t ni;
+        linuxk_netdev_stats_t ns;
+        uint8_t pkt[4] = { 1, 2, 3, 4 };
+        uint8_t rx[4];
+
+        if (!linuxk_alsa_info("sndnull", &ai) ||
+            !linuxk_netdev_info("lo", &ni))
+            return 1;
+        ap.rate = 48000u;
+        ap.channels = 2u;
+        ap.format = LINUXK_ALSA_FMT_S16_LE;
+        ap.period_bytes = 1024u;
+        ap.buffer_bytes = 4096u;
+        if (linuxk_alsa_open("sndnull", 2) != 0 ||
+            linuxk_alsa_set_params("sndnull", &ap) != 0 ||
+            linuxk_alsa_trigger("sndnull", 1) != 0 ||
+            linuxk_alsa_write("sndnull", "abcd", 4) != 4 ||
+            linuxk_alsa_read("sndnull", rx, 4) != 4 || rx[0] != 0 ||
+            linuxk_alsa_close("sndnull") != 0)
+            return 1;
+        if (linuxk_netdev_open("lo") != 0 ||
+            linuxk_netdev_send("lo", pkt, 4) != 0 ||
+            linuxk_netdev_receive("lo", rx, 4) != 4 || rx[3] != 4 ||
+            !linuxk_netdev_stats("lo", &ns) ||
+            ns.tx_packets < 1u || ns.rx_packets < 1u ||
+            linuxk_netdev_stop("lo") != 0)
+            return 1;
+    }
+    (void)driverpkg_load_boot();
     return 0;
 }
 
@@ -736,6 +809,8 @@ int main(void)
         }
     }
 
+    vga_scrollback_init();
+
     /* SMP-топология (пункт 1.4.3): CPU из ACPI MADT/CPUID; per-CPU
      * планировщик инициализируется до включения таймерных прерываний.
      * Фактически исполняет задачи BSP, поэтому новые задачи по умолчанию
@@ -796,8 +871,14 @@ int main(void)
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'v'), "Nd"((uint16_t)0xE9));
     devfs_init();   /* /disks и /dev: устройства и блочные устройства (1.7.5) */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'d'), "Nd"((uint16_t)0xE9));
+    hal_init();     /* базовый HAL: реестр устройств и мост к devfs (2.1.1) */
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'h'), "Nd"((uint16_t)0xE9));
     driver_init();  /* реестр встроенных драйверов delta_driver_load/unload (1.8.2) */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'r'), "Nd"((uint16_t)0xE9));
+    usrdrv_init();  /* менеджер user-space драйверов (2.1.2) */
+    lcompat_init(); /* Linux Driver Compatibility Layer (2.2.1) */
+    lcompat_types_init(); /* типы драйверов: input/drm/alsa/net (2.2.2) */
+    driverpkg_init(); /* внешние пакеты /system/drivers/<name>/ (2.3.2) */
 
     /* Boot self-test runs in monochrome VGA text mode before the graphical
      * mode is enabled, mirroring the Linux initcall/load stages. */

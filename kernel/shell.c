@@ -24,6 +24,8 @@
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
 #include "drivers/usb/usb.h"
+#include "syscall.h"
+#include "driverpkg.h"
 
 /* The normal interactive shell is the user-space program
  * programs/shell/shell.elf; the kernel exposes its command implementations
@@ -271,6 +273,7 @@ static void shell_help(void) {
     dbg_print("  sched        - Show MLFQ tasks, priorities, queues and timer preemptions\n");
     dbg_print("  smp          - Show CPU topology, per-CPU queues and affinity status\n");
     dbg_print("  proc         - Show process table (pid/ppid/pgid/state/exit)\n");
+    dbg_print("  drivers      - Show external driver packages loaded from /system/drivers\n");
     dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
@@ -841,6 +844,37 @@ static void shell_execute(const char* cmd) {
         shell_smp();
     } else if (str_eq(cmd, "proc")) {
         shell_proc();
+    } else if (str_eq(cmd, "drivers")) {
+        int count = driverpkg_count();
+        char line[160];
+        unsigned i;
+
+        ksnprintf(line, sizeof(line), "DRIVERS: count=%d\n", count);
+        out(line, count ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
+        if (count == 0)
+            out("DRIVERS: only built-in kernel drivers active\n",
+                VGA_LIGHTGRAY);
+        for (i = 0; i < (unsigned)count; i++) {
+            driverpkg_info_t info;
+            const char *state = "unknown";
+            if (!driverpkg_info_at(i, &info))
+                continue;
+            if (info.state == USRDRV_STATE_RUNNING)
+                state = "RUNNING";
+            else if (info.state == USRDRV_STATE_STOPPED)
+                state = "STOPPED";
+            else if (info.state == USRDRV_STATE_CRASHED)
+                state = "CRASHED";
+            else if (info.state == USRDRV_STATE_FAILED)
+                state = "FAILED";
+            ksnprintf(line, sizeof(line),
+                      "DRIVERS: [%u] %s %s type=%u state=%s pid=%d path=%s%s%s\n",
+                      i, info.name, info.version, info.driver_type, state,
+                      info.pid, info.path,
+                      info.has_conf ? " conf=" : "",
+                      info.has_conf ? info.conf : "");
+            out(line, VGA_LIGHTGRAY);
+        }
     } else if (str_eq(cmd, "usb")) {
         char buf[112];
         int present = usb_keyboard_present();

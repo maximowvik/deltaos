@@ -1,0 +1,49 @@
+#ifndef KERNEL_USRDRV_H
+#define KERNEL_USRDRV_H
+
+#include <stdint.h>
+
+#include "syscall.h"
+
+/* kernel/usrdrv.h — менеджер user-space драйверов (TODO 2.1.2).
+ *
+ * Драйвер — обычный изолированный ELF-процесс, зарегистрированный в
+ * таблице usrdrv. Загрузчик:
+ *   - проверяет версию и ABI драйвера;
+ *   - запускает ELF как дочерний процесс init с флагом driver_id;
+ *   - ограничивает syscall драйвера sandbox-allowlist;
+ *   - после завершения процесса перезапускает драйвер до max_restarts
+ *     (crash recovery) либо переводит его в FAILED.
+ *
+ * Восстановление выполняется отложенно на следующей точке входа в ядро
+ * (usrdrv_poll() в syscall_dispatch()), без постоянного kernel-потока. */
+
+#define USRDRV_MAX 8u
+
+void usrdrv_init(void);
+int usrdrv_ready(void);
+
+/* Регистрация/обновление версии драйвера. Возвращает 1-based id/-1. */
+int usrdrv_register(const char *name, const char *version, const char *path,
+                    unsigned api_version, unsigned max_restarts);
+int usrdrv_load(const char *name, unsigned arg);
+int usrdrv_unload(const char *name);
+int usrdrv_info(const char *name, struct sys_userdrv_info *out);
+/* Помечает драйвер критическим для загрузочной системы: sandbox-нарушение
+ * или аварийное завершение такого драйвера приводят к BSOD. */
+int usrdrv_set_critical(const char *name, int critical);
+
+/* Разбор версии "major.minor[.patch]" (0/-1) и сравнение (a-b). */
+int usrdrv_version_parse(const char *s, unsigned *major, unsigned *minor,
+                         unsigned *patch);
+int usrdrv_version_compare(unsigned a_major, unsigned a_minor, unsigned a_patch,
+                           unsigned b_major, unsigned b_minor,
+                           unsigned b_patch);
+
+/* Sandbox и отложенное восстановление. */
+int usrdrv_syscall_allowed(int nr);
+void usrdrv_sandbox_deny(int id);
+void usrdrv_on_process_exit(int pid, int status);
+void usrdrv_poll(void);
+
+#endif /* KERNEL_USRDRV_H */

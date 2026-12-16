@@ -47,6 +47,7 @@ typedef struct process {
     proc_entry_t entry;          /* kernel entry (NULL for ELF/init) */
     void *arg;
     int is_user;                 /* isolated ELF process */
+    int driver_id;               /* 1-based usrdrv id, 0 for ordinary process */
     void *vm;                    /* vm_space_t* of current user image */
     void *vm_old;                /* previous image after exec, freed safely */
     uint64_t page_dir;           /* physical PML4 for CR3 */
@@ -107,6 +108,15 @@ int proc_spawn_elf(const char *path, unsigned drive);
 /* Spawn a child of `parent_pid` (ppid = parent_pid, so the parent can
  * wait for it). Used by SYS_DELTA_SPAWN (TODO 1.8.2). */
 int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive);
+/* Spawn a user-space driver ELF and tag it with 1-based usrdrv id (TODO
+ * 2.1.2). The tag is installed before the task becomes schedulable. */
+int proc_spawn_elf_driver(int parent_pid, const char *path, unsigned drive,
+                          int driver_id);
+/* Reap a zombie process regardless of its parent. Returns pid, 0 when
+ * the process is still alive, or -1 when unknown. */
+int proc_reap_pid(int pid, int *status_out);
+/* 1-based usrdrv id of the process, or 0 for an ordinary process. */
+int proc_driver_id(int pid);
 /* Boot-time helper: load `path` as the image of process pid 1 (init) and
  * enter it directly on the boot task. Does not return on success; returns
  * -1 on load error. Used to start the user-space shell at boot. */

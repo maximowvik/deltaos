@@ -156,9 +156,10 @@ static int fb_drawn_x = -1, fb_drawn_y = -1;  /* где нарисован ку�
  * колесиком мыши листать старый вывод; при новом выводе вид сбрасывается
  * на «живой» экран. Работает для framebuffer-консоли. */
 #define SB_LINES 128
-static u8 sb_ch[SB_LINES][FB_MAX_COLS];
-static u8 sb_fg[SB_LINES][FB_MAX_COLS];
-static u8 sb_bg[SB_LINES][FB_MAX_COLS];
+#define SB_CELLS (SB_LINES * FB_MAX_COLS)
+static u8 *sb_ch;
+static u8 *sb_fg;
+static u8 *sb_bg;
 static unsigned sb_start;   /* индекс самой старой строки в кольце */
 static unsigned sb_count;   /* число сохранённых строк */
 static int sb_view;         /* на сколько строк прокручено вверх (0 = live) */
@@ -383,9 +384,35 @@ static void fb_draw_cell(u32 cx, u32 cy)
 }
 
 /* Сохранить верхнюю строку консоли (CONSOLE_TOP) в историю. */
+void vga_scrollback_init(void)
+{
+    if (sb_ch && sb_fg && sb_bg)
+        return;
+    if (!sb_ch)
+        sb_ch = (u8 *)kmalloc(SB_CELLS);
+    if (!sb_fg)
+        sb_fg = (u8 *)kmalloc(SB_CELLS);
+    if (!sb_bg)
+        sb_bg = (u8 *)kmalloc(SB_CELLS);
+    if (!sb_ch || !sb_fg || !sb_bg) {
+        if (sb_ch)
+            kfree(sb_ch);
+        if (sb_fg)
+            kfree(sb_fg);
+        if (sb_bg)
+            kfree(sb_bg);
+        sb_ch = sb_fg = sb_bg = NULL;
+    }
+    sb_start = 0;
+    sb_count = 0;
+    sb_view = 0;
+}
+
 static void sb_push_line(void)
 {
     unsigned idx;
+    if (!sb_ch || !sb_fg || !sb_bg)
+        return;
     if (sb_count == SB_LINES) {
         sb_start = (sb_start + 1) % SB_LINES;
         sb_count--;
@@ -393,9 +420,10 @@ static void sb_push_line(void)
     idx = (sb_start + sb_count) % SB_LINES;
     for (u32 x = 0; x < g_cols; x++) {
         u32 si = CONSOLE_TOP * g_cols + x;
-        sb_ch[idx][x] = g_chars[si];
-        sb_fg[idx][x] = g_fg[si];
-        sb_bg[idx][x] = g_bg[si];
+        u32 di = idx * FB_MAX_COLS + x;
+        sb_ch[di] = g_chars[si];
+        sb_fg[di] = g_fg[si];
+        sb_bg[di] = g_bg[si];
     }
     sb_count++;
 }
@@ -416,11 +444,12 @@ static void fb_redraw_view(void)
         for (u32 x = 0; x < g_cols; x++) {
             u8 ch = ' ', fg = FB_DEFAULT_FG, bg = FB_DEFAULT_BG;
             if (stream < (int)sb_count) {
-                if (stream >= 0) {
+                if (stream >= 0 && sb_ch && sb_fg && sb_bg) {
                     unsigned idx = (sb_start + (unsigned)stream) % SB_LINES;
-                    ch = sb_ch[idx][x];
-                    fg = sb_fg[idx][x];
-                    bg = sb_bg[idx][x];
+                    u32 di = idx * FB_MAX_COLS + x;
+                    ch = sb_ch[di];
+                    fg = sb_fg[di];
+                    bg = sb_bg[di];
                 }
             } else {
                 int live = stream - (int)sb_count; /* == r - sb_view */
