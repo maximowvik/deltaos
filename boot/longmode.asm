@@ -12,6 +12,18 @@ BITS 32
 enter_long_mode:
     cli
 
+    ; В protected mode после дальнего прыжка CS уже 0x08, но DS/ES/SS
+    ; всё ещё имеют real-mode селектор 0 / limit 64 КиБ (VirtualBox и
+    ; реальный CPU ловят #GP на записи в 0x90000). Перезагружаем их
+    ; flat-дескриптором данных 0x10 и ставим 32-битный стек.
+    mov ax, DATA_SEG
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, BOOT_STACK
+
     ; Обнулить 6 страниц: PML4, PDPT и 4 PD (0x90000..0x95FFF).
     mov edi, 0x90000
     xor eax, eax

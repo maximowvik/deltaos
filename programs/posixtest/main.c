@@ -198,8 +198,12 @@ int delta_main(unsigned drive)
     check(execv("posixtest-missing.elf", 0) < 0, "execv missing fails");
     pid = fork();
     if (pid == 0) {
-        execv("/programs/debug/execchild.elf", 0);
-        _exit(77);
+        delta_set_prog_args("--execchild");
+        if (execv("/programs/debug/testmenu.elf", 0) < 0) {
+            say("FAIL: execv self testmenu returned error\n");
+            _exit(77);
+        }
+        _exit(78);
     }
     check(pid > 0, "fork for execv");
     if (pid > 0) {

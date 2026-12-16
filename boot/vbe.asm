@@ -6,7 +6,7 @@
 ; Физические адреса служебных структур (ниже VBR 0x7C00).
 VBE_INFO_ADDR  equ 0x5200   ; VBE Controller Information Block (512 байт)
 MODE_INFO_ADDR equ 0x5400   ; VBE Mode Information Block (256 байт)
-BOOTINFO_ADDR  equ 0x5000   ; boot_info_t (sizeof = 96, см. boot/bootinfo.h)
+BOOTINFO_ADDR  equ 0x5000   ; boot_info_t (sizeof = 100, см. boot/bootinfo.h)
 MEMMAP_ADDR    equ 0x6000   ; карта памяти mem_region_t (см. boot/bootinfo.h)
 
 ; ----------------------------------------------------------------------------
@@ -17,12 +17,12 @@ MEMMAP_ADDR    equ 0x6000   ; карта памяти mem_region_t (см. boot/b
 ; switch lives in kernel/vbe_tramp.asm.
 ; ----------------------------------------------------------------------------
 set_vbe_mode:
-  ; boot_info: 96 байт нулей (sizeof(boot_info_t), включая firmware)
+  ; boot_info: 100 байт нулей (sizeof(boot_info_t), включая firmware)
   cld
   xor ax, ax
   mov es, ax
   mov di, BOOTINFO_ADDR
-  mov cx, 96
+  mov cx, 100
   rep stosb
 
   mov si, vbe_set

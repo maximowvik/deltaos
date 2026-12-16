@@ -33,6 +33,7 @@
 #include "driver.h"
 #include "bsod.h"
 #include "shell.h"
+#include "selftest.h"
 #include "status.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -1186,6 +1187,13 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_BSOD:
         bsod_fatal(a1, 0, 0, 0);
+        ret = 0;
+        break;
+    case SYS_SELFTEST:
+        ret = (uint32_t)selftest_run(a1);
+        break;
+    case SYS_SET_PROG_ARGS:
+        elf_set_prog_args((const char *)(uintptr_t)a1);
         ret = 0;
         break;
     default:

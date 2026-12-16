@@ -4,6 +4,27 @@
 каждый файл — подпункту TODO и описывает конкретные файлы кода,
 контракты между загрузчиком и ядром и отладочные метки.
 
+## Boot-самотестирование
+
+`kernel/kernel.c` (`boot_selftest_run()`) выполняет проверки подсистем загрузки
+до переключения в VBE-графику и до запуска `/programs/shell.elf` (в BIOS-ветке —
+в монохромном VGA-тексте 80×25; вывод дублируется в COM1). Список этапов —
+`boot_stages`; для каждого проверяется реальная готовность подсистемы
+(память: выделение/освобождение и запись-чтение двух страниц; paging:
+`vm_translate` и число отображённых страниц; куча: `kmalloc`/`krealloc`/slab-
+пул; исключения: guard-страница и canary; interrupts: IDT-шлюзы 0/14/32 и
+PIC IRQ0; SMP, планировщик, процессы, потоки с mutex/sem и kernel-thread;
+IPC: запись/чтение через pipe; таймер; RTC; ACPI; клавиатура, мышь, USB;
+syscall: шлюз int 0x80; блочное устройство: чтение сектора 0; VFS + проверка
+тома; devfs: `/dev/null` и `/dev/zero`; драйверы: load/unload). Формат строк
+Linux-подобный: `[done] load <этап>`, `[skip] ...` для
+отсутствующего опционального оборудования и `[fail] ...` при ошибке; итог —
+`BOOT SELF-TEST: PASS/FAIL (done=... failed=... skipped=...)`. После вывода
+делается короткая пауза, чтобы лог был виден до графического режима, а
+`shell_boot()` очищает экран перед баннером shell. Единый `testmenu.elf`
+остаётся для ручного запуска всех тестов, включая интерактивные и
+разрушительные.
+
 ## Пункт 1.1.2 «Реализовать загрузчик»
 
 - [UEFI bootloader](1.1.2-uefi-bootloader.md) — `boot/efi/main.c`,
@@ -84,8 +105,8 @@
   состояния `FREE/READY/RUNNING/TERMINATED`, round-robin с квантом 2 тика,
   переключение через сохранённый 64-битный кадр в `idt_common_stub`,
   таймерная преемпция из IRQ0 (`sched_tick()`), кооперативный yield
-  через `int 0x81` и `SYS_YIELD`, `SYS_GETPID`; команды shell `sched`
-  и `schedtest`, тесты `test-sched` и `test-sched-qemu`.
+  через `int 0x81` и `SYS_YIELD`, `SYS_GETPID`; shell-команда `sched`
+  и `./testmenu.elf schedtest`, тесты `test-sched` и `test-sched-qemu`.
 
 ## Пункт 1.4.2 «Многоуровневые очереди (MLFQ)»
 
@@ -93,8 +114,9 @@
   `kernel/sched.{h,c}`: 140 FIFO-очередей по приоритетам 0..139,
   `sched_create_task_prio()`/`sched_set_priority()`, понижение на 10
   при исчерпании кванта, aging (8 тиков ожидания → повышение на 20),
-  счётчики `prom`/`dem`/`aging`, shell-команды `sched` и `mlfqtest`;
-  host-тест `test-sched` и QEMU-тест `test-sched-qemu`.
+  счётчики `prom`/`dem`/`aging`, shell-команда `sched` и
+  `./testmenu.elf mlfqtest`; host-тест `test-sched` и QEMU-тест
+  `test-sched-qemu`.
 
 ## Пункт 1.4.3 «SMP-поддержка»
 
@@ -103,8 +125,9 @@
   fallback на CPUID/`boot_info->num_cpu`, `smp_cpu_t`, счётчики
   `present/online/hw`; `kernel/sched.{h,c}`: очереди и текущая задача на
   CPU, `sched_tick_cpu()`/`sched_yield_cpu()`, `sched_set_affinity()`,
-  `sched_balance()` (порог разницы load > 1); shell `smp`/`smptest`,
-  тесты `test-smp`, `test-sched`, `test-smp-qemu`. Аппаратный запуск AP
+  `sched_balance()` (порог разницы load > 1); shell `smp` и
+  `./testmenu.elf smptest`, тесты `test-smp`, `test-sched`, `test-smp-qemu`.
+  Аппаратный запуск AP
   (SIPI/LAPIC) пока не реализован — задачи исполняет BSP.
 
 ## Пункт 1.5.1 «Управление процессами»
@@ -112,8 +135,8 @@
 - [Процессы: fork/exec/wait/exit, группы процессов и изоляция ELF](1.5.1-processes.md) —
   `kernel/process.{h,c}`: таблица до 16 PCB (`pid/ppid/pgid/state/
   exit_code/task_id`), `proc_fork()`, `proc_exec()`, `proc_start()`,
-  `proc_wait()`, `proc_exit()`, группы процессов; shell-команды `proc` и
-  `proctest`; syscall `SYS_GETPPID`/`SYS_SETPGID`/`SYS_GETPGID`,
+  `proc_wait()`, `proc_exit()`, группы процессов; shell-команда `proc` и
+  `./testmenu.elf proctest`; syscall `SYS_GETPPID`/`SYS_SETPGID`/`SYS_GETPGID`,
   `SYS_FORK`/`SYS_EXEC`/`SYS_WAIT` и код возврата `SYS_EXIT`; тесты
   `test-process`, `test-process-qemu`, `test-userfork-qemu`. Каждый ELF
   запускается в отдельном адресном пространстве (собственный PDE index 1
@@ -127,9 +150,9 @@
   TLS-слоты, `thread_mutex_*`/`thread_sem_*`; `kernel/process.c`:
   `proc_user_thread_create()` и главный поток ELF-процесса;
   `programs/common/pthread.h`, `semaphore.h`, `crt0.S`
-  (`__delta_thread_start`), `libdelta`-обёртки; syscall 65–81; shell
-  `kthreadtest`; программа `programs/threads/threads.elf`; тесты
-  `test-threads` и `test-threads-qemu`.
+  (`__delta_thread_start`), `libdelta`-обёртки; syscall 65–81;
+  `./testmenu.elf kthreadtest`; программа `programs/threads/threads.elf`;
+  тесты `test-threads` и `test-threads-qemu`.
 
 ## Пункт 1.6.1 «Базовые механизмы IPC»
 
@@ -348,24 +371,25 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
 | `make test-mc-qemu` | `tests/test_mc_qemu.py` | QEMU: mc — две панели, выбор мышью, курсор, просмотр файла, F3/ESC/F10 |
 | `make test-sched` | `tests/test_sched.c` | host: PCB, кадры, MLFQ-очереди 0–139, выбор приоритета, demotion, aging, SMP per-CPU/affinity/balance |
-| `make test-sched-qemu` | `tests/test_sched_qemu.py` | QEMU: `sched`/`schedtest`/`mlfqtest`, преемпция, приоритеты, demotion/aging и отзывчивость shell |
+| `make test-sched-qemu` | `tests/test_sched_qemu.py` | QEMU: `sched`, `./testmenu.elf schedtest|mlfqtest`, преемпция, приоритеты, demotion/aging и отзывчивость shell |
+| `make test-testmenu-qemu` | `tests/test_testmenu_qemu.py` | QEMU: удаление тестовых команд из shell, интерактивное меню `testmenu.elf` (выбор теста, возврат в меню, выход `q`) |
 | `make test-smp` | `tests/test_smp.c` | host: разбор ACPI MADT (enabled/disabled CPU, LAPIC override, BSP), счётчики топологии |
-| `make test-smp-qemu` | `tests/test_smp_qemu.py` | QEMU `-smp 2`: `smp` (MADT, 2 CPU), `smptest` (affinity/load balance), `schedtest` |
+| `make test-smp-qemu` | `tests/test_smp_qemu.py` | QEMU `-smp 2`: `smp` (MADT, 2 CPU), `./testmenu.elf smptest` (affinity/load balance), `./testmenu.elf schedtest` |
 | `make test-process` | `tests/test_process.c` | host: fork/exec/wait/exit, зомби, переподчинение, группы процессов, task binding |
-| `make test-process-qemu` | `tests/test_process_qemu.py` | QEMU: `proc`/`proctest` ×2, очистка таблицы и `schedtest` после процессов |
-| `make test-userfork-qemu` | `tests/test_userfork_qemu.py` | QEMU: изоляция ELF (глобалы после fork), user `fork`/`exec`/`wait`, очистка процессов и `schedtest` |
+| `make test-process-qemu` | `tests/test_process_qemu.py` | QEMU: `proc`, `./testmenu.elf proctest` ×2, очистка таблицы и `./testmenu.elf schedtest` после процессов |
+| `make test-userfork-qemu` | `tests/test_userfork_qemu.py` | QEMU: изоляция ELF (глобалы после fork), user `fork`/`exec`/`wait`, очистка процессов и `./testmenu.elf schedtest` |
 | `make test-threads` | `tests/test_threads.c` | host: таблица потоков, kernel threads, TLS, mutex/semaphore и handle-API |
-| `make test-threads-qemu` | `tests/test_threads_qemu.py` | QEMU: `kthreadtest` + `threads.elf` (pthreads/TLS/mutex/semaphore), `proc` и `schedtest` |
+| `make test-threads-qemu` | `tests/test_threads_qemu.py` | QEMU: `./testmenu.elf kthreadtest` + `./testmenu.elf threads` (pthreads/TLS/mutex/semaphore), `proc` и `./testmenu.elf schedtest` |
 | `make test-ipc` | `tests/test_ipc.c` | host: pipes/EOF, signals, shared memory, message queues и очистка процесса |
-| `make test-ipc-qemu` | `tests/test_ipc_qemu.py` | QEMU: `./iptest.elf` (pipes/signals/shm/mq), очистка `proc` и `schedtest` |
+| `make test-ipc-qemu` | `tests/test_ipc_qemu.py` | QEMU: `./testmenu.elf iptest` (pipes/signals/shm/mq), очистка `proc` и `./testmenu.elf schedtest` |
 | `make test-deltaipc` | `tests/test_deltaipc.c` | host: протокол DeltaIPC, сериализация, D-Bus адаптер и реестр имён |
-| `make test-deltaipc-qemu` | `tests/test_deltaipc_qemu.py` | QEMU: `./deltaipctest.elf` (inline, SHM, D-Bus, fork-сценарий), `proc` и `schedtest` |
+| `make test-deltaipc-qemu` | `tests/test_deltaipc_qemu.py` | QEMU: `./testmenu.elf deltaipctest` (inline, SHM, D-Bus, fork-сценарий), `proc` и `./testmenu.elf schedtest` |
 | `make test-vfs` | `tests/vfs_host_test.c` | host (FAT16/FAT32): VFS stat/list, типы объектов, `object_info_t`, тома, монтирования, `/dev`-фикстура |
-| `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `/programs/debug/vfstest.elf` (`delta_stat`/`delta_get_type`), `proc` и `schedtest` |
+| `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `/programs/debug/testmenu.elf vfstest` (`delta_stat`/`delta_get_type`), `proc` и `./testmenu.elf schedtest` |
 | `make test-deltafs` | `tests/deltafs_host_test.c` | host: superblock, inode table, CoW on/off, журнал/replay, VFS-адаптер DeltaFS, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями/cwd/рекурсия (279 checks) |
-| `make test-deltafs-qemu` | `tests/test_deltafs_qemu.py` | QEMU: `./deltafstest.elf` (superblock/inode/CoW/journal + файлы/ACL/xattr/crypto + директории/cwd/рекурсия), `proc` и `schedtest` |
+| `make test-deltafs-qemu` | `tests/test_deltafs_qemu.py` | QEMU: `./testmenu.elf deltafstest` (superblock/inode/CoW/journal + файлы/ACL/xattr/crypto + директории/cwd/рекурсия), `proc` и `./testmenu.elf schedtest` |
 | `make test-devfs` | `tests/devfs_host_test.c` | host: `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 16 слотов, динамические узлы (126 checks) |
-| `make test-devfs-qemu` | `tests/test_devfs_qemu.py` | QEMU: `./devtest.elf` (sda/sr1, `/dev`, blockdev/device API), `proc` и `schedtest` |
+| `make test-devfs-qemu` | `tests/test_devfs_qemu.py` | QEMU: `./testmenu.elf devtest` (sda/sr1, `/dev`, blockdev/device API), `proc` и `./testmenu.elf schedtest` |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`

@@ -104,13 +104,14 @@ int vbe_enter_graphics(boot_info_t *info, unsigned width, unsigned height)
         return 0;
 
     info->fb.addr = fb_addr;
+    info->fb_addr_hi = 0;
     info->fb.width = w;
     info->fb.height = h;
     info->fb.bpp = bpp;
     info->fb.pitch = pitch;
     info->fb_format = (bpp == 32) ? FB_FORMAT_BGR : 0u;
 
-    vga_init_framebuffer(fb_addr, pitch, w, h, bpp, info->fb_format);
+    vga_init_framebuffer((unsigned long long)fb_addr, pitch, w, h, bpp, info->fb_format);
     klog_print(KLOG_INFO, "[video] VBE mode %u set: %ux%ux%u pitch=%u\n",
                (unsigned)data->mode, w, h, bpp, pitch);
     return 1;

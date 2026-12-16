@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """QEMU integration test for the POSIX compatibility layer (TODO 1.8.1).
 
-Boots the image, runs /programs/debug/posixtest.elf from the shell and checks
+Boots the image, runs /programs/debug/testmenu.elf posixtest from the shell and checks
 open/close/read/write/lseek, fork/execv/waitpid/exit, mmap/munmap and
 ioctl. Also verifies the process table is clean afterwards.
 """
@@ -56,7 +56,7 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
             guest.type_command("cd /programs/debug")
-            out = guest.type_command("./posixtest.elf")
+            out = guest.type_command("./testmenu.elf posixtest")
             check(b"POSIX TEST: PASS" in out,
                   f"posixtest failed: {out!r}")
             check(b"FAIL:" not in out,

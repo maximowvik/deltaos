@@ -267,5 +267,7 @@ int delta_driver_load(const char *path_or_name);
 int delta_driver_unload(int id);
 /* Fatal blue screen with the given stop code (does not return normally). */
 void delta_bsod(uint32_t code);
+int delta_selftest(unsigned int id);
+int delta_set_prog_args(const char *args);
 
 #endif /* DELTA_LIBDELTA_H */

@@ -288,9 +288,9 @@ def boot_iso_uefi(iso_path, directory):
               f"UEFI ISO /programs listing incomplete: {out!r}")
         guest.type_command("cd debug")
         out = guest.type_command("ls")
-        check(b"deltafstest.elf" in out.lower(),
+        check(b"testmenu.elf" in out.lower(),
               f"UEFI ISO /programs/debug listing incomplete: {out!r}")
-        out = guest.type_command("./deltafstest.elf")
+        out = guest.type_command("./testmenu.elf deltafstest")
         check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
               f"running program from UEFI ISO failed: {out!r}")
         print("PASS: UEFI ISO boots from SATA CD and /programs works", flush=True)

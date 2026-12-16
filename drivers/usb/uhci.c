@@ -180,6 +180,7 @@ static uint8_t kbd_buf[8] __attribute__((aligned(16)));
 static uint8_t setup_buf[8] __attribute__((aligned(16)));
 
 static uint16_t g_io;
+static int g_usb_initialized;
 static int g_controller_count;
 static int g_uhci_ready;
 static int g_kbd_attached;
@@ -738,6 +739,7 @@ static void usb_hubs_poll_due(void)
 void usb_init(void)
 {
     usb_keyboard_reset();
+    g_usb_initialized = 0;
     g_controller_count = 0;
     g_uhci_ready = 0;
     g_kbd_attached = 0;
@@ -752,6 +754,7 @@ void usb_init(void)
             return;
         frame_list = (uint32_t *)(uintptr_t)page;
     }
+    g_usb_initialized = 1;
 
     pci_enumerate(uhci_pci_found, NULL);
     if (!g_uhci_ready)
@@ -855,6 +858,11 @@ void usb_poll(void)
     barrier();
     kbd_qh.element = (uint32_t)(uintptr_t)&kbd_td;
     barrier();
+}
+
+int usb_ready(void)
+{
+    return g_usb_initialized;
 }
 
 int usb_controller_count(void)

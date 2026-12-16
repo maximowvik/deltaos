@@ -277,8 +277,8 @@
   - [x] **1.4.1.3** Реализовать preemptive scheduling
   - [x] **1.4.1.4** Добавить timer-based preemption
   - [x] **1.4.1.5** Интеграция и наблюдаемость: `sched_init()` до
-    включения прерываний, сисколлы `SYS_GETPID`/`SYS_YIELD`, команды
-    shell `sched` и `schedtest`; описание в
+    включения прерываний, сисколлы `SYS_GETPID`/`SYS_YIELD`, shell-команда
+    `sched` и `./testmenu.elf schedtest`; описание в
     `Documents/os/1.4.1-scheduler.md` и индексе `Documents/os/README.md`
 
 ### Тесты по пункту 1.4.1
@@ -288,7 +288,7 @@
   таймерная преемпция, кооперативный yield, переиспользование
   завершённого слота/стека, исчерпание слотов
 - [x] **1.4.1.T2** QEMU-тест (`tests/test_sched_qemu.py`,
-  `make test-sched-qemu`): `sched`/`schedtest`, `preempts > 0`,
+  `make test-sched-qemu`): `sched`, `./testmenu.elf schedtest`, `preempts > 0`,
   два запуска worker’ов и отзывчивость shell после них
 
 
@@ -298,7 +298,7 @@
   - [x] **1.4.2.2** Написать queue management (`sched_ready_push/remove/pop_highest`, `sched_queue_depth`, `sched_highest_ready_priority`)
   - [x] **1.4.2.3** Добавить dynamic priority adjustment: demotion на 10 при исчерпании кванта, `sched_set_priority()`
   - [x] **1.4.2.4** Реализовать aging (8 тиков ожидания → повышение на 20, предотвращение starvation)
-  - [x] **1.4.2.5** Интеграция и наблюдаемость: `sched` показывает `prio/base/wait/prom/dem/aging`, добавлена команда `mlfqtest`; описание в `Documents/os/1.4.2-mlfq.md` и индексе `Documents/os/README.md`
+  - [x] **1.4.2.5** Интеграция и наблюдаемость: `sched` показывает `prio/base/wait/prom/dem/aging`, добавлена программа `./testmenu.elf mlfqtest`; описание в `Documents/os/1.4.2-mlfq.md` и индексе `Documents/os/README.md`
 
 ### Тесты по пункту 1.4.2
 
@@ -309,7 +309,7 @@
   гарантированное получение CPU низкоприоритетной задачей
 - [x] **1.4.2.T2** QEMU-тест (`tests/test_sched_qemu.py`,
   `make test-sched-qemu`): начальный `sched` с `prio=120 base=120`,
-  `schedtest` ×2, `mlfqtest` (`MLFQ TEST: PASS first=1 ...`, рост
+  `./testmenu.elf schedtest` ×2, `./testmenu.elf mlfqtest` (`MLFQ TEST: PASS first=1 ...`, рост
   dem/prom/aging), отзывчивость shell
 
 
@@ -319,7 +319,7 @@
   - [x] **1.4.3.2** Per-CPU scheduling: в `kernel/sched.c` отдельные очереди MLFQ, текущая задача и статистика на CPU; `sched_tick_cpu()`/`sched_yield_cpu()` для логических CPU, путь BSP сохраняет `sched_switch_esp`
   - [x] **1.4.3.3** CPU affinity: `sched_set_affinity()`/`sched_get_affinity()`, `affinity_mask`/`migrate_pending`, немедленная миграция READY-задач и отложенная для RUNNING
   - [x] **1.4.3.4** Load balancing: `sched_balance()` (порог разницы load > 1, учёт affinity), периодический вызов каждые 16 тиков, счётчик `sched_balance_count()`
-  - [x] **1.4.3.5** Интеграция и наблюдаемость: `smp_init()`/`sched_configure_cpus()`/`sched_init()` в `kernel/kernel.c`, default affinity CPU 0, shell-команды `smp` и `smptest`, поля `cpus`/`cpu`/`aff` в `sched`; описание в `Documents/os/1.4.3-smp.md` и индексе `Documents/os/README.md`
+  - [x] **1.4.3.5** Интеграция и наблюдаемость: `smp_init()`/`sched_configure_cpus()`/`sched_init()` в `kernel/kernel.c`, default affinity CPU 0, shell-команда `smp` и `./testmenu.elf smptest`, поля `cpus`/`cpu`/`aff` в `sched`; описание в `Documents/os/1.4.3-smp.md` и индексе `Documents/os/README.md`
 
 ### Тесты по пункту 1.4.3
 
@@ -330,8 +330,8 @@
   per-CPU размещение и независимые tick/yield, отсутствие влияния на
   `sched_switch_esp`, `sched_set_affinity()`/миграция, `sched_balance()`
 - [x] **1.4.3.T3** QEMU-тест (`tests/test_smp_qemu.py`, `make test-smp-qemu`):
-  загрузка с `-smp 2`, `smp` (MADT, 2 CPU, hw=1), `smptest` (migrated и
-  load balance), `sched`, `schedtest`
+  загрузка с `-smp 2`, `smp` (MADT, 2 CPU, hw=1), `./testmenu.elf smptest`
+  (migrated и load balance), `sched`, `./testmenu.elf schedtest`
 
 
 ### 1.5 Пpоцeccы и пοтοки (2 недели)
@@ -342,7 +342,7 @@
   - [x] **1.5.1.2** Написать `exec()`: `proc_exec()` заменяет имя/entry/arg READY-процесса без задачи, сохраняя `pid/ppid/pgid`, сбрасывает `exit_code`
   - [x] **1.5.1.3** Добавить `wait()` и `exit()`: `proc_exit()` → ZOMBIE + код возврата + переподчинение детей init; `proc_wait()` (any/pid/группа, неблокирующий) пожинает зомби; `proc_start()` запускает kernel-процесс задачей планировщика
   - [x] **1.5.1.4** Реализовать группы процессов: `proc_setpgid()`/`proc_getpgid()`/`proc_group_count()`, создание/вход в группу, запрет для не-потомков и зомби, `proc_wait()` с отрицательным `pgid`
-  - [x] **1.5.1.5** Интеграция и наблюдаемость: `proc_init()` после `sched_init()`; syscall `SYS_GETPPID`/`SYS_GETPGID`/`SYS_SETPGID` и код выхода `SYS_EXIT` (crt0 передаёт статус); shell `proc` и `proctest`; описание в `Documents/os/1.5.1-processes.md` и индексе `Documents/os/README.md`
+  - [x] **1.5.1.5** Интеграция и наблюдаемость: `proc_init()` после `sched_init()`; syscall `SYS_GETPPID`/`SYS_GETPGID`/`SYS_SETPGID` и код выхода `SYS_EXIT` (crt0 передаёт статус); shell `proc` и `./testmenu.elf proctest`; описание в `Documents/os/1.5.1-processes.md` и индексе `Documents/os/README.md`
   - [x] **1.5.1.6** Изоляция запуска ELF и user-space fork/exec: `vm_user_space_create()`/`vm_user_ensure_page()` (собственный PDE index 1, shared kernel PDE), per-task `vm_space`/`page_dir` и переключение CR3 в `idt_asm.S`, `elf_load_into_space()`, `proc_spawn_elf()`, user `fork/exec/wait` (`SYS_FORK=50`, `SYS_EXEC=51`, `SYS_WAIT=52`), `user_resume_ctx`, `libdelta` wrappers, `programs/userfork` и `programs/execchild`; ограничение: ring 0 без привилегированной изоляции, user fork — eager copy
 
 ### Тесты по пункту 1.5.1
@@ -352,13 +352,13 @@
   (any/pid/группа), переподчинение детей, группы процессов, task binding,
   `proc_exit_current`/`last_exit`
 - [x] **1.5.1.T2** QEMU-тест (`tests/test_process_qemu.py`, `make test-process-qemu`):
-  `proc` до/после, два прогона `proctest`, очистка таблицы и `schedtest`
+  `proc` до/после, два прогона `./testmenu.elf proctest`, очистка таблицы и `./testmenu.elf schedtest`
 - [x] **1.5.1.T3** `tests/test_syscall_qemu.py`: проверка `getpid`,
   `getpid >= 2`, `getppid`, `getpgid`, `setpgid` из пользовательского ELF
 - [x] **1.5.1.T4** QEMU-тест (`tests/test_userfork_qemu.py`, `make test-userfork-qemu`):
   `./userfork.elf` — изоляция глобалов после `fork`, `wait`/код возврата,
   `exec("/programs/debug/execchild.elf")`, очистка таблицы процессов и
-  `schedtest` после возврата в shell
+  `./testmenu.elf schedtest` после возврата в shell
 
 
 - [x] **1.5.2** Потоки (threads)
@@ -366,12 +366,12 @@
   - [x] **1.5.2.1** Реализовать kernel threads: `kernel/thread.{h,c}` — таблица `thread_t` (до 32), `kthread_create/join/exit/self`, trampoline и привязка к задачам планировщика
   - [x] **1.5.2.2** Написать user threads (pthreads-совместимые): `proc_user_thread_create()`, отдельные стеки в PDE index 1, `__delta_thread_start`, `programs/common/pthread.h`, `pthread_create/join/detach/self/equal/exit`, syscall `SYS_THREAD_*`
   - [x] **1.5.2.3** Добавить thread-local storage (TLS): per-thread слоты `THREAD_TLS_SLOTS=16`, `SYS_TLS_GET/SET`, `delta_tls_get/set`, `pthread_key_create/getspecific/setspecific`, kernel `kthread_tls_get/set`
-  - [x] **1.5.2.4** Реализовать synchronization primitives (mutex, semaphore): `thread_mutex_*`/`thread_sem_*`, kernel-handles и syscall `SYS_MUTEX_*`/`SYS_SEM_*`, обёртки `pthread_mutex_*`/`sem_*`, shell `kthreadtest`
+  - [x] **1.5.2.4** Реализовать synchronization primitives (mutex, semaphore): `thread_mutex_*`/`thread_sem_*`, kernel-handles и syscall `SYS_MUTEX_*`/`SYS_SEM_*`, обёртки `pthread_mutex_*`/`sem_*`, `./testmenu.elf kthreadtest`
 
 ### Тесты по пункту 1.5.2
 
 - [x] **1.5.2.T1** Host-тест (`tests/test_threads.c`, `make test-threads`): таблица потоков, kernel thread create/join, TLS, mutex/semaphore и handle-API
-- [x] **1.5.2.T2** QEMU-тест (`tests/test_threads_qemu.py`, `make test-threads-qemu`): `kthreadtest`, `./threads.elf` (pthreads/TLS/mutex/semaphore), очистка процессов и `schedtest`
+- [x] **1.5.2.T2** QEMU-тест (`tests/test_threads_qemu.py`, `make test-threads-qemu`): `./testmenu.elf kthreadtest`, `./threads.elf` (pthreads/TLS/mutex/semaphore), очистка процессов и `./testmenu.elf schedtest`
 - [x] **1.5.2.5** Документация: `Documents/os/1.5.2-threads.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 ### 1.6 IPC (Inter-Process Communication) (2 недели)
@@ -387,7 +387,7 @@
 ### Тесты по пункту 1.6.1
 
 - [x] **1.6.1.T1** Host-тест (`tests/test_ipc.c`, `make test-ipc`): pipes/EOF, signals set/send/take/cleanup, shared memory (key lookup, attach, отложенное удаление), message queues (типы, лимиты, очистка владельца)
-- [x] **1.6.1.T2** QEMU-тест (`tests/test_ipc_qemu.py`, `make test-ipc-qemu`): `./iptest.elf` — pipe, signals self/child, shared memory между процессами, message queues, очистка `proc` и `schedtest`
+- [x] **1.6.1.T2** QEMU-тест (`tests/test_ipc_qemu.py`, `make test-ipc-qemu`): `./iptest.elf` — pipe, signals self/child, shared memory между процессами, message queues, очистка `proc` и `./testmenu.elf schedtest`
 - [x] **1.6.1.T3** Документация: `Documents/os/1.6.1-ipc.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -402,7 +402,7 @@
 ### Тесты по пункту 1.6.2
 
 - [x] **1.6.2.T1** Host-тест (`tests/test_deltaipc.c`, `make test-deltaipc`): сериализация/десериализация, заголовок и inline/SHM-упаковка, D-Bus encode/decode всех типов и реестр имён
-- [x] **1.6.2.T2** QEMU-тест (`tests/test_deltaipc_qemu.py`, `make test-deltaipc-qemu`): `./deltaipctest.elf` — MQ inline, MQ+SHM, D-Bus, межпроцессный fork-сценарий, очистка `proc` и `schedtest`
+- [x] **1.6.2.T2** QEMU-тест (`tests/test_deltaipc_qemu.py`, `make test-deltaipc-qemu`): `./deltaipctest.elf` — MQ inline, MQ+SHM, D-Bus, межпроцессный fork-сценарий, очистка `proc` и `./testmenu.elf schedtest`
 - [x] **1.6.2.T3** Документация: `Documents/os/1.6.2-deltaipc.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 ### 1.7 Файлoвaя сиcтeмa (4 недели)
@@ -417,7 +417,7 @@
 ### Тесты по пункту 1.7.1
 
 - [x] **1.7.1.T1** Host-тест (`tests/vfs_host_test.c`, `tests/run_vfs_test.sh`, `make test-vfs`): FAT16/FAT32 — `vfs_stat` файла/каталога, права/флаги/время/`reserved`, `vfs_get_type`, `vfs_list_dir`, том `0:`, ошибки томов, фиктивные `/dev` (`DEVICE/BLOCKDEV/PIPE/SOCKET`), монтирование/размонтирование и переполнение таблицы
-- [x] **1.7.1.T2** QEMU-тест (`tests/test_vfs_qemu.py`, `make test-vfs-qemu`): `./vfstest.elf` — `delta_stat`/`delta_get_type`/`delta_is_*` для файлов, каталогов, томов и отсутствующих путей, очистка `proc` и `schedtest`
+- [x] **1.7.1.T2** QEMU-тест (`tests/test_vfs_qemu.py`, `make test-vfs-qemu`): `./vfstest.elf` — `delta_stat`/`delta_get_type`/`delta_is_*` для файлов, каталогов, томов и отсутствующих путей, очистка `proc` и `./testmenu.elf schedtest`
 - [x] **1.7.1.T3** Документация: `Documents/os/1.7.1-vfs.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -432,7 +432,7 @@
 ### Тесты по пункту 1.7.2
 
 - [x] **1.7.2.T1** Host-тест (`tests/deltafs_host_test.c`, `tests/run_deltafs_test.sh`, `make test-deltafs`): superblock/probe/повреждения, inode table и каталоги, чтение/запись 32 KiB, разреженные блоки, CoW on/off, bitmap, журнал PREPARE/DEFER/FULL/replay/sync, VFS-адаптер (98 checks)
-- [x] **1.7.2.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` проверяет superblock, inode table, CoW и journal replay в 32-битном freestanding окружении; очистка `proc` и `schedtest`
+- [x] **1.7.2.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` проверяет superblock, inode table, CoW и journal replay в 32-битном freestanding окружении; очистка `proc` и `./testmenu.elf schedtest`
 - [x] **1.7.2.T3** Документация: `Documents/os/1.7.2-deltafs.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -446,7 +446,7 @@
 ### Тесты по пункту 1.7.3
 
 - [x] **1.7.3.T1** Host-тест (`tests/deltafs_host_test.c`, `tests/run_deltafs_test.sh`, `make test-deltafs`): open/create/read/write/seek/tell/close, права доступа, truncate вниз/вверх/0, delete закрытого и открытого файла, ACL owner/group/other/mask и fallback, xattr set/get/list/replace/remove/освобождение блока, AES-256 KAT, шифрованный roundtrip, отсутствие открытого текста в образе, NOKAY без ключа, неверный ключ, remount (189 checks)
-- [x] **1.7.3.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` дополнительно проверяет файловые операции, ACL, xattr и AES-256-XTS; очистка `proc` и `schedtest`
+- [x] **1.7.3.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` дополнительно проверяет файловые операции, ACL, xattr и AES-256-XTS; очистка `proc` и `./testmenu.elf schedtest`
 - [x] **1.7.3.T3** Документация: `Documents/os/1.7.3-files.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -460,7 +460,7 @@
 ### Тесты по пункту 1.7.4
 
 - [x] **1.7.4.T1** Host-тест (`tests/deltafs_host_test.c`, `tests/run_deltafs_test.sh`, `make test-deltafs`): создание/дубликаты/некорректные имена, list/empty, удаление только пустого, cwd и `cd` (`.`/`..`/относительные), `resolve_path`, рекурсивное создание, `walk` и остановка, рекурсивное удаление с открытым файлом, относительное удаление, ремонт cwd и remount (279 checks)
-- [x] **1.7.4.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` дополнительно проверяет каталоги, cwd, рекурсивные создание/удаление и обход (`DELTAFS TEST: PASS ... dir=1`), очистку `proc` и `schedtest`
+- [x] **1.7.4.T2** QEMU-тест (`tests/test_deltafs_qemu.py`, `make test-deltafs-qemu`): `/programs/debug/deltafstest.elf` дополнительно проверяет каталоги, cwd, рекурсивные создание/удаление и обход (`DELTAFS TEST: PASS ... dir=1`), очистку `proc` и `./testmenu.elf schedtest`
 - [x] **1.7.4.T3** Документация: `Documents/os/1.7.4-dirs.md`, индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 
@@ -479,7 +479,7 @@
 ### Тесты по пункту 1.7.5
 
 - [x] **1.7.5.T1** Host-тест (`tests/devfs_host_test.c`, `tests/run_devfs_test.sh`, `make test-devfs`): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 64-bit offset, ioctl, исчерпание 16 слотов (101 checks)
-- [x] **1.7.5.T2** QEMU-тест (`tests/test_devfs_qemu.py`, `make test-devfs-qemu`): `/programs/debug/devtest.elf` проверяет `/disks` (sda/sr1), `/dev`, `blockdev_info_t` и device/blockdev API; `test-iso` проверяет Joliet, `/programs` и запуск `./deltafstest.elf` с CD как без HDD, так и с пустым HDD (primary master HDD, secondary master CD); очистка `proc` и `schedtest`
+- [x] **1.7.5.T2** QEMU-тест (`tests/test_devfs_qemu.py`, `make test-devfs-qemu`): `/programs/debug/devtest.elf` проверяет `/disks` (sda/sr1), `/dev`, `blockdev_info_t` и device/blockdev API; `test-iso` проверяет Joliet, `/programs` и запуск `./deltafstest.elf` с CD как без HDD, так и с пустым HDD (primary master HDD, secondary master CD); очистка `proc` и `./testmenu.elf schedtest`
 - [x] **1.7.5.T3** Документация: `Documents/os/1.7.5-devices.md` (и `1.7.5-iso9660.md`), индекс `Documents/os/README.md`, `Documents/PROGRAMS.md` и `README.md`
 
 ### 1.8 Сиcтeмные вызoвы (1 неделя)

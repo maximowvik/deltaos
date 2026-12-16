@@ -58,7 +58,7 @@ int delta_main(unsigned drive)
     (void)drive;
 
     if (len > 0 && !parse_code(args, &code)) {
-        say("usage: bsod.elf [error_code] (hex 0x... or decimal)\n");
+        say("usage: testmenu.elf bsod [error_code] (hex 0x... or decimal)\n");
         return 2;
     }
     delta_bsod(code);

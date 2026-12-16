@@ -105,11 +105,68 @@ static efi_u32 gop_fb_format(const efi_graphics_output_protocol_t *gop)
     return FB_FORMAT_BGR;
 }
 
+static unsigned root_kind_from_handle(efi_boot_services_t *bs, efi_handle_t dev)
+{
+    efi_device_path_t *dp = 0;
+    unsigned kind = BOOT_ROOT_UNKNOWN;
+
+    if (!bs || !dev)
+        return kind;
+    if (EFI_ERROR(bs->handle_protocol(dev, &EFI_DEVICE_PATH_PROTOCOL_GUID,
+                                      (void **)&dp)) || !dp)
+        return kind;
+    {
+        const unsigned char *p = (const unsigned char *)dp;
+        unsigned guard;
+        for (guard = 0; guard < 64; ++guard) {
+            unsigned type = p[0], sub = p[1];
+            unsigned len = (unsigned)p[2] | ((unsigned)p[3] << 8);
+            if (len < 4 || type == 0x7f) break;
+            if (type == 4 && sub == 4) kind = BOOT_ROOT_CD;
+            else if (type == 4 && sub == 1) kind = BOOT_ROOT_HDD;
+            p += len;
+        }
+    }
+    return kind;
+}
+
+static int open_kernel_on(efi_boot_services_t *bs, efi_handle_t dev,
+                          efi_file_protocol_t **root_out,
+                          efi_file_protocol_t **file_out)
+{
+    efi_simple_file_system_protocol_t *fs = 0;
+    efi_file_protocol_t *root = 0, *file = 0;
+    efi_status_t status;
+
+    if (!bs || !dev || !root_out || !file_out)
+        return 0;
+    status = bs->handle_protocol(dev, &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+                                 (void **)&fs);
+    if (EFI_ERROR(status) || !fs)
+        return 0;
+    status = fs->open_volume(fs, &root);
+    if (EFI_ERROR(status) || !root)
+        return 0;
+    status = root->open(root, &file, (const efi_u16 *)L"\\KERNEL.BIN",
+                        EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR(status) || !file) {
+        file = 0;
+        status = root->open(root, &file, (const efi_u16 *)L"\\KERNEL.BIN;1",
+                            EFI_FILE_MODE_READ, 0);
+        if (EFI_ERROR(status) || !file) {
+            root->close(root);
+            return 0;
+        }
+    }
+    *root_out = root;
+    *file_out = file;
+    return 1;
+}
+
 efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
 {
     efi_boot_services_t *bs;
     efi_loaded_image_t *loaded;
-    efi_simple_file_system_protocol_t *fs;
     efi_file_protocol_t *root = 0, *kernel_file = 0;
     efi_graphics_output_protocol_t *gop = 0;
     efi_status_t status;
@@ -138,38 +195,42 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
         die("LoadedImage protocol missing", status);
     /* Определяем загрузочный носитель по Device Path: при загрузке с
      * ISO и подключённом HDD ядро должно выбрать CD как том по умолчанию. */
+    root_kind = root_kind_from_handle(bs, loaded->device_handle);
+
+    /* Обычно KERNEL.BIN лежит на том же томе, откуда загружен BOOTX64.EFI.
+     * Но при цепочке через Ventoy/GRUB LoadedImage->DeviceHandle может
+     * указывать на загрузочный USB, а ISO доступен как отдельный
+     * SimpleFileSystem. Поэтому ищем на всех файловых системах UEFI. */
     {
-        efi_device_path_t *dp = 0;
-        status = bs->handle_protocol(loaded->device_handle,
-                                     &EFI_DEVICE_PATH_PROTOCOL_GUID,
-                                     (void **)&dp);
-        if (!EFI_ERROR(status) && dp) {
-            const unsigned char *p = (const unsigned char *)dp;
-            unsigned guard;
-            for (guard = 0; guard < 64; ++guard) {
-                unsigned type = p[0], sub = p[1];
-                unsigned len = (unsigned)p[2] | ((unsigned)p[3] << 8);
-                if (len < 4 || type == 0x7f) break;
-                /* MEDIA_DEVICE_PATH: 1 = Hard Drive, 4 = CD-ROM. */
-                if (type == 4 && sub == 4) root_kind = BOOT_ROOT_CD;
-                else if (type == 4 && sub == 1) root_kind = BOOT_ROOT_HDD;
-                p += len;
+        efi_handle_t kernel_dev = loaded->device_handle;
+        efi_u64 handle_count = 0;
+        efi_handle_t *handles = 0;
+
+        root = 0;
+        kernel_file = 0;
+        if (!open_kernel_on(bs, kernel_dev, &root, &kernel_file) &&
+            bs->locate_handle_buffer &&
+            !EFI_ERROR(bs->locate_handle_buffer(2 /* ByProtocol */,
+                      &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, 0,
+                      &handle_count, &handles)) && handles) {
+            for (i = 0; i < handle_count; i++) {
+                if (handles[i] == kernel_dev)
+                    continue;
+                if (open_kernel_on(bs, handles[i], &root, &kernel_file)) {
+                    kernel_dev = handles[i];
+                    break;
+                }
             }
+            (void)bs->free_pool(handles);
+        }
+        if (!root || !kernel_file)
+            die("KERNEL.BIN not found on any filesystem", EFI_LOAD_ERROR);
+        {
+            unsigned kind = root_kind_from_handle(bs, kernel_dev);
+            if (kind != BOOT_ROOT_UNKNOWN)
+                root_kind = kind;
         }
     }
-
-    status = bs->handle_protocol(loaded->device_handle,
-                                 &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, (void **)&fs);
-    if (EFI_ERROR(status))
-        die("SimpleFileSystem protocol missing", status);
-    status = fs->open_volume(fs, &root);
-    if (EFI_ERROR(status))
-        die("Cannot open ESP volume", status);
-
-    status = root->open(root, &kernel_file, (const efi_u16 *)L"\\KERNEL.BIN",
-                        EFI_FILE_MODE_READ, 0);
-    if (EFI_ERROR(status))
-        die("KERNEL.BIN not found on ESP", status);
 
     info_size = sizeof(info_buf);
     status = kernel_file->get_info(kernel_file, &EFI_FILE_INFO_GUID, &info_size, info);
@@ -220,7 +281,9 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     if (gop && gop->mode && gop->mode->info &&
         gop->mode->frame_buffer_base != 0) {
         const efi_graphics_output_mode_information_t *gi = gop->mode->info;
-        boot_info->fb.addr = (efi_u32)gop->mode->frame_buffer_base;
+        efi_u64 fb_base = gop->mode->frame_buffer_base;
+        boot_info->fb.addr = (efi_u32)fb_base;
+        boot_info->fb_addr_hi = (efi_u32)(fb_base >> 32);
         boot_info->fb.width = gi->horizontal_resolution;
         boot_info->fb.height = gi->vertical_resolution;
         boot_info->fb.bpp = 32;

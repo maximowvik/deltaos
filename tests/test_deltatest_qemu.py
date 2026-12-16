@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """QEMU integration test for DeltaOS-specific calls (TODO 1.8.2).
 
-Runs /programs/debug/deltatest.elf and checks delta_spawn/delta_yield,
+Runs /programs/debug/testmenu.elf deltatest and checks delta_spawn/delta_yield,
 delta_ipc_send/recv, delta_create_file/directory/device/blockdev and
 delta_driver_load/unload. Also checks process cleanup and scheduler health.
 """
@@ -56,7 +56,7 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
             guest.type_command("cd /programs/debug")
-            out = guest.type_command("./deltatest.elf")
+            out = guest.type_command("./testmenu.elf deltatest")
             check(b"DELTA TEST: PASS" in out,
                   f"deltatest failed: {out!r}")
             check(b"FAIL:" not in out,
@@ -67,7 +67,7 @@ def run(directory):
             out = guest.type_command("proc")
             check(b"PROC: count=1 current=1" in out,
                   f"process table not cleaned up: {out!r}")
-            out = guest.type_command("schedtest")
+            out = guest.type_command("./testmenu.elf schedtest")
             check(b"SCHED TEST: PASS" in out,
                   f"scheduler broken after deltatest: {out!r}")
             print("PASS: delta_spawn/yield, ipc_send, create_* and "

@@ -152,6 +152,11 @@ typedef efi_status_t (*efi_handle_protocol_fn)(efi_handle_t handle, const efi_gu
                                                void **interface);
 typedef efi_status_t (*efi_locate_protocol_fn)(const efi_guid_t *protocol, void *registration,
                                                void **interface);
+typedef efi_status_t (*efi_locate_handle_buffer_fn)(efi_u64 search_type,
+                                                    const efi_guid_t *protocol,
+                                                    void *search_key,
+                                                    efi_u64 *no_handles,
+                                                    efi_handle_t **buffer);
 
 struct efi_boot_services {
     efi_table_header_t hdr;              /* 0 */
@@ -191,7 +196,7 @@ struct efi_boot_services {
     void *close_protocol;
     void *open_protocol_information;
     void *protocols_per_handle;
-    void *locate_handle_buffer;
+    efi_locate_handle_buffer_fn locate_handle_buffer;
     efi_locate_protocol_fn locate_protocol; /* 320 */
     void *install_multiple_protocol_interfaces;
     void *uninstall_multiple_protocol_interfaces;

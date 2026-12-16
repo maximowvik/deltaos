@@ -349,8 +349,8 @@ static int test_cross_process(void)
     pid = delta_fork();
     if (pid == 0) {
         if (dip_send(mq, &f, body, body_len) != 0)
-            return 2;
-        return 0;
+            delta_posix_exit(2);
+        delta_posix_exit(0);
     }
     check(pid > 0, "cross fork");
     r = delta_wait(pid, &st);

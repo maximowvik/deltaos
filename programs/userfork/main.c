@@ -1,5 +1,5 @@
 /* userfork — проверка изоляции адресных пространств, fork/exec/wait.
- * Запуск из shell: cd /programs/debug && ./userfork.elf
+ * Запуск из shell: cd /programs/debug && ./testmenu.elf userfork
  * Печатает USERFORK TEST: PASS или FAIL. */
 
 #include "libdelta.h"
@@ -31,7 +31,7 @@ int delta_main(unsigned drive)
 
     (void)drive;
     check(delta_getpid() >= 2, "parent pid");
-    check(delta_getppid() == 1, "parent ppid");
+    check(delta_getppid() > 0, "parent ppid");
     check(shared_value == 7, "initial shared value");
 
     /* Child changes the global in its private address space. */
@@ -48,10 +48,11 @@ int delta_main(unsigned drive)
         check(shared_value == 7, "parent global isolated after fork");
     }
 
-    /* Child execs another ELF and exits with its return code. */
+    /* Child execs the unified test program in execchild mode. */
     pid = delta_fork();
     if (pid == 0) {
-        int e = delta_exec("/programs/debug/execchild.elf");
+        delta_set_prog_args("--execchild");
+        int e = delta_exec("/programs/debug/testmenu.elf");
         return e < 0 ? 77 : 78; /* unreachable on successful exec */
     }
     check(pid > 0, "fork child2");

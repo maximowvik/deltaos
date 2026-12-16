@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """QEMU integration test for ELF address-space isolation and user fork/exec.
 
-Boots the image, changes to /programs, runs ./userfork.elf (fork isolation,
-wait/exit status, exec of /programs/debug/execchild.elf), and verifies the parent
+Boots the image, changes to /programs, runs ./testmenu.elf userfork (fork isolation,
+wait/exit status, exec of testmenu.elf --execchild), and verifies the parent
 shell is healthy afterwards.
 """
 
@@ -56,7 +56,7 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
             guest.type_command("cd /programs/debug")
-            out = guest.type_command("./userfork.elf")
+            out = guest.type_command("./testmenu.elf userfork")
             check(b"USERFORK TEST: PASS" in out,
                   f"userfork test failed: {out!r}")
             check(b"EXEC CHILD: running" in out,
@@ -66,7 +66,7 @@ def run(directory):
             out = guest.type_command("proc")
             check(b"PROC: count=1 current=1" in out,
                   f"process table not cleaned up: {out!r}")
-            out = guest.type_command("schedtest")
+            out = guest.type_command("./testmenu.elf schedtest")
             check(b"SCHED TEST: PASS" in out,
                   f"scheduler broken after userfork: {out!r}")
             print("PASS: ELF address-space isolation, user fork/exec/wait",

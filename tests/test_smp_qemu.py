@@ -80,11 +80,12 @@ def run(directory):
                   (b"source=madt" in out or b"source=cpuid" in out),
                   f"second CPU descriptor missing: {out!r}")
 
-            out = guest.type_command("smptest")
+            guest.type_command("cd /programs/debug")
+            out = guest.type_command("./testmenu.elf smptest")
             match = re.search(
                 rb"SMP TEST: PASS cpus=(\d+) moved=(\d+) "
                 rb"ready0=(\d+) ready1=(\d+)", out)
-            check(match is not None, f"smptest failed: {out!r}")
+            check(match is not None, f"selftest smptest failed: {out!r}")
             test_cpus, moved, ready0, ready1 = (
                 int(x) for x in match.groups())
             check(test_cpus >= 2, f"smptest CPU count: {out!r}")
@@ -96,10 +97,10 @@ def run(directory):
             check(re.search(rb"SCHED: current=1 .* cpus=\d+", out) is not None,
                   f"shell not healthy after smptest: {out!r}")
 
-            out = guest.type_command("schedtest")
+            out = guest.type_command("./testmenu.elf schedtest")
             check(re.search(rb"SCHED TEST: PASS a=\d+ b=\d+ switches=\d+ "
                             rb"preempts=\d+", out) is not None,
-                  f"schedtest failed with SMP configured: {out!r}")
+                  f"selftest schedtest failed with SMP configured: {out!r}")
             print("PASS: SMP topology, per-CPU affinity and load balancing",
                   flush=True)
         finally:

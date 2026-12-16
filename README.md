@@ -31,7 +31,7 @@
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
 - 🗂 **Пользовательская программа:** `mc` — двухпанельный файловый менеджер в стиле Midnight Commander с мышью, просмотрщиком и базовыми операциями (`mkdir`/удаление)
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
-- 🧪 **Тесты:** загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор
+- 🧪 **Тесты:** единая программа `/programs/debug/testmenu.elf` (меню и CLI всех тестов); до графического режима и запуска shell ядро выполняет монохромный boot-самотест подсистем с Linux-подобными строками `[done] load ...` и итогом `BOOT SELF-TEST: PASS/FAIL` в VGA и COM1, а shell очищает экран перед стартом; также загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор
 - 🧩 **POSIX-совместимый слой:** `open/close/read/write/lseek`, `fork/exec/wait/exit`, `mmap/munmap`, `ioctl` (`programs/common/posix.h`, syscall 115–117)
 - ⚙️ **DeltaOS-вызовы:** `delta_spawn/yield`, `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`, `delta_driver_load/unload` (syscall 118–126, `programs/deltatest/`)
 
@@ -180,7 +180,7 @@ make clean
 | `uefi` / `run-uefi` | Собрать и запустить ESP-образ под OVMF (UEFI) |
 | `run-uefi-headless` | Запуск UEFI без дисплея |
 | `test-boot` | Проверка загрузки FAT32 в QEMU |
-| `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, `/programs/debug`, запуск `deltafstest.elf` и `posixtest.elf` с read-only CD) |
+| `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, `/programs/debug`, boot-самотестирование и запуск `testmenu.elf deltafstest`/`posixtest` с read-only CD) |
 | `test-uefi` | Проверка загрузки UEFI/OVMF |
 | `test-legacy` | Проверка legacy BIOS (FAT32 HDD + ISO, E820/RSDP) |
 | `test-status` | Проверка панели и даты в QEMU |
@@ -190,14 +190,14 @@ make clean
 | `test-devfs` / `test-devfs-qemu` | Host- и QEMU-тесты устройств и блочных устройств (1.7.5): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API |
 | `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |
 | `test-deltatest-qemu` | QEMU-тест DeltaOS-вызовов (1.8.2): `delta_spawn`, `delta_ipc_send`, `delta_create_*`, `delta_driver_load/unload` |
-| `test-bsod-qemu` | QEMU-тест BSOD, `/programs/debug/bsod.elf`, перезагрузки по Ctrl+Alt+Del и ACPI-выключения (обычный режим и BSOD) |
+| `test-bsod-qemu` | QEMU-тест BSOD, `/programs/debug/testmenu.elf bsod`, перезагрузки по Ctrl+Alt+Del и ACPI-выключения (обычный режим и BSOD) |
 | `test-nano` | В QEMU: запуск редактора `nano`, отрисовка UI, выход `^X`, запись файла (`distr/simple_disk.img`) |
 | `test-mouse-cursor` / `test-mouse-qemu` | Host-тест генератора SVG-курсора и QEMU-тест PS/2 мыши с курсором |
 | `test-mc-qemu` | QEMU-тест mc: две панели, выбор мышью, курсор, просмотр, выход |
 | `test-sched` / `test-sched-qemu` | Host- и QEMU-тесты планировщика (1.4.1/1.4.2): PCB, MLFQ 0–139, demotion, aging, преемпция, yield |
 | `test-smp` / `test-smp-qemu` | Host- и QEMU-тесты SMP (1.4.3): MADT/топология CPU, per-CPU планирование, affinity, load balancing |
 | `test-process` / `test-process-qemu` | Host- и QEMU-тесты процессов (1.5.1): fork/exec/wait/exit, группы процессов |
-| `test-userfork-qemu` | QEMU-тест изоляции ELF и user-space fork/exec/wait (`userfork.elf` + `execchild.elf`) |
+| `test-userfork-qemu` | QEMU-тест изоляции ELF и user-space fork/exec/wait (`testmenu.elf userfork` + `--execchild`) |
 | `test-threads` / `test-threads-qemu` | Host- и QEMU-тесты потоков (1.5.2): kernel threads, pthreads, TLS, mutex/semaphore |
 | `test-ipc` / `test-ipc-qemu` | Host- и QEMU-тесты IPC (1.6.1): pipes, signals, shared memory, message queues |
 | `test-deltaipc` / `test-deltaipc-qemu` | Host- и QEMU-тесты DeltaIPC (1.6.2): бинарный протокол, сериализация, D-Bus адаптер |

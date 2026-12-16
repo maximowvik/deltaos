@@ -2,7 +2,7 @@
 """Standard syscalls (TODO 1.2.4) integration test.
 
 Builds the disk image into a temporary BUILD_DIR, boots it under QEMU,
-runs /programs/debug/syscalltest.elf from the shell and checks its verdict.
+runs /programs/debug/testmenu.elf syscalltest from the shell and checks its verdict.
 The program exercises time/date, getpid, sleep/yield, the kernel heap and
 the file-descriptor syscalls (open/read/write/seek/close/stat/unlink/
 mkdir/rename) on the boot volume.
@@ -63,7 +63,7 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
             guest.type_command("cd /programs/debug")
-            guest.type_command("./syscalltest.elf")
+            guest.type_command("./testmenu.elf syscalltest")
             # type_command() consumes the program output while waiting for
             # the prompt, so inspect the whole serial log instead.
             time.sleep(0.5 * SCALE)
@@ -72,7 +72,7 @@ def run(directory):
                   f"syscalltest did not pass; serial tail="
                   f"{data[-2000:]!r}")
             check(b"FAIL:" not in data, "syscalltest reported a failure")
-            print("PASS: standard syscalls exercised by syscalltest.elf",
+            print("PASS: standard syscalls exercised by testmenu.elf syscalltest",
                   flush=True)
         finally:
             process.terminate()

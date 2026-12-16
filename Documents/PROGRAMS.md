@@ -60,7 +60,20 @@
   `make test-deltafs-qemu`;
 - `programs/devtest/` — тест устройств/блочных устройств (1.7.5):
   `/disks`, `/dev`, `blockdev_info_t` и `delta_device_*`/`delta_blockdev_*`;
-  печатает `DEVICE TEST: PASS`, прогоняется `make test-devfs-qemu`.
+  печатает `DEVICE TEST: PASS`, прогоняется `make test-devfs-qemu`;
+- `programs/testmenu/` — единая программа-меню для всех тестов:
+  `./testmenu.elf` запускает бесконечный цикл выбора (`schedtest`, `mlfqtest`,
+  `smptest`, `proctest`, `kthreadtest`, `deltafstest`, `deltaipctest`,
+  `deltatest`, `devtest`, `inputtest`, `iptest`, `posixtest`, `syscalltest`,
+  `threads`, `userfork`, `vfstest`, `bsod`; `0`/`q` — выход), а
+  `./testmenu.elf <test>` выполняет один тест и возвращает управление shell.
+  Исходники наборов подключаются из `programs/<name>/main.c`; helper-режимы
+  `--execchild`/`--msgchild` и аргументы запуска передаются через
+  `delta_set_prog_args()`. Печатаются прежние строки `* TEST: PASS/FAIL`.
+  При загрузке ядро до перехода в графический режим выполняет монохромный
+  boot-самотест подсистем (`[done] load ...`, `[skip] ...`, `[fail] ...`,
+  итог `BOOT SELF-TEST: PASS/FAIL`) в VGA/COM1; shell очищает экран перед
+  своим баннером. QEMU-тест единого меню — `make test-testmenu-qemu`.
 
 ---
 
@@ -301,6 +314,8 @@ deltaos> ./nano.elf /notes.txt
 | 125 | `SYS_DELTA_DRIVER_LOAD` | `(path_or_name) → id/-1` | Активировать встроенный драйвер и его узлы |
 | 126 | `SYS_DELTA_DRIVER_UNLOAD` | `(id) → 0/-1` | Выгрузить драйвер (если узлы не открыты) |
 | 127 | `SYS_BSOD` | `(uint32_t code) → не возвращается` | Показать информативный BSOD с кодом и остановить CPU; из программы — `delta_bsod(code)` |
+| 128 | `SYS_SELFTEST` | `(selftest id) → 0/1/2/-1` | Запустить kernel self-test (`programs/testmenu`): 0 PASS, 1 FAIL, 2 SKIP; из программы — `delta_selftest(id)` |
+| 129 | `SYS_SET_PROG_ARGS` | `(const char *args) → 0/-1` | Задать аргументы для следующего self-spawn/exec (`delta_set_prog_args`) |
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
@@ -647,7 +662,11 @@ programs/
 ├── cfdisk/
 │   ├── cfdisk.c
 │   └── extra_sources.txt   # ← доп. исходники (см. ниже)
-├── bsod/                   # debug-программа вызова BSOD с кодом ошибки
+├── bsod/                   # исходник suite'а BSOD (входит в testmenu)
+├── testmenu/               # единая программа всех тестов и debug-меню
+│   ├── main.c              # меню, CLI и helper-режимы
+│   ├── suite_*.c           # обёртки над programs/<name>/main.c
+│   └── extra_sources.txt   # deltafs.c/deltafs_crypt.c
 └── *.elf                   # собранные программы ИЛИ готовые ELF вручную
 ```
 
@@ -732,13 +751,14 @@ Makefile скопирует его в `/programs/<имя>.elf` **без пере
   `/programs/debug/`. В ISO (`make iso`) и UEFI-образ (`make uefi`)
   попадают приложения и всё содержимое `programs/`, включая
   `/programs/debug/` (см. `tools/make_iso.py` и Makefile).
-- **Тестовые/отладочные программы:** имена в `TEST_PROGRAM_NAMES` Makefile
-  (`deltafstest`, `deltaipctest`, `deltatest`, `devtest`, `execchild`,
-  `inputtest`, `iptest`, `msgchild`, `posixtest`, `syscalltest`, `threads`,
-  `userfork`, `vfstest`, `bsod`) автоматически раскладываются в
-  `/programs/debug/` на диске, ESP и ISO. Для своих тестов используйте
-  `programs/common/testfs.h` (`testfs_find_writable()`), чтобы не падать на
-  read-only CD.
+- **Единая тестовая программа:** `TEST_PROGRAM_NAMES := testmenu`; в
+  `/programs/debug/testmenu.elf` на диске, ESP и ISO попадает только она.
+  Исходники отдельных наборов в `programs/{deltafstest,deltaipctest,deltatest,
+  devtest,execchild,inputtest,iptest,msgchild,posixtest,syscalltest,threads,
+  userfork,vfstest,bsod}/main.c` остаются библиотекой suite'ов и подключаются
+  обёртками `programs/testmenu/suite_*.c` (отдельные ELF для них не
+  собираются). Для своих тестов используйте `programs/common/testfs.h`
+  (`testfs_find_writable()`), чтобы не падать на read-only CD.
 
 ### 6.6 Цели Makefile
 

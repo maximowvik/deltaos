@@ -51,7 +51,7 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
             guest.type_command("cd /programs/debug")
-            out = guest.type_command("./iptest.elf")
+            out = guest.type_command("./testmenu.elf iptest")
             check(b"IPC TEST: PASS" in out,
                   f"iptest failed: {out!r}")
             check(b"FAIL:" not in out, f"iptest reported failure: {out!r}")
@@ -59,7 +59,7 @@ def run(directory):
             out = guest.type_command("proc")
             check(b"PROC: count=1 current=1" in out,
                   f"process table not cleaned up: {out!r}")
-            out = guest.type_command("schedtest")
+            out = guest.type_command("./testmenu.elf schedtest")
             check(b"SCHED TEST: PASS" in out,
                   f"scheduler broken after IPC test: {out!r}")
             print("PASS: IPC pipes, signals, shared memory and message queues",

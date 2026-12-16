@@ -54,8 +54,9 @@ int delta_main(unsigned drive)
 
     delta_yield();
 
-    /* delta_spawn: дочерний ELF получает ppid родителя и код возврата */
-    pid = delta_spawn("/programs/debug/execchild.elf", drive);
+    /* delta_spawn: дочерний экземпляр testmenu получает ppid родителя и код возврата */
+    delta_set_prog_args("--execchild");
+    pid = delta_spawn("/programs/debug/testmenu.elf", drive);
     check(pid > 0, "delta_spawn execchild");
     if (pid > 0) {
         status = 0;
@@ -63,14 +64,16 @@ int delta_main(unsigned drive)
               "delta_spawn child exit status");
     }
 
-    /* delta_ipc_send: msgchild шлёт сообщение родителю */
-    pid = delta_spawn("/programs/debug/msgchild.elf", drive);
+    /* delta_ipc_send: дочерний экземпляр шлёт сообщение родителю */
+    delta_set_prog_args("--msgchild");
+    pid = delta_spawn("/programs/debug/testmenu.elf", drive);
     check(pid > 0, "delta_spawn msgchild");
     if (pid > 0) {
         status = 0;
         check(delta_wait(pid, &status) == pid && status == 23,
               "msgchild exit status");
     }
+    delta_set_prog_args("");
     zero_bytes(buf, sizeof(buf));
     n = delta_ipc_recv(7, buf, sizeof(buf));
     check(n == 12 && bytes_eq(buf, "hello-parent", 12),

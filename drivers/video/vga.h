@@ -39,7 +39,7 @@
  * (fb.addr хранится в boot_info, см. boot/bootinfo.h). */
 /* bpp: 8 (BIOS VBE, индексы палитры) или 32 (UEFI GOP, см. FB_FORMAT_*
  * в boot/bootinfo.h). pitch — байт на строку. */
-void vga_init_framebuffer(unsigned int addr, unsigned int pitch,
+void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
                           unsigned int width, unsigned int height,
                           unsigned int bpp, unsigned int fb_format);
 

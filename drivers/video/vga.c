@@ -598,7 +598,7 @@ static void fb_put_char(char c, unsigned short fg_color, unsigned short bg_color
     vga_update_cursor_hw();
 }
 
-void vga_init_framebuffer(unsigned int addr, unsigned int pitch,
+void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
                           unsigned int width, unsigned int height,
                           unsigned int bpp, unsigned int fb_format)
 {

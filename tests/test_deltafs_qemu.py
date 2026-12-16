@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """QEMU integration test for DeltaFS (TODO 1.7.2 + 1.7.3 + 1.7.4): builds the
-image, runs /programs/debug/deltafstest.elf in the freestanding 32-bit guest and
+image, runs /programs/debug/testmenu.elf deltafstest in the freestanding guest and
 checks superblock, inode table, CoW blocks, journal replay, file operations,
 ACL, xattr, AES-256-XTS encryption and directory operations (cwd, recursive
 create/delete, walk)."""
@@ -53,14 +53,14 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
             guest.type_command("cd /programs/debug")
-            out = guest.type_command("./deltafstest.elf")
+            out = guest.type_command("./testmenu.elf deltafstest")
             check(b"DELTAFS TEST: PASS" in out,
                   f"deltafstest failed: {out!r}")
             check(b"FAIL:" not in out, f"deltafstest reported failure: {out!r}")
             out = guest.type_command("proc")
             check(b"PROC: count=1 current=1" in out,
                   f"process table not cleaned up: {out!r}")
-            out = guest.type_command("schedtest")
+            out = guest.type_command("./testmenu.elf schedtest")
             check(b"SCHED TEST: PASS" in out,
                   f"scheduler broken after DeltaFS test: {out!r}")
             print("PASS: DeltaFS superblock, inode table, CoW, journaling, "

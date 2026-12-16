@@ -42,7 +42,10 @@ vbe_tramp_start:
     sgdt [saved_gdtr]
     sidt [saved_idtr]
     lgdt [temp_gdtr64]
-    jmp far [rel compat_ptr]
+    lea rax, [rel pm32_compat]
+    push qword 0x18
+    push rax
+    retfq
 
 BITS 32
 pm32_compat:

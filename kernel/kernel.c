@@ -28,11 +28,13 @@
 #include "drivers/filesystem/vfs.h"
 #include "drivers/filesystem/devfs.h"
 #include "drivers/filesystem/block.h"
+#include "drivers/filesystem/fs.h"
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
 #include "drivers/usb/usb.h"
 #include "drivers/acpi/acpi.h"
+#include "drivers/rtc/rtc.h"
 #include "vbe.h"
 
 /* Мост кучи к физическому аллокатору: paging identity-картит память,
@@ -53,10 +55,499 @@ static void heap_kernel_free_pages(void *ud, void *page, uint32_t count)
 }
 
 
+#define BOOT_SELFTEST_DISPLAY_MS 1500u
+
+typedef struct {
+    const char *name;
+    int optional;
+    int (*probe)(void);
+} boot_stage_t;
+
+static inline uint8_t boot_inb(uint16_t port)
+{
+    uint8_t val;
+    __asm__ volatile("inb %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+static inline void boot_outb(uint16_t port, uint8_t val)
+{
+    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static void boot_serial(const char *s)
+{
+    while (*s) {
+        uint16_t port = 0x3F8;
+        while (!(boot_inb(port + 5) & 0x20)) { }
+        boot_outb(port, (uint8_t)*s++);
+    }
+}
+
+static void boot_out(const char *s)
+{
+    print_string(s, VGA_WHITE, VGA_BLACK);
+    boot_serial(s);
+}
+
+static void boot_delay_ms(uint32_t ms)
+{
+    uint32_t start = timer_get_ticks();
+    while ((uint32_t)(timer_get_ticks() - start) < ms)
+        __asm__ volatile("pause");
+}
+
+static int boot_probe_memory(void)
+{
+    uint64_t pages;
+    volatile uint64_t *words;
+
+    if (!physmem_ready() || physmem_installed_bytes() == 0 ||
+        physmem_free_pages() == 0)
+        return 1;
+    pages = alloc_pages(2);
+    if (!pages || (pages & (PHYS_PAGE_SIZE - 1u)))
+        return 1;
+    words = (volatile uint64_t *)(uintptr_t)pages;
+    words[0] = 0x123456789ABCDEF0ULL;
+    words[1023] = 0x0FEDCBA987654321ULL;
+    if (words[0] != 0x123456789ABCDEF0ULL ||
+        words[1023] != 0x0FEDCBA987654321ULL) {
+        free_pages(pages, 2);
+        return 1;
+    }
+    free_pages(pages, 2);
+    return 0;
+}
+
+static int boot_probe_paging(void)
+{
+    vm_space_t *space = vmem_current_space();
+    uint64_t phys = 0;
+    uint32_t flags = 0;
+    uintptr_t stack_addr = (uintptr_t)&space;
+
+    if (!vmem_ready() || !vmem_paging_enabled() || !space)
+        return 1;
+    if (vm_mapped_pages(space) == 0)
+        return 1;
+    if (!vm_translate(space, stack_addr, &phys, &flags) ||
+        phys == 0 || !(flags & VM_PAGE_PRESENT))
+        return 1;
+    return 0;
+}
+
+static int boot_probe_heap(void)
+{
+    char *p;
+    char *q;
+    kmem_cache_t *pool;
+    void *obj;
+
+    if (!heap_ready())
+        return 1;
+    p = (char *)kmalloc(64);
+    if (!p || heap_object_size(p) < 64) {
+        if (p)
+            kfree(p);
+        return 1;
+    }
+    p[0] = 0x5A;
+    p[63] = (char)0xA5;
+    if (p[0] != 0x5A || p[63] != (char)0xA5) {
+        kfree(p);
+        return 1;
+    }
+    q = (char *)krealloc(p, 900);
+    if (!q) {
+        kfree(p);
+        return 1;
+    }
+    if (q[0] != 0x5A || q[63] != (char)0xA5 ||
+        heap_object_size(q) < 900) {
+        kfree(q);
+        return 1;
+    }
+    kfree(q);
+
+    pool = kmem_cache_create("boottest", 48);
+    if (!pool)
+        return 1;
+    obj = kmem_cache_alloc(pool);
+    if (!obj) {
+        kmem_cache_destroy(pool);
+        return 1;
+    }
+    ((char *)obj)[0] = 0x3C;
+    kmem_cache_free(pool, obj);
+    kmem_cache_destroy(pool);
+    return 0;
+}
+
+static int boot_probe_exceptions(void)
+{
+    if (exc_stack_low() == 0 || exc_stack_high() <= exc_stack_low())
+        return 1;
+    if (!exc_stack_canary_intact())
+        return 1;
+    if (vmem_paging_enabled() && !exc_guard_page_active())
+        return 1;
+    return 0;
+}
+
+static int boot_probe_smp(void)
+{
+    if (smp_cpu_count() < 1 || smp_online_count() < 1)
+        return 1;
+    if (smp_present_count() < smp_cpu_count())
+        return 1;
+    if (smp_cpu_count() > SMP_MAX_CPUS)
+        return 1;
+    return 0;
+}
+
+static int boot_probe_scheduler(void)
+{
+    if (sched_cpu_count() < 1 || sched_task_count() < 1)
+        return 1;
+    if (sched_current_id() < 1)
+        return 1;
+    if (sched_current_cpu() < 0 ||
+        sched_current_cpu() >= sched_cpu_count())
+        return 1;
+    return 0;
+}
+
+static int boot_probe_processes(void)
+{
+    if (proc_count() < 1)
+        return 1;
+    if (!proc_find(PROC_PID_INIT))
+        return 1;
+    if (proc_current_pid() != PROC_PID_INIT)
+        return 1;
+    return 0;
+}
+
+static int boot_thread_worker(void *arg)
+{
+    (void)arg;
+    return 0;
+}
+
+static int boot_probe_threads(void)
+{
+    int tid;
+    int status = -1;
+    thread_mutex_t mutex;
+    thread_sem_t sem;
+
+    thread_mutex_init(&mutex);
+    if (thread_mutex_trylock(&mutex) != 0)
+        return 1;
+    if (thread_mutex_trylock(&mutex) == 0) {
+        thread_mutex_unlock(&mutex);
+        return 1;
+    }
+    thread_mutex_unlock(&mutex);
+    if (thread_mutex_trylock(&mutex) != 0)
+        return 1;
+    thread_mutex_unlock(&mutex);
+
+    thread_sem_init(&sem, 1);
+    if (thread_sem_trywait(&sem) != 0)
+        return 1;
+    if (thread_sem_trywait(&sem) == 0)
+        return 1;
+    thread_sem_post(&sem);
+    if (thread_sem_trywait(&sem) != 0)
+        return 1;
+
+    tid = kthread_create("boottest", boot_thread_worker, NULL,
+                         SCHED_PRIO_DEFAULT);
+    if (tid <= 0)
+        return 1;
+    if (kthread_join(tid, &status) != 0)
+        return 1;
+    return status == 0 ? 0 : 1;
+}
+
+static int boot_probe_ipc(void)
+{
+    char in = 'Q';
+    char out = 0;
+    int id = ipc_pipe_create();
+
+    if (id < 1)
+        return 1;
+    if (ipc_pipe_write(id, &in, 1) != 1) {
+        ipc_pipe_close_read(id);
+        ipc_pipe_close_write(id);
+        return 1;
+    }
+    if (ipc_pipe_read(id, &out, 1) != 1 || out != in) {
+        ipc_pipe_close_read(id);
+        ipc_pipe_close_write(id);
+        return 1;
+    }
+    if (ipc_pipe_close_read(id) != 0)
+        return 1;
+    if (ipc_pipe_close_write(id) != 0)
+        return 1;
+    return 0;
+}
+
+static int boot_probe_timer(void)
+{
+    uint32_t start = timer_get_ticks();
+    uint32_t i;
+
+    for (i = 0; i < 200000u; i++) {
+        (void)boot_inb(0x61);
+        if (timer_get_ticks() != start)
+            return 0;
+    }
+    return 1;
+}
+
+static int boot_probe_rtc(void)
+{
+    rtc_datetime_t dt;
+
+    if (!rtc_read_datetime(&dt))
+        return 1;
+    if (dt.year < 1970 || dt.year > 2099)
+        return 1;
+    if (dt.month < 1 || dt.month > 12)
+        return 1;
+    if (dt.day < 1 || dt.day > 31)
+        return 1;
+    if (dt.hour > 23 || dt.minute > 59 || dt.second > 59)
+        return 1;
+    return 0;
+}
+
+static int boot_probe_acpi(void)
+{
+    if (!acpi_available() || acpi_pm1a_cnt_port() == 0)
+        return 2;
+    return 0;
+}
+
+static int boot_probe_keyboard(void)
+{
+    return keyboard_init() ? 0 : 1;
+}
+
+static int boot_probe_mouse(void)
+{
+    return mouse_present() ? 0 : 2;
+}
+
+static int boot_probe_usb(void)
+{
+    return usb_ready() ? 0 : 1;
+}
+
+typedef struct {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed)) boot_idtr_t;
+
+typedef struct {
+    uint16_t off_lo;
+    uint16_t sel;
+    uint8_t ist;
+    uint8_t type;
+    uint16_t off_mid;
+    uint32_t off_hi;
+    uint32_t zero;
+} __attribute__((packed)) boot_idt_gate_t;
+
+static int boot_idt_gate_valid(unsigned vector)
+{
+    boot_idtr_t idtr;
+    const boot_idt_gate_t *gate;
+    uint64_t handler;
+
+    __asm__ volatile("sidt %0" : "=m"(idtr));
+    if ((uint32_t)idtr.limit < vector * 16u + 15u)
+        return 0;
+    gate = (const boot_idt_gate_t *)(uintptr_t)(idtr.base + vector * 16u);
+    if (gate->sel != 0x08 || !(gate->type & 0x80u))
+        return 0;
+    handler = (uint64_t)gate->off_lo |
+              ((uint64_t)gate->off_mid << 16) |
+              ((uint64_t)gate->off_hi << 32);
+    return handler != 0;
+}
+
+static int boot_probe_interrupts(void)
+{
+    if (!boot_idt_gate_valid(0) || !boot_idt_gate_valid(14) ||
+        !boot_idt_gate_valid(32))
+        return 1;
+    if (boot_inb(0x21) & 0x01u)
+        return 1;
+    return 0;
+}
+
+static int boot_probe_syscall(void)
+{
+    return boot_idt_gate_valid(0x80u) ? 0 : 1;
+}
+
+static int boot_probe_block(void)
+{
+    uint8_t sector[BLOCK_SECTOR_SIZE];
+    unsigned slot = block_boot_slot();
+
+    if (slot >= BLOCK_DRIVE_COUNT || !block_present(slot))
+        return 1;
+    if (block_sector_count(slot) == 0)
+        return 1;
+    if (!block_read(slot, 0, sector))
+        return 1;
+    return 0;
+}
+
+static int boot_probe_vfs(void)
+{
+    fs_volume_stat_t vs;
+    unsigned boot;
+
+    if (vfs_mount_count() < 3)
+        return 1;
+    if (!vfs_is_directory("/disks") || !vfs_is_directory("/dev"))
+        return 1;
+    boot = fs_get_cur_drive();
+    if (!fs_volume_stat(boot, 0, &vs) || vs.sectors == 0)
+        return 1;
+    return 0;
+}
+
+static int boot_probe_devfs(void)
+{
+    char byte = 'x';
+    char buf[1];
+    char zeros[4] = { 1, 2, 3, 4 };
+    int fd;
+    int i;
+
+    fd = devfs_device_open("/dev/null", 2);
+    if (fd < 0)
+        return 1;
+    if (devfs_device_write(fd, &byte, 1) != 1) {
+        devfs_device_close(fd);
+        return 1;
+    }
+    if (devfs_device_read(fd, buf, 1) != 0) {
+        devfs_device_close(fd);
+        return 1;
+    }
+    if (devfs_device_close(fd) != 0)
+        return 1;
+
+    fd = devfs_device_open("/dev/zero", 0);
+    if (fd < 0)
+        return 1;
+    if (devfs_device_read(fd, zeros, sizeof(zeros)) != (int)sizeof(zeros)) {
+        devfs_device_close(fd);
+        return 1;
+    }
+    for (i = 0; i < (int)sizeof(zeros); i++) {
+        if (zeros[i] != 0) {
+            devfs_device_close(fd);
+            return 1;
+        }
+    }
+    if (devfs_device_close(fd) != 0)
+        return 1;
+    return 0;
+}
+
+static int boot_probe_drivers(void)
+{
+    int id = driver_load("nullchar");
+
+    if (id <= 0)
+        return 1;
+    if (!driver_active(id) || driver_count() < 1) {
+        driver_unload(id);
+        return 1;
+    }
+    if (driver_unload(id) != 0)
+        return 1;
+    return 0;
+}
+
+static const boot_stage_t boot_stages[] = {
+    { "memory",       0, boot_probe_memory },
+    { "paging",       0, boot_probe_paging },
+    { "heap",         0, boot_probe_heap },
+    { "exceptions",   0, boot_probe_exceptions },
+    { "interrupts",   0, boot_probe_interrupts },
+    { "smp",          0, boot_probe_smp },
+    { "scheduler",    0, boot_probe_scheduler },
+    { "processes",    0, boot_probe_processes },
+    { "threads",      0, boot_probe_threads },
+    { "ipc",          0, boot_probe_ipc },
+    { "timer",        0, boot_probe_timer },
+    { "rtc",          0, boot_probe_rtc },
+    { "acpi",         1, boot_probe_acpi },
+    { "keyboard",     0, boot_probe_keyboard },
+    { "mouse",        1, boot_probe_mouse },
+    { "usb",          1, boot_probe_usb },
+    { "syscall",      0, boot_probe_syscall },
+    { "block",        0, boot_probe_block },
+    { "vfs",          0, boot_probe_vfs },
+    { "devfs",        0, boot_probe_devfs },
+    { "drivers",      0, boot_probe_drivers },
+};
+
+static void boot_selftest_run(void)
+{
+    unsigned done = 0, failed = 0, skipped = 0;
+    unsigned count = sizeof(boot_stages) / sizeof(boot_stages[0]);
+    int timer_ok = 0;
+    char line[128];
+
+    vga_clear_screen();
+    boot_out("=== DeltaOS Boot Self-Test ===\n");
+    for (unsigned i = 0; i < count; i++) {
+        const boot_stage_t *stage = &boot_stages[i];
+        int rc = stage->probe();
+        const char *tag;
+
+        if (rc == 0) {
+            tag = "[done]";
+            done++;
+            if (stage->probe == boot_probe_timer)
+                timer_ok = 1;
+        } else if (rc == 2 || (rc == 1 && stage->optional)) {
+            tag = "[skip]";
+            skipped++;
+        } else {
+            tag = "[fail]";
+            failed++;
+        }
+        ksnprintf(line, sizeof(line), "%s load %s\n", tag, stage->name);
+        boot_out(line);
+    }
+    ksnprintf(line, sizeof(line),
+              "BOOT SELF-TEST: %s (done=%u failed=%u skipped=%u)\n",
+              failed ? "FAIL" : "PASS", done, failed, skipped);
+    boot_out(line);
+    if (timer_ok)
+        boot_delay_ms(BOOT_SELFTEST_DISPLAY_MS);
+}
+
 /* Точка входа из kernel/entry.asm (после настройки сегментов и стека) */
 int main(void)
 {
     boot_info_t *info = (boot_info_t *)BOOT_INFO_ADDR;
+    uint64_t fb_addr = 0;
+    bool fb_deferred = false;
 
     /* Полная IDT (исключения + int 0x80) — до любого кода, который
      * может сгенерировать исключение. Прерывания при этом не включаем (sti): poll-ядро обходится без IRQ. */
@@ -69,13 +560,15 @@ int main(void)
     klog_print(KLOG_INFO, "[boot] DeltaOS %s (early printk ready)\n",
                DELTA_OS_VERSION);
     if (info->magic == BOOTINFO_MAGIC) {
+        fb_addr = (uint64_t)info->fb.addr |
+                  ((uint64_t)info->fb_addr_hi << 32);
         klog_print(KLOG_INFO,
                    "[boot] boot_info ok: total_memory=%llu fb=%ux%u@%u "
-                   "fb_addr=0x%x rsdp=0x%x\n",
+                   "fb_addr=0x%llx rsdp=0x%x\n",
                    (unsigned long long)((uint64_t)info->total_memory |
                        ((uint64_t)info->total_memory_hi << 32)),
                    info->fb.width, info->fb.height,
-                   info->fb.bpp, info->fb.addr, info->rsdp_addr);
+                   info->fb.bpp, (unsigned long long)fb_addr, info->rsdp_addr);
     } else {
         klog_print(KLOG_WARNING,
                    "[boot] boot_info magic invalid (0x%x), text mode assumed\n",
@@ -85,14 +578,21 @@ int main(void)
     /* Если прошивка/загрузчик уже оставил framebuffer (UEFI GOP) — работаем
      * в графике сразу; BIOS-путь переключится ниже, после инициализации. */
     if (info->magic == BOOTINFO_MAGIC &&
-        info->fb.addr != 0 &&
+        fb_addr != 0 &&
         (info->fb.bpp == 8 || info->fb.bpp == 32) &&
         info->fb.width != 0 && info->fb.height != 0 &&
         info->fb.pitch != 0)
     {
-        vga_init_framebuffer(info->fb.addr, info->fb.pitch,
-                             info->fb.width, info->fb.height,
-                             info->fb.bpp, info->fb_format);
+        /* Загрузочная identity-карта покрывает только первые 4 ГиБ:
+         * низкий framebuffer можно включить сразу, высокий — после
+         * vmem_init(), когда он будет отображён в kernel page tables. */
+        if (fb_addr < 0x100000000ULL) {
+            vga_init_framebuffer((unsigned long long)fb_addr, info->fb.pitch,
+                                 info->fb.width, info->fb.height,
+                                 info->fb.bpp, info->fb_format);
+        } else {
+            fb_deferred = true;
+        }
     }
 
     vga_clear_screen();
@@ -146,6 +646,15 @@ int main(void)
                        "[vmem] paging on: pd=0x%x mapped=%u pages\n",
                        vmem_kernel_pd_phys(),
                        vm_mapped_pages(vmem_current_space()));
+            if (fb_deferred) {
+                vga_init_framebuffer((unsigned long long)fb_addr, info->fb.pitch,
+                                     info->fb.width, info->fb.height,
+                                     info->fb.bpp, info->fb_format);
+                vga_clear_screen();
+                vga_cursor_init();
+                status_init();
+                fb_deferred = false;
+            }
         } else {
             print_string("Virtual memory unavailable (paging off)\n",
                          VGA_RED, COLOR_DEFAULT);
@@ -290,12 +799,16 @@ int main(void)
     driver_init();  /* реестр встроенных драйверов delta_driver_load/unload (1.8.2) */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'r'), "Nd"((uint16_t)0xE9));
 
+    /* Boot self-test runs in monochrome VGA text mode before the graphical
+     * mode is enabled, mirroring the Linux initcall/load stages. */
+    boot_selftest_run();
+
     /* BIOS boot stays in VGA text 80x25 during kernel init; switch to the
      * graphical 1024x768 VBE mode only now, after all init succeeded and
      * before loading the shell/user programs. */
     if (info->magic == BOOTINFO_MAGIC &&
         info->firmware == BOOTINFO_FIRMWARE_BIOS &&
-        info->fb.addr == 0) {
+        info->fb.addr == 0 && info->fb_addr_hi == 0) {
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'B'), "Nd"((uint16_t)0xE9));
         int gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, 748u);
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)(gfx ? 'G' : 'g')), "Nd"((uint16_t)0xE9));
@@ -311,6 +824,7 @@ int main(void)
         } else {
             print_string("VBE graphics unavailable: staying in VGA text mode 80x25\n",
                          VGA_YELLOW, COLOR_DEFAULT);
+            boot_serial("VBE graphics unavailable: staying in VGA text mode 80x25\n");
             klog_print(KLOG_WARNING, "[video] VBE switch failed, VGA text mode 80x25\n");
         }
     }

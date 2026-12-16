@@ -2,7 +2,7 @@
 """Keyboard input from programs via syscalls test.
 
 Builds the disk image into a temporary BUILD_DIR, boots it under QEMU,
-runs inputtest.elf from the shell and checks:
+runs testmenu.elf inputtest from the shell and checks:
   * SYS_READ(0, ...) returns keyboard bytes: printable chars, a Left
     arrow expanded to the ANSI sequence ESC [ D (split across reads by
     the kernel pending buffer), and Ctrl+C as 0x03;
@@ -64,6 +64,7 @@ def run(directory):
             qmp = T.QMP(qmp_path, process)
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
+            guest.type_command("cd /programs/debug")
 
             def type_raw(text):
                 special = {".": ("dot", False), "/": ("slash", False),
@@ -78,7 +79,7 @@ def run(directory):
                     time.sleep(0.08 * SCALE)
                 guest.key("ret")
 
-            type_raw("./inputtest.elf")
+            type_raw("./testmenu.elf inputtest")
             guest.wait_for(rb"INPUT READY\n", seconds=30)
 
             guest.key("a")

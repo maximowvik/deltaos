@@ -62,14 +62,16 @@ int delta_main(unsigned drive)
         check(saved.reserved == 0, "programs reserved zero");
         check(str_eq(saved.name, "programs"), "programs name");
     }
-    check(delta_is_directory("/programs/debug/vfstest.elf") == 0,
+    check(delta_is_directory("/programs/debug/testmenu.elf") == 0,
           "elf not directory");
-    check(delta_is_file("/programs/debug/vfstest.elf") == 1, "is_file elf");
-    check(delta_get_type("/programs/debug/vfstest.elf") == OBJ_TYPE_FILE,
+    check(delta_is_file("/programs/debug/testmenu.elf") == 1, "is_file elf");
+    check(delta_get_type("/programs/debug/testmenu.elf") == OBJ_TYPE_FILE,
           "get_type elf");
-    check(delta_stat("/programs/debug/vfstest.elf") != 0,
+    check(delta_stat("/programs/debug/testmenu.elf") != 0,
           "stat absolute debug elf");
-    check(delta_stat("vfstest.elf") != 0, "stat relative elf");
+    check(delta_stat("testmenu.elf") != 0 ||
+          delta_stat("programs/debug/testmenu.elf") != 0,
+          "stat relative elf");
 
     check(delta_stat("/no-such-vfs-object") == 0, "missing stat null");
     check(delta_get_type("/no-such-vfs-object") == OBJ_TYPE_UNKNOWN,

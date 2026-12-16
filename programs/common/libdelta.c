@@ -946,6 +946,16 @@ void delta_bsod(uint32_t code)
     for (;;) { }
 }
 
+int delta_selftest(unsigned int id)
+{
+    return sys_call1(SYS_SELFTEST, (uint32_t)id);
+}
+
+int delta_set_prog_args(const char *args)
+{
+    return sys_call1(SYS_SET_PROG_ARGS, (uint32_t)(uintptr_t)args) == 0 ? 0 : -1;
+}
+
 /* Devices and block devices (TODO 1.7.5). */
 static blockdev_info_t g_blockdev_info;
 

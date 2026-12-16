@@ -146,6 +146,8 @@
 #define SYS_DELTA_DRIVER_LOAD        125 /* (path_or_name) -> driver id / -1 */
 #define SYS_DELTA_DRIVER_UNLOAD      126 /* (id) -> 0 / -1 */
 #define SYS_BSOD                     127 /* (uint32_t code) -> does not return */
+#define SYS_SELFTEST                 128 /* (selftest id) -> 0 pass, 1 fail, 2 skip, -1 unknown */
+#define SYS_SET_PROG_ARGS            129 /* (const char *args) -> 0/-1; args for self-spawn/exec */
 
 #define SYS_DIRENT_NAME         64
 

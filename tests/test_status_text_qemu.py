@@ -83,10 +83,22 @@ def run(directory):
             guest = Guest(qmp, serial, process, directory)
             guest.wait_for(re.escape(PROMPT), seconds=90)
             check(qmp.command("query-status")["status"] == "running", "QEMU is not running")
+            serial_text = serial.read_bytes().decode("utf-8", "replace")
+            check("VGA text mode 80x25" in serial_text,
+                  f"kernel did not report VGA text fallback in serial: {serial_text[-2000:]!r}")
+            for expected in (
+                    "[done] load memory", "[done] load interrupts",
+                    "[done] load rtc", "[done] load drivers",
+                    "[done] load usb", "[done] load acpi",
+                    "BOOT SELF-TEST: PASS (done=21 failed=0 skipped=0)"):
+                check(expected in serial_text,
+                      f"boot self-test line missing from serial: {expected!r}")
             rows = physical_vga(qmp, directory)
             console = "\n".join(text(r) for r in rows[1:])
-            check("VGA text mode 80x25" in console,
-                  f"kernel did not report VGA text fallback: {console!r}")
+            check("[done] load" not in console and "Boot Self-Test" not in console,
+                  f"shell did not clear the boot self-test screen: {console!r}")
+            check("DeltaOS Shell" in console,
+                  f"shell banner missing after boot screen clear: {console!r}")
             left, clock = assert_status(rows[0], "boot")
             print("Booted VGA text fallback; row 0 and attributes verified", flush=True)
 

@@ -91,15 +91,28 @@ uefi_enter_pm32:
 	movb	$'P', %al
 	outb	%al, %dx
 
-	/* Переключиться на собственные таблицы страниц. */
+	/* Скопировать короткий переходник в низкую память 0x97000: после
+	 * переключения CR3 на identity-карту первых 4 ГиБ код BOOTX64.EFI
+	 * может оказаться выше 4 ГиБ и стать недоступным для выборки. */
+	cld
+	leaq	low_tramp(%rip), %rsi
+	movq	$0x97000, %rdi
+	movl	$(low_tramp_end - low_tramp), %ecx
+	rep movsb
+
+	/* Прыжок в низкую копию, пока активны таблицы UEFI. */
+	movq	$0x97000, %rax
+	jmp	*%rax
+
+low_tramp:
+	cli
 	movq	$0x90000, %rax
 	movq	%rax, %cr3
-
-	/* Дальний переход на 64-битный вход ядра по 0x10000 (селектор 0x08). */
 	pushq	$0x08
 	movq	$0x10000, %rax
 	pushq	%rax
 	lretq
+low_tramp_end:
 
 	.code64
 .Lhang:

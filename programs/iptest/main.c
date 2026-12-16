@@ -68,7 +68,7 @@ static void test_signals(void)
     pid = delta_fork();
     if (pid == 0) {
         delta_kill(parent, IPC_SIGUSR2);
-        return;
+        delta_posix_exit(0);
     }
     check(pid > 0, "signal fork");
     r = delta_wait(pid, &st);
@@ -92,14 +92,14 @@ static void test_shm(void)
     if (pid == 0) {
         volatile int *c = (volatile int *)delta_shm_attach(shmid);
         if (!c)
-            return;
+            delta_posix_exit(1);
         if (*c != 7) {
             delta_shm_detach((void *)c);
-            return;
+            delta_posix_exit(2);
         }
         *c = 42;
         delta_shm_detach((void *)c);
-        return;
+        delta_posix_exit(0);
     }
     check(pid > 0, "shm fork");
     r = delta_wait(pid, &st);
@@ -121,7 +121,7 @@ static void test_mq(void)
     pid = delta_fork();
     if (pid == 0) {
         delta_mq_send(mq, 7, "child-msg", 9);
-        return;
+        delta_posix_exit(0);
     }
     check(pid > 0, "mq fork");
     r = delta_wait(pid, &st);

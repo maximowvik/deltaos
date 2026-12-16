@@ -9,6 +9,7 @@
 
 void usb_init(void);
 void usb_poll(void);
+int usb_ready(void);
 int usb_controller_count(void);
 unsigned usb_hub_count(void);
 int usb_keyboard_present(void);

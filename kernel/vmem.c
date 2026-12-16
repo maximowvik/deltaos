@@ -872,10 +872,13 @@ bool vmem_init(void)
     }
 
     info = (boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;
-    if (info->magic == BOOTINFO_MAGIC && info->fb.addr != 0) {
-        uint64_t fb_end = (uint64_t)info->fb.addr +
+    if (info->magic == BOOTINFO_MAGIC &&
+        (info->fb.addr != 0 || info->fb_addr_hi != 0)) {
+        uint64_t fb_base = (uint64_t)info->fb.addr |
+                           ((uint64_t)info->fb_addr_hi << 32);
+        uint64_t fb_end = fb_base +
                           (uint64_t)info->fb.pitch * info->fb.height;
-        for (addr = ((uint64_t)info->fb.addr & ~0x1FFFFFULL);
+        for (addr = (fb_base & ~0x1FFFFFULL);
              addr < fb_end; addr += 0x200000ULL) {
             /* If inside existing 2M map, leave it; best effort identity. */
             (void)kernel_map_2m(&g_kernel_space, addr, addr,

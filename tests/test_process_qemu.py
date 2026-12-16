@@ -2,7 +2,7 @@
 """QEMU integration test for process management (TODO 1.5.1).
 
 Boots the image, checks the initial `proc` table (init pid 1), runs
-`proctest` twice (fork/exec/wait/exit + process groups via scheduler
+`testmenu.elf proctest` twice (fork/exec/wait/exit + process groups via scheduler
 tasks) and verifies that the shell process is healthy afterwards.
 """
 
@@ -63,13 +63,14 @@ def run(directory):
             check(b"pid=1 ppid=0 pgid=1 state=running task=1" in out and
                   b"name=init" in out, f"init process missing: {out!r}")
 
+            guest.type_command("cd /programs/debug")
             for run_no in (1, 2):
-                out = guest.type_command("proctest")
+                out = guest.type_command("./testmenu.elf proctest")
                 match = re.search(
                     rb"PROC TEST: PASS forked=2 exec=2 waited=2 pgid=(\d+)",
                     out)
                 check(match is not None,
-                      f"run {run_no}: proctest failed: {out!r}")
+                      f"run {run_no}: selftest proctest failed: {out!r}")
                 pgid = int(match.group(1))
                 check(pgid >= 2, f"run {run_no}: suspicious pgid: {out!r}")
 
@@ -78,7 +79,7 @@ def run(directory):
                   b"state=running" in out,
                   f"process table not cleaned up: {out!r}")
 
-            out = guest.type_command("schedtest")
+            out = guest.type_command("./testmenu.elf schedtest")
             check(re.search(rb"SCHED TEST: PASS a=\d+ b=\d+ switches=\d+ "
                             rb"preempts=\d+", out) is not None,
                   f"scheduler broken after proctest: {out!r}")

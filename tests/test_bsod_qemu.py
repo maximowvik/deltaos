@@ -2,7 +2,7 @@
 """QEMU integration tests for the DeltaOS BSOD and power/CAD handling.
 
 Builds one image, then checks:
-  * BSOD screen and /programs/debug/bsod.elf serial/framebuffer output;
+  * BSOD screen and /programs/debug/testmenu.elf bsod serial/framebuffer output;
   * Ctrl+Alt+Del on the BSOD reboots (with -no-reboot QEMU exits);
   * ACPI power button on the BSOD powers off the VM (QEMU exits);
   * ACPI power button during normal shell operation powers off the VM.
@@ -120,7 +120,7 @@ def wait_qemu_exit(process, tag):
 
 def trigger_bsod(guest):
     guest.type_command("cd /programs/debug")
-    type_raw(guest, "./bsod.elf 0x00000003")
+    type_raw(guest, "./testmenu.elf bsod 0x00000003")
     guest.wait_for(rb"DELTAOS_BSOD: code=0x00000003 name=DEBUG_TRIGGER",
                    seconds=20)
     guest.wait_for(rb"STOP CODE: 0x00000003", seconds=10)
@@ -151,7 +151,7 @@ def scenario_display_and_cad(directory, disk):
         })
         wait_serial(serial, process, rb"DELTAOS_BSOD: Ctrl\+Alt\+Del reboot", 10)
         wait_qemu_exit(process, "Ctrl+Alt+Del")
-        print("PASS: BSOD screen, /programs/debug/bsod.elf and Ctrl+Alt+Del reboot",
+        print("PASS: BSOD screen, /programs/debug/testmenu.elf bsod and Ctrl+Alt+Del reboot",
               flush=True)
     except Exception:
         if serial.exists():

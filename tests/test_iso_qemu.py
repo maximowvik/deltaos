@@ -129,8 +129,8 @@ def check_iso_structure(iso_path, kernel_path):
     check((dbg_flags & 2) != 0, "plain /programs/DEBUG is not a directory")
     plain_debug_names = {decode_plain(name)
                          for name, _, _, _ in iter_directory(data, dbg_extent, dbg_size)}
-    check("DELTAFST.ELF" in plain_debug_names,
-          f"plain /programs/debug lacks deltafstest: {sorted(plain_debug_names)!r}")
+    check("TESTMENU.ELF" in plain_debug_names,
+          f"plain /programs/debug lacks testmenu: {sorted(plain_debug_names)!r}")
 
     svd = descriptor(data, 2)
     check(svd is not None and svd[88:91] == b"%/E",
@@ -151,8 +151,8 @@ def check_iso_structure(iso_path, kernel_path):
     check((jdbg_flags & 2) != 0, "Joliet /programs/debug is not a directory")
     joliet_debug_names = {decode_joliet(name)
                           for name, _, _, _ in iter_directory(data, jdbg_extent, jdbg_size)}
-    check("deltafstest.elf" in joliet_debug_names,
-          f"Joliet /programs/debug lacks deltafstest: {sorted(joliet_debug_names)!r}")
+    check("testmenu.elf" in joliet_debug_names,
+          f"Joliet /programs/debug lacks testmenu: {sorted(joliet_debug_names)!r}")
     print("ISO structure: El Torito catalog, Joliet and /programs verified",
           flush=True)
 
@@ -200,15 +200,15 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
                   f"ISO /programs listing incomplete: {out!r}")
             guest.type_command("cd debug")
             out = guest.type_command("ls")
-            check(b"deltafstest.elf" in out.lower(),
+            check(b"testmenu.elf" in out.lower(),
                   f"ISO /programs/debug listing incomplete: {out!r}")
-            out = guest.type_command("./deltafstest.elf")
+            out = guest.type_command("./testmenu.elf deltafstest")
             check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
                   f"running program from ISO failed: {out!r}")
-            out = guest.type_command("./posixtest.elf")
+            out = guest.type_command("./testmenu.elf posixtest")
             check(b"POSIX TEST: PASS" in out and b"FAIL:" not in out,
                   f"posixtest from read-only CD failed: {out!r}")
-            print(f"Booted ISO ({tag}): /programs/debug accessible, deltafstest and posixtest ran from CD",
+            print(f"Booted ISO ({tag}): /programs/debug accessible, testmenu deltafstest and posixtest ran from CD",
                   flush=True)
         except Exception:
             if serial.exists():
