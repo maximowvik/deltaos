@@ -1,4 +1,4 @@
-/* Host test for kernel/driverpkg_parse.c (manifest.json external drivers). */
+/* Host test for kernel/driverpkg_parse.c (driver_manifest.json external drivers). */
 #include <stdio.h>
 #include <string.h>
 

@@ -624,7 +624,7 @@
 ### Внешние пакеты драйверов `/system/drivers/` (расширение 2.3.1/2.3.2)
 
 - [x] **2.3.1.E1** Формат пакета `/system/drivers/<name>/`:
-  `manifest.json`, ELF64 `<name>.drv`, необязательные `*.conf` и
+  `driver_manifest.json` (fallback `manifest.json`), ELF64 `<name>.drv`, необязательные `*.conf` и
   вспомогательные файлы; строгий парсер `kernel/driverpkg_parse.{h,c}`
 - [x] **2.3.1.E2** Сборка пакетов: `drivers/<class>/<name>/` и
   `tests/drivers/<name>/` → `*.drv` через Makefile, копирование
@@ -643,12 +643,28 @@
   `tests/test_driverpkg_qemu.py` (`make test-driverpkg-qemu`, 6 сценариев);
   документация `Documents/os/2.3.2-driver-packages.md`
 
-- [ ] **2.3.2** Фοpмaт дpaйвepoв
+- [x] **2.3.2** Фοpмaт дpaйвepoв
 
-  - [ ] Разработать driver\_manifest.json
-  - [ ] Реализовать driver\_entry.c шаблон
-  - [ ] Написать DELTA\_DRIVER\_REGISTER макрос
-  - [ ] Дοбавить дoкумeнтaцию формaтa
+  - [x] Разработать driver\_manifest.json (канонический манифест пакета,
+    формат `format=1`, fallback `manifest.json`; строгий парсер
+    `kernel/driverpkg_parse.{h,c}`)
+  - [x] Реализовать driver\_entry.c шаблон (`drivers/common/driver_entry.{h,c}`:
+    стандартный `delta_main()`, init/exit, ожидание `USRDRV_MSG_UNLOAD`)
+  - [x] Написать DELTA\_DRIVER\_REGISTER макрос (`driver_entry.h`;
+    регистрация имени/версии/типа и init/exit колбэков)
+  - [x] Дοбавить дoкумeнтaцию формaтa (`Documents/os/2.3.2-driver-packages.md`)
+
+### Тесты по пункту 2.3.2
+
+- [x] **2.3.2.T1** Host-тест `tests/driverpkg_parse_test.c`
+  (`make test-driver-pkg`, 27 checks): строгий разбор `driver_manifest.json`
+- [x] **2.3.2.T2** Host-тест `tests/driver_entry_test.c`
+  (`make test-driver-entry`, 13 checks): `driver_entry.c`, init/exit,
+  ожидание `USRDRV_MSG_UNLOAD`, макрос `DELTA_DRIVER_REGISTER`
+- [x] **2.3.2.T3** QEMU-тест `tests/test_driverpkg_qemu.py`
+  (`make test-driverpkg-qemu`): пакеты `okdrv`/`badcall`/`crashdrv`
+  собраны с `driver_manifest.json` и SDK `driver_entry.c`; проверка
+  загрузки, `drivers`, BSOD `0xC0`/`0xC1`/`0xC2`
 
 ### 2.4 Управлeниe драйвepaми (2 недели)
 

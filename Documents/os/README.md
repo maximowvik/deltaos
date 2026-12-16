@@ -311,15 +311,17 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 
 - [Внешние пакеты драйверов](2.3.2-driver-packages.md) — `kernel/driverpkg_parse.{h,c}`,
   `kernel/driverpkg.{h,c}`: пакеты `/system/drivers/<name>/` с
-  `manifest.json`, ELF64 `<name>.drv`, `*.conf` и вспомогательными
+  `driver_manifest.json`, ELF64 `<name>.drv`, `*.conf` и вспомогательными
   файлами; сборка `make drivers` / `make test-driver-packages` и укладка
   через `tools/install_drivers.sh`; загрузка при старте в этапе `drivers`
   через `lcompat`/`usrdrv`; ошибки пакета → BSOD `0xC0`
   (`DRIVER_PACKAGE_INVALID`), sandbox-нарушение → BSOD `0xC1`
   (`DRIVER_SANDBOX_VIOLATION`), падение критического драйвера → BSOD
   `0xC2` (`DRIVER_CRASHED`); пустой `/system/drivers/` оставляет shell
-  на встроенных драйверах ядра; команда shell `drivers`; host-тест
-  `make test-driver-pkg`, QEMU-тест `make test-driverpkg-qemu`.
+  на встроенных драйверах ядра; команда shell `drivers`; SDK `drivers/common/driver_entry.{h,c}` и
+  макрос `DELTA_DRIVER_REGISTER`; host-тесты `make test-driver-pkg`
+  (27 checks) и `make test-driver-entry` (13 checks), QEMU-тест
+  `make test-driverpkg-qemu`.
 
 ## Пункт 2.3.1 «Структура директории /drivers/»
 
@@ -472,7 +474,8 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-lcompat` | `tests/lcompat_host_test.c`, `tests/run_lcompat_test.sh` | host: транслятор Linux API → HAL, адаптер ops → `hal_device_ops_t`, таблица символов, зависимости/циклы/импорты, load/unload/poll (87 checks) |
 | `make test-lcompat-types` | `tests/lcompat_types_host_test.c`, `tests/run_lcompat_types_test.sh` | host: input-события, DRM/KMS режимы и page flip/DPMS, ALSA PCM и `sndnull`, netdev и loopback `lo` (107 checks) |
 | `make test-driver-dirs` | `tests/test_driver_dirs.py` | host: канонические каталоги `drivers/{input,block,net,gpu,audio,usb}`, README, существующие драйверы и legacy-пути (55 checks) |
-| `make test-driver-pkg` | `tests/driverpkg_parse_test.c`, `tests/run_driverpkg_parse_test.sh` | host: разбор `manifest.json` внешних драйверов (27 checks) |
+| `make test-driver-pkg` | `tests/driverpkg_parse_test.c`, `tests/run_driverpkg_parse_test.sh` | host: разбор `driver_manifest.json` внешних драйверов (27 checks) |
+| `make test-driver-entry` | `tests/driver_entry_test.c`, `tests/run_driver_entry_test.sh` | host: `driver_entry.c`, init/exit, ожидание `USRDRV_MSG_UNLOAD`, макрос `DELTA_DRIVER_REGISTER` (13 checks) |
 | `make test-driverpkg-qemu` | `tests/test_driverpkg_qemu.py` | QEMU: `/system/drivers/<name>/` — загрузка `*.drv`, `.conf` и доп. файлов, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
 | `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
 | `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/lxtypetest.elf` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |

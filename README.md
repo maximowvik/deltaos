@@ -29,7 +29,7 @@
 - 🧩 **Linux Driver Compatibility Layer (2.2.1):** `kernel/lcompat.{h,c}` — конвертер `linuxk_open/read/write/ioctl/close` → HAL и адаптер Linux `file_operations` → `hal_device_ops_t`, менеджер user-space модулей с зависимостями/циклами и таблица символов (встроенные `linuxk_*`, импорты/экспорты модулей); syscall 134–137 и `delta_lxmod_*`
 - 🎛 **Типы драйверов (2.2.2):** `kernel/lcompat_types.{h,c}` — реестры и адаптеры input (события `EV_KEY/REL/ABS`), DRM/KMS (`mode_set/page_flip/dpms`), ALSA PCM (`set_params/read/write/trigger`, встроенный `sndnull`) и network netdev (MAC/MTU/TX/RX, встроенный loopback `lo`); поле `driver_type` в метаданных модулей
 - 📁 **Структура драйверов (2.3.1):** канонические каталоги `drivers/input/`, `drivers/block/`, `drivers/net/`, `drivers/gpu/`, `drivers/audio/`, `drivers/usb/` с README; legacy-пути `drivers/storage/` и `drivers/video/` сохранены
-- 📦 **Внешние пакеты драйверов:** `/system/drivers/<name>/` с `manifest.json`, ELF64 `<name>.drv`, `*.conf` и доп. файлами; сборка `make drivers`, загрузка и проверка при старте, BSOD `0xC0`/`0xC1`/`0xC2` при битом пакете, sandbox-нарушении или падении драйвера; при пустом `/system/drivers/` shell работает на встроенных драйверах ядра
+- 📦 **Внешние пакеты драйверов:** `/system/drivers/<name>/` с `driver_manifest.json`, ELF64 `<name>.drv`, `*.conf` и доп. файлами; SDK `drivers/common/driver_entry.{h,c}` и макрос `DELTA_DRIVER_REGISTER`; сборка `make drivers`, загрузка и проверка при старте, BSOD `0xC0`/`0xC1`/`0xC2` при битом пакете, sandbox-нарушении или падении драйвера; при пустом `/system/drivers/` shell работает на встроенных драйверах ядра
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF64 x86_64 (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь (IntelliMouse-колесо) с SVG-курсором и прокруткой истории консоли в framebuffer
@@ -199,7 +199,8 @@ make clean
 | `test-lcompat` | Host-тест Linux Driver Compatibility Layer (2.2.1): транслятор Linux API → HAL, адаптер ops, таблица символов, зависимости/циклы/импорты модулей (87 checks) |
 | `test-lcompat-types` | Host-тест типов драйверов (2.2.2): input, DRM/KMS, ALSA PCM, встроенный `sndnull`, network netdev и loopback `lo` (107 checks) |
 | `test-driver-dirs` | Host-тест структуры драйверов (2.3.1): канонические каталоги, README, существующие драйверы и legacy-пути (55 checks) |
-| `test-driver-pkg` | Host-тест разбора `manifest.json` внешних драйверов (27 checks) |
+| `test-driver-pkg` | Host-тест разбора `driver_manifest.json` внешних драйверов (27 checks) |
+| `test-driver-entry` | Host-тест шаблона `driver_entry.c` и макроса `DELTA_DRIVER_REGISTER` (13 checks) |
 | `test-driverpkg-qemu` | QEMU-тест `/system/drivers/<name>/`: загрузка `*.drv`/`.conf`/доп. файлов, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
 | `test-lxcompat-qemu` | QEMU-тест 2.2.1: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` через `lxdrv.elf`, проверяет порядок, импорты, выгрузку/перезагрузку, `proc` и `schedtest` |
 | `test-lxtypes-qemu` | QEMU-тест 2.2.2: `/programs/lxtypetest.elf` регистрирует и загружает модули типов `input/drm_kms/alsa/net`, проверяет `driver_type`, очистку `proc` и `schedtest` |

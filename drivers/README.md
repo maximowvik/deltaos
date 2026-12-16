@@ -29,9 +29,9 @@
 ### Внешние пакеты драйверов
 
 Пакет драйвера собирается из `drivers/<class>/<name>/` (рядом с
-`manifest.json` и исходниками `*.c`) в ELF64-файл `<name>.drv` командой
+`driver_manifest.json` и исходниками `*.c`, с SDK `drivers/common/driver_entry.{h,c}`) в ELF64-файл `<name>.drv` командой
 `make drivers` и укладывается на системный диск в
-`/system/drivers/<name>/` вместе с `manifest.json`, `*.conf` и
+`/system/drivers/<name>/` вместе с `driver_manifest.json`, `*.conf` и
 вспомогательными файлами. При загрузке ядро сканирует `/system/drivers/`,
 проверяет пакеты и загружает их через `lcompat`/`usrdrv`; ошибки пакета,
 sandbox-нарушения и падения драйверов приводят к BSOD. Пустой

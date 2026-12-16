@@ -1,13 +1,11 @@
+#include "driver_entry.h"
 #include "libdelta.h"
 
-int delta_main(unsigned arg)
+static int okdrv_init(unsigned arg)
 {
     (void)arg;
     delta_serial_print("OKDRV ready\n");
-    for (;;) {
-        int n = delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0);
-        if (n >= 0)
-            return 0;
-        delta_sleep(20);
-    }
+    return 0;
 }
+
+DELTA_DRIVER_REGISTER("okdrv", "1.0.0", "net", okdrv_init, 0);

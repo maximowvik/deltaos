@@ -63,13 +63,15 @@ SYSTEM_SHELL_ELF := $(PROGRAMS_DIR)/shell.elf
 USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF),$(APP_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
-# manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
+# driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
 # <name>.drv и укладывается в /system/drivers/<name>/ на системном диске.
 DRIVERS_SRC_DIR := $(SRC_DIR)/drivers
 DRIVER_BUILD_DIR := $(BUILD_DIR)/drivers
-SYSTEM_DRIVER_MANIFESTS := $(sort $(wildcard $(DRIVERS_SRC_DIR)/*/*/manifest.json))
+DRIVER_SDK_DIR := $(SRC_DIR)/drivers/common
+DRIVER_ENTRY_O := $(DRIVER_BUILD_DIR)/common/driver_entry.o
+SYSTEM_DRIVER_MANIFESTS := $(sort $(wildcard $(DRIVERS_SRC_DIR)/*/*/driver_manifest.json))
 SYSTEM_DRIVER_TARGETS := $(foreach m,$(SYSTEM_DRIVER_MANIFESTS),$(BUILD_DIR)/system/drivers/$(notdir $(patsubst %/,%,$(dir $(m))))/package.stamp)
-TEST_DRIVER_MANIFESTS := $(sort $(wildcard $(SRC_DIR)/tests/drivers/*/manifest.json))
+TEST_DRIVER_MANIFESTS := $(sort $(wildcard $(SRC_DIR)/tests/drivers/*/driver_manifest.json))
 TEST_DRIVER_TARGETS := $(foreach m,$(TEST_DRIVER_MANIFESTS),$(BUILD_DIR)/test-drivers/$(notdir $(patsubst %/,%,$(dir $(m))))/package.stamp)
 
 # Tools
@@ -455,7 +457,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-driver-packages test-driverpkg-qemu test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-driver-entry test-driver-packages test-driverpkg-qemu test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -667,6 +669,9 @@ test-hal:
 
 test-driver-pkg:
 	sh $(SRC_DIR)/tests/run_driverpkg_parse_test.sh
+
+test-driver-entry:
+	sh $(SRC_DIR)/tests/run_driver_entry_test.sh
 
 test-driverpkg-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_driverpkg_qemu.py
@@ -983,27 +988,32 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TAR
 # =============================================================================
 # External drivers: packages in drivers/<class>/<name>/ and tests/drivers/<name>/
 # =============================================================================
-# Пакет: manifest.json + исходники *.c (собирается в <name>.drv через общий
-# crt0/libdelta/program.ld) + необязательные *.conf и вспомогательные файлы.
+# Пакет: driver_manifest.json + исходники *.c (собирается в <name>.drv через
+# общий crt0/libdelta/program.ld и SDK drivers/common/driver_entry.o) +
+# необязательные *.conf и вспомогательные файлы.
 driver_srcs = $(sort $(wildcard $(1)/*.c) $(wildcard $(1)/*.S) $(wildcard $(1)/*.s))
 driver_objs = $(foreach s,$(call driver_srcs,$(2)),$(DRIVER_BUILD_DIR)/$(1)/$(basename $(notdir $(s))).o)
 
+$(DRIVER_ENTRY_O): $(DRIVER_SDK_DIR)/driver_entry.c $(DRIVER_SDK_DIR)/driver_entry.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile
+	@mkdir -p $(dir $@)
+	$(CC) -I$(DRIVER_SDK_DIR) $(PROG_CFLAGS) -c $< -o $@
+
 define DRIVER_OBJECT_RULE
-$(DRIVER_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(SRC_DIR)/kernel/syscall.h
+$(DRIVER_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(DRIVER_SDK_DIR)/driver_entry.h $(SRC_DIR)/kernel/syscall.h
 	@mkdir -p $(DRIVER_BUILD_DIR)/$(1)
-	$(if $(filter %.c,$(2)),$(CC) -I$(3) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m64 -fno-pie -fno-pic -c $$< -o $$@)
+	$(if $(filter %.c,$(2)),$(CC) -I$(3) -I$(DRIVER_SDK_DIR) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m64 -fno-pie -fno-pic -c $$< -o $$@)
 endef
 
 define DRIVER_PACKAGE_TEMPLATE
-$(3)/$(1).drv: $(call driver_objs,$(1),$(2)) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o $(PROG_COMMON_DIR)/program.ld $(MAKEFILE_DIR)/Makefile
+$(3)/$(1).drv: $(call driver_objs,$(1),$(2)) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o $(PROG_COMMON_DIR)/program.ld $(MAKEFILE_DIR)/Makefile
 	@mkdir -p $(3)
 	@echo "🔗 Linking driver $(1).drv..."
-	$(LD) -m elf_x86_64 -T $(PROG_COMMON_DIR)/program.ld --gc-sections $(call driver_objs,$(1),$(2)) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o `$(CC) -m64 -print-libgcc-file-name` -o $$@
+	$(LD) -m elf_x86_64 -T $(PROG_COMMON_DIR)/program.ld --gc-sections $(call driver_objs,$(1),$(2)) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o `$(CC) -m64 -print-libgcc-file-name` -o $$@
 	@ls -lh $$@
-$(3)/package.stamp: $(3)/$(1).drv $(2)/manifest.json $(wildcard $(2)/*) $(MAKEFILE_DIR)/Makefile
+$(3)/package.stamp: $(3)/$(1).drv $(2)/driver_manifest.json $(wildcard $(2)/*) $(MAKEFILE_DIR)/Makefile
 	@mkdir -p $(3)
-	@cp $(2)/manifest.json $(3)/manifest.json
-	@find $(2) -maxdepth 1 -type f ! -name '*.c' ! -name '*.h' ! -name '*.S' ! -name '*.s' ! -name '*.o' ! -name 'extra_sources.txt' ! -name 'README.md' -exec cp {} $(3)/ \;
+	@cp $(2)/driver_manifest.json $(3)/driver_manifest.json
+	@find $(2) -maxdepth 1 -type f ! -name '*.c' ! -name '*.h' ! -name '*.S' ! -name '*.s' ! -name '*.o' ! -name 'extra_sources.txt' ! -name 'README.md' ! -name 'driver_manifest.json' -exec cp {} $(3)/ \;
 	@touch $$@
 $(foreach s,$(call driver_srcs,$(2)),$(eval $(call DRIVER_OBJECT_RULE,$(1),$(s),$(2))))
 endef
@@ -1136,7 +1146,8 @@ help:
 	@echo "  test-lcompat      - Host-тест Linux Driver Compatibility Layer: транслятор HAL, символы и зависимости модулей"
 	@echo "  test-lcompat-types- Host-тест типов драйверов: input, DRM/KMS, ALSA PCM и network netdev"
 	@echo "  test-driver-dirs  - Host-тест структуры /drivers/: канонические каталоги, README и legacy-драйверы"
-	@echo "  test-driver-pkg   - Host-тест разбора manifest.json внешних драйверов"
+	@echo "  test-driver-pkg   - Host-тест разбора driver_manifest.json внешних драйверов"
+	@echo "  test-driver-entry - Host-тест шаблона driver_entry.c и макроса DELTA_DRIVER_REGISTER"
 	@echo "  test-driver-packages - Собрать тестовые пакеты *.drv (tests/drivers/*)"
 	@echo "  test-driverpkg-qemu - QEMU-тест /system/drivers: загрузка *.drv, BSOD и shell без драйверов"
 	@echo "  test-lxcompat-qemu- QEMU-тест загрузки user-space модулей, зависимостей и импорта символов"

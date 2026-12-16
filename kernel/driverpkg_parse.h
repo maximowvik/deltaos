@@ -5,7 +5,7 @@
 
 #include "syscall.h"
 
-/* kernel/driverpkg_parse.h — разбор manifest.json внешнего драйвера
+/* kernel/driverpkg_parse.h — разбор driver_manifest.json внешнего драйвера
  * (формат пункта 2.3.2). Парсер не зависит от ядра и тестируется на хосте. */
 
 #define DRIVERPKG_FORMAT_VERSION 1u

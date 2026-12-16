@@ -1,4 +1,4 @@
-/* kernel/driverpkg_parse.c — строгий парсер manifest.json драйвера. */
+/* kernel/driverpkg_parse.c — строгий парсер driver_manifest.json драйвера. */
 
 #include "driverpkg_parse.h"
 

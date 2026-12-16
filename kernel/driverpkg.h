@@ -6,7 +6,7 @@
 #include "driverpkg_parse.h"
 
 /* kernel/driverpkg.h — загрузка внешних драйверов из /system/drivers/<name>/
- * (пункт 2.3.2). Каждый пакет: manifest.json, <name>.drv (ELF64) и
+ * (пункт 2.3.2). Каждый пакет: driver_manifest.json, <name>.drv (ELF64) и
  * необязательные *.conf / вспомогательные файлы. */
 
 #define DRIVERPKG_MAX        8u

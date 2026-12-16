@@ -188,12 +188,19 @@ static int driverpkg_load_one(const char *name, unsigned index)
 
     if (dp_path_join(base, sizeof(base), "/system/drivers", name, 0) != 0)
         driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "package path");
+    /* Канонический манифест 2.3.2 — driver_manifest.json; старый
+     * manifest.json принимается как fallback для совместимости. */
     if (dp_path_join(manifest_path, sizeof(manifest_path), base,
-                     0, "manifest.json") != 0)
+                     0, "driver_manifest.json") != 0)
         driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "manifest path");
     if (!fs_stat_path(manifest_path, &file_size, &is_dir) || is_dir ||
-        file_size == 0 || file_size > DRIVERPKG_MANIFEST_CAP)
-        driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "manifest stat");
+        file_size == 0 || file_size > DRIVERPKG_MANIFEST_CAP) {
+        if (dp_path_join(manifest_path, sizeof(manifest_path), base,
+                         0, "manifest.json") != 0 ||
+            !fs_stat_path(manifest_path, &file_size, &is_dir) || is_dir ||
+            file_size == 0 || file_size > DRIVERPKG_MANIFEST_CAP)
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "manifest stat");
+    }
 
     json = (char *)kmalloc(DRIVERPKG_MANIFEST_CAP);
     if (!json)
