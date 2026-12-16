@@ -10,12 +10,14 @@
  *      как это на BIOS-пути делает boot/vbe.asm.
  *   4. Снимает memory map, вызывает ExitBootServices и передаёт
  *      управление uefi_enter_pm32() (boot/efi/pm32.S), который
- *      переключает CPU в 32-битный protected mode и прыгает в 0x10000.
+ *      остаётся в long mode, ставит собственные identity-таблицы
+ *      (первые 4 ГиБ) и прыгает в 64-битный вход ядра по 0x10000.
  *
  * Соглашение с ядром — то же, что у BIOS-загрузчика: селекторы
  * 0x08/0x10, interrupts off, boot_info по 0x5000. Отладочные метки
  * в debugcon (порт 0xE9): U — вход, F — ядро прочитано, G — GOP,
- * X — ExitBootServices выполнен, P — PM32, дальше ядро пишет K/C.
+ * X — ExitBootServices выполнен, P — long-mode переход, дальше ядро
+ * пишет K/C.
  */
 
 #include "efi.h"
@@ -293,14 +295,13 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
 
             if (n >= MEMMAP_MAX_ENTRIES)
                 break;
-            if (base >= 0x100000000ULL)
-                continue; /* выше 4 GiB 32-битному ядру не нужно */
-            if (len > 0x100000000ULL - base)
-                len = 0x100000000ULL - base;
-            slots[n].base = (efi_u32)base;
-            slots[n].length = (efi_u32)len;
+            if (len == 0)
+                continue;
+            slots[n].base = base;
+            slots[n].length = len;
             slots[n].type = (d->type == EFI_CONVENTIONAL_MEMORY) ?
                             MEM_REGION_USABLE : MEM_REGION_RESERVED;
+            slots[n].reserved = 0;
             n++;
         }
         boot_info->memmap_addr = MEMMAP_ADDR;
@@ -320,11 +321,10 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
         memcpy_fwd((void *)(efi_u64)KERNEL_ADDR_PHYS,
                    (const void *)(efi_u64)kernel_phys, kernel_size);
 
-    if (total_memory > 0xFFFFFFFFULL)
-        total_memory = 0xFFFFFFFFULL;
     boot_info->total_memory = (efi_u32)total_memory;
+    boot_info->total_memory_hi = (efi_u32)(total_memory >> 32);
 
-    /* CPU по-прежнему в long mode; дальше pm32.S. Не возвращается. */
+    /* CPU по-прежнему в long mode; pm32.S остаётся в long mode. Не возвращается. */
     uefi_enter_pm32();
     die("uefi_enter_pm32 returned (impossible)", EFI_LOAD_ERROR);
     return EFI_LOAD_ERROR;

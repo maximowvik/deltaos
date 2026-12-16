@@ -7,6 +7,6 @@
  * Implemented in kernel/bsod.c; bsod_fatal() draws the full-screen VGA
  * message, emits the same report to COM1 for tests, then halts the CPU. */
 void bsod_fatal(uint32_t code, const char *detail,
-                const uint32_t *frame, uint32_t cr2);
+                const uint64_t *frame, uint64_t cr2);
 
 #endif /* KERNEL_BSOD_H */

@@ -68,20 +68,34 @@ CD/DVD (`sr0:`) доступен только для чтения. Раньше 
 ## ACPI, SCI и сигналы виртуальной машины
 
 - `acpi_init()` вызывается в `kernel/main` до `sti` (а не только из
-  `shell_boot()`): разбирает FADT (`PM1a_CNT/PM1a_EVT`, `PM1b_*`, `SCI_INT`,
-  reset register), DSDT `_S5` для SLP_TYP и включает `PWRBTN_EN` в
-  `PM1a_EN`/`PM1b_EN` с очисткой старых статусов. Без `PWRBTN_EN`
-  гипервизор (QEMU/VirtualBox) не поднимает SCI, и «отправить сигнал
-  выключения» остаётся без эффекта.
-- `acpi_install_irq()` регистрирует обработчик SCI (`sci_int`, обычно IRQ9)
-  и разрешает IRQ в PIC; `pic_enable_irq()` для IRQ 8..15 теперь также
+  `shell_boot()`): находит RSDP (ACPI 1.0/2.0, с проверкой extended
+  checksum), предпочитает XSDT и при необходимости откатывается на RSDT,
+  разбирает FADT (`PM1a_CNT/PM1a_EVT`, `PM1b_*`, `SCI_INT`, reset
+  register, `SMI_CMD`, `ACPI_ENABLE/ACPI_DISABLE`), сканирует `_S5` в DSDT
+  и SSDT (SLP_TYP, с fallback 5 и 0) и пишет диагностику в klog:
+  `[acpi] FADT: ...`, `[acpi] S5 SLP_TYP=...`, `[acpi] ACPI mode enabled`.
+- Вход в ACPI-режим выполняется по образцу Linux `acpi_hw_set_mode()`:
+  если `PM1a_CNT.SCI_EN=0`, в порт `FADT.SMI_CMD` пишется
+  `FADT.ACPI_ENABLE`, затем с таймаутом опрашивается `SCI_EN`. Без этого
+  VirtualBox считает, что гость не поддерживает ACPI powerdown, и не
+  доставляет PWRBTN. После входа в ACPI-режим очищаются старые статусы и
+  включается `PWRBTN_EN` в `PM1a_EN`/`PM1b_EN`.
+- `acpi_install_irq()` настраивает триггер SCI (IRQ9) как
+  level-triggered через ELCR (`pic_set_irq_trigger()`), регистрирует
+  обработчик и разрешает IRQ в PIC; `pic_enable_irq()` для IRQ 8..15 также
   открывает каскад IRQ2 на master PIC. Обработчик читает/очищает PM1_STS,
   при `PWRBTN_STS` пишет маркер `DELTAOS_ACPI: power button -> poweroff`,
   отправляет EOI и вызывает `acpi_poweroff()`.
-- `acpi_poweroff()` использует SLP_TYP из DSDT `_S5` (с fallback 5 и 0),
-  `acpi_reboot()` — reset register из FADT, затем `0xCF9` и KBC reset.
-- Это исправляет сообщение VirtualBox «не удалось отправить сигнал
-  выключения или перезапуска»: кнопка питания/ACPI-выключение теперь
+- `acpi_poweroff()`/`acpi_sleep()` сохраняют остальные биты `PM1a_CNT` и
+  выполняют двухфазную запись как Linux `acpi_hw_set_sleep()`: сначала
+  SLP_TYP с `SLP_EN=0`, затем SLP_TYP с `SLP_EN=1`; `acpi_reboot()` —
+  reset register из FADT, затем `0xCF9` и KBC reset.
+- Проверено в QEMU (`test_bsod_qemu.py`, включая dmesg FADT/S5/SCI) и в
+  VirtualBox: `VBoxManage controlvm ... acpipowerbutton` завершает VM,
+  в `VBox.log` появляется `ACPI: Entering S5 power state (power down)`,
+  в serial — `DELTAOS_ACPI: power button -> poweroff`. Сообщение
+  VirtualBox «не удалось отправить сигнал выключения или перезапуска»
+  больше не должно возникать: кнопка питания/ACPI-выключение
   обрабатывается и в обычном режиме (SCI), и на BSOD (опрос PM1_EVT).
 
 Точки входа:

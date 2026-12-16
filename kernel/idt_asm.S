@@ -1,1564 +1,1582 @@
-/* kernel/idt_asm.S — стабы векторов IDT (0..255) и общий обработчик.
- * Каждый стаб приводит стек к единому виду [vector][errcode][eip][cs][eflags]:
- * векторы без кода ошибки CPU подкладывают dummy 0. Общий стаб делает
- * pushal и вызывает idt_exception_handler(vector, err, regs). Вектор 0x80
- * сюда не попадает: ему idt.c ставит syscall_entry напрямую. */
-
+/* kernel/idt_asm.S — 64-битные стабы векторов IDT (0..255). */
 	.text
 
-	.globl	idt_common_stub
+	.globl idt_common_stub
 idt_common_stub:
-	pushal
-	movl	%esp, %eax		/* regs* = кадр pushal */
-	pushl	%eax			/* arg3: regs */
-	movl	40(%esp), %eax		/* errcode: 4 (push выше) + 32 (pushal) + 4 */
-	pushl	%eax			/* arg2: errcode */
-	movl	40(%esp), %eax		/* vector */
-	pushl	%eax			/* arg1: vector */
-	call	idt_exception_handler
-	addl	$12, %esp
-	/* Планировщик мог запросить переключение задач (IRQ0 или int 0x81):
-	 * sched_switch_esp указывает на сохранённый pushal-кадр следующей
-	 * задачи. Переключаем ESP до popal/iret. */
-	movl	sched_switch_esp, %eax
-	testl	%eax, %eax
-	jz	.Lno_sched_switch
-	movl	$0, sched_switch_esp
-	movl	sched_switch_cr3, %ecx
-	testl	%ecx, %ecx
-	jz	.Lno_cr3_switch
-	movl	%ecx, %cr3
+	pushq %r15
+	pushq %r14
+	pushq %r13
+	pushq %r12
+	pushq %r11
+	pushq %r10
+	pushq %r9
+	pushq %r8
+	pushq %rax
+	pushq %rcx
+	pushq %rdx
+	pushq %rbx
+	pushq $0
+	pushq %rbp
+	pushq %rsi
+	pushq %rdi
+	movq %rsp, %rdx
+	movq 136(%rsp), %rsi
+	movq 128(%rsp), %rdi
+	call idt_exception_handler
+	movq sched_switch_esp(%rip), %rax
+	testq %rax, %rax
+	jz .Lno_sched_switch
+	movq $0, sched_switch_esp(%rip)
+	movq sched_switch_cr3(%rip), %rcx
+	testq %rcx, %rcx
+	jz .Lno_cr3_switch
+	movq %rcx, %cr3
 .Lno_cr3_switch:
-	movl	%eax, %esp
-	movl	sched_switch_space, %eax
-	movl	%eax, vmem_current_ptr
+	movq %rax, %rsp
+	movq sched_switch_space(%rip), %rax
+	movq %rax, vmem_current_ptr(%rip)
 .Lno_sched_switch:
-	popal
-	addl	$8, %esp		/* снять vector+errcode */
-	iret
+	popq %rdi
+	popq %rsi
+	popq %rbp
+	addq $8, %rsp
+	popq %rbx
+	popq %rdx
+	popq %rcx
+	popq %rax
+	popq %r8
+	popq %r9
+	popq %r10
+	popq %r11
+	popq %r12
+	popq %r13
+	popq %r14
+	popq %r15
+	addq $16, %rsp
+	iretq
 
-	.globl	idt_vec_0
+	.globl idt_vec_0
 idt_vec_0:
-	pushl	$0			/* dummy errcode */
-	pushl	$0
-	jmp	idt_common_stub
+	pushq $0
+	pushq $0
+	jmp idt_common_stub
 
-	.globl	idt_vec_1
+	.globl idt_vec_1
 idt_vec_1:
-	pushl	$0			/* dummy errcode */
-	pushl	$1
-	jmp	idt_common_stub
+	pushq $0
+	pushq $1
+	jmp idt_common_stub
 
-	.globl	idt_vec_2
+	.globl idt_vec_2
 idt_vec_2:
-	pushl	$0			/* dummy errcode */
-	pushl	$2
-	jmp	idt_common_stub
+	pushq $0
+	pushq $2
+	jmp idt_common_stub
 
-	.globl	idt_vec_3
+	.globl idt_vec_3
 idt_vec_3:
-	pushl	$0			/* dummy errcode */
-	pushl	$3
-	jmp	idt_common_stub
+	pushq $0
+	pushq $3
+	jmp idt_common_stub
 
-	.globl	idt_vec_4
+	.globl idt_vec_4
 idt_vec_4:
-	pushl	$0			/* dummy errcode */
-	pushl	$4
-	jmp	idt_common_stub
+	pushq $0
+	pushq $4
+	jmp idt_common_stub
 
-	.globl	idt_vec_5
+	.globl idt_vec_5
 idt_vec_5:
-	pushl	$0			/* dummy errcode */
-	pushl	$5
-	jmp	idt_common_stub
+	pushq $0
+	pushq $5
+	jmp idt_common_stub
 
-	.globl	idt_vec_6
+	.globl idt_vec_6
 idt_vec_6:
-	pushl	$0			/* dummy errcode */
-	pushl	$6
-	jmp	idt_common_stub
+	pushq $0
+	pushq $6
+	jmp idt_common_stub
 
-	.globl	idt_vec_7
+	.globl idt_vec_7
 idt_vec_7:
-	pushl	$0			/* dummy errcode */
-	pushl	$7
-	jmp	idt_common_stub
+	pushq $0
+	pushq $7
+	jmp idt_common_stub
 
-	.globl	idt_vec_8
+	.globl idt_vec_8
 idt_vec_8:
-	pushl	$8
-	jmp	idt_common_stub
+	pushq $8
+	jmp idt_common_stub
 
-	.globl	idt_vec_9
+	.globl idt_vec_9
 idt_vec_9:
-	pushl	$0			/* dummy errcode */
-	pushl	$9
-	jmp	idt_common_stub
+	pushq $0
+	pushq $9
+	jmp idt_common_stub
 
-	.globl	idt_vec_10
+	.globl idt_vec_10
 idt_vec_10:
-	pushl	$10
-	jmp	idt_common_stub
+	pushq $10
+	jmp idt_common_stub
 
-	.globl	idt_vec_11
+	.globl idt_vec_11
 idt_vec_11:
-	pushl	$11
-	jmp	idt_common_stub
+	pushq $11
+	jmp idt_common_stub
 
-	.globl	idt_vec_12
+	.globl idt_vec_12
 idt_vec_12:
-	pushl	$12
-	jmp	idt_common_stub
+	pushq $12
+	jmp idt_common_stub
 
-	.globl	idt_vec_13
+	.globl idt_vec_13
 idt_vec_13:
-	pushl	$13
-	jmp	idt_common_stub
+	pushq $13
+	jmp idt_common_stub
 
-	.globl	idt_vec_14
+	.globl idt_vec_14
 idt_vec_14:
-	pushl	$14
-	jmp	idt_common_stub
+	pushq $14
+	jmp idt_common_stub
 
-	.globl	idt_vec_15
+	.globl idt_vec_15
 idt_vec_15:
-	pushl	$0			/* dummy errcode */
-	pushl	$15
-	jmp	idt_common_stub
+	pushq $0
+	pushq $15
+	jmp idt_common_stub
 
-	.globl	idt_vec_16
+	.globl idt_vec_16
 idt_vec_16:
-	pushl	$0			/* dummy errcode */
-	pushl	$16
-	jmp	idt_common_stub
+	pushq $0
+	pushq $16
+	jmp idt_common_stub
 
-	.globl	idt_vec_17
+	.globl idt_vec_17
 idt_vec_17:
-	pushl	$17
-	jmp	idt_common_stub
+	pushq $17
+	jmp idt_common_stub
 
-	.globl	idt_vec_18
+	.globl idt_vec_18
 idt_vec_18:
-	pushl	$0			/* dummy errcode */
-	pushl	$18
-	jmp	idt_common_stub
+	pushq $0
+	pushq $18
+	jmp idt_common_stub
 
-	.globl	idt_vec_19
+	.globl idt_vec_19
 idt_vec_19:
-	pushl	$0			/* dummy errcode */
-	pushl	$19
-	jmp	idt_common_stub
+	pushq $0
+	pushq $19
+	jmp idt_common_stub
 
-	.globl	idt_vec_20
+	.globl idt_vec_20
 idt_vec_20:
-	pushl	$0			/* dummy errcode */
-	pushl	$20
-	jmp	idt_common_stub
+	pushq $0
+	pushq $20
+	jmp idt_common_stub
 
-	.globl	idt_vec_21
+	.globl idt_vec_21
 idt_vec_21:
-	pushl	$21
-	jmp	idt_common_stub
+	pushq $21
+	jmp idt_common_stub
 
-	.globl	idt_vec_22
+	.globl idt_vec_22
 idt_vec_22:
-	pushl	$0			/* dummy errcode */
-	pushl	$22
-	jmp	idt_common_stub
+	pushq $0
+	pushq $22
+	jmp idt_common_stub
 
-	.globl	idt_vec_23
+	.globl idt_vec_23
 idt_vec_23:
-	pushl	$0			/* dummy errcode */
-	pushl	$23
-	jmp	idt_common_stub
+	pushq $0
+	pushq $23
+	jmp idt_common_stub
 
-	.globl	idt_vec_24
+	.globl idt_vec_24
 idt_vec_24:
-	pushl	$0			/* dummy errcode */
-	pushl	$24
-	jmp	idt_common_stub
+	pushq $0
+	pushq $24
+	jmp idt_common_stub
 
-	.globl	idt_vec_25
+	.globl idt_vec_25
 idt_vec_25:
-	pushl	$0			/* dummy errcode */
-	pushl	$25
-	jmp	idt_common_stub
+	pushq $0
+	pushq $25
+	jmp idt_common_stub
 
-	.globl	idt_vec_26
+	.globl idt_vec_26
 idt_vec_26:
-	pushl	$0			/* dummy errcode */
-	pushl	$26
-	jmp	idt_common_stub
+	pushq $0
+	pushq $26
+	jmp idt_common_stub
 
-	.globl	idt_vec_27
+	.globl idt_vec_27
 idt_vec_27:
-	pushl	$0			/* dummy errcode */
-	pushl	$27
-	jmp	idt_common_stub
+	pushq $0
+	pushq $27
+	jmp idt_common_stub
 
-	.globl	idt_vec_28
+	.globl idt_vec_28
 idt_vec_28:
-	pushl	$0			/* dummy errcode */
-	pushl	$28
-	jmp	idt_common_stub
+	pushq $0
+	pushq $28
+	jmp idt_common_stub
 
-	.globl	idt_vec_29
+	.globl idt_vec_29
 idt_vec_29:
-	pushl	$29
-	jmp	idt_common_stub
+	pushq $29
+	jmp idt_common_stub
 
-	.globl	idt_vec_30
+	.globl idt_vec_30
 idt_vec_30:
-	pushl	$30
-	jmp	idt_common_stub
+	pushq $30
+	jmp idt_common_stub
 
-	.globl	idt_vec_31
+	.globl idt_vec_31
 idt_vec_31:
-	pushl	$0			/* dummy errcode */
-	pushl	$31
-	jmp	idt_common_stub
+	pushq $0
+	pushq $31
+	jmp idt_common_stub
 
-	.globl	idt_vec_32
+	.globl idt_vec_32
 idt_vec_32:
-	pushl	$0			/* dummy errcode */
-	pushl	$32
-	jmp	idt_common_stub
+	pushq $0
+	pushq $32
+	jmp idt_common_stub
 
-	.globl	idt_vec_33
+	.globl idt_vec_33
 idt_vec_33:
-	pushl	$0			/* dummy errcode */
-	pushl	$33
-	jmp	idt_common_stub
+	pushq $0
+	pushq $33
+	jmp idt_common_stub
 
-	.globl	idt_vec_34
+	.globl idt_vec_34
 idt_vec_34:
-	pushl	$0			/* dummy errcode */
-	pushl	$34
-	jmp	idt_common_stub
+	pushq $0
+	pushq $34
+	jmp idt_common_stub
 
-	.globl	idt_vec_35
+	.globl idt_vec_35
 idt_vec_35:
-	pushl	$0			/* dummy errcode */
-	pushl	$35
-	jmp	idt_common_stub
+	pushq $0
+	pushq $35
+	jmp idt_common_stub
 
-	.globl	idt_vec_36
+	.globl idt_vec_36
 idt_vec_36:
-	pushl	$0			/* dummy errcode */
-	pushl	$36
-	jmp	idt_common_stub
+	pushq $0
+	pushq $36
+	jmp idt_common_stub
 
-	.globl	idt_vec_37
+	.globl idt_vec_37
 idt_vec_37:
-	pushl	$0			/* dummy errcode */
-	pushl	$37
-	jmp	idt_common_stub
+	pushq $0
+	pushq $37
+	jmp idt_common_stub
 
-	.globl	idt_vec_38
+	.globl idt_vec_38
 idt_vec_38:
-	pushl	$0			/* dummy errcode */
-	pushl	$38
-	jmp	idt_common_stub
+	pushq $0
+	pushq $38
+	jmp idt_common_stub
 
-	.globl	idt_vec_39
+	.globl idt_vec_39
 idt_vec_39:
-	pushl	$0			/* dummy errcode */
-	pushl	$39
-	jmp	idt_common_stub
+	pushq $0
+	pushq $39
+	jmp idt_common_stub
 
-	.globl	idt_vec_40
+	.globl idt_vec_40
 idt_vec_40:
-	pushl	$0			/* dummy errcode */
-	pushl	$40
-	jmp	idt_common_stub
+	pushq $0
+	pushq $40
+	jmp idt_common_stub
 
-	.globl	idt_vec_41
+	.globl idt_vec_41
 idt_vec_41:
-	pushl	$0			/* dummy errcode */
-	pushl	$41
-	jmp	idt_common_stub
+	pushq $0
+	pushq $41
+	jmp idt_common_stub
 
-	.globl	idt_vec_42
+	.globl idt_vec_42
 idt_vec_42:
-	pushl	$0			/* dummy errcode */
-	pushl	$42
-	jmp	idt_common_stub
+	pushq $0
+	pushq $42
+	jmp idt_common_stub
 
-	.globl	idt_vec_43
+	.globl idt_vec_43
 idt_vec_43:
-	pushl	$0			/* dummy errcode */
-	pushl	$43
-	jmp	idt_common_stub
+	pushq $0
+	pushq $43
+	jmp idt_common_stub
 
-	.globl	idt_vec_44
+	.globl idt_vec_44
 idt_vec_44:
-	pushl	$0			/* dummy errcode */
-	pushl	$44
-	jmp	idt_common_stub
+	pushq $0
+	pushq $44
+	jmp idt_common_stub
 
-	.globl	idt_vec_45
+	.globl idt_vec_45
 idt_vec_45:
-	pushl	$0			/* dummy errcode */
-	pushl	$45
-	jmp	idt_common_stub
+	pushq $0
+	pushq $45
+	jmp idt_common_stub
 
-	.globl	idt_vec_46
+	.globl idt_vec_46
 idt_vec_46:
-	pushl	$0			/* dummy errcode */
-	pushl	$46
-	jmp	idt_common_stub
+	pushq $0
+	pushq $46
+	jmp idt_common_stub
 
-	.globl	idt_vec_47
+	.globl idt_vec_47
 idt_vec_47:
-	pushl	$0			/* dummy errcode */
-	pushl	$47
-	jmp	idt_common_stub
+	pushq $0
+	pushq $47
+	jmp idt_common_stub
 
-	.globl	idt_vec_48
+	.globl idt_vec_48
 idt_vec_48:
-	pushl	$0			/* dummy errcode */
-	pushl	$48
-	jmp	idt_common_stub
+	pushq $0
+	pushq $48
+	jmp idt_common_stub
 
-	.globl	idt_vec_49
+	.globl idt_vec_49
 idt_vec_49:
-	pushl	$0			/* dummy errcode */
-	pushl	$49
-	jmp	idt_common_stub
+	pushq $0
+	pushq $49
+	jmp idt_common_stub
 
-	.globl	idt_vec_50
+	.globl idt_vec_50
 idt_vec_50:
-	pushl	$0			/* dummy errcode */
-	pushl	$50
-	jmp	idt_common_stub
+	pushq $0
+	pushq $50
+	jmp idt_common_stub
 
-	.globl	idt_vec_51
+	.globl idt_vec_51
 idt_vec_51:
-	pushl	$0			/* dummy errcode */
-	pushl	$51
-	jmp	idt_common_stub
+	pushq $0
+	pushq $51
+	jmp idt_common_stub
 
-	.globl	idt_vec_52
+	.globl idt_vec_52
 idt_vec_52:
-	pushl	$0			/* dummy errcode */
-	pushl	$52
-	jmp	idt_common_stub
+	pushq $0
+	pushq $52
+	jmp idt_common_stub
 
-	.globl	idt_vec_53
+	.globl idt_vec_53
 idt_vec_53:
-	pushl	$0			/* dummy errcode */
-	pushl	$53
-	jmp	idt_common_stub
+	pushq $0
+	pushq $53
+	jmp idt_common_stub
 
-	.globl	idt_vec_54
+	.globl idt_vec_54
 idt_vec_54:
-	pushl	$0			/* dummy errcode */
-	pushl	$54
-	jmp	idt_common_stub
+	pushq $0
+	pushq $54
+	jmp idt_common_stub
 
-	.globl	idt_vec_55
+	.globl idt_vec_55
 idt_vec_55:
-	pushl	$0			/* dummy errcode */
-	pushl	$55
-	jmp	idt_common_stub
+	pushq $0
+	pushq $55
+	jmp idt_common_stub
 
-	.globl	idt_vec_56
+	.globl idt_vec_56
 idt_vec_56:
-	pushl	$0			/* dummy errcode */
-	pushl	$56
-	jmp	idt_common_stub
+	pushq $0
+	pushq $56
+	jmp idt_common_stub
 
-	.globl	idt_vec_57
+	.globl idt_vec_57
 idt_vec_57:
-	pushl	$0			/* dummy errcode */
-	pushl	$57
-	jmp	idt_common_stub
+	pushq $0
+	pushq $57
+	jmp idt_common_stub
 
-	.globl	idt_vec_58
+	.globl idt_vec_58
 idt_vec_58:
-	pushl	$0			/* dummy errcode */
-	pushl	$58
-	jmp	idt_common_stub
+	pushq $0
+	pushq $58
+	jmp idt_common_stub
 
-	.globl	idt_vec_59
+	.globl idt_vec_59
 idt_vec_59:
-	pushl	$0			/* dummy errcode */
-	pushl	$59
-	jmp	idt_common_stub
+	pushq $0
+	pushq $59
+	jmp idt_common_stub
 
-	.globl	idt_vec_60
+	.globl idt_vec_60
 idt_vec_60:
-	pushl	$0			/* dummy errcode */
-	pushl	$60
-	jmp	idt_common_stub
+	pushq $0
+	pushq $60
+	jmp idt_common_stub
 
-	.globl	idt_vec_61
+	.globl idt_vec_61
 idt_vec_61:
-	pushl	$0			/* dummy errcode */
-	pushl	$61
-	jmp	idt_common_stub
+	pushq $0
+	pushq $61
+	jmp idt_common_stub
 
-	.globl	idt_vec_62
+	.globl idt_vec_62
 idt_vec_62:
-	pushl	$0			/* dummy errcode */
-	pushl	$62
-	jmp	idt_common_stub
+	pushq $0
+	pushq $62
+	jmp idt_common_stub
 
-	.globl	idt_vec_63
+	.globl idt_vec_63
 idt_vec_63:
-	pushl	$0			/* dummy errcode */
-	pushl	$63
-	jmp	idt_common_stub
+	pushq $0
+	pushq $63
+	jmp idt_common_stub
 
-	.globl	idt_vec_64
+	.globl idt_vec_64
 idt_vec_64:
-	pushl	$0			/* dummy errcode */
-	pushl	$64
-	jmp	idt_common_stub
+	pushq $0
+	pushq $64
+	jmp idt_common_stub
 
-	.globl	idt_vec_65
+	.globl idt_vec_65
 idt_vec_65:
-	pushl	$0			/* dummy errcode */
-	pushl	$65
-	jmp	idt_common_stub
+	pushq $0
+	pushq $65
+	jmp idt_common_stub
 
-	.globl	idt_vec_66
+	.globl idt_vec_66
 idt_vec_66:
-	pushl	$0			/* dummy errcode */
-	pushl	$66
-	jmp	idt_common_stub
+	pushq $0
+	pushq $66
+	jmp idt_common_stub
 
-	.globl	idt_vec_67
+	.globl idt_vec_67
 idt_vec_67:
-	pushl	$0			/* dummy errcode */
-	pushl	$67
-	jmp	idt_common_stub
+	pushq $0
+	pushq $67
+	jmp idt_common_stub
 
-	.globl	idt_vec_68
+	.globl idt_vec_68
 idt_vec_68:
-	pushl	$0			/* dummy errcode */
-	pushl	$68
-	jmp	idt_common_stub
+	pushq $0
+	pushq $68
+	jmp idt_common_stub
 
-	.globl	idt_vec_69
+	.globl idt_vec_69
 idt_vec_69:
-	pushl	$0			/* dummy errcode */
-	pushl	$69
-	jmp	idt_common_stub
+	pushq $0
+	pushq $69
+	jmp idt_common_stub
 
-	.globl	idt_vec_70
+	.globl idt_vec_70
 idt_vec_70:
-	pushl	$0			/* dummy errcode */
-	pushl	$70
-	jmp	idt_common_stub
+	pushq $0
+	pushq $70
+	jmp idt_common_stub
 
-	.globl	idt_vec_71
+	.globl idt_vec_71
 idt_vec_71:
-	pushl	$0			/* dummy errcode */
-	pushl	$71
-	jmp	idt_common_stub
+	pushq $0
+	pushq $71
+	jmp idt_common_stub
 
-	.globl	idt_vec_72
+	.globl idt_vec_72
 idt_vec_72:
-	pushl	$0			/* dummy errcode */
-	pushl	$72
-	jmp	idt_common_stub
+	pushq $0
+	pushq $72
+	jmp idt_common_stub
 
-	.globl	idt_vec_73
+	.globl idt_vec_73
 idt_vec_73:
-	pushl	$0			/* dummy errcode */
-	pushl	$73
-	jmp	idt_common_stub
+	pushq $0
+	pushq $73
+	jmp idt_common_stub
 
-	.globl	idt_vec_74
+	.globl idt_vec_74
 idt_vec_74:
-	pushl	$0			/* dummy errcode */
-	pushl	$74
-	jmp	idt_common_stub
+	pushq $0
+	pushq $74
+	jmp idt_common_stub
 
-	.globl	idt_vec_75
+	.globl idt_vec_75
 idt_vec_75:
-	pushl	$0			/* dummy errcode */
-	pushl	$75
-	jmp	idt_common_stub
+	pushq $0
+	pushq $75
+	jmp idt_common_stub
 
-	.globl	idt_vec_76
+	.globl idt_vec_76
 idt_vec_76:
-	pushl	$0			/* dummy errcode */
-	pushl	$76
-	jmp	idt_common_stub
+	pushq $0
+	pushq $76
+	jmp idt_common_stub
 
-	.globl	idt_vec_77
+	.globl idt_vec_77
 idt_vec_77:
-	pushl	$0			/* dummy errcode */
-	pushl	$77
-	jmp	idt_common_stub
+	pushq $0
+	pushq $77
+	jmp idt_common_stub
 
-	.globl	idt_vec_78
+	.globl idt_vec_78
 idt_vec_78:
-	pushl	$0			/* dummy errcode */
-	pushl	$78
-	jmp	idt_common_stub
+	pushq $0
+	pushq $78
+	jmp idt_common_stub
 
-	.globl	idt_vec_79
+	.globl idt_vec_79
 idt_vec_79:
-	pushl	$0			/* dummy errcode */
-	pushl	$79
-	jmp	idt_common_stub
+	pushq $0
+	pushq $79
+	jmp idt_common_stub
 
-	.globl	idt_vec_80
+	.globl idt_vec_80
 idt_vec_80:
-	pushl	$0			/* dummy errcode */
-	pushl	$80
-	jmp	idt_common_stub
+	pushq $0
+	pushq $80
+	jmp idt_common_stub
 
-	.globl	idt_vec_81
+	.globl idt_vec_81
 idt_vec_81:
-	pushl	$0			/* dummy errcode */
-	pushl	$81
-	jmp	idt_common_stub
+	pushq $0
+	pushq $81
+	jmp idt_common_stub
 
-	.globl	idt_vec_82
+	.globl idt_vec_82
 idt_vec_82:
-	pushl	$0			/* dummy errcode */
-	pushl	$82
-	jmp	idt_common_stub
+	pushq $0
+	pushq $82
+	jmp idt_common_stub
 
-	.globl	idt_vec_83
+	.globl idt_vec_83
 idt_vec_83:
-	pushl	$0			/* dummy errcode */
-	pushl	$83
-	jmp	idt_common_stub
+	pushq $0
+	pushq $83
+	jmp idt_common_stub
 
-	.globl	idt_vec_84
+	.globl idt_vec_84
 idt_vec_84:
-	pushl	$0			/* dummy errcode */
-	pushl	$84
-	jmp	idt_common_stub
+	pushq $0
+	pushq $84
+	jmp idt_common_stub
 
-	.globl	idt_vec_85
+	.globl idt_vec_85
 idt_vec_85:
-	pushl	$0			/* dummy errcode */
-	pushl	$85
-	jmp	idt_common_stub
+	pushq $0
+	pushq $85
+	jmp idt_common_stub
 
-	.globl	idt_vec_86
+	.globl idt_vec_86
 idt_vec_86:
-	pushl	$0			/* dummy errcode */
-	pushl	$86
-	jmp	idt_common_stub
+	pushq $0
+	pushq $86
+	jmp idt_common_stub
 
-	.globl	idt_vec_87
+	.globl idt_vec_87
 idt_vec_87:
-	pushl	$0			/* dummy errcode */
-	pushl	$87
-	jmp	idt_common_stub
+	pushq $0
+	pushq $87
+	jmp idt_common_stub
 
-	.globl	idt_vec_88
+	.globl idt_vec_88
 idt_vec_88:
-	pushl	$0			/* dummy errcode */
-	pushl	$88
-	jmp	idt_common_stub
+	pushq $0
+	pushq $88
+	jmp idt_common_stub
 
-	.globl	idt_vec_89
+	.globl idt_vec_89
 idt_vec_89:
-	pushl	$0			/* dummy errcode */
-	pushl	$89
-	jmp	idt_common_stub
+	pushq $0
+	pushq $89
+	jmp idt_common_stub
 
-	.globl	idt_vec_90
+	.globl idt_vec_90
 idt_vec_90:
-	pushl	$0			/* dummy errcode */
-	pushl	$90
-	jmp	idt_common_stub
+	pushq $0
+	pushq $90
+	jmp idt_common_stub
 
-	.globl	idt_vec_91
+	.globl idt_vec_91
 idt_vec_91:
-	pushl	$0			/* dummy errcode */
-	pushl	$91
-	jmp	idt_common_stub
+	pushq $0
+	pushq $91
+	jmp idt_common_stub
 
-	.globl	idt_vec_92
+	.globl idt_vec_92
 idt_vec_92:
-	pushl	$0			/* dummy errcode */
-	pushl	$92
-	jmp	idt_common_stub
+	pushq $0
+	pushq $92
+	jmp idt_common_stub
 
-	.globl	idt_vec_93
+	.globl idt_vec_93
 idt_vec_93:
-	pushl	$0			/* dummy errcode */
-	pushl	$93
-	jmp	idt_common_stub
+	pushq $0
+	pushq $93
+	jmp idt_common_stub
 
-	.globl	idt_vec_94
+	.globl idt_vec_94
 idt_vec_94:
-	pushl	$0			/* dummy errcode */
-	pushl	$94
-	jmp	idt_common_stub
+	pushq $0
+	pushq $94
+	jmp idt_common_stub
 
-	.globl	idt_vec_95
+	.globl idt_vec_95
 idt_vec_95:
-	pushl	$0			/* dummy errcode */
-	pushl	$95
-	jmp	idt_common_stub
+	pushq $0
+	pushq $95
+	jmp idt_common_stub
 
-	.globl	idt_vec_96
+	.globl idt_vec_96
 idt_vec_96:
-	pushl	$0			/* dummy errcode */
-	pushl	$96
-	jmp	idt_common_stub
+	pushq $0
+	pushq $96
+	jmp idt_common_stub
 
-	.globl	idt_vec_97
+	.globl idt_vec_97
 idt_vec_97:
-	pushl	$0			/* dummy errcode */
-	pushl	$97
-	jmp	idt_common_stub
+	pushq $0
+	pushq $97
+	jmp idt_common_stub
 
-	.globl	idt_vec_98
+	.globl idt_vec_98
 idt_vec_98:
-	pushl	$0			/* dummy errcode */
-	pushl	$98
-	jmp	idt_common_stub
+	pushq $0
+	pushq $98
+	jmp idt_common_stub
 
-	.globl	idt_vec_99
+	.globl idt_vec_99
 idt_vec_99:
-	pushl	$0			/* dummy errcode */
-	pushl	$99
-	jmp	idt_common_stub
+	pushq $0
+	pushq $99
+	jmp idt_common_stub
 
-	.globl	idt_vec_100
+	.globl idt_vec_100
 idt_vec_100:
-	pushl	$0			/* dummy errcode */
-	pushl	$100
-	jmp	idt_common_stub
+	pushq $0
+	pushq $100
+	jmp idt_common_stub
 
-	.globl	idt_vec_101
+	.globl idt_vec_101
 idt_vec_101:
-	pushl	$0			/* dummy errcode */
-	pushl	$101
-	jmp	idt_common_stub
+	pushq $0
+	pushq $101
+	jmp idt_common_stub
 
-	.globl	idt_vec_102
+	.globl idt_vec_102
 idt_vec_102:
-	pushl	$0			/* dummy errcode */
-	pushl	$102
-	jmp	idt_common_stub
+	pushq $0
+	pushq $102
+	jmp idt_common_stub
 
-	.globl	idt_vec_103
+	.globl idt_vec_103
 idt_vec_103:
-	pushl	$0			/* dummy errcode */
-	pushl	$103
-	jmp	idt_common_stub
+	pushq $0
+	pushq $103
+	jmp idt_common_stub
 
-	.globl	idt_vec_104
+	.globl idt_vec_104
 idt_vec_104:
-	pushl	$0			/* dummy errcode */
-	pushl	$104
-	jmp	idt_common_stub
+	pushq $0
+	pushq $104
+	jmp idt_common_stub
 
-	.globl	idt_vec_105
+	.globl idt_vec_105
 idt_vec_105:
-	pushl	$0			/* dummy errcode */
-	pushl	$105
-	jmp	idt_common_stub
+	pushq $0
+	pushq $105
+	jmp idt_common_stub
 
-	.globl	idt_vec_106
+	.globl idt_vec_106
 idt_vec_106:
-	pushl	$0			/* dummy errcode */
-	pushl	$106
-	jmp	idt_common_stub
+	pushq $0
+	pushq $106
+	jmp idt_common_stub
 
-	.globl	idt_vec_107
+	.globl idt_vec_107
 idt_vec_107:
-	pushl	$0			/* dummy errcode */
-	pushl	$107
-	jmp	idt_common_stub
+	pushq $0
+	pushq $107
+	jmp idt_common_stub
 
-	.globl	idt_vec_108
+	.globl idt_vec_108
 idt_vec_108:
-	pushl	$0			/* dummy errcode */
-	pushl	$108
-	jmp	idt_common_stub
+	pushq $0
+	pushq $108
+	jmp idt_common_stub
 
-	.globl	idt_vec_109
+	.globl idt_vec_109
 idt_vec_109:
-	pushl	$0			/* dummy errcode */
-	pushl	$109
-	jmp	idt_common_stub
+	pushq $0
+	pushq $109
+	jmp idt_common_stub
 
-	.globl	idt_vec_110
+	.globl idt_vec_110
 idt_vec_110:
-	pushl	$0			/* dummy errcode */
-	pushl	$110
-	jmp	idt_common_stub
+	pushq $0
+	pushq $110
+	jmp idt_common_stub
 
-	.globl	idt_vec_111
+	.globl idt_vec_111
 idt_vec_111:
-	pushl	$0			/* dummy errcode */
-	pushl	$111
-	jmp	idt_common_stub
+	pushq $0
+	pushq $111
+	jmp idt_common_stub
 
-	.globl	idt_vec_112
+	.globl idt_vec_112
 idt_vec_112:
-	pushl	$0			/* dummy errcode */
-	pushl	$112
-	jmp	idt_common_stub
+	pushq $0
+	pushq $112
+	jmp idt_common_stub
 
-	.globl	idt_vec_113
+	.globl idt_vec_113
 idt_vec_113:
-	pushl	$0			/* dummy errcode */
-	pushl	$113
-	jmp	idt_common_stub
+	pushq $0
+	pushq $113
+	jmp idt_common_stub
 
-	.globl	idt_vec_114
+	.globl idt_vec_114
 idt_vec_114:
-	pushl	$0			/* dummy errcode */
-	pushl	$114
-	jmp	idt_common_stub
+	pushq $0
+	pushq $114
+	jmp idt_common_stub
 
-	.globl	idt_vec_115
+	.globl idt_vec_115
 idt_vec_115:
-	pushl	$0			/* dummy errcode */
-	pushl	$115
-	jmp	idt_common_stub
+	pushq $0
+	pushq $115
+	jmp idt_common_stub
 
-	.globl	idt_vec_116
+	.globl idt_vec_116
 idt_vec_116:
-	pushl	$0			/* dummy errcode */
-	pushl	$116
-	jmp	idt_common_stub
+	pushq $0
+	pushq $116
+	jmp idt_common_stub
 
-	.globl	idt_vec_117
+	.globl idt_vec_117
 idt_vec_117:
-	pushl	$0			/* dummy errcode */
-	pushl	$117
-	jmp	idt_common_stub
+	pushq $0
+	pushq $117
+	jmp idt_common_stub
 
-	.globl	idt_vec_118
+	.globl idt_vec_118
 idt_vec_118:
-	pushl	$0			/* dummy errcode */
-	pushl	$118
-	jmp	idt_common_stub
+	pushq $0
+	pushq $118
+	jmp idt_common_stub
 
-	.globl	idt_vec_119
+	.globl idt_vec_119
 idt_vec_119:
-	pushl	$0			/* dummy errcode */
-	pushl	$119
-	jmp	idt_common_stub
+	pushq $0
+	pushq $119
+	jmp idt_common_stub
 
-	.globl	idt_vec_120
+	.globl idt_vec_120
 idt_vec_120:
-	pushl	$0			/* dummy errcode */
-	pushl	$120
-	jmp	idt_common_stub
+	pushq $0
+	pushq $120
+	jmp idt_common_stub
 
-	.globl	idt_vec_121
+	.globl idt_vec_121
 idt_vec_121:
-	pushl	$0			/* dummy errcode */
-	pushl	$121
-	jmp	idt_common_stub
+	pushq $0
+	pushq $121
+	jmp idt_common_stub
 
-	.globl	idt_vec_122
+	.globl idt_vec_122
 idt_vec_122:
-	pushl	$0			/* dummy errcode */
-	pushl	$122
-	jmp	idt_common_stub
+	pushq $0
+	pushq $122
+	jmp idt_common_stub
 
-	.globl	idt_vec_123
+	.globl idt_vec_123
 idt_vec_123:
-	pushl	$0			/* dummy errcode */
-	pushl	$123
-	jmp	idt_common_stub
+	pushq $0
+	pushq $123
+	jmp idt_common_stub
 
-	.globl	idt_vec_124
+	.globl idt_vec_124
 idt_vec_124:
-	pushl	$0			/* dummy errcode */
-	pushl	$124
-	jmp	idt_common_stub
+	pushq $0
+	pushq $124
+	jmp idt_common_stub
 
-	.globl	idt_vec_125
+	.globl idt_vec_125
 idt_vec_125:
-	pushl	$0			/* dummy errcode */
-	pushl	$125
-	jmp	idt_common_stub
+	pushq $0
+	pushq $125
+	jmp idt_common_stub
 
-	.globl	idt_vec_126
+	.globl idt_vec_126
 idt_vec_126:
-	pushl	$0			/* dummy errcode */
-	pushl	$126
-	jmp	idt_common_stub
+	pushq $0
+	pushq $126
+	jmp idt_common_stub
 
-	.globl	idt_vec_127
+	.globl idt_vec_127
 idt_vec_127:
-	pushl	$0			/* dummy errcode */
-	pushl	$127
-	jmp	idt_common_stub
+	pushq $0
+	pushq $127
+	jmp idt_common_stub
 
-	.globl	idt_vec_128
+	.globl idt_vec_128
 idt_vec_128:
-	pushl	$0			/* dummy errcode */
-	pushl	$128
-	jmp	idt_common_stub
+	pushq $0
+	pushq $128
+	jmp idt_common_stub
 
-	.globl	idt_vec_129
+	.globl idt_vec_129
 idt_vec_129:
-	pushl	$0			/* dummy errcode */
-	pushl	$129
-	jmp	idt_common_stub
+	pushq $0
+	pushq $129
+	jmp idt_common_stub
 
-	.globl	idt_vec_130
+	.globl idt_vec_130
 idt_vec_130:
-	pushl	$0			/* dummy errcode */
-	pushl	$130
-	jmp	idt_common_stub
+	pushq $0
+	pushq $130
+	jmp idt_common_stub
 
-	.globl	idt_vec_131
+	.globl idt_vec_131
 idt_vec_131:
-	pushl	$0			/* dummy errcode */
-	pushl	$131
-	jmp	idt_common_stub
+	pushq $0
+	pushq $131
+	jmp idt_common_stub
 
-	.globl	idt_vec_132
+	.globl idt_vec_132
 idt_vec_132:
-	pushl	$0			/* dummy errcode */
-	pushl	$132
-	jmp	idt_common_stub
+	pushq $0
+	pushq $132
+	jmp idt_common_stub
 
-	.globl	idt_vec_133
+	.globl idt_vec_133
 idt_vec_133:
-	pushl	$0			/* dummy errcode */
-	pushl	$133
-	jmp	idt_common_stub
+	pushq $0
+	pushq $133
+	jmp idt_common_stub
 
-	.globl	idt_vec_134
+	.globl idt_vec_134
 idt_vec_134:
-	pushl	$0			/* dummy errcode */
-	pushl	$134
-	jmp	idt_common_stub
+	pushq $0
+	pushq $134
+	jmp idt_common_stub
 
-	.globl	idt_vec_135
+	.globl idt_vec_135
 idt_vec_135:
-	pushl	$0			/* dummy errcode */
-	pushl	$135
-	jmp	idt_common_stub
+	pushq $0
+	pushq $135
+	jmp idt_common_stub
 
-	.globl	idt_vec_136
+	.globl idt_vec_136
 idt_vec_136:
-	pushl	$0			/* dummy errcode */
-	pushl	$136
-	jmp	idt_common_stub
+	pushq $0
+	pushq $136
+	jmp idt_common_stub
 
-	.globl	idt_vec_137
+	.globl idt_vec_137
 idt_vec_137:
-	pushl	$0			/* dummy errcode */
-	pushl	$137
-	jmp	idt_common_stub
+	pushq $0
+	pushq $137
+	jmp idt_common_stub
 
-	.globl	idt_vec_138
+	.globl idt_vec_138
 idt_vec_138:
-	pushl	$0			/* dummy errcode */
-	pushl	$138
-	jmp	idt_common_stub
+	pushq $0
+	pushq $138
+	jmp idt_common_stub
 
-	.globl	idt_vec_139
+	.globl idt_vec_139
 idt_vec_139:
-	pushl	$0			/* dummy errcode */
-	pushl	$139
-	jmp	idt_common_stub
+	pushq $0
+	pushq $139
+	jmp idt_common_stub
 
-	.globl	idt_vec_140
+	.globl idt_vec_140
 idt_vec_140:
-	pushl	$0			/* dummy errcode */
-	pushl	$140
-	jmp	idt_common_stub
+	pushq $0
+	pushq $140
+	jmp idt_common_stub
 
-	.globl	idt_vec_141
+	.globl idt_vec_141
 idt_vec_141:
-	pushl	$0			/* dummy errcode */
-	pushl	$141
-	jmp	idt_common_stub
+	pushq $0
+	pushq $141
+	jmp idt_common_stub
 
-	.globl	idt_vec_142
+	.globl idt_vec_142
 idt_vec_142:
-	pushl	$0			/* dummy errcode */
-	pushl	$142
-	jmp	idt_common_stub
+	pushq $0
+	pushq $142
+	jmp idt_common_stub
 
-	.globl	idt_vec_143
+	.globl idt_vec_143
 idt_vec_143:
-	pushl	$0			/* dummy errcode */
-	pushl	$143
-	jmp	idt_common_stub
+	pushq $0
+	pushq $143
+	jmp idt_common_stub
 
-	.globl	idt_vec_144
+	.globl idt_vec_144
 idt_vec_144:
-	pushl	$0			/* dummy errcode */
-	pushl	$144
-	jmp	idt_common_stub
+	pushq $0
+	pushq $144
+	jmp idt_common_stub
 
-	.globl	idt_vec_145
+	.globl idt_vec_145
 idt_vec_145:
-	pushl	$0			/* dummy errcode */
-	pushl	$145
-	jmp	idt_common_stub
+	pushq $0
+	pushq $145
+	jmp idt_common_stub
 
-	.globl	idt_vec_146
+	.globl idt_vec_146
 idt_vec_146:
-	pushl	$0			/* dummy errcode */
-	pushl	$146
-	jmp	idt_common_stub
+	pushq $0
+	pushq $146
+	jmp idt_common_stub
 
-	.globl	idt_vec_147
+	.globl idt_vec_147
 idt_vec_147:
-	pushl	$0			/* dummy errcode */
-	pushl	$147
-	jmp	idt_common_stub
+	pushq $0
+	pushq $147
+	jmp idt_common_stub
 
-	.globl	idt_vec_148
+	.globl idt_vec_148
 idt_vec_148:
-	pushl	$0			/* dummy errcode */
-	pushl	$148
-	jmp	idt_common_stub
+	pushq $0
+	pushq $148
+	jmp idt_common_stub
 
-	.globl	idt_vec_149
+	.globl idt_vec_149
 idt_vec_149:
-	pushl	$0			/* dummy errcode */
-	pushl	$149
-	jmp	idt_common_stub
+	pushq $0
+	pushq $149
+	jmp idt_common_stub
 
-	.globl	idt_vec_150
+	.globl idt_vec_150
 idt_vec_150:
-	pushl	$0			/* dummy errcode */
-	pushl	$150
-	jmp	idt_common_stub
+	pushq $0
+	pushq $150
+	jmp idt_common_stub
 
-	.globl	idt_vec_151
+	.globl idt_vec_151
 idt_vec_151:
-	pushl	$0			/* dummy errcode */
-	pushl	$151
-	jmp	idt_common_stub
+	pushq $0
+	pushq $151
+	jmp idt_common_stub
 
-	.globl	idt_vec_152
+	.globl idt_vec_152
 idt_vec_152:
-	pushl	$0			/* dummy errcode */
-	pushl	$152
-	jmp	idt_common_stub
+	pushq $0
+	pushq $152
+	jmp idt_common_stub
 
-	.globl	idt_vec_153
+	.globl idt_vec_153
 idt_vec_153:
-	pushl	$0			/* dummy errcode */
-	pushl	$153
-	jmp	idt_common_stub
+	pushq $0
+	pushq $153
+	jmp idt_common_stub
 
-	.globl	idt_vec_154
+	.globl idt_vec_154
 idt_vec_154:
-	pushl	$0			/* dummy errcode */
-	pushl	$154
-	jmp	idt_common_stub
+	pushq $0
+	pushq $154
+	jmp idt_common_stub
 
-	.globl	idt_vec_155
+	.globl idt_vec_155
 idt_vec_155:
-	pushl	$0			/* dummy errcode */
-	pushl	$155
-	jmp	idt_common_stub
+	pushq $0
+	pushq $155
+	jmp idt_common_stub
 
-	.globl	idt_vec_156
+	.globl idt_vec_156
 idt_vec_156:
-	pushl	$0			/* dummy errcode */
-	pushl	$156
-	jmp	idt_common_stub
+	pushq $0
+	pushq $156
+	jmp idt_common_stub
 
-	.globl	idt_vec_157
+	.globl idt_vec_157
 idt_vec_157:
-	pushl	$0			/* dummy errcode */
-	pushl	$157
-	jmp	idt_common_stub
+	pushq $0
+	pushq $157
+	jmp idt_common_stub
 
-	.globl	idt_vec_158
+	.globl idt_vec_158
 idt_vec_158:
-	pushl	$0			/* dummy errcode */
-	pushl	$158
-	jmp	idt_common_stub
+	pushq $0
+	pushq $158
+	jmp idt_common_stub
 
-	.globl	idt_vec_159
+	.globl idt_vec_159
 idt_vec_159:
-	pushl	$0			/* dummy errcode */
-	pushl	$159
-	jmp	idt_common_stub
+	pushq $0
+	pushq $159
+	jmp idt_common_stub
 
-	.globl	idt_vec_160
+	.globl idt_vec_160
 idt_vec_160:
-	pushl	$0			/* dummy errcode */
-	pushl	$160
-	jmp	idt_common_stub
+	pushq $0
+	pushq $160
+	jmp idt_common_stub
 
-	.globl	idt_vec_161
+	.globl idt_vec_161
 idt_vec_161:
-	pushl	$0			/* dummy errcode */
-	pushl	$161
-	jmp	idt_common_stub
+	pushq $0
+	pushq $161
+	jmp idt_common_stub
 
-	.globl	idt_vec_162
+	.globl idt_vec_162
 idt_vec_162:
-	pushl	$0			/* dummy errcode */
-	pushl	$162
-	jmp	idt_common_stub
+	pushq $0
+	pushq $162
+	jmp idt_common_stub
 
-	.globl	idt_vec_163
+	.globl idt_vec_163
 idt_vec_163:
-	pushl	$0			/* dummy errcode */
-	pushl	$163
-	jmp	idt_common_stub
+	pushq $0
+	pushq $163
+	jmp idt_common_stub
 
-	.globl	idt_vec_164
+	.globl idt_vec_164
 idt_vec_164:
-	pushl	$0			/* dummy errcode */
-	pushl	$164
-	jmp	idt_common_stub
+	pushq $0
+	pushq $164
+	jmp idt_common_stub
 
-	.globl	idt_vec_165
+	.globl idt_vec_165
 idt_vec_165:
-	pushl	$0			/* dummy errcode */
-	pushl	$165
-	jmp	idt_common_stub
+	pushq $0
+	pushq $165
+	jmp idt_common_stub
 
-	.globl	idt_vec_166
+	.globl idt_vec_166
 idt_vec_166:
-	pushl	$0			/* dummy errcode */
-	pushl	$166
-	jmp	idt_common_stub
+	pushq $0
+	pushq $166
+	jmp idt_common_stub
 
-	.globl	idt_vec_167
+	.globl idt_vec_167
 idt_vec_167:
-	pushl	$0			/* dummy errcode */
-	pushl	$167
-	jmp	idt_common_stub
+	pushq $0
+	pushq $167
+	jmp idt_common_stub
 
-	.globl	idt_vec_168
+	.globl idt_vec_168
 idt_vec_168:
-	pushl	$0			/* dummy errcode */
-	pushl	$168
-	jmp	idt_common_stub
+	pushq $0
+	pushq $168
+	jmp idt_common_stub
 
-	.globl	idt_vec_169
+	.globl idt_vec_169
 idt_vec_169:
-	pushl	$0			/* dummy errcode */
-	pushl	$169
-	jmp	idt_common_stub
+	pushq $0
+	pushq $169
+	jmp idt_common_stub
 
-	.globl	idt_vec_170
+	.globl idt_vec_170
 idt_vec_170:
-	pushl	$0			/* dummy errcode */
-	pushl	$170
-	jmp	idt_common_stub
+	pushq $0
+	pushq $170
+	jmp idt_common_stub
 
-	.globl	idt_vec_171
+	.globl idt_vec_171
 idt_vec_171:
-	pushl	$0			/* dummy errcode */
-	pushl	$171
-	jmp	idt_common_stub
+	pushq $0
+	pushq $171
+	jmp idt_common_stub
 
-	.globl	idt_vec_172
+	.globl idt_vec_172
 idt_vec_172:
-	pushl	$0			/* dummy errcode */
-	pushl	$172
-	jmp	idt_common_stub
+	pushq $0
+	pushq $172
+	jmp idt_common_stub
 
-	.globl	idt_vec_173
+	.globl idt_vec_173
 idt_vec_173:
-	pushl	$0			/* dummy errcode */
-	pushl	$173
-	jmp	idt_common_stub
+	pushq $0
+	pushq $173
+	jmp idt_common_stub
 
-	.globl	idt_vec_174
+	.globl idt_vec_174
 idt_vec_174:
-	pushl	$0			/* dummy errcode */
-	pushl	$174
-	jmp	idt_common_stub
+	pushq $0
+	pushq $174
+	jmp idt_common_stub
 
-	.globl	idt_vec_175
+	.globl idt_vec_175
 idt_vec_175:
-	pushl	$0			/* dummy errcode */
-	pushl	$175
-	jmp	idt_common_stub
+	pushq $0
+	pushq $175
+	jmp idt_common_stub
 
-	.globl	idt_vec_176
+	.globl idt_vec_176
 idt_vec_176:
-	pushl	$0			/* dummy errcode */
-	pushl	$176
-	jmp	idt_common_stub
+	pushq $0
+	pushq $176
+	jmp idt_common_stub
 
-	.globl	idt_vec_177
+	.globl idt_vec_177
 idt_vec_177:
-	pushl	$0			/* dummy errcode */
-	pushl	$177
-	jmp	idt_common_stub
+	pushq $0
+	pushq $177
+	jmp idt_common_stub
 
-	.globl	idt_vec_178
+	.globl idt_vec_178
 idt_vec_178:
-	pushl	$0			/* dummy errcode */
-	pushl	$178
-	jmp	idt_common_stub
+	pushq $0
+	pushq $178
+	jmp idt_common_stub
 
-	.globl	idt_vec_179
+	.globl idt_vec_179
 idt_vec_179:
-	pushl	$0			/* dummy errcode */
-	pushl	$179
-	jmp	idt_common_stub
+	pushq $0
+	pushq $179
+	jmp idt_common_stub
 
-	.globl	idt_vec_180
+	.globl idt_vec_180
 idt_vec_180:
-	pushl	$0			/* dummy errcode */
-	pushl	$180
-	jmp	idt_common_stub
+	pushq $0
+	pushq $180
+	jmp idt_common_stub
 
-	.globl	idt_vec_181
+	.globl idt_vec_181
 idt_vec_181:
-	pushl	$0			/* dummy errcode */
-	pushl	$181
-	jmp	idt_common_stub
+	pushq $0
+	pushq $181
+	jmp idt_common_stub
 
-	.globl	idt_vec_182
+	.globl idt_vec_182
 idt_vec_182:
-	pushl	$0			/* dummy errcode */
-	pushl	$182
-	jmp	idt_common_stub
+	pushq $0
+	pushq $182
+	jmp idt_common_stub
 
-	.globl	idt_vec_183
+	.globl idt_vec_183
 idt_vec_183:
-	pushl	$0			/* dummy errcode */
-	pushl	$183
-	jmp	idt_common_stub
+	pushq $0
+	pushq $183
+	jmp idt_common_stub
 
-	.globl	idt_vec_184
+	.globl idt_vec_184
 idt_vec_184:
-	pushl	$0			/* dummy errcode */
-	pushl	$184
-	jmp	idt_common_stub
+	pushq $0
+	pushq $184
+	jmp idt_common_stub
 
-	.globl	idt_vec_185
+	.globl idt_vec_185
 idt_vec_185:
-	pushl	$0			/* dummy errcode */
-	pushl	$185
-	jmp	idt_common_stub
+	pushq $0
+	pushq $185
+	jmp idt_common_stub
 
-	.globl	idt_vec_186
+	.globl idt_vec_186
 idt_vec_186:
-	pushl	$0			/* dummy errcode */
-	pushl	$186
-	jmp	idt_common_stub
+	pushq $0
+	pushq $186
+	jmp idt_common_stub
 
-	.globl	idt_vec_187
+	.globl idt_vec_187
 idt_vec_187:
-	pushl	$0			/* dummy errcode */
-	pushl	$187
-	jmp	idt_common_stub
+	pushq $0
+	pushq $187
+	jmp idt_common_stub
 
-	.globl	idt_vec_188
+	.globl idt_vec_188
 idt_vec_188:
-	pushl	$0			/* dummy errcode */
-	pushl	$188
-	jmp	idt_common_stub
+	pushq $0
+	pushq $188
+	jmp idt_common_stub
 
-	.globl	idt_vec_189
+	.globl idt_vec_189
 idt_vec_189:
-	pushl	$0			/* dummy errcode */
-	pushl	$189
-	jmp	idt_common_stub
+	pushq $0
+	pushq $189
+	jmp idt_common_stub
 
-	.globl	idt_vec_190
+	.globl idt_vec_190
 idt_vec_190:
-	pushl	$0			/* dummy errcode */
-	pushl	$190
-	jmp	idt_common_stub
+	pushq $0
+	pushq $190
+	jmp idt_common_stub
 
-	.globl	idt_vec_191
+	.globl idt_vec_191
 idt_vec_191:
-	pushl	$0			/* dummy errcode */
-	pushl	$191
-	jmp	idt_common_stub
+	pushq $0
+	pushq $191
+	jmp idt_common_stub
 
-	.globl	idt_vec_192
+	.globl idt_vec_192
 idt_vec_192:
-	pushl	$0			/* dummy errcode */
-	pushl	$192
-	jmp	idt_common_stub
+	pushq $0
+	pushq $192
+	jmp idt_common_stub
 
-	.globl	idt_vec_193
+	.globl idt_vec_193
 idt_vec_193:
-	pushl	$0			/* dummy errcode */
-	pushl	$193
-	jmp	idt_common_stub
+	pushq $0
+	pushq $193
+	jmp idt_common_stub
 
-	.globl	idt_vec_194
+	.globl idt_vec_194
 idt_vec_194:
-	pushl	$0			/* dummy errcode */
-	pushl	$194
-	jmp	idt_common_stub
+	pushq $0
+	pushq $194
+	jmp idt_common_stub
 
-	.globl	idt_vec_195
+	.globl idt_vec_195
 idt_vec_195:
-	pushl	$0			/* dummy errcode */
-	pushl	$195
-	jmp	idt_common_stub
+	pushq $0
+	pushq $195
+	jmp idt_common_stub
 
-	.globl	idt_vec_196
+	.globl idt_vec_196
 idt_vec_196:
-	pushl	$0			/* dummy errcode */
-	pushl	$196
-	jmp	idt_common_stub
+	pushq $0
+	pushq $196
+	jmp idt_common_stub
 
-	.globl	idt_vec_197
+	.globl idt_vec_197
 idt_vec_197:
-	pushl	$0			/* dummy errcode */
-	pushl	$197
-	jmp	idt_common_stub
+	pushq $0
+	pushq $197
+	jmp idt_common_stub
 
-	.globl	idt_vec_198
+	.globl idt_vec_198
 idt_vec_198:
-	pushl	$0			/* dummy errcode */
-	pushl	$198
-	jmp	idt_common_stub
+	pushq $0
+	pushq $198
+	jmp idt_common_stub
 
-	.globl	idt_vec_199
+	.globl idt_vec_199
 idt_vec_199:
-	pushl	$0			/* dummy errcode */
-	pushl	$199
-	jmp	idt_common_stub
+	pushq $0
+	pushq $199
+	jmp idt_common_stub
 
-	.globl	idt_vec_200
+	.globl idt_vec_200
 idt_vec_200:
-	pushl	$0			/* dummy errcode */
-	pushl	$200
-	jmp	idt_common_stub
+	pushq $0
+	pushq $200
+	jmp idt_common_stub
 
-	.globl	idt_vec_201
+	.globl idt_vec_201
 idt_vec_201:
-	pushl	$0			/* dummy errcode */
-	pushl	$201
-	jmp	idt_common_stub
+	pushq $0
+	pushq $201
+	jmp idt_common_stub
 
-	.globl	idt_vec_202
+	.globl idt_vec_202
 idt_vec_202:
-	pushl	$0			/* dummy errcode */
-	pushl	$202
-	jmp	idt_common_stub
+	pushq $0
+	pushq $202
+	jmp idt_common_stub
 
-	.globl	idt_vec_203
+	.globl idt_vec_203
 idt_vec_203:
-	pushl	$0			/* dummy errcode */
-	pushl	$203
-	jmp	idt_common_stub
+	pushq $0
+	pushq $203
+	jmp idt_common_stub
 
-	.globl	idt_vec_204
+	.globl idt_vec_204
 idt_vec_204:
-	pushl	$0			/* dummy errcode */
-	pushl	$204
-	jmp	idt_common_stub
+	pushq $0
+	pushq $204
+	jmp idt_common_stub
 
-	.globl	idt_vec_205
+	.globl idt_vec_205
 idt_vec_205:
-	pushl	$0			/* dummy errcode */
-	pushl	$205
-	jmp	idt_common_stub
+	pushq $0
+	pushq $205
+	jmp idt_common_stub
 
-	.globl	idt_vec_206
+	.globl idt_vec_206
 idt_vec_206:
-	pushl	$0			/* dummy errcode */
-	pushl	$206
-	jmp	idt_common_stub
+	pushq $0
+	pushq $206
+	jmp idt_common_stub
 
-	.globl	idt_vec_207
+	.globl idt_vec_207
 idt_vec_207:
-	pushl	$0			/* dummy errcode */
-	pushl	$207
-	jmp	idt_common_stub
+	pushq $0
+	pushq $207
+	jmp idt_common_stub
 
-	.globl	idt_vec_208
+	.globl idt_vec_208
 idt_vec_208:
-	pushl	$0			/* dummy errcode */
-	pushl	$208
-	jmp	idt_common_stub
+	pushq $0
+	pushq $208
+	jmp idt_common_stub
 
-	.globl	idt_vec_209
+	.globl idt_vec_209
 idt_vec_209:
-	pushl	$0			/* dummy errcode */
-	pushl	$209
-	jmp	idt_common_stub
+	pushq $0
+	pushq $209
+	jmp idt_common_stub
 
-	.globl	idt_vec_210
+	.globl idt_vec_210
 idt_vec_210:
-	pushl	$0			/* dummy errcode */
-	pushl	$210
-	jmp	idt_common_stub
+	pushq $0
+	pushq $210
+	jmp idt_common_stub
 
-	.globl	idt_vec_211
+	.globl idt_vec_211
 idt_vec_211:
-	pushl	$0			/* dummy errcode */
-	pushl	$211
-	jmp	idt_common_stub
+	pushq $0
+	pushq $211
+	jmp idt_common_stub
 
-	.globl	idt_vec_212
+	.globl idt_vec_212
 idt_vec_212:
-	pushl	$0			/* dummy errcode */
-	pushl	$212
-	jmp	idt_common_stub
+	pushq $0
+	pushq $212
+	jmp idt_common_stub
 
-	.globl	idt_vec_213
+	.globl idt_vec_213
 idt_vec_213:
-	pushl	$0			/* dummy errcode */
-	pushl	$213
-	jmp	idt_common_stub
+	pushq $0
+	pushq $213
+	jmp idt_common_stub
 
-	.globl	idt_vec_214
+	.globl idt_vec_214
 idt_vec_214:
-	pushl	$0			/* dummy errcode */
-	pushl	$214
-	jmp	idt_common_stub
+	pushq $0
+	pushq $214
+	jmp idt_common_stub
 
-	.globl	idt_vec_215
+	.globl idt_vec_215
 idt_vec_215:
-	pushl	$0			/* dummy errcode */
-	pushl	$215
-	jmp	idt_common_stub
+	pushq $0
+	pushq $215
+	jmp idt_common_stub
 
-	.globl	idt_vec_216
+	.globl idt_vec_216
 idt_vec_216:
-	pushl	$0			/* dummy errcode */
-	pushl	$216
-	jmp	idt_common_stub
+	pushq $0
+	pushq $216
+	jmp idt_common_stub
 
-	.globl	idt_vec_217
+	.globl idt_vec_217
 idt_vec_217:
-	pushl	$0			/* dummy errcode */
-	pushl	$217
-	jmp	idt_common_stub
+	pushq $0
+	pushq $217
+	jmp idt_common_stub
 
-	.globl	idt_vec_218
+	.globl idt_vec_218
 idt_vec_218:
-	pushl	$0			/* dummy errcode */
-	pushl	$218
-	jmp	idt_common_stub
+	pushq $0
+	pushq $218
+	jmp idt_common_stub
 
-	.globl	idt_vec_219
+	.globl idt_vec_219
 idt_vec_219:
-	pushl	$0			/* dummy errcode */
-	pushl	$219
-	jmp	idt_common_stub
+	pushq $0
+	pushq $219
+	jmp idt_common_stub
 
-	.globl	idt_vec_220
+	.globl idt_vec_220
 idt_vec_220:
-	pushl	$0			/* dummy errcode */
-	pushl	$220
-	jmp	idt_common_stub
+	pushq $0
+	pushq $220
+	jmp idt_common_stub
 
-	.globl	idt_vec_221
+	.globl idt_vec_221
 idt_vec_221:
-	pushl	$0			/* dummy errcode */
-	pushl	$221
-	jmp	idt_common_stub
+	pushq $0
+	pushq $221
+	jmp idt_common_stub
 
-	.globl	idt_vec_222
+	.globl idt_vec_222
 idt_vec_222:
-	pushl	$0			/* dummy errcode */
-	pushl	$222
-	jmp	idt_common_stub
+	pushq $0
+	pushq $222
+	jmp idt_common_stub
 
-	.globl	idt_vec_223
+	.globl idt_vec_223
 idt_vec_223:
-	pushl	$0			/* dummy errcode */
-	pushl	$223
-	jmp	idt_common_stub
+	pushq $0
+	pushq $223
+	jmp idt_common_stub
 
-	.globl	idt_vec_224
+	.globl idt_vec_224
 idt_vec_224:
-	pushl	$0			/* dummy errcode */
-	pushl	$224
-	jmp	idt_common_stub
+	pushq $0
+	pushq $224
+	jmp idt_common_stub
 
-	.globl	idt_vec_225
+	.globl idt_vec_225
 idt_vec_225:
-	pushl	$0			/* dummy errcode */
-	pushl	$225
-	jmp	idt_common_stub
+	pushq $0
+	pushq $225
+	jmp idt_common_stub
 
-	.globl	idt_vec_226
+	.globl idt_vec_226
 idt_vec_226:
-	pushl	$0			/* dummy errcode */
-	pushl	$226
-	jmp	idt_common_stub
+	pushq $0
+	pushq $226
+	jmp idt_common_stub
 
-	.globl	idt_vec_227
+	.globl idt_vec_227
 idt_vec_227:
-	pushl	$0			/* dummy errcode */
-	pushl	$227
-	jmp	idt_common_stub
+	pushq $0
+	pushq $227
+	jmp idt_common_stub
 
-	.globl	idt_vec_228
+	.globl idt_vec_228
 idt_vec_228:
-	pushl	$0			/* dummy errcode */
-	pushl	$228
-	jmp	idt_common_stub
+	pushq $0
+	pushq $228
+	jmp idt_common_stub
 
-	.globl	idt_vec_229
+	.globl idt_vec_229
 idt_vec_229:
-	pushl	$0			/* dummy errcode */
-	pushl	$229
-	jmp	idt_common_stub
+	pushq $0
+	pushq $229
+	jmp idt_common_stub
 
-	.globl	idt_vec_230
+	.globl idt_vec_230
 idt_vec_230:
-	pushl	$0			/* dummy errcode */
-	pushl	$230
-	jmp	idt_common_stub
+	pushq $0
+	pushq $230
+	jmp idt_common_stub
 
-	.globl	idt_vec_231
+	.globl idt_vec_231
 idt_vec_231:
-	pushl	$0			/* dummy errcode */
-	pushl	$231
-	jmp	idt_common_stub
+	pushq $0
+	pushq $231
+	jmp idt_common_stub
 
-	.globl	idt_vec_232
+	.globl idt_vec_232
 idt_vec_232:
-	pushl	$0			/* dummy errcode */
-	pushl	$232
-	jmp	idt_common_stub
+	pushq $0
+	pushq $232
+	jmp idt_common_stub
 
-	.globl	idt_vec_233
+	.globl idt_vec_233
 idt_vec_233:
-	pushl	$0			/* dummy errcode */
-	pushl	$233
-	jmp	idt_common_stub
+	pushq $0
+	pushq $233
+	jmp idt_common_stub
 
-	.globl	idt_vec_234
+	.globl idt_vec_234
 idt_vec_234:
-	pushl	$0			/* dummy errcode */
-	pushl	$234
-	jmp	idt_common_stub
+	pushq $0
+	pushq $234
+	jmp idt_common_stub
 
-	.globl	idt_vec_235
+	.globl idt_vec_235
 idt_vec_235:
-	pushl	$0			/* dummy errcode */
-	pushl	$235
-	jmp	idt_common_stub
+	pushq $0
+	pushq $235
+	jmp idt_common_stub
 
-	.globl	idt_vec_236
+	.globl idt_vec_236
 idt_vec_236:
-	pushl	$0			/* dummy errcode */
-	pushl	$236
-	jmp	idt_common_stub
+	pushq $0
+	pushq $236
+	jmp idt_common_stub
 
-	.globl	idt_vec_237
+	.globl idt_vec_237
 idt_vec_237:
-	pushl	$0			/* dummy errcode */
-	pushl	$237
-	jmp	idt_common_stub
+	pushq $0
+	pushq $237
+	jmp idt_common_stub
 
-	.globl	idt_vec_238
+	.globl idt_vec_238
 idt_vec_238:
-	pushl	$0			/* dummy errcode */
-	pushl	$238
-	jmp	idt_common_stub
+	pushq $0
+	pushq $238
+	jmp idt_common_stub
 
-	.globl	idt_vec_239
+	.globl idt_vec_239
 idt_vec_239:
-	pushl	$0			/* dummy errcode */
-	pushl	$239
-	jmp	idt_common_stub
+	pushq $0
+	pushq $239
+	jmp idt_common_stub
 
-	.globl	idt_vec_240
+	.globl idt_vec_240
 idt_vec_240:
-	pushl	$0			/* dummy errcode */
-	pushl	$240
-	jmp	idt_common_stub
+	pushq $0
+	pushq $240
+	jmp idt_common_stub
 
-	.globl	idt_vec_241
+	.globl idt_vec_241
 idt_vec_241:
-	pushl	$0			/* dummy errcode */
-	pushl	$241
-	jmp	idt_common_stub
+	pushq $0
+	pushq $241
+	jmp idt_common_stub
 
-	.globl	idt_vec_242
+	.globl idt_vec_242
 idt_vec_242:
-	pushl	$0			/* dummy errcode */
-	pushl	$242
-	jmp	idt_common_stub
+	pushq $0
+	pushq $242
+	jmp idt_common_stub
 
-	.globl	idt_vec_243
+	.globl idt_vec_243
 idt_vec_243:
-	pushl	$0			/* dummy errcode */
-	pushl	$243
-	jmp	idt_common_stub
+	pushq $0
+	pushq $243
+	jmp idt_common_stub
 
-	.globl	idt_vec_244
+	.globl idt_vec_244
 idt_vec_244:
-	pushl	$0			/* dummy errcode */
-	pushl	$244
-	jmp	idt_common_stub
+	pushq $0
+	pushq $244
+	jmp idt_common_stub
 
-	.globl	idt_vec_245
+	.globl idt_vec_245
 idt_vec_245:
-	pushl	$0			/* dummy errcode */
-	pushl	$245
-	jmp	idt_common_stub
+	pushq $0
+	pushq $245
+	jmp idt_common_stub
 
-	.globl	idt_vec_246
+	.globl idt_vec_246
 idt_vec_246:
-	pushl	$0			/* dummy errcode */
-	pushl	$246
-	jmp	idt_common_stub
+	pushq $0
+	pushq $246
+	jmp idt_common_stub
 
-	.globl	idt_vec_247
+	.globl idt_vec_247
 idt_vec_247:
-	pushl	$0			/* dummy errcode */
-	pushl	$247
-	jmp	idt_common_stub
+	pushq $0
+	pushq $247
+	jmp idt_common_stub
 
-	.globl	idt_vec_248
+	.globl idt_vec_248
 idt_vec_248:
-	pushl	$0			/* dummy errcode */
-	pushl	$248
-	jmp	idt_common_stub
+	pushq $0
+	pushq $248
+	jmp idt_common_stub
 
-	.globl	idt_vec_249
+	.globl idt_vec_249
 idt_vec_249:
-	pushl	$0			/* dummy errcode */
-	pushl	$249
-	jmp	idt_common_stub
+	pushq $0
+	pushq $249
+	jmp idt_common_stub
 
-	.globl	idt_vec_250
+	.globl idt_vec_250
 idt_vec_250:
-	pushl	$0			/* dummy errcode */
-	pushl	$250
-	jmp	idt_common_stub
+	pushq $0
+	pushq $250
+	jmp idt_common_stub
 
-	.globl	idt_vec_251
+	.globl idt_vec_251
 idt_vec_251:
-	pushl	$0			/* dummy errcode */
-	pushl	$251
-	jmp	idt_common_stub
+	pushq $0
+	pushq $251
+	jmp idt_common_stub
 
-	.globl	idt_vec_252
+	.globl idt_vec_252
 idt_vec_252:
-	pushl	$0			/* dummy errcode */
-	pushl	$252
-	jmp	idt_common_stub
+	pushq $0
+	pushq $252
+	jmp idt_common_stub
 
-	.globl	idt_vec_253
+	.globl idt_vec_253
 idt_vec_253:
-	pushl	$0			/* dummy errcode */
-	pushl	$253
-	jmp	idt_common_stub
+	pushq $0
+	pushq $253
+	jmp idt_common_stub
 
-	.globl	idt_vec_254
+	.globl idt_vec_254
 idt_vec_254:
-	pushl	$0			/* dummy errcode */
-	pushl	$254
-	jmp	idt_common_stub
+	pushq $0
+	pushq $254
+	jmp idt_common_stub
 
-	.globl	idt_vec_255
+	.globl idt_vec_255
 idt_vec_255:
-	pushl	$0			/* dummy errcode */
-	pushl	$255
-	jmp	idt_common_stub
+	pushq $0
+	pushq $255
+	jmp idt_common_stub

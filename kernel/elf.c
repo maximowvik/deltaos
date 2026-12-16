@@ -1,4 +1,4 @@
-/* kernel/elf.c — minimal ELF32 loader for isolated user programs.
+/* kernel/elf.c — minimal ELF64 loader for isolated user programs.
  *
  * The whole file is read into a scratch buffer high above the program
  * area, each PT_LOAD segment is copied into pages of a fresh user
@@ -52,8 +52,8 @@ void elf_reserve_memory(void)
     /* Keep kernel frames out of PDE index 1 (0x400000..0x7FFFFF) so
      * identity accesses to physical frames never alias user virtual pages. */
     physmem_reserve(0x400000u, 0x800000u);
-    physmem_reserve((uint32_t)(uintptr_t)ELF_FILE_BUF,
-                    (uint32_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
+    physmem_reserve((uint64_t)(uintptr_t)ELF_FILE_BUF,
+                    (uint64_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
 }
 
 typedef struct {
@@ -61,9 +61,9 @@ typedef struct {
     uint16_t e_type;
     uint16_t e_machine;
     uint32_t e_version;
-    uint32_t e_entry;
-    uint32_t e_phoff;
-    uint32_t e_shoff;
+    uint64_t e_entry;
+    uint64_t e_phoff;
+    uint64_t e_shoff;
     uint32_t e_flags;
     uint16_t e_ehsize;
     uint16_t e_phentsize;
@@ -71,21 +71,21 @@ typedef struct {
     uint16_t e_shentsize;
     uint16_t e_shnum;
     uint16_t e_shstrndx;
-} elf32_ehdr_t;
+} elf64_ehdr_t;
 
 typedef struct {
     uint32_t p_type;
-    uint32_t p_offset;
-    uint32_t p_vaddr;
-    uint32_t p_paddr;
-    uint32_t p_filesz;
-    uint32_t p_memsz;
     uint32_t p_flags;
-    uint32_t p_align;
-} elf32_phdr_t;
+    uint64_t p_offset;
+    uint64_t p_vaddr;
+    uint64_t p_paddr;
+    uint64_t p_filesz;
+    uint64_t p_memsz;
+    uint64_t p_align;
+} elf64_phdr_t;
 
 #define ELF_ET_EXEC 2u
-#define ELF_EM_386  3u
+#define ELF_EM_X86_64 62u
 #define PT_LOAD     1u
 
 static void elf_error(const char *what, const char *path)
@@ -97,35 +97,33 @@ static void elf_error(const char *what, const char *path)
     print_string("\n", VGA_LIGHTRED, COLOR_DEFAULT);
 }
 
-static int elf_ensure_segment_pages(vm_space_t *space, uint32_t start,
-                                    uint32_t end)
+static int elf_ensure_segment_pages(vm_space_t *space, uint64_t start,
+                                    uint64_t end)
 {
-    uint32_t va = start & VM_PAGE_MASK;
+    uint64_t va = start & VM_PAGE_MASK;
 
     while (va < end) {
-        if (vm_user_ensure_page(space, va,
+        if (vm_user_ensure_page(space, (uintptr_t)va,
                                 VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK)
             return -1;
-        if (va > 0xFFFFFFFFu - VM_PAGE_SIZE)
-            break;
         va += VM_PAGE_SIZE;
     }
     return 0;
 }
 
-static int elf_copy_to_space(vm_space_t *space, uint32_t vaddr,
+static int elf_copy_to_space(vm_space_t *space, uint64_t vaddr,
                              const uint8_t *src, uint32_t len)
 {
     uint32_t off = 0;
 
     while (off < len) {
-        uint32_t va = vaddr + off;
-        uint32_t phys = 0, chunk;
+        uint64_t va = vaddr + off;
+        uint64_t phys = 0; uint32_t chunk;
         uint8_t *dst;
 
-        if (!vm_translate(space, va, &phys, 0))
+        if (!vm_translate(space, (uintptr_t)va, &phys, 0))
             return -1;
-        chunk = VM_PAGE_SIZE - (va & (VM_PAGE_SIZE - 1u));
+        chunk = VM_PAGE_SIZE - (unsigned)(va & (VM_PAGE_SIZE - 1u));
         if (chunk > len - off)
             chunk = len - off;
         dst = (uint8_t *)(uintptr_t)phys;
@@ -137,9 +135,9 @@ static int elf_copy_to_space(vm_space_t *space, uint32_t vaddr,
 }
 
 int elf_load_into_space(const char *path, vm_space_t *space,
-                        uint32_t *entry_out)
+                        uint64_t *entry_out)
 {
-    elf32_ehdr_t *ehdr;
+    elf64_ehdr_t *ehdr;
     unsigned int file_len = 0;
     unsigned int i;
     int entry_ok = 0;
@@ -150,49 +148,50 @@ int elf_load_into_space(const char *path, vm_space_t *space,
         elf_error("cannot open or read file", path);
         return -1;
     }
-    if (file_len < sizeof(elf32_ehdr_t)) {
-        elf_error("file too small for an ELF header", path);
+    if (file_len < sizeof(elf64_ehdr_t)) {
+        elf_error("file too small for an ELF64 header", path);
         return -1;
     }
-    ehdr = (elf32_ehdr_t *)ELF_FILE_BUF;
+    ehdr = (elf64_ehdr_t *)ELF_FILE_BUF;
     if (ehdr->e_ident[0] != 0x7F || ehdr->e_ident[1] != 'E' ||
         ehdr->e_ident[2] != 'L' || ehdr->e_ident[3] != 'F' ||
-        ehdr->e_ident[4] != 1 /* ELFCLASS32 */ ||
+        ehdr->e_ident[4] != 2 /* ELFCLASS64 */ ||
         ehdr->e_ident[5] != 1 /* ELFDATA2LSB */) {
-        elf_error("not a 32-bit little-endian ELF file", path);
+        elf_error("not a 64-bit little-endian ELF file", path);
         return -1;
     }
-    if (ehdr->e_type != ELF_ET_EXEC || ehdr->e_machine != ELF_EM_386) {
+    if (ehdr->e_type != ELF_ET_EXEC || ehdr->e_machine != ELF_EM_X86_64) {
         elf_error("unsupported ELF type or machine", path);
         return -1;
     }
-    if (ehdr->e_phentsize != sizeof(elf32_phdr_t) || !ehdr->e_phnum ||
+    if (ehdr->e_phentsize != sizeof(elf64_phdr_t) || !ehdr->e_phnum ||
         ehdr->e_phnum > 32 ||
-        ehdr->e_phoff > file_len ||
-        (unsigned int)ehdr->e_phnum * sizeof(elf32_phdr_t) >
-            file_len - ehdr->e_phoff) {
+        ehdr->e_phoff > (uint64_t)file_len ||
+        (uint64_t)ehdr->e_phnum * sizeof(elf64_phdr_t) >
+            (uint64_t)file_len - ehdr->e_phoff) {
         elf_error("bad program header table", path);
         return -1;
     }
 
     for (i = 0; i < ehdr->e_phnum; ++i) {
-        const elf32_phdr_t *ph =
-            (const elf32_phdr_t *)((const uint8_t *)ELF_FILE_BUF +
+        const elf64_phdr_t *ph =
+            (const elf64_phdr_t *)((const uint8_t *)ELF_FILE_BUF +
                                    ehdr->e_phoff +
-                                   i * sizeof(elf32_phdr_t));
+                                   i * sizeof(elf64_phdr_t));
         const uint8_t *src;
-        uint32_t seg_end;
+        uint64_t seg_end;
 
         if (ph->p_type != PT_LOAD) continue;
         if (ph->p_memsz == 0 && ph->p_filesz == 0) continue;
         if (ph->p_filesz > ph->p_memsz ||
-            ph->p_offset > file_len ||
-            ph->p_filesz > file_len - ph->p_offset) {
+            ph->p_offset > (uint64_t)file_len ||
+            ph->p_filesz > (uint64_t)file_len - ph->p_offset) {
             elf_error("segment extends past end of file", path);
             return -1;
         }
-        if (ph->p_vaddr < ELF_PROG_BASE || ph->p_vaddr >= ELF_LOAD_LIMIT ||
-            ph->p_memsz > ELF_LOAD_LIMIT - ph->p_vaddr) {
+        if (ph->p_vaddr < (uint64_t)ELF_PROG_BASE ||
+            ph->p_vaddr >= (uint64_t)ELF_LOAD_LIMIT ||
+            ph->p_memsz > (uint64_t)ELF_LOAD_LIMIT - ph->p_vaddr) {
             elf_error("segment outside the program load area", path);
             return -1;
         }
@@ -205,13 +204,14 @@ int elf_load_into_space(const char *path, vm_space_t *space,
         }
         src = (const uint8_t *)ELF_FILE_BUF + ph->p_offset;
         if (ph->p_filesz &&
-            elf_copy_to_space(space, ph->p_vaddr, src, ph->p_filesz) != 0) {
+            elf_copy_to_space(space, ph->p_vaddr, src,
+                              (uint32_t)ph->p_filesz) != 0) {
             elf_error("segment copy failed", path);
             return -1;
         }
         if (ph->p_memsz > ph->p_filesz &&
             elf_copy_to_space(space, ph->p_vaddr + ph->p_filesz, 0,
-                              ph->p_memsz - ph->p_filesz) != 0) {
+                              (uint32_t)(ph->p_memsz - ph->p_filesz)) != 0) {
             elf_error("bss zeroing failed", path);
             return -1;
         }

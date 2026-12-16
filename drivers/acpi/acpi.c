@@ -1,6 +1,7 @@
 #include "acpi.h"
 #include "irq.h"
 #include "pic.h"
+#include "printk.h"
 #include <stdint.h>
 
 /* ============================================================================
@@ -43,6 +44,10 @@ static u8  g_sci_int = 0;
 static int g_acpi_available = 0;
 static u64 g_xsdt_addr = 0;
 static u32 g_fadt_smi_cmd = 0;
+static u8  g_fadt_acpi_enable = 0;
+static u8  g_fadt_acpi_disable = 0;
+static u32 g_acpi_tables[32];
+static int g_acpi_table_count = 0;
 
 static acpi_gas_t g_reset_reg;
 static u8  g_reset_value = 0;
@@ -51,7 +56,14 @@ static u8  g_s5_slp_typ = 5;
 static int g_s5_slp_valid = 0;
 static int g_irq_installed = 0;
 
-#define ACPI_PM1_PWRBTN_STS 0x0100u
+#define ACPI_SCI_EN              0x0001u
+#define ACPI_PM1_PWRBTN_STS      0x0100u
+#define ACPI_PM1_PWRBTN_EN       0x0100u
+#define ACPI_SLP_TYP_SHIFT       10
+#define ACPI_SLP_TYP_MASK        7u
+#define ACPI_SLP_EN              0x2000u
+#define ACPI_MAX_SDT_LEN         (16u * 1024u * 1024u)
+#define ACPI_MAX_TABLES          32
 
 /* ============================================================================
  * Minimal COM1 output for test markers (the BSOD uses its own copy too).
@@ -98,97 +110,133 @@ static int strncmp4(const void* a, const char* b) {
 /* ============================================================================
  * RSDP Search
  * ============================================================================ */
+static int rsdp_is_valid(const rsdp_t* rsdp) {
+    if (memcmp(rsdp->signature, "RSD PTR ", 8) != 0) return 0;
+    if (checksum(rsdp, sizeof(rsdp_t)) != 0) return 0;
+    if (rsdp->revision >= 2) {
+        const rsdp20_t* r2 = (const rsdp20_t*)rsdp;
+        if (r2->length < sizeof(rsdp20_t) || r2->length > 4096) return 0;
+        if (checksum(r2, r2->length) != 0) return 0;
+    }
+    if (rsdp->rsdt_addr != 0) return 1;
+    if (rsdp->revision >= 2) {
+        const rsdp20_t* r2 = (const rsdp20_t*)rsdp;
+        if (r2->xsdt_addr != 0 && r2->xsdt_addr <= 0xFFFFFFFFULL)
+            return 1;
+    }
+    return 0;
+}
+
+static rsdp_t* scan_rsdp(u32 start, u32 end) {
+    for (u32 addr = start; addr + sizeof(rsdp_t) <= end; addr += 16) {
+        rsdp_t* rsdp = (rsdp_t*)(uintptr_t)addr;
+        if (rsdp_is_valid(rsdp))
+            return rsdp;
+    }
+    return 0;
+}
+
 static rsdp_t* find_rsdp(void) {
-    /* Search in EBDA (first 1KB of 0x0009FC00 - 0x0009FFFF) */
     u16 ebda_seg = 0;
     /* Читаем сегмент EBDA из области данных BIOS (0x040E) напрямую —
      * иначе GCC считает разыменование 0x40E выходом за границы массива. */
-    __asm__ volatile("movw 0x40e, %%ax" : "=a"(ebda_seg));
-    u32 ebda_base = ebda_seg << 4;
+    ebda_seg = *(volatile u16 *)(uintptr_t)0x40e;
+    u32 ebda_base = (u32)ebda_seg << 4;
 
-    for (u32 addr = ebda_base; addr < ebda_base + 1024; addr += 16) {
-        rsdp_t* rsdp = (rsdp_t*)addr;
-        if (memcmp(rsdp->signature, "RSD PTR ", 8) == 0 &&
-            checksum(rsdp, sizeof(rsdp_t)) == 0 &&
-            rsdp->rsdt_addr != 0) {
+    if (ebda_base >= 0x80000 && ebda_base < 0xA0000) {
+        rsdp_t* rsdp = scan_rsdp(ebda_base, ebda_base + 1024);
+        if (rsdp)
             return rsdp;
-        }
     }
 
     /* Search in 0x000E0000 - 0x000FFFFF (BIOS ROM area) */
-    for (u32 addr = 0xE0000; addr < 0x100000; addr += 16) {
-        rsdp_t* rsdp = (rsdp_t*)addr;
-        if (memcmp(rsdp->signature, "RSD PTR ", 8) == 0 &&
-            checksum(rsdp, sizeof(rsdp_t)) == 0 &&
-            rsdp->rsdt_addr != 0) {
-            return rsdp;
-        }
-    }
-
-    return 0;
+    return scan_rsdp(0xE0000, 0x100000);
 }
 
 /* ============================================================================
  * RSDT/XSDT Parsing
  * ============================================================================ */
-static fadt_t* find_fadt(rsdp_t* rsdp) {
-    u32 table_addr = rsdp->rsdt_addr;
-    if (table_addr == 0) return 0;
+static fadt_t* scan_sdt(u64 sdt_addr) {
+    if (sdt_addr == 0 || sdt_addr > 0xFFFFFFFFULL)
+        return 0;
 
-    /* Identify the table type by signature (RSDT or XSDT) */
-    if (memcmp((const void*)table_addr, "RSDT", 4) != 0 &&
-        memcmp((const void*)table_addr, "XSDT", 4) != 0) {
+    u32 table_addr = (u32)sdt_addr;
+    const acpi_sdt_header_t* sdt =
+        (const acpi_sdt_header_t*)(uintptr_t)table_addr;
+
+    int is_xsdt;
+    if (memcmp(sdt->signature, "XSDT", 4) == 0) {
+        is_xsdt = 1;
+    } else if (memcmp(sdt->signature, "RSDT", 4) == 0) {
+        is_xsdt = 0;
+    } else {
         return 0;
     }
 
-    /* Validate the table and determine entry size */
-    u32 length;
-    const u8* entries;
-    u32 entry_size;
-    u32 entry_count;
+    u32 length = sdt->length;
+    if (length < sizeof(acpi_sdt_header_t) || length > ACPI_MAX_SDT_LEN)
+        return 0;
+    if (checksum(sdt, length) != 0)
+        return 0;
 
-    if (memcmp((const void*)table_addr, "RSDT", 4) == 0) {
-        /* RSDT: entries are 4-byte pointers */
-        rsdt_t* sdt = (rsdt_t*)table_addr;
-        length = sdt->header.length;
-        entries = (const u8*)sdt->entries;
-        entry_size = 4;
-    } else {
-        /* XSDT: entries are 8-byte pointers */
-        xsdt_t* sdt = (xsdt_t*)table_addr;
-        length = sdt->header.length;
-        entries = (const u8*)sdt->entries;
-        entry_size = 8;
-    }
-
-    if (checksum((const void*)table_addr, length) != 0) return 0;
-
-    /* Record the XSDT address when the table is an XSDT */
-    if (memcmp((const void*)table_addr, "XSDT", 4) == 0) {
-        g_xsdt_addr = (u64)table_addr;
-    }
-
-    entry_count = (length - sizeof(acpi_sdt_header_t)) / entry_size;
+    u32 entry_size = is_xsdt ? 8u : 4u;
+    u32 entry_count = (length - sizeof(acpi_sdt_header_t)) / entry_size;
+    const u8* entries = (const u8*)sdt + sizeof(acpi_sdt_header_t);
+    fadt_t* fadt = 0;
 
     for (u32 i = 0; i < entry_count; i++) {
         const u8* entry_bytes = entries + i * entry_size;
-        acpi_sdt_header_t* table;
+        u64 raw;
         if (entry_size == 4) {
-            u32 entry = *(const u32*)entry_bytes;
-            table = (acpi_sdt_header_t*)(u32)entry;
+            raw = (u64)(*(const u32*)entry_bytes);
         } else {
-            u64 entry = *(const u64*)entry_bytes;
-            table = (acpi_sdt_header_t*)(u32)entry;
+            raw = *(const u64*)entry_bytes;
         }
-        if (strncmp4(table->signature, "FACP") == 0) {
-            /* Validate FADT */
-            if (checksum(table, table->length) == 0) {
-                return (fadt_t*)table;
-            }
+        if (raw == 0 || raw > 0xFFFFFFFFULL)
+            continue;
+
+        u32 entry_addr = (u32)raw;
+        const acpi_sdt_header_t* table =
+            (const acpi_sdt_header_t*)(uintptr_t)entry_addr;
+        if (table->length < sizeof(acpi_sdt_header_t) ||
+            table->length > ACPI_MAX_SDT_LEN)
+            continue;
+
+        if (strncmp4(table->signature, "FACP") == 0 &&
+            checksum(table, table->length) == 0) {
+            fadt = (fadt_t*)table;
         }
+        if (g_acpi_table_count < ACPI_MAX_TABLES)
+            g_acpi_tables[g_acpi_table_count++] = entry_addr;
     }
 
+    if (fadt) {
+        if (is_xsdt)
+            g_xsdt_addr = (u64)table_addr;
+        return fadt;
+    }
     return 0;
+}
+
+static fadt_t* find_fadt(rsdp_t* rsdp) {
+    fadt_t* fadt = 0;
+
+    g_xsdt_addr = 0;
+    g_acpi_table_count = 0;
+
+    if (rsdp->revision >= 2) {
+        const rsdp20_t* r2 = (const rsdp20_t*)rsdp;
+        if (r2->length >= sizeof(rsdp20_t) && r2->xsdt_addr != 0)
+            fadt = scan_sdt(r2->xsdt_addr);
+    }
+
+    if (!fadt && rsdp->rsdt_addr != 0) {
+        g_xsdt_addr = 0;
+        g_acpi_table_count = 0;
+        fadt = scan_sdt((u64)rsdp->rsdt_addr);
+    }
+
+    return fadt;
 }
 
 /* ============================================================================
@@ -229,13 +277,16 @@ static int aml_read_int(const u8 *p, u32 len, u32 *pos, u32 *out) {
     return 0;
 }
 
-static int parse_s5_from_dsdt(u32 dsdt_addr) {
-    if (!dsdt_addr) return 0;
-    const acpi_sdt_header_t *hdr = (const acpi_sdt_header_t *)(uintptr_t)dsdt_addr;
-    if (memcmp(hdr->signature, "DSDT", 4) != 0) return 0;
+static int parse_s5_table(u32 table_addr) {
+    if (!table_addr) return 0;
+    const acpi_sdt_header_t *hdr =
+        (const acpi_sdt_header_t *)(uintptr_t)table_addr;
+    if (memcmp(hdr->signature, "DSDT", 4) != 0 &&
+        memcmp(hdr->signature, "SSDT", 4) != 0)
+        return 0;
     u32 len = hdr->length;
-    if (len < 40 || len > 16u * 1024u * 1024u) return 0;
-    const u8 *b = (const u8 *)(uintptr_t)dsdt_addr;
+    if (len < 40 || len > ACPI_MAX_SDT_LEN) return 0;
+    const u8 *b = (const u8 *)(uintptr_t)table_addr;
     for (u32 i = sizeof(acpi_sdt_header_t); i + 7 < len; i++) {
         if (b[i] != 0x08 || b[i + 1] != '_' || b[i + 2] != 'S' ||
             b[i + 3] != '5' || b[i + 4] != '_')
@@ -252,6 +303,18 @@ static int parse_s5_from_dsdt(u32 dsdt_addr) {
             g_s5_slp_valid = 1;
             return 1;
         }
+    }
+    return 0;
+}
+
+static int parse_s5_from_tables(u32 dsdt_addr) {
+    if (parse_s5_table(dsdt_addr))
+        return 1;
+    for (int i = 0; i < g_acpi_table_count; i++) {
+        if (g_acpi_tables[i] == dsdt_addr)
+            continue;
+        if (parse_s5_table(g_acpi_tables[i]))
+            return 1;
     }
     return 0;
 }
@@ -294,12 +357,46 @@ static void acpi_sci_handler(uint8_t irq) {
 void acpi_install_irq(void) {
     if (g_irq_installed || !g_acpi_available || g_pm1a_evt_blk == 0)
         return;
-    if (g_sci_int == 0 || g_sci_int >= IRQ_COUNT)
+    if (g_sci_int == 0 || g_sci_int >= IRQ_COUNT) {
+        klog_print(KLOG_WARNING, "[acpi] invalid SCI IRQ %u\n",
+                   (unsigned)g_sci_int);
         return;
+    }
     if (irq_register_handler(g_sci_int, acpi_sci_handler) != 0)
         return;
+    pic_set_irq_trigger(g_sci_int, 1);
     pic_enable_irq(g_sci_int);
+    klog_print(KLOG_INFO, "[acpi] SCI installed on IRQ%u\n",
+               (unsigned)g_sci_int);
     g_irq_installed = 1;
+}
+
+static int acpi_mode_enabled(void) {
+    if (g_pm1a_cnt_blk == 0 || g_pm1a_cnt_len < 2)
+        return 0;
+    return (inw(g_pm1a_cnt_blk) & ACPI_SCI_EN) != 0;
+}
+
+static int acpi_set_mode(int enable) {
+    if (g_pm1a_cnt_blk == 0 || g_pm1a_cnt_len < 2)
+        return 0;
+    if (enable ? acpi_mode_enabled() : !acpi_mode_enabled())
+        return 1;
+
+    if (g_fadt_smi_cmd == 0 || g_fadt_smi_cmd > 0xFFFFu ||
+        (g_fadt_acpi_enable == 0 && g_fadt_acpi_disable == 0))
+        return 0;
+
+    u8 cmd = enable ? g_fadt_acpi_enable : g_fadt_acpi_disable;
+    outb((u16)g_fadt_smi_cmd, cmd);
+
+    for (u32 i = 0; i < 1000000u; i++) {
+        if (enable ? acpi_mode_enabled() : !acpi_mode_enabled())
+            return 1;
+        if ((i & 0xFFu) == 0)
+            __asm__ volatile("pause");
+    }
+    return 0;
 }
 
 /* ============================================================================
@@ -314,10 +411,16 @@ int acpi_init(void) {
     g_pm1b_evt_blk = 0;
     g_pm1_evt_len = 0;
     g_sci_int = 0;
+    g_fadt_smi_cmd = 0;
+    g_fadt_acpi_enable = 0;
+    g_fadt_acpi_disable = 0;
+    g_acpi_table_count = 0;
+    g_xsdt_addr = 0;
     g_reset_reg_valid = 0;
     g_reset_value = 0;
     g_s5_slp_typ = 5;
     g_s5_slp_valid = 0;
+    g_irq_installed = 0;
 
     rsdp_t* rsdp = find_rsdp();
     if (!rsdp) {
@@ -338,6 +441,15 @@ int acpi_init(void) {
     g_pm1_evt_len = fadt->pm1_evt_len;
     g_sci_int = (u8)fadt->sci_int;
     g_fadt_smi_cmd = fadt->smi_cmd;
+    g_fadt_acpi_enable = fadt->acpi_enable;
+    g_fadt_acpi_disable = fadt->acpi_disable;
+
+    klog_print(KLOG_INFO,
+               "[acpi] FADT: PM1a_EVT=0x%x PM1a_CNT=0x%x SCI=IRQ%u "
+               "SMI=0x%x EN=0x%x\n",
+               (unsigned)g_pm1a_evt_blk, (unsigned)g_pm1a_cnt_blk,
+               (unsigned)g_sci_int, (unsigned)g_fadt_smi_cmd,
+               (unsigned)g_fadt_acpi_enable);
 
     if (fadt->header.length >= 129) {
         g_reset_reg = fadt->reset_reg;
@@ -348,11 +460,26 @@ int acpi_init(void) {
              g_reset_reg.register_bit_width == 32))
             g_reset_reg_valid = 1;
     }
-    (void)parse_s5_from_dsdt(fadt->dsdt);
+    if (parse_s5_from_tables(fadt->dsdt)) {
+        klog_print(KLOG_INFO, "[acpi] S5 SLP_TYP=%u\n",
+                   (unsigned)g_s5_slp_typ);
+    }
 
     /* ACPI spec: PM1a_CNT_BLK should be at least 2 bytes (16-bit register) */
     if (g_pm1a_cnt_blk == 0 || g_pm1a_cnt_len < 2) {
         return 0;
+    }
+
+    /* Enter ACPI mode before unmasking SCI: OSPM writes FADT.ACPI_ENABLE
+     * to FADT.SMI_CMD and waits for PM1a_CNT.SCI_EN. VirtualBox refuses to
+     * deliver PWRBTN until SCI_EN is set. */
+    if (acpi_set_mode(1)) {
+        klog_print(KLOG_INFO, "[acpi] ACPI mode enabled (SCI_EN=1)\n");
+    } else if (acpi_mode_enabled()) {
+        klog_print(KLOG_INFO, "[acpi] ACPI mode already enabled (SCI_EN=1)\n");
+    } else {
+        klog_print(KLOG_WARNING,
+                   "[acpi] failed to enable ACPI mode (SCI_EN=0)\n");
     }
 
     /* Enable the power-button event (PM1a_EN at PM1a_EVT + 2) and clear
@@ -361,13 +488,13 @@ int acpi_init(void) {
     if (g_pm1a_evt_blk != 0 && g_pm1_evt_len >= 4) {
         outw(g_pm1a_evt_blk, inw(g_pm1a_evt_blk)); /* clear stale PM1_STS */
         u16 en = inw((u16)(g_pm1a_evt_blk + 2));
-        en |= ACPI_PM1_PWRBTN_STS;
+        en |= ACPI_PM1_PWRBTN_EN;
         outw((u16)(g_pm1a_evt_blk + 2), en);
     }
     if (g_pm1b_evt_blk != 0 && g_pm1_evt_len >= 4) {
         outw(g_pm1b_evt_blk, inw(g_pm1b_evt_blk));
         u16 en = inw((u16)(g_pm1b_evt_blk + 2));
-        en |= ACPI_PM1_PWRBTN_STS;
+        en |= ACPI_PM1_PWRBTN_EN;
         outw((u16)(g_pm1b_evt_blk + 2), en);
     }
 
@@ -375,38 +502,54 @@ int acpi_init(void) {
     return 1;
 }
 
+static void acpi_write_pm1_cnt(int sleep_typ, int enable_sleep) {
+    u16 mask = (u16)((ACPI_SLP_TYP_MASK << ACPI_SLP_TYP_SHIFT) |
+                     ACPI_SLP_EN);
+    u16 val = (u16)(inw(g_pm1a_cnt_blk) & ~mask);
+    val |= (u16)(((u16)sleep_typ & ACPI_SLP_TYP_MASK) << ACPI_SLP_TYP_SHIFT);
+    if (enable_sleep)
+        val |= ACPI_SLP_EN;
+    outw(g_pm1a_cnt_blk, val);
+
+    if (g_pm1b_cnt_blk) {
+        u16 valb = (u16)(inw(g_pm1b_cnt_blk) & ~mask);
+        valb |= (u16)(((u16)sleep_typ & ACPI_SLP_TYP_MASK) <<
+                      ACPI_SLP_TYP_SHIFT);
+        if (enable_sleep)
+            valb |= ACPI_SLP_EN;
+        outw(g_pm1b_cnt_blk, valb);
+    }
+}
+
+static void acpi_enter_sleep(int sleep_typ) {
+    /* Linux/ACPI: program SLP_TYP without SLP_EN first, then assert SLP_EN. */
+    acpi_write_pm1_cnt(sleep_typ, 0);
+    for (u32 i = 0; i < 10000u; i++)
+        __asm__ volatile("pause");
+    acpi_write_pm1_cnt(sleep_typ, 1);
+    for (u32 i = 0; i < 100000u; i++)
+        __asm__ volatile("pause");
+}
+
 void acpi_poweroff(void) {
     if (!g_acpi_available) return;
 
     if (g_s5_slp_valid) {
-        u16 val = (u16)(((u16)g_s5_slp_typ << 10) | (1u << 13));
-        outw(g_pm1a_cnt_blk, val);
-        if (g_pm1b_cnt_blk)
-            outw(g_pm1b_cnt_blk, val);
+        acpi_enter_sleep(g_s5_slp_typ);
         return;
     }
 
-    /* Fallback for firmware without a parseable DSDT _S5: common types. */
-    u16 val = (5 << 10) | (1 << 13);
-    outw(g_pm1a_cnt_blk, val);
-    if (g_pm1b_cnt_blk)
-        outw(g_pm1b_cnt_blk, val);
-
+    /* Fallback for firmware without a parseable DSDT/SSDT _S5: common types. */
+    acpi_enter_sleep(5);
     /* Some chipsets expect SLP_TYP 0 for S5 (e.g. QEMU PIIX4). */
-    val = (0 << 10) | (1 << 13);
-    outw(g_pm1a_cnt_blk, val);
-    if (g_pm1b_cnt_blk)
-        outw(g_pm1b_cnt_blk, val);
+    acpi_enter_sleep(0);
 }
 
 void acpi_sleep(void) {
     if (!g_acpi_available) return;
 
     /* SLP_TYP = 3 (S3 - suspend to RAM), SLP_EN = 1 */
-    u16 val = (3 << 10) | (1 << 13);
-    outw(g_pm1a_cnt_blk, val);
-    if (g_pm1b_cnt_blk)
-        outw(g_pm1b_cnt_blk, val);
+    acpi_enter_sleep(3);
 }
 
 static void kbc_pulse_reset(void) {
@@ -477,14 +620,12 @@ u64 acpi_xsdt_addr(void) {
 
 void acpi_enable(void) {
     if (!g_acpi_available) return;
-    u32 port = g_fadt_smi_cmd != 0 ? g_fadt_smi_cmd : 0xB2;
-    outb(port, 0x01);
+    (void)acpi_set_mode(1);
 }
 
 void acpi_disable(void) {
     if (!g_acpi_available) return;
-    u32 port = g_fadt_smi_cmd != 0 ? g_fadt_smi_cmd : 0xB2;
-    outb(port, 0x00);
+    (void)acpi_set_mode(0);
 }
 
 int acpi_reset(void) {

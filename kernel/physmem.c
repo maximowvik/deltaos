@@ -1,10 +1,10 @@
 /* kernel/physmem.c — физический аллокатор страниц (TODO 1.2.1).
  *
- * Bitmap-аллокатор поверх карты памяти из boot_info: каждый бит —
+ * Bitmap-аллокатор поверх 64-битной карты памяти из boot_info: каждый бит —
  * одна 4 KiB страница от PHYS_BASE_ADDR (1 MiB). Все страницы сначала
  * помечаются занятыми, затем usable-регионы карты освобождаются;
  * образ ядра и сам bitmap резервируются явно. Аллокатор не выделяет
- * страницы ниже 1 MiB и не трогает MMIO/ACPИ — они не usable в карте.
+ * страницы ниже 1 MiB и не трогает MMIO/ACPI — они не usable в карте.
  *
  * Файл не содержит обращений к железу (без asm и I/O), поэтому
  * tests/test_physmem.c собирает его на хосте как есть. */
@@ -16,6 +16,7 @@ static uint32_t g_bitmap_bytes;
 static uint32_t g_total_pages;
 static uint32_t g_free_pages;
 static uint32_t g_scan_hint;
+static uint64_t g_installed_bytes;
 static bool g_ready;
 
 static uint32_t bitmap_bytes_for(uint32_t total_pages)
@@ -23,14 +24,12 @@ static uint32_t bitmap_bytes_for(uint32_t total_pages)
     return (total_pages + 7u) / 8u;
 }
 
-/* Конец региона в 64 битах с обрезкой до 4 GiB (адреса обрезал загрузчик,
- * но base+length может переполнить 32 бита). */
+/* Конец региона в 64 битах (без 32-битной обрезки; защита от переполнения). */
 static uint64_t region_end(const mem_region_t *r)
 {
-    uint64_t end = (uint64_t)r->base + (uint64_t)r->length;
-    if (end > 0x100000000ULL)
-        end = 0x100000000ULL;
-    return end;
+    if (r->length > UINT64_MAX - r->base)
+        return UINT64_MAX;
+    return r->base + r->length;
 }
 
 static void page_set_used(uint32_t idx)
@@ -48,22 +47,24 @@ static bool page_is_used(uint32_t idx)
     return (g_bitmap[idx >> 3] >> (idx & 7u)) & 1u;
 }
 
-/* Пометить диапазон [start, end) занятым (страницы, пересекающиеся
- * с диапазоном; start/end выравниваются наружу к границам страниц).
- * end — 64-битный: bitmap у верха RAM может кончаться ровно в 4 GiB. */
-static void reserve_range(uint32_t start, uint64_t end)
+static void reserve_range(uint64_t start, uint64_t end)
 {
+    uint64_t managed_end;
     uint32_t first, last, i;
-    uint64_t managed_end = (uint64_t)PHYS_BASE_ADDR +
-                           (uint64_t)g_total_pages * PHYS_PAGE_SIZE;
 
-    if (end <= start || end <= PHYS_BASE_ADDR || (uint64_t)start >= managed_end)
+    if (end <= start || end <= PHYS_BASE_ADDR)
+        return;
+    managed_end = PHYS_BASE_ADDR + (uint64_t)g_total_pages * PHYS_PAGE_SIZE;
+    if (start >= managed_end)
         return;
     if (start < PHYS_BASE_ADDR)
         start = PHYS_BASE_ADDR;
-    first = (start - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE;
-    if (start % PHYS_PAGE_SIZE != 0 && first > 0)
-        first--; /* диапазон начался не с границы страницы */
+
+    first = (uint32_t)((start - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
+    if ((start - PHYS_BASE_ADDR) % PHYS_PAGE_SIZE != 0 && first > 0)
+        first--;
+    if (end > managed_end)
+        end = managed_end;
     last = (uint32_t)((end - PHYS_BASE_ADDR + PHYS_PAGE_SIZE - 1u) /
                       PHYS_PAGE_SIZE);
     if (last > g_total_pages)
@@ -73,9 +74,9 @@ static void reserve_range(uint32_t start, uint64_t end)
 }
 
 void physmem_init_regions(const mem_region_t *regions, uint32_t count,
-                            uint32_t kernel_start, uint32_t kernel_end,
-                            uint32_t bitmap_phys,
-                            uint8_t *bitmap, uint32_t bitmap_capacity)
+                          uint64_t kernel_start, uint64_t kernel_end,
+                          uint64_t bitmap_phys,
+                          uint8_t *bitmap, uint32_t bitmap_capacity)
 {
     uint64_t top = PHYS_BASE_ADDR;
     uint32_t i;
@@ -87,6 +88,7 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
     g_total_pages = 0;
     g_free_pages = 0;
     g_scan_hint = 0;
+    g_installed_bytes = 0;
 
     if (!regions || !bitmap)
         return;
@@ -97,6 +99,10 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
         uint64_t end;
         if (regions[i].type != MEM_REGION_USABLE)
             continue;
+        if (regions[i].length > UINT64_MAX - g_installed_bytes)
+            g_installed_bytes = UINT64_MAX;
+        else
+            g_installed_bytes += regions[i].length;
         end = region_end(&regions[i]);
         if (end <= PHYS_BASE_ADDR)
             continue;
@@ -107,11 +113,16 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
     if (!any_usable || top <= PHYS_BASE_ADDR)
         return;
 
-    g_total_pages = (uint32_t)((top - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
+    {
+        uint64_t span_pages = (top - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE;
+        if (span_pages > 0xFFFFFFFFULL)
+            span_pages = 0xFFFFFFFFULL;
+        g_total_pages = (uint32_t)span_pages;
+    }
     /* Управляемая память не шире буфера bitmap: вызывающий мог положить
      * bitmap в регион ниже самого верхнего (physmem_init), тогда верх
      * здесь выше, но страниц всё равно не больше, чем влезает в буфер. */
-    if (g_total_pages > bitmap_capacity * 8u)
+    if ((uint64_t)g_total_pages > (uint64_t)bitmap_capacity * 8u)
         g_total_pages = bitmap_capacity * 8u;
     g_bitmap_bytes = bitmap_bytes_for(g_total_pages);
     if (g_bitmap_bytes == 0 || g_bitmap_bytes > bitmap_capacity)
@@ -135,7 +146,7 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
         if (start < PHYS_BASE_ADDR)
             start = PHYS_BASE_ADDR;
         first = (uint32_t)((start - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
-        if (start % PHYS_PAGE_SIZE != 0 && first > 0)
+        if ((start - PHYS_BASE_ADDR) % PHYS_PAGE_SIZE != 0 && first > 0)
             first--;
         last = (uint32_t)((end - PHYS_BASE_ADDR + PHYS_PAGE_SIZE - 1u) /
                           PHYS_PAGE_SIZE);
@@ -150,7 +161,7 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
         reserve_range(kernel_start, kernel_end);
     if (bitmap_phys != 0)
         reserve_range(bitmap_phys,
-                      (uint64_t)bitmap_phys + g_bitmap_bytes);
+                      bitmap_phys + (uint64_t)g_bitmap_bytes);
 
     g_free_pages = 0;
     for (i = 0; i < g_total_pages; i++)
@@ -166,9 +177,11 @@ bool physmem_init(void)
     static mem_region_t fallback_region;
     const mem_region_t *regions = 0;
     uint32_t count = 0;
-    uint32_t kernel_start = 0, kernel_end = 0;
+    uint64_t kernel_start = 0, kernel_end = 0;
+    uint64_t total_memory = 0;
     uint64_t top = PHYS_BASE_ADDR;
-    uint32_t total_pages, bitmap_bytes, bitmap_phys, i;
+    uint32_t total_pages, bitmap_bytes, i;
+    uint64_t bitmap_phys = 0;
     bool placed = false;
 
     if (info->magic != BOOTINFO_MAGIC)
@@ -176,6 +189,8 @@ bool physmem_init(void)
 
     kernel_start = info->kernel_mem_start;
     kernel_end = info->kernel_mem_end;
+    total_memory = (uint64_t)info->total_memory |
+                   ((uint64_t)info->total_memory_hi << 32);
 
     if (info->memmap_version == MEMMAP_VERSION &&
         info->memmap_addr != 0 && info->memmap_count > 0 &&
@@ -184,16 +199,15 @@ bool physmem_init(void)
         regions = (const mem_region_t *)(uintptr_t)info->memmap_addr;
         count = info->memmap_count;
     }
-    else if (info->total_memory > 2048u) /* хоть что-то выше 1 MiB */
+    else if (total_memory > 2048u) /* хоть что-то выше 1 MiB */
     {
         /* Fallback для загрузчиков без карты памяти: считаем память
          * одним континуумом от 1 MiB (сумма usable из E820/GetMemoryMap
          * может слегка завышать верх — приемлемо только как запасной путь). */
         fallback_region.base = PHYS_BASE_ADDR;
-        fallback_region.length =
-            info->total_memory > 0xFFFFF000u ? 0xFFFFF000u :
-                                               info->total_memory;
+        fallback_region.length = total_memory;
         fallback_region.type = MEM_REGION_USABLE;
+        fallback_region.reserved = 0;
         regions = &fallback_region;
         count = 1;
     }
@@ -202,7 +216,7 @@ bool physmem_init(void)
         return false;
     }
 
-    /* Самы верхний usable-регион и его конец. */
+    /* Самый верхний usable-регион и его конец (для полного размера RAM). */
     for (i = 0; i < count; i++) {
         uint64_t end;
         if (regions[i].type != MEM_REGION_USABLE)
@@ -214,50 +228,43 @@ bool physmem_init(void)
     if (top <= PHYS_BASE_ADDR)
         return false;
 
-    /* Bitmap кладём в конец самого верхнего usable-региона. Если туда
-     * не помещается (регион слишком мал), опускаем верх до конца
-     * следующего usable-региона ниже и повторяем. */
-    while (!placed && top > PHYS_BASE_ADDR) {
-        uint64_t region_start = 0;
-        uint64_t next_top = PHYS_BASE_ADDR;
-        bool found = false;
+    total_pages = (uint32_t)((top - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
+    bitmap_bytes = bitmap_bytes_for(total_pages);
+    if (bitmap_bytes == 0)
+        return false;
 
+    /* Bitmap кладём в конец самого высокого usable-региона ниже 4 GiB:
+     * boot-таблицы страниц identity-картируют первые 4 GiB, а полная
+     * карта RAM (включая >4 GiB) строится уже после physmem_init() в
+     * vmem_init(). Если региона ниже 4 GiB нет — пробуем верхний регион
+     * (он должен быть уже отображён загрузчиком). */
+    for (int pass = 0; pass < 2 && !placed; pass++) {
+        uint64_t best_top = 0, best_start = 0;
         for (i = 0; i < count; i++) {
-            uint64_t start, end;
+            uint64_t start, end, cand;
             if (regions[i].type != MEM_REGION_USABLE)
                 continue;
             end = region_end(&regions[i]);
-            if (end == top) {
-                start = regions[i].base;
-                if (start < PHYS_BASE_ADDR)
-                    start = PHYS_BASE_ADDR;
-                region_start = start;
-                found = true;
-            }
-            else if (end > PHYS_BASE_ADDR && end < top && end > next_top)
-            {
-                next_top = end; /* кандидат на следующий верх */
+            if (end <= PHYS_BASE_ADDR)
+                continue;
+            if (pass == 0 && end > 0x100000000ULL)
+                continue;
+            start = regions[i].base;
+            if (start < PHYS_BASE_ADDR)
+                start = PHYS_BASE_ADDR;
+            cand = (end - bitmap_bytes) & ~(uint64_t)(PHYS_PAGE_SIZE - 1u);
+            if (cand < start ||
+                cand + bitmap_bytes > end)
+                continue;
+            if (end > best_top) {
+                best_top = end;
+                best_start = start;
+                bitmap_phys = cand;
             }
         }
-        if (!found)
-            return false;
-
-        total_pages = (uint32_t)((top - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
-        bitmap_bytes = bitmap_bytes_for(total_pages);
-        if (bitmap_bytes == 0)
-            return false;
-        /* bitmap_phys: выровнять вниз конец региона под размер bitmap. */
-        bitmap_phys = (uint32_t)(top - bitmap_bytes) &
-                      ~(PHYS_PAGE_SIZE - 1u);
-        if (bitmap_phys >= region_start &&
-            (uint64_t)bitmap_phys + bitmap_bytes <= top)
-        {
+        (void)best_start;
+        if (best_top != 0)
             placed = true;
-        }
-        else
-        {
-            top = next_top; /* пробуем следующий регион ниже */
-        }
     }
     if (!placed)
         return false;
@@ -273,7 +280,7 @@ bool physmem_ready(void)
     return g_ready;
 }
 
-uint32_t alloc_pages(uint32_t count)
+uint64_t alloc_pages(uint32_t count)
 {
     uint32_t i, run_start = 0, run_len = 0;
 
@@ -307,23 +314,25 @@ uint32_t alloc_pages(uint32_t count)
     g_scan_hint = run_start + count;
     if (g_scan_hint > g_total_pages)
         g_scan_hint = g_total_pages;
-    return PHYS_BASE_ADDR + run_start * PHYS_PAGE_SIZE;
+    return PHYS_BASE_ADDR + (uint64_t)run_start * PHYS_PAGE_SIZE;
 }
 
-uint32_t alloc_page(void)
+uint64_t alloc_page(void)
 {
     return alloc_pages(1u);
 }
 
-void free_pages(uint32_t phys, uint32_t count)
+void free_pages(uint64_t phys, uint32_t count)
 {
     uint32_t first, i;
 
     if (!g_ready || phys < PHYS_BASE_ADDR)
         return;
-    if ((phys - PHYS_BASE_ADDR) % PHYS_PAGE_SIZE != 0)
+    if (((phys - PHYS_BASE_ADDR) % PHYS_PAGE_SIZE) != 0)
         return;
-    first = (phys - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE;
+    if ((phys - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE > 0xFFFFFFFFULL)
+        return;
+    first = (uint32_t)((phys - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
     if (first >= g_total_pages)
         return;
     if (count > g_total_pages - first)
@@ -339,26 +348,27 @@ void free_pages(uint32_t phys, uint32_t count)
         g_scan_hint = first;
 }
 
-void free_page(uint32_t phys)
+void free_page(uint64_t phys)
 {
     free_pages(phys, 1u);
 }
 
-void physmem_reserve(uint32_t start, uint32_t end)
+void physmem_reserve(uint64_t start, uint64_t end)
 {
-    uint32_t first, last, i;
     uint64_t managed_end;
+    uint32_t first, last, i;
 
     if (!g_ready || end <= start)
         return;
-    managed_end = (uint64_t)PHYS_BASE_ADDR +
-                  (uint64_t)g_total_pages * PHYS_PAGE_SIZE;
-    if (end <= PHYS_BASE_ADDR || (uint64_t)start >= managed_end)
+    managed_end = PHYS_BASE_ADDR + (uint64_t)g_total_pages * PHYS_PAGE_SIZE;
+    if (end <= PHYS_BASE_ADDR || start >= managed_end)
         return;
     if (start < PHYS_BASE_ADDR)
         start = PHYS_BASE_ADDR;
-    first = (start - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE;
-    last = (uint32_t)(((uint64_t)end - PHYS_BASE_ADDR + PHYS_PAGE_SIZE - 1u) /
+    if (end > managed_end)
+        end = managed_end;
+    first = (uint32_t)((start - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
+    last = (uint32_t)((end - PHYS_BASE_ADDR + PHYS_PAGE_SIZE - 1u) /
                       PHYS_PAGE_SIZE);
     if (last > g_total_pages)
         last = g_total_pages;
@@ -374,6 +384,11 @@ void physmem_reserve(uint32_t start, uint32_t end)
 uint32_t physmem_total_pages(void)
 {
     return g_total_pages;
+}
+
+uint64_t physmem_installed_bytes(void)
+{
+    return g_ready ? g_installed_bytes : 0;
 }
 
 uint32_t physmem_free_pages(void)

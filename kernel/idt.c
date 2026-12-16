@@ -541,25 +541,29 @@ static const idt_handler_t idt_stubs[256] = {
 struct idt_entry {
     uint16_t off_lo;
     uint16_t sel;
-    uint8_t zero;
-    uint8_t type; /* 0x8E: present, ring 0, 32-bit interrupt gate */
-    uint16_t off_hi;
+    uint8_t  ist;
+    uint8_t  type; /* 0x8E: present, ring 0, 64-bit interrupt gate */
+    uint16_t off_mid;
+    uint32_t off_hi;
+    uint32_t zero;
 } __attribute__((packed));
 
 static struct idt_entry idt[256];
 static struct {
     uint16_t limit;
-    uint32_t base;
+    uint64_t base;
 } __attribute__((packed)) idtr;
 
 static void idt_set_gate(unsigned i, void *handler)
 {
-    uint32_t h = (uint32_t)(uintptr_t)handler;
+    uint64_t h = (uint64_t)(uintptr_t)handler;
     idt[i].off_lo = (uint16_t)(h & 0xFFFF);
-    idt[i].off_hi = (uint16_t)(h >> 16);
-    idt[i].sel = 0x08; /* плоский код из GDT загрузчика */
-    idt[i].zero = 0;
+    idt[i].sel = 0x08;
+    idt[i].ist = 0;
     idt[i].type = 0x8E;
+    idt[i].off_mid = (uint16_t)((h >> 16) & 0xFFFF);
+    idt[i].off_hi = (uint32_t)((h >> 32) & 0xFFFFFFFFu);
+    idt[i].zero = 0;
 }
 
 void idt_init(void)
@@ -569,13 +573,13 @@ void idt_init(void)
         idt_set_gate(i, (void *)idt_stubs[i]);
     idt_set_gate(0x80, (void *)syscall_entry); /* int 0x80: системные вызовы */
     idtr.limit = (uint16_t)(sizeof(idt) - 1);
-    idtr.base = (uint32_t)(uintptr_t)idt;
+    idtr.base = (uint64_t)(uintptr_t)idt;
     __asm__ volatile("lidt %0" : : "m"(idtr));
 }
 
-void idt_exception_handler(uint32_t vector, uint32_t err_code, uint32_t *regs)
+void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs)
 {
-    uint32_t cr2 = 0;
+    uint64_t cr2 = 0;
 
     if (vector == SCHED_YIELD_VECTOR) {
         /* Кооперативный yield (int 0x81): тот же кадр pushal, что и у

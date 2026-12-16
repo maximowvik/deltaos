@@ -1,88 +1,126 @@
-/*
- * Low-level glue for int 0x80 system calls and for running user ELF
- * programs on their own stack (see kernel/elf.c, kernel/syscall.c).
- *
- * syscall_entry: pushal saves every GP register; the C dispatcher
- * (syscall_dispatch) sees them as struct syscall_regs on the stack and
- * writes the result into the saved EAX slot. SYS_EXIT is special: the
- * dispatcher sets syscall_exit_requested, and after popal we abandon
- * the user stack/interrupt frame and resume the kernel where the ELF
- * loader trampoline saved it.
- *
- * elf_run_entry(entry, stack_top, arg): saves the kernel ESP/EBP,
- * switches to the program stack, puts arg (drive number) in EBX and
- * jumps to the program entry. A safety return address (elf_kernel_resume)
- * is left on the program stack; programs normally leave via SYS_EXIT.
- */
-
+/* kernel/syscall_asm.S — 64-битный вход int 0x80 и запуск user ELF. */
 	.text
 
 	.globl	syscall_entry
 syscall_entry:
-	pushal
-	movl	%esp, %eax		/* struct syscall_regs * */
-	pushl	%eax
-	call	syscall_dispatch
-	addl	$4, %esp
-	cmpl	$0, syscall_redirect_esp
-	jne	.Lsyscall_redirect
-	popal
-	cmpl	$0, syscall_exit_requested
-	je	1f
-	movl	$0, syscall_exit_requested
-	jmp	elf_kernel_resume	/* discards the int frame + user stack */
-1:	iret
+	pushq	%r15
+	pushq	%r14
+	pushq	%r13
+	pushq	%r12
+	pushq	%r11
+	pushq	%r10
+	pushq	%r9
+	pushq	%r8
+	pushq	%rax
+	pushq	%rcx
+	pushq	%rdx
+	pushq	%rbx
+	pushq	$0			/* dummy saved rsp */
+	pushq	%rbp
+	pushq	%rsi
+	pushq	%rdi
 
-	/* SYS_EXEC: syscall_dispatch prepared a 13-dword iret/pushal frame in
-	 * the new address space. Load its CR3, switch to that frame, then
-	 * update vmem_current_space and return straight into the new image. */
+	movq	%rsp, %rdi		/* struct syscall_regs * */
+	call	syscall_dispatch
+
+	cmpq	$0, syscall_redirect_esp(%rip)
+	jne	.Lsyscall_redirect
+	cmpq	$0, syscall_exit_requested(%rip)
+	je	.Lsyscall_return
+	movl	$0, syscall_exit_requested(%rip)
+	jmp	elf_kernel_resume
+
+.Lsyscall_return:
+	popq	%rdi
+	popq	%rsi
+	popq	%rbp
+	addq	$8, %rsp
+	popq	%rbx
+	popq	%rdx
+	popq	%rcx
+	popq	%rax
+	popq	%r8
+	popq	%r9
+	popq	%r10
+	popq	%r11
+	popq	%r12
+	popq	%r13
+	popq	%r14
+	popq	%r15
+	iretq
+
 .Lsyscall_redirect:
-	movl	syscall_redirect_esp, %edx
-	movl	$0, syscall_redirect_esp
-	movl	syscall_redirect_cr3, %eax
-	movl	%eax, %cr3
-	movl	%edx, %esp
-	movl	syscall_redirect_space, %eax
-	movl	%eax, vmem_current_ptr
-	popal
-	addl	$8, %esp
-	iret
+	movq	syscall_redirect_esp(%rip), %rsp
+	movq	syscall_redirect_cr3(%rip), %rax
+	movq	%rax, %cr3
+	movq	syscall_redirect_space(%rip), %rax
+	movq	%rax, vmem_current_ptr(%rip)
+	movq	$0, syscall_redirect_esp(%rip)
+	movq	$0, syscall_redirect_cr3(%rip)
+	movq	$0, syscall_redirect_space(%rip)
+	popq	%rdi
+	popq	%rsi
+	popq	%rbp
+	addq	$8, %rsp
+	popq	%rbx
+	popq	%rdx
+	popq	%rcx
+	popq	%rax
+	popq	%r8
+	popq	%r9
+	popq	%r10
+	popq	%r11
+	popq	%r12
+	popq	%r13
+	popq	%r14
+	popq	%r15
+	addq	$16, %rsp
+	iretq
 
 	.globl	elf_run_entry
 elf_run_entry:
-	movl	%esp, elf_saved_esp
-	movl	%ebp, elf_saved_ebp
-	movl	4(%esp), %eax		/* entry point */
-	movl	12(%esp), %ebx		/* argument (drive number) */
-	movl	8(%esp), %esp		/* program stack top */
-	xorl	%ebp, %ebp
-	pushl	$elf_kernel_resume	/* safety return address */
-	jmp	*%eax
+	/* rdi=entry, rsi=stack_top, rdx=arg */
+	movq	%rsp, elf_saved_esp(%rip)
+	movq	%rbp, elf_saved_ebp(%rip)
+	movq	%rsi, %rsp
+	pushq	$0			/* fake return address */
+	movq	%rdx, %rdi
+	call	*%rdi
+	jmp	elf_kernel_resume
 
 	.globl	elf_kernel_resume
 elf_kernel_resume:
-	movl	elf_saved_esp, %esp
-	movl	elf_saved_ebp, %ebp
+	movq	elf_saved_esp(%rip), %rsp
+	movq	elf_saved_ebp(%rip), %rbp
 	ret
 
-	/* Enter an isolated user image directly from kernel boot code
-	 * (used to start the shell as pid 1). frame_esp points to a
-	 * 13-dword pushal+vector+errcode+iret frame in the new address
-	 * space, cr3 is its page directory and space is its vm_space_t. */
 	.globl	elf_enter_user_frame
 elf_enter_user_frame:
-	movl	4(%esp), %edx		/* frame_esp */
-	movl	8(%esp), %eax		/* cr3 */
-	movl	12(%esp), %ecx		/* vm_space */
-	movl	%eax, %cr3
-	movl	%ecx, vmem_current_ptr
-	movl	%edx, %esp
-	popal
-	addl	$8, %esp
-	iret
+	/* rdi=frame_esp, rsi=cr3, rdx=vm_space */
+	movq	%rsi, %cr3
+	movq	%rdx, vmem_current_ptr(%rip)
+	movq	%rdi, %rsp
+	popq	%rdi
+	popq	%rsi
+	popq	%rbp
+	addq	$8, %rsp
+	popq	%rbx
+	popq	%rdx
+	popq	%rcx
+	popq	%rax
+	popq	%r8
+	popq	%r9
+	popq	%r10
+	popq	%r11
+	popq	%r12
+	popq	%r13
+	popq	%r14
+	popq	%r15
+	addq	$16, %rsp
+	iretq
 
 	.data
 	.globl	elf_saved_esp
-elf_saved_esp:	.long 0
+elf_saved_esp:	.quad	0
 	.globl	elf_saved_ebp
-elf_saved_ebp:	.long 0
+elf_saved_ebp:	.quad	0

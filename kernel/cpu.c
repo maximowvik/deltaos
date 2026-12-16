@@ -29,23 +29,23 @@ static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b,
 
 static int cpu_has_cpuid(void)
 {
-    uint32_t before;
-    uint32_t after;
+    unsigned long before;
+    unsigned long after;
 
-    __asm__ volatile("pushfl\n\t"
-                     "popl %0\n\t"
-                     "movl %0, %1\n\t"
-                     "xorl $0x200000, %1\n\t"
-                     "pushl %1\n\t"
-                     "popfl\n\t"
-                     "pushfl\n\t"
-                     "popl %1\n\t"
-                     "pushl %0\n\t"
-                     "popfl"
+    __asm__ volatile("pushfq\n\t"
+                     "popq %0\n\t"
+                     "movq %0, %1\n\t"
+                     "xorq $0x200000, %1\n\t"
+                     "pushq %1\n\t"
+                     "popfq\n\t"
+                     "pushfq\n\t"
+                     "popq %1\n\t"
+                     "pushq %0\n\t"
+                     "popfq"
                      : "=&r"(before), "=&r"(after)
                      :
                      : "cc", "memory");
-    return (before ^ after) & 0x200000u;
+    return (int)((before ^ after) & 0x200000UL);
 }
 
 #endif

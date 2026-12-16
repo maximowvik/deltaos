@@ -7,14 +7,14 @@
 #ifdef IPC_HOST_TEST
 static uint32_t g_host_next_phys = 0x100000u;
 
-static uint32_t ipc_alloc_page(void)
+static uint64_t ipc_alloc_page(void)
 {
     uint32_t p = g_host_next_phys;
     g_host_next_phys += 4096u;
     return p;
 }
 
-static void ipc_free_page(uint32_t phys)
+static void ipc_free_page(uint64_t phys)
 {
     (void)phys;
 }
@@ -26,12 +26,12 @@ static void ipc_yield(void)
 #include "sched.h"
 #include "physmem.h"
 
-static uint32_t ipc_alloc_page(void)
+static uint64_t ipc_alloc_page(void)
 {
     return alloc_page();
 }
 
-static void ipc_free_page(uint32_t phys)
+static void ipc_free_page(uint64_t phys)
 {
     free_page(phys);
 }
@@ -274,7 +274,7 @@ typedef struct ipc_shm {
     uint32_t pages;
     int attach_count;
     int deleted;
-    uint32_t phys[IPC_SHM_MAX_PAGES];
+    uint64_t phys[IPC_SHM_MAX_PAGES];
 } ipc_shm_t;
 
 typedef struct ipc_shm_attach {
@@ -359,7 +359,7 @@ int ipc_shm_create(uint32_t key, uint32_t size)
 }
 
 int ipc_shm_get_info(int id, uint32_t *size_out, uint32_t *pages_out,
-                     uint32_t *phys_out)
+                     uint64_t *phys_out)
 {
     ipc_shm_t *s = shm_lookup(id);
     uint32_t i;

@@ -48,9 +48,9 @@ mov_to_pm:
   or eax, 1
   mov cr0, eax
 
-  ; Far jump to kernel at 0x10000 using flat code segment (selector 8)
-  ; Must use dword to get a 32-bit offset (jmp word truncates 0x10000 -> 0x0000)
-  jmp dword CODE_SEG:KERNEL_ADDR
+  ; Сначала в 32-битный код загрузчика: он построит 4-уровневые
+  ; страницы, включит long mode и прыгнет в 64-битное ядро.
+  jmp dword CODE_SEG:enter_long_mode
 
 kernel_name    db 'KERNEL  BIN'
 boot_mes       db 'Loading KERNEL.BIN from FAT32...', 13, 10, 0
@@ -62,6 +62,7 @@ vbe_fail       db 'VBE graphics unavailable, using VGA text mode', 13, 10, 0
 %include "gdt.asm"
 %include "idt.asm"
 %include "print.asm"
+%include "longmode.asm"
 
 %if ($ - $$) > (KERNEL_ADDR - BOOT_ADDR)
   %error BOOT.BIN does not fit below the kernel

@@ -20,7 +20,8 @@ detect_bios_info:
 
   ; --- total_memory: E820 (int 15h AX=E820), сумма usable (type=1) ---
   xor ebx, ebx                                 ; continuation = 0
-  xor ebp, ebp                                 ; сумма байт (low 32 бита)
+  mov dword [total_lo], 0
+  mov dword [total_hi], 0
   mov byte [e820_iter], 0
 .e820_loop:
   inc byte [e820_iter]
@@ -41,18 +42,25 @@ detect_bios_info:
   call store_e820_entry                        ; карта памяти -> MEMMAP_ADDR
   cmp dword [e820_buf + 16], 1                 ; type==1 usable RAM
   jne .e820_next
-  add ebp, [e820_buf + 8]                      ; += length low32
+  mov eax, [e820_buf + 8]                      ; += length low32
+  add [total_lo], eax
+  mov eax, [e820_buf + 12]                     ; += length high32 + carry
+  adc [total_hi], eax
 .e820_next:
   test ebx, ebx
   jnz .e820_loop
 .e820_done:
-  mov [BOOTINFO_ADDR + 44], ebp                ; total_memory (байты)
+  mov eax, [total_lo]
+  mov [BOOTINFO_ADDR + 44], eax                ; total_memory low32
+  mov eax, [total_hi]
+  mov [BOOTINFO_ADDR + 92], eax                ; total_memory_hi
   ; memmap-поля boot_info (TODO 1.2.1): карта по MEMMAP_ADDR, офсеты 76/80/84
   mov dword [BOOTINFO_ADDR + 76], MEMMAP_ADDR
   movzx eax, byte [memmap_count_b]
   mov [BOOTINFO_ADDR + 80], eax
   mov dword [BOOTINFO_ADDR + 84], 1            ; MEMMAP_VERSION
-  test ebp, ebp
+  mov eax, [total_lo]
+  or eax, [total_hi]
   jz .no_m
   mov al, 'M'
   out 0xE9, al
@@ -136,26 +144,30 @@ scan_rsdp:
   clc
   ret
 
-; store_e820_entry: копирует нормализованную запись (base32,len32,type)
-; из e820_buf в таблицу mem_region_t по MEMMAP_ADDR (ES=0x0600) для
-; физического аллокатора ядра (TODO 1.2.1). Пропускает записи с
-; base >= 4 GiB и после 128 записей. Портит AX/DI, сохраняет BX/EBP/ES/DS.
+; store_e820_entry: копирует нормализованную запись
+; (base64,len64,type32,reserved32 = 24 байта) из e820_buf в таблицу
+; mem_region_t по MEMMAP_ADDR (ES=0x0600) для физического аллокатора
+; ядра. Сохраняет все записи, включая память выше 4 GiB, до 128 записей.
+; Портит AX/DI, сохраняет BX/EBP/ES/DS.
 store_e820_entry:
-  cmp dword [e820_buf + 4], 0                  ; base high32 != 0 -> >= 4 GiB
-  jne .ret
   cmp byte [memmap_count_b], 128
   jae .ret
   push es
   mov ax, MEMMAP_ADDR >> 4
   mov es, ax
   movzx edi, byte [memmap_count_b]
-  imul edi, edi, 12                            ; sizeof(mem_region_t)
+  imul edi, edi, 24                            ; sizeof(mem_region_t)
   mov eax, [e820_buf]                          ; base low32
   mov [es:di], eax
-  mov eax, [e820_buf + 8]                      ; length low32
+  mov eax, [e820_buf + 4]                      ; base high32
   mov [es:di + 4], eax
-  mov eax, [e820_buf + 16]                     ; type (1 = usable, иначе резерв)
+  mov eax, [e820_buf + 8]                      ; length low32
   mov [es:di + 8], eax
+  mov eax, [e820_buf + 12]                     ; length high32
+  mov [es:di + 12], eax
+  mov eax, [e820_buf + 16]                     ; type (1 = usable, иначе резерв)
+  mov [es:di + 16], eax
+  mov dword [es:di + 20], 0                    ; reserved
   pop es
   inc byte [memmap_count_b]
 .ret:
@@ -166,3 +178,5 @@ rsdp_found:  dd 0
 ebda_seg:    dw 0
 e820_iter:   db 0
 memmap_count_b: db 0
+total_lo:    dd 0
+total_hi:    dd 0

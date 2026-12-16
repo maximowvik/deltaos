@@ -20,9 +20,9 @@ extern void user_resume_ctx(void);
 
 static uint32_t proc_irq_save(void)
 {
-    uint32_t flags;
-    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
-    return flags;
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return (uint32_t)flags;
 }
 
 static void proc_irq_restore(uint32_t flags)
@@ -469,7 +469,7 @@ int proc_user_fork_current(void *syscall_regs)
 }
 
 int proc_user_exec_current(const char *path, unsigned drive,
-                           uint32_t *cr3_out, uint32_t *frame_out)
+                           uint64_t *cr3_out, uint64_t *frame_out)
 {
     (void)path;
     (void)drive;
@@ -488,7 +488,7 @@ int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
     return -1;
 }
 
-int proc_user_map_shared(int pid, const uint32_t *phys, uint32_t pages,
+int proc_user_map_shared(int pid, const uint64_t *phys, uint32_t pages,
                          uint32_t *virt_out)
 {
     (void)pid;
@@ -514,16 +514,24 @@ void proc_set_host_current(int pid)
 
 /* Layout must match user_resume_ctx in kernel/sched_asm.S. */
 typedef struct user_fork_ctx {
-    uint32_t edi;
-    uint32_t esi;
-    uint32_t ebp;
-    uint32_t ebx;
-    uint32_t edx;
-    uint32_t ecx;
-    uint32_t eax;
-    uint32_t eip;
-    uint32_t eflags;
-    uint32_t esp;
+    uint64_t rdi;
+    uint64_t rsi;
+    uint64_t rbp;
+    uint64_t rbx;
+    uint64_t rdx;
+    uint64_t rcx;
+    uint64_t rax;
+    uint64_t r8;
+    uint64_t r9;
+    uint64_t r10;
+    uint64_t r11;
+    uint64_t r12;
+    uint64_t r13;
+    uint64_t r14;
+    uint64_t r15;
+    uint64_t rip;
+    uint64_t rflags;
+    uint64_t rsp;
 } user_fork_ctx_t;
 
 static void proc_set_name_from_path(process_t *p, const char *path)
@@ -536,23 +544,25 @@ static void proc_set_name_from_path(process_t *p, const char *path)
     proc_copy_name(p->name, base);
 }
 
-static int proc_write_user_frame(vm_space_t *vm, uint32_t entry, uint32_t arg)
+static int proc_write_user_frame(vm_space_t *vm, uint64_t entry, uint64_t arg)
 {
-    uint32_t frame_virt = ELF_INITIAL_FRAME_ESP;
-    uint32_t phys = 0;
-    uint32_t *frame;
+    uintptr_t frame_virt = ELF_INITIAL_FRAME_ESP;
+    uint64_t phys = 0;
+    uint64_t *frame;
     unsigned i;
 
     if (!vm_translate(vm, frame_virt, &phys, 0))
         return -1;
-    frame = (uint32_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
+    frame = (uint64_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
                                     (frame_virt & (VM_PAGE_SIZE - 1u)));
-    for (i = 0; i < 13; i++)
+    for (i = 0; i < 23; i++)
         frame[i] = 0;
-    frame[4] = arg;        /* EBX: drive argument for crt0/delta_main */
-    frame[10] = entry;     /* EIP */
-    frame[11] = 0x08u;     /* CS */
-    frame[12] = 0x202u;    /* EFLAGS: IF=1 */
+    frame[0] = arg;                    /* RDI: drive argument for delta_main */
+    frame[18] = entry;                 /* RIP */
+    frame[19] = 0x08u;                 /* CS */
+    frame[20] = 0x202u;                /* RFLAGS: IF=1 */
+    frame[21] = ELF_STACK_TOP;         /* RSP */
+    frame[22] = 0x10u;                 /* SS */
     return 0;
 }
 
@@ -568,7 +578,7 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
     if (vm_user_space_create(child) != VM_OK)
         return -1;
     for (va = ELF_PROG_BASE; va < 0x800000u; va += VM_PAGE_SIZE) {
-        uint32_t pphys = 0, cphys = 0;
+        uint64_t pphys = 0, cphys = 0;
         uint8_t *src, *dst;
         unsigned i;
 
@@ -592,10 +602,10 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
 static int proc_prepare_fork_space(vm_space_t *space,
                                    const struct syscall_regs *regs)
 {
-    const uint32_t *raw = (const uint32_t *)(const void *)regs;
-    uint32_t phys = 0, flags = 0;
+    const uint64_t *raw = (const uint64_t *)(const void *)regs;
+    uint64_t phys = 0; uint32_t flags = 0;
     uint8_t *page;
-    uint32_t *frame;
+    uint64_t *frame;
     user_fork_ctx_t *ctx;
     unsigned i;
 
@@ -606,24 +616,34 @@ static int proc_prepare_fork_space(vm_space_t *space,
     for (i = 0; i < VM_PAGE_SIZE; i++)
         page[i] = 0;
 
-    /* 13-dword frame: enter user_resume_ctx with EBX = fork context. */
-    frame = (uint32_t *)(void *)page;
-    frame[4] = ELF_CTX_PAGE + 0x100u;
-    frame[10] = (uint32_t)(uintptr_t)user_resume_ctx;
-    frame[11] = 0x08u;
-    frame[12] = 0x002u; /* IF=0 while restoring; user EFLAGS has IF=1 */
+    /* Long-mode frame: enter user_resume_ctx with RDI = fork context. */
+    frame = (uint64_t *)(void *)page;
+    frame[0] = ELF_CTX_PAGE + 0x100u;
+    frame[18] = (uint64_t)(uintptr_t)user_resume_ctx;
+    frame[19] = 0x08u;
+    frame[20] = 0x002u; /* IF=0 while restoring; user RFLAGS has IF=1 */
+    frame[21] = ELF_CTX_PAGE + 0x1000u;
+    frame[22] = 0x10u;
 
     ctx = (user_fork_ctx_t *)(void *)(page + 0x100u);
-    ctx->edi = regs->edi;
-    ctx->esi = regs->esi;
-    ctx->ebp = regs->ebp;
-    ctx->ebx = regs->ebx;
-    ctx->edx = regs->edx;
-    ctx->ecx = regs->ecx;
-    ctx->eax = 0; /* fork() returns 0 in the child */
-    ctx->eip = raw[8];
-    ctx->eflags = raw[10];
-    ctx->esp = (uint32_t)(uintptr_t)regs + 44u; /* after popal+iret */
+    ctx->rdi = regs->edi;
+    ctx->rsi = regs->esi;
+    ctx->rbp = regs->ebp;
+    ctx->rbx = regs->ebx;
+    ctx->rdx = regs->edx;
+    ctx->rcx = regs->ecx;
+    ctx->rax = 0; /* fork() returns 0 in the child */
+    ctx->r8 = raw[8];
+    ctx->r9 = raw[9];
+    ctx->r10 = raw[10];
+    ctx->r11 = raw[11];
+    ctx->r12 = raw[12];
+    ctx->r13 = raw[13];
+    ctx->r14 = raw[14];
+    ctx->r15 = raw[15];
+    ctx->rip = raw[16];
+    ctx->rflags = raw[18];
+    ctx->rsp = raw[19];
     return 0;
 }
 
@@ -632,7 +652,7 @@ int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
     int pid;
     process_t *p;
     vm_space_t *vm;
-    uint32_t entry = 0;
+    uint64_t entry = 0;
     uint32_t flags;
     int tid;
     int main_tid;
@@ -717,7 +737,7 @@ int proc_start_init_elf(const char *path)
 {
     process_t *p = proc_find_mut(PROC_PID_INIT);
     vm_space_t *vm;
-    uint32_t entry = 0;
+    uint64_t entry = 0;
     int main_tid;
 
     if (!p || !path || !*path || !vmem_paging_enabled())
@@ -832,13 +852,13 @@ int proc_user_fork_current(void *syscall_regs)
 }
 
 int proc_user_exec_current(const char *path, unsigned drive,
-                           uint32_t *cr3_out, uint32_t *frame_out)
+                           uint64_t *cr3_out, uint64_t *frame_out)
 {
     int pid = proc_current_pid();
     process_t *p = proc_find_mut(pid);
     vm_space_t *nvm;
     vm_space_t *old;
-    uint32_t entry = 0;
+    uint64_t entry = 0;
 
     if (!p || !p->is_user || !p->vm || !path || !*path ||
         !cr3_out || !frame_out)
@@ -886,21 +906,23 @@ static int proc_write_thread_frame(vm_space_t *vm, uint32_t frame_virt,
                                    uint32_t trampoline, uint32_t start,
                                    uint32_t arg)
 {
-    uint32_t phys = 0;
-    uint32_t *frame;
+    uint64_t phys = 0;
+    uint64_t *frame;
     unsigned i;
 
     if (!vm_translate(vm, frame_virt, &phys, 0))
         return -1;
-    frame = (uint32_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
+    frame = (uint64_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
                                     (frame_virt & (VM_PAGE_SIZE - 1u)));
-    for (i = 0; i < 13; i++)
+    for (i = 0; i < 23; i++)
         frame[i] = 0;
-    frame[1] = arg;          /* ESI: start_routine argument */
-    frame[4] = start;        /* EBX: start_routine */
-    frame[10] = trampoline;  /* EIP: __delta_thread_start */
-    frame[11] = 0x08u;
-    frame[12] = 0x202u;
+    frame[0] = arg;                    /* RDI */
+    frame[12] = start;                 /* R12 */
+    frame[18] = trampoline;            /* RIP */
+    frame[19] = 0x08u;                 /* CS */
+    frame[20] = 0x202u;                /* RFLAGS: IF=1 */
+    frame[21] = frame_virt + 23u * 8u; /* RSP: top of thread stack */
+    frame[22] = 0x10u;                 /* SS */
     return 0;
 }
 
@@ -950,7 +972,7 @@ static int proc_map_user_stack(vm_space_t *vm, uint32_t *base_out)
     return 0;
 }
 
-int proc_user_map_shared(int pid, const uint32_t *phys, uint32_t pages,
+int proc_user_map_shared(int pid, const uint64_t *phys, uint32_t pages,
                          uint32_t *virt_out)
 {
     process_t *p = proc_find_mut(pid);
@@ -1067,7 +1089,7 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
     if (prot & DELTA_PROT_WRITE)
         pte_flags |= VM_PAGE_WRITABLE;
     for (i = 0; i < pages; i++) {
-        uint32_t phys = 0;
+        uint64_t phys = 0;
         uint8_t *dst;
         if (vm_user_alloc_page(vm, base + i * VM_PAGE_SIZE,
                                pte_flags, &phys) != VM_OK) {
@@ -1177,7 +1199,7 @@ int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
         thread_free(tid);
         return -1;
     }
-    frame_virt = stack_base + stack_size - 13u * 4u;
+    frame_virt = stack_base + stack_size - 23u * 8u;
     if (proc_write_thread_frame(vm, frame_virt, trampoline, start, arg) != 0) {
         (void)vm_unmap_range(vm, stack_base, THREAD_STACK_PAGES);
         thread_free(tid);

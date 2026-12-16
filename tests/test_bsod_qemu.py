@@ -192,6 +192,13 @@ def scenario_normal_powerdown(directory, disk):
                                                            "normal-power")
     try:
         guest.wait_for(re.escape(PROMPT), seconds=90)
+        dmesg = guest.type_command("dmesg")
+        check(b"[acpi] FADT:" in dmesg, "ACPI FADT fields are not logged")
+        check(b"[acpi] S5 SLP_TYP=" in dmesg, "ACPI _S5 SLP_TYP was not parsed")
+        check(b"[acpi] ACPI mode" in dmesg,
+              "ACPI mode/SCI_EN status is not logged")
+        check(b"[acpi] SCI installed on IRQ" in dmesg,
+              "ACPI SCI IRQ was not installed")
         qmp.command("system_powerdown")
         wait_serial(serial, process, rb"DELTAOS_ACPI: power button -> poweroff", 10)
         wait_qemu_exit(process, "normal ACPI shutdown")

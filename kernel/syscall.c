@@ -44,8 +44,8 @@ volatile int syscall_exit_requested;
 /* SYS_EXEC redirect: consumed by syscall_entry before it touches the old
  * user stack again. esp points at a 13-dword scheduler frame in the new
  * address space, cr3 is its page directory and space is its vm_space_t. */
-volatile uint32_t syscall_redirect_esp;
-volatile uint32_t syscall_redirect_cr3;
+volatile uint64_t syscall_redirect_esp;
+volatile uint64_t syscall_redirect_cr3;
 volatile void *syscall_redirect_space;
 
 /* Таблица IDT живёт в kernel/idt.c: idt_init() ставит все векторы,
@@ -526,11 +526,11 @@ static void sys_read_dir_cb(const char *name, uint32_t size, int is_dir, void *c
 
 void syscall_dispatch(struct syscall_regs *regs)
 {
-    uint32_t a1 = regs->ebx, a2 = regs->ecx, a3 = regs->edx;
-    uint32_t a4 = regs->esi, a5 = regs->edi;
-    uint32_t ret = (uint32_t)-1; /* -ENOSYS for unknown numbers */
+    uint64_t a1 = regs->ebx, a2 = regs->ecx, a3 = regs->edx;
+    uint64_t a4 = regs->esi, a5 = regs->edi;
+    uint64_t ret = (uint64_t)-1; /* -ENOSYS for unknown numbers */
 
-    switch (regs->eax) {
+    switch ((uint32_t)regs->eax) {
     case SYS_EXIT: {
         int is_user = proc_current_is_user();
         thread_mark_current_exit((int)a1);
@@ -683,14 +683,14 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = 0;
         break;
     case SYS_MEM_ALLOC:
-        ret = (uint32_t)(uintptr_t)kmalloc(a1);
+        ret = (uint64_t)(uintptr_t)kmalloc((uint32_t)a1);
         break;
     case SYS_MEM_FREE:
         kfree((void *)(uintptr_t)a1);
         ret = 0;
         break;
     case SYS_MEM_REALLOC:
-        ret = (uint32_t)(uintptr_t)krealloc((void *)(uintptr_t)a1, a2);
+        ret = (uint64_t)(uintptr_t)krealloc((void *)(uintptr_t)a1, (uint32_t)a2);
         break;
     case SYS_OPEN:
         ret = (uint32_t)sys_fd_open((const char *)(uintptr_t)a1, a2);
@@ -841,7 +841,7 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = (uint32_t)proc_user_fork_current(regs);
         break;
     case SYS_EXEC: {
-        uint32_t cr3 = 0, frame = 0;
+        uint64_t cr3 = 0, frame = 0;
         const char *path = (const char *)(uintptr_t)a1;
         const process_t *p;
         if (proc_user_exec_current(path, fs_get_cur_drive(), &cr3, &frame) != 0) {
@@ -977,7 +977,7 @@ void syscall_dispatch(struct syscall_regs *regs)
         int id = (int)a1;
         int pid = proc_current_pid();
         uint32_t size = 0, pages = 0, virt = 0;
-        uint32_t phys[IPC_SHM_MAX_PAGES];
+        uint64_t phys[IPC_SHM_MAX_PAGES];
         if (ipc_shm_get_info(id, &size, &pages, phys) != 0 ||
             pages == 0 || pages > IPC_SHM_MAX_PAGES ||
             proc_user_map_shared(pid, phys, pages, &virt) != 0) {

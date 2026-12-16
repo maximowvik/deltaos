@@ -14,9 +14,9 @@
 #ifndef THREAD_HOST_TEST
 static uint32_t thread_irq_save(void)
 {
-    uint32_t flags;
-    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
-    return flags;
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return (uint32_t)flags;
 }
 
 static void thread_irq_restore(uint32_t flags)

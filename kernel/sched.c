@@ -64,9 +64,9 @@ static uint32_t g_demotions;
 static uint32_t g_promotions;
 static uint32_t g_aging;
 static uint32_t g_balance_moves;
-static uint32_t *g_irq_frame;
+static uint64_t *g_irq_frame;
 
-volatile uint32_t sched_switch_cr3;
+volatile uint64_t sched_switch_cr3;
 volatile void *sched_switch_space;
 
 static int sched_cpu_valid(int cpu)
@@ -86,9 +86,9 @@ static uint32_t irq_save(void)
 #ifdef SCHED_HOST_TEST
     return 0;
 #else
-    uint32_t flags;
-    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
-    return flags;
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return (uint32_t)flags;
 #endif
 }
 
@@ -342,16 +342,17 @@ static void sched_reset_task(sched_task_t *t)
 static void sched_build_initial_frame(sched_task_t *t)
 {
     uintptr_t top = (t->stack_base + t->stack_size) & ~(uintptr_t)0xFu;
-    uint32_t *frame = (uint32_t *)(top - 13u * 4u);
+    uint64_t *frame = (uint64_t *)(top - 23u * 8u);
 
-    for (unsigned i = 0; i < 13; i++)
+    for (unsigned i = 0; i < 23; i++)
         frame[i] = 0;
-    frame[1] = (uint32_t)(uintptr_t)t->arg;                 /* ESI */
-    frame[3] = (uint32_t)top;                                /* ESP (ignored by popal) */
-    frame[4] = (uint32_t)(uintptr_t)t->entry;               /* EBX */
-    frame[10] = (uint32_t)(uintptr_t)sched_task_trampoline; /* EIP */
-    frame[11] = 0x08u;                                       /* CS */
-    frame[12] = 0x202u;                                      /* EFLAGS: IF=1 */
+    frame[12] = (uint64_t)(uintptr_t)t->entry;               /* R12 */
+    frame[13] = (uint64_t)(uintptr_t)t->arg;                 /* R13 */
+    frame[18] = (uint64_t)(uintptr_t)sched_task_trampoline;  /* RIP */
+    frame[19] = 0x08u;                                       /* CS */
+    frame[20] = 0x202u;                                      /* RFLAGS: IF=1 */
+    frame[21] = top;                                         /* RSP */
+    frame[22] = 0x10u;                                       /* SS */
     t->esp = (uintptr_t)frame;
 }
 
@@ -400,7 +401,7 @@ static void sched_age_ready_tasks(int cpu)
     }
 }
 
-static uint32_t sched_task_page_dir(const sched_task_t *t)
+static uint64_t sched_task_page_dir(const sched_task_t *t)
 {
 #ifdef SCHED_HOST_TEST
     return t->page_dir;
@@ -620,7 +621,7 @@ int sched_create_task(const char *name, void (*entry)(void *), void *arg)
 }
 
 int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
-                           void *vm_space, uint32_t page_dir, int priority)
+                           void *vm_space, uint64_t page_dir, int priority)
 {
     uint32_t flags;
     int slot = -1;
@@ -677,7 +678,7 @@ int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
     return g_tasks[slot].id;
 }
 
-void sched_current_set_space(void *vm_space, uint32_t page_dir,
+void sched_current_set_space(void *vm_space, uint64_t page_dir,
                              uintptr_t frame_esp)
 {
     int slot;
@@ -858,7 +859,7 @@ uint32_t sched_balance_count(void)
     return g_balance_moves;
 }
 
-void sched_set_irq_frame(uint32_t *regs)
+void sched_set_irq_frame(uint64_t *regs)
 {
     g_irq_frame = regs;
 }
@@ -928,7 +929,7 @@ int sched_tick_cpu(int cpu)
     return sched_tick_on(cpu, 0);
 }
 
-static int sched_yield_on(int cpu, uint32_t *regs, int hard)
+static int sched_yield_on(int cpu, uint64_t *regs, int hard)
 {
     sched_task_t *cur;
     int cur_idx;
@@ -978,7 +979,7 @@ static int sched_yield_on(int cpu, uint32_t *regs, int hard)
     return g_tasks[next].id;
 }
 
-void sched_handle_yield_trap(uint32_t *regs)
+void sched_handle_yield_trap(uint64_t *regs)
 {
     (void)sched_yield_on(0, regs, 1);
 }

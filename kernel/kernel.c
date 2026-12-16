@@ -1,4 +1,4 @@
-/* kernel.c — deltaos: простая 32-битная ОС для x86 */
+/* kernel.c — deltaos: простая 64-битная ОС для x86_64 */
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -39,7 +39,7 @@
  * поэтому виртуальный адрес страницы совпадает с физическим. */
 static void *heap_kernel_alloc_pages(void *ud, uint32_t count)
 {
-    uint32_t phys;
+    uint64_t phys;
 
     (void)ud;
     phys = alloc_pages(count);
@@ -49,7 +49,7 @@ static void *heap_kernel_alloc_pages(void *ud, uint32_t count)
 static void heap_kernel_free_pages(void *ud, void *page, uint32_t count)
 {
     (void)ud;
-    free_pages((uint32_t)(uintptr_t)page, count);
+    free_pages((uint64_t)(uintptr_t)page, count);
 }
 
 
@@ -70,9 +70,11 @@ int main(void)
                DELTA_OS_VERSION);
     if (info->magic == BOOTINFO_MAGIC) {
         klog_print(KLOG_INFO,
-                   "[boot] boot_info ok: total_memory=%u fb=%ux%u@%u "
+                   "[boot] boot_info ok: total_memory=%llu fb=%ux%u@%u "
                    "fb_addr=0x%x rsdp=0x%x\n",
-                   info->total_memory, info->fb.width, info->fb.height,
+                   (unsigned long long)((uint64_t)info->total_memory |
+                       ((uint64_t)info->total_memory_hi << 32)),
+                   info->fb.width, info->fb.height,
                    info->fb.bpp, info->fb.addr, info->rsdp_addr);
     } else {
         klog_print(KLOG_WARNING,
@@ -102,7 +104,7 @@ int main(void)
      * страница выделяется/освобождается; 'N' — карте нет/памяти нет. */
     {
         bool mem_ok = physmem_init();
-        uint32_t probe = 0;
+        uint64_t probe = 0;
 
         if (mem_ok) {
             probe = alloc_page();
@@ -264,7 +266,9 @@ int main(void)
         klog_print(KLOG_INFO, "[mouse] PS/2 mouse ready, cursor centered\n");
     else
         klog_print(KLOG_WARNING, "[mouse] PS/2 mouse not detected\n");
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'u'), "Nd"((uint16_t)0xE9));
     usb_init(); /* UHCI + HID boot keyboard, если контроллер есть */
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'U'), "Nd"((uint16_t)0xE9));
 
     syscall_init(); /* int 0x80 для пользовательских ELF-программ */
     {
@@ -278,9 +282,13 @@ int main(void)
         else if (root == BOOT_ROOT_CD) root_kind = BLOCK_BOOT_CD;
         block_init(root_kind, root_number);
     }
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'b'), "Nd"((uint16_t)0xE9));
     vfs_init();     /* VFS-слой и типизированные object_info_t (1.7.1) */
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'v'), "Nd"((uint16_t)0xE9));
     devfs_init();   /* /disks и /dev: устройства и блочные устройства (1.7.5) */
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'d'), "Nd"((uint16_t)0xE9));
     driver_init();  /* реестр встроенных драйверов delta_driver_load/unload (1.8.2) */
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'r'), "Nd"((uint16_t)0xE9));
 
     /* BIOS boot stays in VGA text 80x25 during kernel init; switch to the
      * graphical 1024x768 VBE mode only now, after all init succeeded and
@@ -288,7 +296,9 @@ int main(void)
     if (info->magic == BOOTINFO_MAGIC &&
         info->firmware == BOOTINFO_FIRMWARE_BIOS &&
         info->fb.addr == 0) {
+        __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'B'), "Nd"((uint16_t)0xE9));
         int gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, 748u);
+        __asm__ volatile("outb %0, %1" : : "a"((uint8_t)(gfx ? 'G' : 'g')), "Nd"((uint16_t)0xE9));
         if (!gfx)
             gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, VBE_TARGET_HEIGHT);
         if (gfx) {
@@ -308,7 +318,9 @@ int main(void)
     /* The interactive shell is a separate user-space program (programs/
      * shell/shell.elf). Run it as the init process (pid 1) on the boot
      * task so process/scheduler semantics stay the same as before. */
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'S'), "Nd"((uint16_t)0xE9));
     if (proc_start_init_elf("/programs/shell.elf") != 0) {
+        __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));
         /* Media without /programs (e.g. a CD-only boot): fall back to the
          * built-in shell so the system stays usable. */
         shell_main(); /* does not return */

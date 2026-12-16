@@ -1,31 +1,31 @@
-# 💿 DeltaOS — собственная 32-битная операционная система на x86
+# 💿 DeltaOS — собственная 64-битная операционная система на x86_64
 
 [![Build](https://img.shields.io/badge/build-Makefile-blue.svg)](Makefile)
-[![Arch](https://img.shields.io/badge/arch-x86_32-green.svg)](kernel/)
+[![Arch](https://img.shields.io/badge/arch-x86_64-green.svg)](kernel/)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 [![QEMU](https://img.shields.io/badge/tested-QEMU-yellow.svg)](https://www.qemu.org/)
 
-**Автор:** Виктор Максимов (@maximowvik)  
-**Статус:** В разработке  
+**Автор:** Виктор Максимов (@maximowvik)
+**Статус:** В разработке
 **Язык документации:** Русский
 
 ---
 
 ## 1. О проекте
 
-**DeltaOS** — лёгкая операционная система, написанная с нуля для архитектуры x86 в защищённом режиме (32-bit).  
+**DeltaOS** — лёгкая операционная система, написанная с нуля для архитектуры x86_64 в 64-битном режиме (long mode).
 Проект включает кастомный загрузчик (BIOS Legacy + UEFI), собственное ядро с оболочкой, драйверы файловых систем (FAT32, NTFS), пользовательские ELF-программы и набор инструментов для сборки и запуска под QEMU.
 
 Цель проекта — изучение и разработка полноценной ОС «под железо»: от загрузчика до пользовательского пространства.
 
 ### 1.1 Что реализовано на данный момент
 
-- 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `BOOT.BIN` → `KERNEL.BIN` (в protected mode)
+- 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `BOOT.BIN` → `KERNEL.BIN` (переход в long mode через `boot/longmode.asm`)
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
-- 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF
-- 🐧 **Ядро (32-bit, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, системные вызовы (int 0x80), паника, статус-панель
+- 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF; прямой long-mode переход в ядро
+- 🐧 **Ядро (x86_64 long mode, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), 4-уровневый paging и физический аллокатор с поддержкой RAM >4 ГиБ, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, 64-битные системные вызовы (int 0x80), паника, статус-панель
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
-- 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF (адрес `0x400000`) через `kernel/elf.c`
+- 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF64 x86_64 (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь (IntelliMouse-колесо) с SVG-курсором и прокруткой истории консоли в framebuffer
 - 🐚 **Пользовательская программа:** `shell` — интерактивная оболочка (`programs/shell/shell.elf`), запускается при старте как pid 1; prompt, история команд и прокрутка колесом/PgUp/PgDn, команды делегируются kernel-бэкенду (`kernel/shell.c`)
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
@@ -80,14 +80,14 @@
 |:--------|:------|:-----------|
 | `make` | `make` | Запуск сборки по `Makefile` |
 | `nasm` | `nasm` | Ассемблер загрузчика и точки входа ядра |
-| `gcc` (с `-m32`) | `gcc` | Компилятор ядра и программ |
+| `gcc` (x86_64) | `gcc` | Компилятор ядра и программ (`-m64`) |
 | `ld`, `objcopy` | `binutils` | Линковка ядра (скрипт `kernel/kernel.ld`) и конвертация ELF → бинарный образ |
 | `dd`, `truncate` | GNU coreutils | Создание образа диска и запись загрузочных секторов |
 | `mkfs.fat` | `dosfstools` | Форматирование FAT32-раздела образа |
 | `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN` и программ из `programs/*.elf` в `/programs/` (приложения) и `/programs/debug/` (тесты) образа |
-| `qemu-system-i386` | `qemu-system-x86` / `qemu-full` | Запуск в QEMU (цели `run`, `run-headless`) — только для запуска, сборке не нужен |
+| `qemu-system-x86_64` | `qemu-system-x86` / `qemu-full` | Запуск в QEMU (цели `run`, `run-headless`) — только для запуска, сборке не нужен |
 
-> ⚠️ Для компиляции с `-m32` нужна 32-битная библиотека `libgcc`: `Makefile` линкует ядро через `$(CC) -m32 -print-libgcc-file-name`. В Debian/Ubuntu для этого требуется пакет `gcc-multilib`.
+> ⚠️ Ядро и пользовательские программы собираются под x86_64 (`-m64`); `Makefile` линкует их с 64-битной `libgcc` (`$(CC) -m64 -print-libgcc-file-name`), пакет `gcc-multilib` больше не нужен.
 
 #### 3.1.2 Инструменты для ISO и тестов
 
@@ -113,12 +113,12 @@ Headless-запуск (`run-headless`, `test-fs-qemu` и т.д.) использ�
 
 ```bash
 # Обязательные инструменты
-for t in make nasm gcc ld objcopy dd mkfs.fat mcopy mmd python3 qemu-system-i386; do
+for t in make nasm gcc ld objcopy dd mkfs.fat mcopy mmd python3 qemu-system-x86_64; do
     command -v "$t" >/dev/null || echo "ОТСУТСТВУЕТ: $t"
 done
 
-# 32-битный libgcc (должен существовать)
-gcc -m32 -print-libgcc-file-name
+# 64-битный libgcc (должен существовать)
+gcc -m64 -print-libgcc-file-name
 
 # Опционально для UEFI
 for t in clang lld-link parted qemu-system-x86_64; do
@@ -222,13 +222,13 @@ deltaos/
 │   ├── bootloader.asm    # BOOT.BIN — загрузчик ядра
 │   ├── iso_boot.asm      # El Torito загрузочный сектор для CD
 │   ├── efi/main.c        # UEFI-загрузчик (x86_64 Windows PE32+)
-│   ├── efi/pm32.S        # Переход в protected mode из UEFI
+│   ├── efi/pm32.S        # Прямой long-mode переход из UEFI (свои page tables)
 │   ├── efi.h, bootinfo.h # Заголовочные файлы UEFI
 │   ├── gdt.asm, idt.asm  # GDT / IDT для загрузчика
 │   ├── print.asm, vbe.asm, biosinfo.asm, data.asm, disk.asm, layout.inc, fat16.asm
-├── kernel/               # Ядро (32-bit protected mode)
+├── kernel/               # Ядро (x86_64 long mode)
 │   ├── kernel.c          # Точка входа ядра, основной цикл
-│   ├── entry.asm         # Точка входа (переход в protected mode)
+│   ├── entry.asm         # 64-битная точка входа ядра (BITS 64)
 │   ├── kernel.ld         # Скрипт линковщика (адрес загрузки 0x10000)
 │   ├── shell.c           # Пользовательская оболочка
 │   ├── shell.h
@@ -319,8 +319,8 @@ deltaos/
 
 ## 8. Связь
 
-- **Автор:** Виктор Максимов  
-- **GitHub:** [@maximowvik](https://github.com/maximowvik)  
+- **Автор:** Виктор Максимов
+- **GitHub:** [@maximowvik](https://github.com/maximowvik)
 - **Репозиторий:** [github.com/maximowvik/deltaos](https://github.com/maximowvik/deltaos)
 
 ---

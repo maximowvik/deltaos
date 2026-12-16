@@ -143,7 +143,7 @@ static void bsod_rule(int y, char ch, unsigned short fg)
 }
 
 static void bsod_draw(uint32_t code, const char *detail,
-                      const uint32_t *frame, uint32_t cr2)
+                      const uint64_t *frame, uint64_t cr2)
 {
     const char *name, *desc;
     char line[128];
@@ -185,7 +185,7 @@ static void bsod_draw(uint32_t code, const char *detail,
     if (frame) {
         ksnprintf(line, sizeof(line),
                   "EIP: 0x%08X  CS: 0x%04X  EFLAGS: 0x%08X",
-                  frame[10], frame[11], frame[12]);
+                  frame[18], frame[19], frame[20]);
         bsod_put(2, 15, line, BSOD_FG);
         ksnprintf(line, sizeof(line),
                   "EAX: 0x%08X  EBX: 0x%08X  ECX: 0x%08X",
@@ -311,7 +311,7 @@ static void bsod_triple_fault(void)
 {
     struct {
         uint16_t limit;
-        uint32_t base;
+        uint64_t base;
     } __attribute__((packed)) idtr = { 0, 0 };
 
     __asm__ volatile("cli");
@@ -346,7 +346,7 @@ static void bsod_wait_forever(void)
 }
 
 void bsod_fatal(uint32_t code, const char *detail,
-                const uint32_t *frame, uint32_t cr2)
+                const uint64_t *frame, uint64_t cr2)
 {
     __asm__ volatile("cli");
     g_bsod_ctrl1 = g_bsod_alt1 = g_bsod_e0_1 = 0;

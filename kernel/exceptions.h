@@ -12,7 +12,7 @@
  *     и остановка через слабую exc_halt() (хост-тесты подменяют её сильной).
  *
  * Железо (линкерные границы стека, guard-страница, текущий ESP) —
- * только в секции `#if defined(__i386__)` в exceptions.c; на хосте
+ * только в секции `#if defined(__x86_64__)` в exceptions.c; на хосте
  * границы задаются через exc_set_stack_bounds().
  */
 
@@ -134,7 +134,7 @@ uint32_t exc_stack_high(void);
  * разрешённый CoW-#PF; во всех остальных случаях после дампа вызывается
  * exc_halt() и возвращается EXC_FATAL (на железе halt не возвращается). */
 exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
-                          const uint32_t *frame, uint32_t cr2);
+                          const uint64_t *frame, uint64_t cr2);
 
 /* Снимок статистики (NULL допустим — просто no-op не нужен, лучше не звать). */
 void exc_get_stats(exc_stats_t *out);
@@ -143,7 +143,7 @@ void exc_get_stats(exc_stats_t *out);
  * в хост-тесте — сильная версия со своим флагом. */
 void exc_halt(void);
 
-/* --- Железная ветка (только -m32 ядро; в хост-тесте этих определений нет) - */
+/* --- Железная ветка (только 64-битное ядро; в хост-тесте нет) - */
 
 /* Границы из линкерных символов (_stack_start/_stack_end/_stack_guard_start),
  * canary, снятие guard-страницы с карты (если включён paging), лог-строка.

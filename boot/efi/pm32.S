@@ -1,133 +1,114 @@
 /*
- * boot/efi/pm32.S — переход из UEFI (x86-64 long mode, paging on)
- * в 32-битный protected mode, ровно в то состояние, которого ждёт
- * kernel/entry.asm на BIOS-пути:
+ * boot/efi/pm32.S — передача управления 64-битному ядру DeltaOS из UEFI.
  *
- *   - CS = 0x08 (flat 32-bit code, base 0, limit 4 GiB), DS/ES/SS = 0x10
- *   - GDT/IDT загружены наши (GDT идентична boot/gdt.asm по селекторам)
- *   - paging выключен, A20 открыт, прерывания выключены (cli)
- *   - ESP ставим в 0x90000 (стек ядра; entry.asm потом сделает так же)
- *   - дальний переход на ядро по физическому адресу 0x10000
+ * UEFI уже работает в long mode с paging. Мы строим собственные
+ * 4-уровневые identity-таблицы (0x90000..0x95FFF, первые 4 ГиБ
+ * 2-МиБ страницами), кладём GDT64 в 0x96000, переключаем CR3 и
+ * прыгаем в kernel/entry.asm (BITS 64, физический адрес 0x10000).
  *
- * UEFI грузит образ ниже 4 GiB (в QEMU/OVMF с 256 МиБ RAM — в районе
- * 0x7E000000), поэтому 32-битный EIP после выключения paging остаётся
- * валидным физическим адресом этого кода.
+ * Имя uefi_enter_pm32 сохранено для совместимости с boot/efi/main.c,
+ * хотя теперь функция не сбрасывает long mode, а остаётся в нём.
  */
 
 	.text
+	.code64
 
 	.globl	uefi_enter_pm32
 uefi_enter_pm32:
 	cli
 
-	/* Заполнить 256 записей PM IDT адресом hang-заглушки. */
-	lea	idt_hang(%rip), %eax
-	lea	idt_pm(%rip), %rdi
-	movl	%eax, %edx
-	shrl	$16, %edx
-	movl	$256, %ecx
+	/* Обнулить 6 страниц: PML4 0x90000, PDPT 0x91000, PD0..3 0x92000..0x95000. */
+	movl	$0x90000, %edi
+	xorl	%eax, %eax
+	movl	$((6 * 4096) / 4), %ecx
+	rep stosl
+
+	/* PML4[0] -> PDPT 0x91000: present | writable. */
+	movl	$0x91003, 0x90000
+	movl	$0, 0x90004
+
+	/* PDPT[0..3] -> PD0..PD3: P|RW. */
+	movl	$0x92003, 0x91000
+	movl	$0, 0x91004
+	movl	$0x93003, 0x91008
+	movl	$0, 0x9100c
+	movl	$0x94003, 0x91010
+	movl	$0, 0x91014
+	movl	$0x95003, 0x91018
+	movl	$0, 0x9101c
+
+	/* 2048 записей PD: identity 2-МиБ страницы 0..0xFFE00000, P|RW|PS. */
+	movl	$0x92000, %edi
+	movl	$0x00000083, %eax
+	movl	$2048, %ecx
 1:
-	movl	%eax, (%rdi)		/* offset 0..15 — ниже поправим */
-	movw	%ax, (%rdi)
-	movw	$8, 2(%rdi)		/* selector 0x08 */
-	movb	$0, 4(%rdi)
-	movb	$0x8E, 5(%rdi)		/* present, ring 0, 32-bit interrupt gate */
-	movw	%dx, 6(%rdi)		/* offset 16..31 */
-	add	$8, %rdi
-	dec	%ecx
-	jnz	1b
+	movl	%eax, (%rdi)
+	movl	$0, 4(%rdi)
+	addl	$0x00200000, %eax
+	addq	$8, %rdi
+	loop	1b
 
-	/* Подставить реальные базы в дескрипторы и выполнить lgdt/lidt. */
-	lea	gdt(%rip), %rax
-	movq	%rax, gdtr+2
-	lgdt	gdtr
-	lea	idt_pm(%rip), %rax
-	movq	%rax, idtr_pm+2
-	lidt	idtr_pm
+	/* GDT64 в 0x96000: null, 0x08 64-bit code, 0x10 flat data. */
+	xorl	%eax, %eax
+	movq	%rax, 0x96000
+	movabsq	$0x00AF9A000000FFFF, %rax
+	movq	%rax, 0x96008
+	movabsq	$0x00CF92000000FFFF, %rax
+	movq	%rax, 0x96010
 
-	/* Дальний возврат на 32-битный селектор кода: остаёмся ещё в
-	 * long mode, но попадаем в compatibility mode с 32-битным CS. */
-	lea	pm32_entry(%rip), %rax
-	pushq	$8
-	pushq	%rax
-	lretq
+	lgdt	gdt64_descriptor(%rip)
 
-	.code32
-pm32_entry:
-	/* Сегменты данных и стек — сначала, пока не трогаем CR0. */
-	movl	$0x10, %eax
+	/* Сегменты данных — из новой GDT (старые UEFI-селекторы в ней отсутствуют). */
+	movw	$0x10, %ax
 	movw	%ax, %ds
 	movw	%ax, %es
+	movw	%ax, %fs
+	movw	%ax, %gs
 	movw	%ax, %ss
-	movl	$0x90000, %esp
+	movq	$0x8f000, %rsp
 
-	/* Отладочная метка 'P' (protected mode) в debugcon, как в BIOS. */
+	/* CR4: PAE + OSFXSR + OSXMMEXCPT (SSE для пользовательских ELF). */
+	movq	%cr4, %rax
+	orq	$((1 << 5) | (1 << 9) | (1 << 10)), %rax
+	movq	%rax, %cr4
+
+	/* EFER.LME (в UEFI уже установлен, но гарантируем). */
+	movl	$0xC0000080, %ecx
+	rdmsr
+	orl	$(1 << 8), %eax
+	wrmsr
+
+	/* CR0: EM=0, MP=1, PE=1, PG=1 (без знакового расширения imm32). */
+	movq	%cr0, %rax
+	andq	$~4, %rax
+	orq	$2, %rax
+	btsq	$0, %rax
+	btsq	$31, %rax
+	movq	%rax, %cr0
+
+	/* Отладочная метка 'P' (как в BIOS-пути). */
 	movw	$0xE9, %dx
 	movb	$'P', %al
 	outb	%al, %dx
 
-	/* A20 через порт 0x92 (как в boot/bootloader.asm). */
-	inb	$0x92, %al
-	orb	$2, %al
-	outb	%al, $0x92
+	/* Переключиться на собственные таблицы страниц. */
+	movq	$0x90000, %rax
+	movq	%rax, %cr3
 
-	/* Выключить paging (PG=0), PE остаётся установленным: с этого
-	 * момента CPU в protected mode, линейный адрес = физический,
-	 * а текущий EIP (адрес этого кода < 4 GiB) остаётся валидным. */
-	movl	%cr0, %eax
-	andl	$0x7fffffff, %eax
-	orl	$1, %eax
-	movl	%eax, %cr0
+	/* Дальний переход на 64-битный вход ядра по 0x10000 (селектор 0x08). */
+	pushq	$0x08
+	movq	$0x10000, %rax
+	pushq	%rax
+	lretq
 
-	/* Сбросить наследие UEFI long mode: CR4.PAE и EFER.LME. Иначе
-	 * ядро в vmem_init включит paging при PAE=1, CPU прочитает CR3
-	 * как PAE PDPT и упадёт на первом fetch после CR0.PG
-	 * (на BIOS-пути PAE/LME всегда 0). Paging уже выключен, поэтому
-	 * менять CR4/EFER здесь безопасно. */
-	movl	%cr4, %eax
-	andl	$0xffffffdf, %eax	/* PAE (bit 5) = 0 */
-	movl	%eax, %cr4
-	movl	$0xC0000080, %ecx
-	rdmsr
-	andl	$0xfffffeff, %eax	/* LME (bit 8) = 0 */
-	wrmsr
-
-	/* Финальный дальний переход в ядро по 0x10000 (селектор 8). */
-	pushl	$8
-	pushl	$0x10000
-	lretl
-
-idt_hang:
-	movw	$0xE9, %dx
-	movb	$'!', %al
-	outb	%al, %dx
+	.code64
+.Lhang:
 	cli
-1:	hlt
-	jmp	1b
+	hlt
+	jmp	.Lhang
 
-	.data
+	.section .data
 	.balign 8
-gdt:
-	.quad 0					/* null */
-	.word 0xFFFF
-	.word 0
-	.byte 0
-	.byte 0x9A				/* code: present, ring 0, exec/read */
-	.byte 0xCF				/* flat 4 GiB, 32-bit (D/B=1) */
-	.byte 0
-	.word 0xFFFF
-	.word 0
-	.byte 0
-	.byte 0x92				/* data: present, ring 0, read/write */
-	.byte 0xCF
-	.byte 0
-gdtr:
-	.word 23				/* sizeof(gdt) - 1 */
-	.quad 0					/* base patched at runtime */
-
-	.balign 8
-idt_pm:
-	.space 256 * 8, 0
-idtr_pm:
-	.word 256 * 8 - 1
-	.quad 0					/* base patched at runtime */
+gdt64_descriptor:
+	.word	23
+	.quad	0x96000

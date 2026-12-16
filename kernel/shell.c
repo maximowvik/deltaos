@@ -1358,8 +1358,7 @@ static void shell_print_summary(void)
     out(cpu[0] ? cpu : "unknown", VGA_LIGHTGRAY);
     out("\n", VGA_LIGHTGRAY);
 
-    shell_size((uint64_t)physmem_total_pages() * PHYS_PAGE_SIZE,
-               line, sizeof(line));
+    shell_size(physmem_installed_bytes(), line, sizeof(line));
     out("RAM: ", VGA_CYAN);
     out(line, VGA_LIGHTGRAY);
     out(" installed\n", VGA_LIGHTGRAY);

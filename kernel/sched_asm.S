@@ -1,47 +1,46 @@
-/* kernel/sched_asm.S — низкоуровневая часть планировщика (TODO 1.4.1).
- *
- * sched_switch_esp читается из idt_common_stub после возврата
- * C-обработчика: ненулевое значение заменяет ESP на сохранённый кадр
- * следующей задачи, после чего общий stub продолжает popal/add/iret.
- *
- * sched_task_trampoline — первая инструкция новой задачи. Начальный
- * кадр (sched_build_initial_frame) передаёт entry в EBX и arg в ESI,
- * а EIP указывает сюда; после возврата entry задача завершается.
- */
-
+/* kernel/sched_asm.S — 64-битная низкоуровневая часть планировщика. */
 	.text
+
 	.globl	sched_task_trampoline
 sched_task_trampoline:
-	andl	$-16, %esp
-	pushl	%esi
-	call	*%ebx
+	andq	$-16, %rsp
+	movq	%r13, %rdi		/* arg */
+	call	*%r12			/* entry */
 	call	sched_exit_current
 1:
 	cli
 	hlt
 	jmp	1b
 
-	/* Resume a forked user context: EBX points to user_fork_ctx_t in the
-	 * child's context page. Restore ESP first, build an iret frame on the
-	 * user stack (same privilege), restore GP registers and iret. */
+	/* Resume forked user context: RDI points to user_fork_ctx_t. */
 	.globl	user_resume_ctx
 user_resume_ctx:
-	movl	36(%ebx), %esp		/* ctx->esp */
-	movl	32(%ebx), %eax		/* ctx->eflags */
-	pushl	%eax
-	pushl	$0x08			/* kernel/user code selector */
-	pushl	28(%ebx)		/* ctx->eip */
-	movl	0(%ebx), %edi
-	movl	4(%ebx), %esi
-	movl	8(%ebx), %ebp
-	movl	16(%ebx), %edx
-	movl	20(%ebx), %ecx
-	movl	24(%ebx), %eax
-	movl	12(%ebx), %ebx
-	iret
+	movq	%rdi, %r11
+	movq	136(%r11), %rsp		/* ctx->rsp */
+	pushq	$0x10			/* ss */
+	pushq	136(%r11)		/* rsp */
+	pushq	128(%r11)		/* rflags */
+	pushq	$0x08			/* cs */
+	pushq	120(%r11)		/* rip */
+	movq	0(%r11), %rdi
+	movq	8(%r11), %rsi
+	movq	16(%r11), %rbp
+	movq	24(%r11), %rbx
+	movq	32(%r11), %rdx
+	movq	40(%r11), %rcx
+	movq	48(%r11), %rax
+	movq	56(%r11), %r8
+	movq	64(%r11), %r9
+	movq	72(%r11), %r10
+	movq	88(%r11), %r12
+	movq	96(%r11), %r13
+	movq	104(%r11), %r14
+	movq	112(%r11), %r15
+	movq	80(%r11), %r11
+	iretq
 
 	.data
 	.globl	sched_switch_esp
-	.align	4
+	.align	8
 sched_switch_esp:
-	.long	0
+	.quad	0

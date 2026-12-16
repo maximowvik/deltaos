@@ -58,7 +58,7 @@ typedef struct sched_task {
     void (*entry)(void *);          /* kernel entry point */
     void *arg;
     void *vm_space;                 /* vm_space_t* for user process */
-    uint32_t page_dir;              /* CR3 for user process, 0 = kernel */
+    uint64_t page_dir;              /* CR3 for user process, 0 = kernel */
 } sched_task_t;
 
 /* Configure number of logical CPUs before sched_init() (1..SCHED_MAX_CPUS).
@@ -87,11 +87,11 @@ int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
  * page_dir. No kernel stack is needed because user code runs ring 0 on its
  * own stack; scheduler switches CR3 before restoring the frame. */
 int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
-                           void *vm_space, uint32_t page_dir, int priority);
+                           void *vm_space, uint64_t page_dir, int priority);
 
 /* Update the current task's address space and saved user frame pointer
  * (used by SYS_EXEC before syscall_entry redirects to the new image). */
-void sched_current_set_space(void *vm_space, uint32_t page_dir,
+void sched_current_set_space(void *vm_space, uint64_t page_dir,
                              uintptr_t frame_esp);
 
 /* Change the base and effective priority of a live task (clamped to
@@ -124,8 +124,8 @@ uint32_t sched_balance_count(void);
 
 /* Called by idt.c for timer IRQ0 (passes the interrupt frame), and for
  * software yield vector 0x81. */
-void sched_set_irq_frame(uint32_t *regs);
-void sched_handle_yield_trap(uint32_t *regs);
+void sched_set_irq_frame(uint64_t *regs);
+void sched_handle_yield_trap(uint64_t *regs);
 
 /* Timer hook, invoked from irq0_handler() after EOI. Ticks CPU 0 and
  * performs an actual context switch request via sched_switch_esp. */
@@ -184,7 +184,7 @@ extern volatile uintptr_t sched_switch_esp;
 /* CR3 and vm_space selected for the same hard switch (sched.c). The
  * assembly stubs load CR3 and call vmem_set_current_space after moving
  * ESP to the next task's frame (safe with shared kernel mappings). */
-extern volatile uint32_t sched_switch_cr3;
+extern volatile uint64_t sched_switch_cr3;
 extern volatile void *sched_switch_space;
 
 #endif /* KERNEL_SCHED_H */

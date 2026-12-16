@@ -128,7 +128,8 @@ void acpi_install_irq(void);
 /* Debug helpers */
 u64 acpi_xsdt_addr(void);
 
-/* Enable/disable ACPI via SMI_CMD port (0xCF9) */
+/* Enable/disable ACPI mode via FADT SMI_CMD/ACPI_ENABLE/ACPI_DISABLE
+ * (PM1a_CNT.SCI_EN handshake). */
 void acpi_enable(void);
 void acpi_disable(void);
 

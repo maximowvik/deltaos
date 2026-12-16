@@ -15,7 +15,7 @@ static inline int sys_call1(int nr, uint32_t a1)
     __asm__ volatile("int $0x80"
                      : "=a"(ret)
                      : "a"(nr), "b"(a1)
-                     : "memory");
+                     : "memory", "cc");
     return ret;
 }
 
@@ -25,7 +25,7 @@ static inline int sys_call2(int nr, uint32_t a1, uint32_t a2)
     __asm__ volatile("int $0x80"
                      : "=a"(ret)
                      : "a"(nr), "b"(a1), "c"(a2)
-                     : "memory");
+                     : "memory", "cc");
     return ret;
 }
 
@@ -35,7 +35,7 @@ static inline int sys_call3(int nr, uint32_t a1, uint32_t a2, uint32_t a3)
     __asm__ volatile("int $0x80"
                      : "=a"(ret)
                      : "a"(nr), "b"(a1), "c"(a2), "d"(a3)
-                     : "memory");
+                     : "memory", "cc");
     return ret;
 }
 
@@ -46,7 +46,7 @@ static inline int sys_call4(int nr, uint32_t a1, uint32_t a2, uint32_t a3,
     __asm__ volatile("int $0x80"
                      : "=a"(ret)
                      : "a"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4)
-                     : "memory");
+                     : "memory", "cc");
     return ret;
 }
 
@@ -57,7 +57,28 @@ static inline int sys_call5(int nr, uint32_t a1, uint32_t a2, uint32_t a3,
     __asm__ volatile("int $0x80"
                      : "=a"(ret)
                      : "a"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4), "D"(a5)
-                     : "memory");
+                     : "memory", "cc");
+    return ret;
+}
+
+/* 64-bit pointer-returning wrappers (x86_64 long mode). */
+static inline uintptr_t sys_call_ptr1(int nr, uint32_t a1)
+{
+    uintptr_t ret;
+    __asm__ volatile("int $0x80"
+                     : "=a"(ret)
+                     : "a"(nr), "b"(a1)
+                     : "memory", "cc");
+    return ret;
+}
+
+static inline uintptr_t sys_call_ptr2(int nr, uint32_t a1, uint32_t a2)
+{
+    uintptr_t ret;
+    __asm__ volatile("int $0x80"
+                     : "=a"(ret)
+                     : "a"(nr), "b"(a1), "c"(a2)
+                     : "memory", "cc");
     return ret;
 }
 
@@ -336,7 +357,7 @@ void delta_yield(void)
 
 void *delta_alloc(unsigned size)
 {
-    return (void *)(uintptr_t)sys_call1(SYS_MEM_ALLOC, size);
+    return (void *)sys_call_ptr1(SYS_MEM_ALLOC, size);
 }
 
 void delta_free(void *ptr)
@@ -346,8 +367,8 @@ void delta_free(void *ptr)
 
 void *delta_realloc(void *ptr, unsigned size)
 {
-    return (void *)(uintptr_t)sys_call2(SYS_MEM_REALLOC,
-                                        (uint32_t)(uintptr_t)ptr, size);
+    return (void *)sys_call_ptr2(SYS_MEM_REALLOC,
+                                 (uint32_t)(uintptr_t)ptr, size);
 }
 
 int fs_open(const char *path, int flags)
@@ -464,7 +485,7 @@ void *delta_mmap(void *addr, unsigned length, int prot, int flags,
     args.flags = (uint32_t)flags;
     args.fd = (int32_t)fd;
     args.offset = offset;
-    ret = (uint32_t)sys_call1(SYS_MMAP, (uint32_t)(uintptr_t)&args);
+    ret = (uint32_t)sys_call_ptr1(SYS_MMAP, (uint32_t)(uintptr_t)&args);
     if (ret == 0)
         return DELTA_MAP_FAILED;
     return (void *)(uintptr_t)ret;

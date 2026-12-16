@@ -20,11 +20,11 @@ static uint8_t cmos_read(uint8_t reg)
 #else
 static uint8_t cmos_read(uint8_t reg)
 {
-    uint32_t flags;
+    uint64_t flags;
     uint8_t value;
     /* Keep an interrupt handler from changing the index between the two I/O
      * operations. Restore the caller's IF, including when it was already 0. */
-    __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
     __asm__ volatile("outb %0, %1" : : "a"(reg), "Nd"((uint16_t)CMOS_INDEX));
     __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"((uint16_t)CMOS_DATA));
     if (flags & (1u << 9)) __asm__ volatile("sti" : : : "memory");

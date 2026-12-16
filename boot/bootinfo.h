@@ -23,11 +23,12 @@
 #define MEM_REGION_RESERVED 2u /* всё прочее: занято/ACPI/MMIO/дыры */
 
 /* Нормализованная запись карты памяти: загрузчик переводит сюда E820
- * (BIOS) и UEFI memory map; адреса/длины обрезаются до 32 бит. */
+ * (BIOS) и UEFI memory map с полными 64-битными адресами. */
 typedef struct mem_region {
-    uint32_t base;
-    uint32_t length;
+    uint64_t base;
+    uint64_t length;
     uint32_t type; /* MEM_REGION_* */
+    uint32_t reserved;
 } mem_region_t;
 
 typedef struct fb_info {
@@ -63,8 +64,9 @@ typedef struct boot_info {
     uint32_t memmap_addr;    /* MEMMAP_ADDR при валидной карте, иначе 0 */
     uint32_t memmap_count;   /* число записей mem_region_t */
     uint32_t memmap_version; /* MEMMAP_VERSION */
-    uint32_t firmware;       /* BOOTINFO_FIRMWARE_* (offset 88; sizeof = 92) */
-} boot_info_t;
+    uint32_t firmware;       /* BOOTINFO_FIRMWARE_* (offset 88) */
+    uint32_t total_memory_hi;/* high 32 bits of usable RAM (offset 92) */
+} boot_info_t;               /* sizeof = 96 */
 
 /* Значения fb_format: dword пикселя в линейном framebuffer */
 #define FB_FORMAT_BGR 0u /* 0x00RRGGBB (память: B,G,R — GOP PixelBlueGreenRedReserved) */

@@ -49,7 +49,7 @@ typedef struct process {
     int is_user;                 /* isolated ELF process */
     void *vm;                    /* vm_space_t* of current user image */
     void *vm_old;                /* previous image after exec, freed safely */
-    uint32_t page_dir;           /* physical page directory for CR3 */
+    uint64_t page_dir;           /* physical PML4 for CR3 */
     proc_mmap_region_t mmaps[PROC_MMAP_MAX];
     uint32_t mmap_count;
 } process_t;
@@ -114,13 +114,13 @@ int proc_start_init_elf(const char *path);
 int proc_current_is_user(void);
 int proc_user_fork_current(void *syscall_regs);
 int proc_user_exec_current(const char *path, unsigned drive,
-                           uint32_t *cr3_out, uint32_t *frame_out);
+                           uint64_t *cr3_out, uint64_t *frame_out);
 /* Create a user thread in an isolated ELF process; returns thread id >= 1
  * or -1. The initial frame enters `trampoline` with EBX=start, ESI=arg. */
 int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
                             uint32_t trampoline);
 /* Map/unmap shared-memory physical pages into a user process PDE1. */
-int proc_user_map_shared(int pid, const uint32_t *phys, uint32_t pages,
+int proc_user_map_shared(int pid, const uint64_t *phys, uint32_t pages,
                          uint32_t *virt_out);
 int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages);
 /* mmap(2)/munmap(2) for the current user process (TODO 1.8.1).

@@ -12,14 +12,14 @@
 #define ELF_STACK_TOP        0x7FE000u
 #define ELF_STACK_PAGES      16u
 #define ELF_CTX_PAGE         0x7FE000u
-/* 13-dword pushal+vector+errcode+iret frame for initial process entry. */
-#define ELF_INITIAL_FRAME_ESP (ELF_STACK_TOP - 13u * 4u)
+/* Long-mode IDT/initial frame: 16 GP regs + 2 dummy + RIP/CS/RFLAGS/RSP/SS. */
+#define ELF_INITIAL_FRAME_ESP (ELF_STACK_TOP - 23u * 8u)
 
 /* Load ELF32 PT_LOAD segments into a fresh user vm_space (allocating and
  * mapping every page); also maps the user stack and fork context page.
  * Returns 0 and the entry point, or -1 with an error printed. */
 int elf_load_into_space(const char *path, vm_space_t *space,
-                        uint32_t *entry_out);
+                        uint64_t *entry_out);
 
 /* Spawn an isolated user process for an ELF file, wait for its exit and
  * reap it. Returns 0 when the program ran to completion, -1 on load error. */
@@ -27,7 +27,7 @@ int elf_load_and_run(const char *path, unsigned int arg);
 
 /* Jump into a prepared user frame in a new address space (does not return):
  * loads CR3, switches to the vm_space and iret's into the frame. */
-void elf_enter_user_frame(uint32_t frame_esp, uint32_t cr3, void *space);
+void elf_enter_user_frame(uint64_t frame_esp, uint64_t cr3, void *space);
 
 /* Command-line tail for the running program (see SYS_GET_ARGS). The
  * shell stores everything after "<program.elf>" that is not a device

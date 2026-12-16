@@ -15,9 +15,9 @@
 #include "printk.h"
 #include "vmem.h"
 
-#if defined(__i386__) && !defined(EXC_HOST_TEST)
+#if defined(__x86_64__) && !defined(EXC_HOST_TEST)
 extern void bsod_fatal(uint32_t code, const char *detail,
-                       const uint32_t *frame, uint32_t cr2)
+                       const uint64_t *frame, uint64_t cr2)
     __attribute__((weak));
 #endif
 
@@ -32,7 +32,7 @@ static uint32_t g_guard_high;
 static bool g_guard_active;
 static bool g_stack_check_enabled = true;
 
-#if defined(__i386__) && !defined(EXC_HOST_TEST)
+#if defined(__x86_64__) && !defined(EXC_HOST_TEST)
 /* В ядре остановка не возвращается: cli + бесконечный hlt. */
 __attribute__((weak)) void exc_halt(void)
 {
@@ -195,27 +195,31 @@ void exc_get_stats(exc_stats_t *out)
         *out = g_stats;
 }
 
-static void exc_dump_regs(const uint32_t *frame)
+static void exc_dump_regs(const uint64_t *frame)
 {
-    uint32_t v[13];
+    uint64_t v[21];
     uint32_t i;
 
-    for (i = 0; i < 13u; i++)
+    for (i = 0; i < 21u; i++)
         v[i] = frame ? frame[i] : 0;
 
     klog_print(KLOG_EMERG,
-               "![exc] regs eip=0x%x cs=0x%x eflags=0x%x esp=0x%x ebp=0x%x\n",
-               v[10], v[11], v[12], v[3], v[2]);
+               "![exc] regs rip=0x%llx cs=0x%llx rflags=0x%llx rsp=0x%llx rbp=0x%llx\n",
+               (unsigned long long)v[18], (unsigned long long)v[19],
+               (unsigned long long)v[20], (unsigned long long)v[3],
+               (unsigned long long)v[2]);
     klog_print(KLOG_EMERG,
-               "![exc] eax=0x%x ebx=0x%x ecx=0x%x edx=0x%x esi=0x%x edi=0x%x\n",
-               v[7], v[4], v[6], v[5], v[1], v[0]);
+               "![exc] rax=0x%llx rbx=0x%llx rcx=0x%llx rdx=0x%llx rsi=0x%llx rdi=0x%llx\n",
+               (unsigned long long)v[7], (unsigned long long)v[4],
+               (unsigned long long)v[6], (unsigned long long)v[5],
+               (unsigned long long)v[1], (unsigned long long)v[0]);
 }
 
-static exc_result_t exc_fatal(const uint32_t *frame)
+static exc_result_t exc_fatal(const uint64_t *frame)
 {
     exc_dump_regs(frame);
     g_stats.fatal++;
-#if defined(__i386__) && !defined(EXC_HOST_TEST)
+#if defined(__x86_64__) && !defined(EXC_HOST_TEST)
     if (bsod_fatal) {
         uint32_t vector = g_stats.last_vector & 0x1Fu;
         bsod_fatal(0x00000100u | vector, exception_name(vector),
@@ -238,10 +242,10 @@ static void exc_log_segment_error(const char *tag, uint32_t vector, uint32_t err
 }
 
 exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
-                          const uint32_t *frame, uint32_t cr2)
+                          const uint64_t *frame, uint64_t cr2)
 {
     exc_pf_info_t pf;
-    uint32_t esp = frame ? frame[3] : 0;
+    uint64_t esp = frame ? frame[3] : 0;
     bool stack_counted = false;
 
     g_stats.total++;
@@ -249,16 +253,16 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
         g_stats.per_vector[vector]++;
     g_stats.last_vector = vector;
     g_stats.last_err = err_code;
-    g_stats.last_cr2 = cr2;
-    g_stats.last_eip = frame ? frame[10] : 0;
+    g_stats.last_cr2 = (uint32_t)cr2;
+    g_stats.last_eip = frame ? (uint32_t)frame[18] : 0;
 
     /* Переполнение стека видно и до разбора вектора: кадр уже не умещается. */
     if (frame && exc_stack_pointer_overflowed(esp)) {
         g_stats.stack_faults++;
         stack_counted = true;
         klog_print(KLOG_EMERG,
-                   "![exc] stack-overflow: esp=0x%x outside stack [0x%x,0x%x)\n",
-                   esp, g_stack_low, g_stack_high);
+                   "![exc] stack-overflow: esp=0x%llx outside stack [0x%x,0x%x)\n",
+                   (unsigned long long)esp, g_stack_low, g_stack_high);
     }
     if (!exc_stack_canary_intact()) {
         if (!stack_counted) {
@@ -324,7 +328,7 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
             g_stats.stack_faults++;
         exc_log_segment_error("stack-segment-fault", vector, err_code);
         klog_print(KLOG_EMERG,
-                   "![exc] stack-overflow: stack-segment fault (esp=0x%x)\n", esp);
+                   "![exc] stack-overflow: stack-segment fault (esp=0x%llx)\n", (unsigned long long)esp);
         return exc_fatal(frame);
     case EXC_VEC_SEG_NOT_PRESENT:
         exc_log_segment_error("segment-not-present", vector, err_code);
@@ -344,7 +348,7 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
     }
 }
 
-#if defined(__i386__) && !defined(EXC_HOST_TEST)
+#if defined(__x86_64__) && !defined(EXC_HOST_TEST)
 
 extern char _stack_start;
 extern char _stack_end;

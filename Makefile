@@ -1,4 +1,4 @@
-# deltaos Makefile (32-bit protected mode, x86)
+# deltaos Makefile (x86_64 long mode)
 # Собирает загрузочный образ BIOS-диска с разделом FAT32 (`make`)
 # и загрузочный ISO-образ (`make iso`). Запускать можно из любого каталога:
 #   make -f /path/to/deltaos/Makefile iso
@@ -69,26 +69,26 @@ GDB          := gdb
 
 # NASM flags
 NASM_BIN_FLAGS  := -f bin
-NASM_ELF_FLAGS  := -f elf32
+NASM_ELF_FLAGS  := -f elf64
 
-# GCC flags for 32-bit freestanding kernel
-CFLAGS       := -m32 -ffreestanding -nostdlib -Os \
-                -mno-sse -mno-sse2 -mno-mmx -msoft-float \
+# GCC flags for 64-bit freestanding kernel (long mode, link at 0x10000)
+CFLAGS       := -m64 -ffreestanding -nostdlib -Os \
+                -mno-sse -mno-sse2 -mno-mmx -msoft-float -mno-red-zone \
                 -fomit-frame-pointer -fno-stack-protector \
-                -fno-asynchronous-unwind-tables -fno-pie -ffunction-sections -fdata-sections \
+                -fno-asynchronous-unwind-tables -fno-pie -fno-pic -ffunction-sections -fdata-sections \
                 -Wall -Wextra \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel
 
-# LD flags for 32-bit kernel (link at 0x10000)
-LDFLAGS      := -m elf_i386 --gc-sections -T $(SRC_DIR)/kernel/kernel.ld
+# LD flags for 64-bit kernel (link at 0x10000)
+LDFLAGS      := -m elf_x86_64 --gc-sections -T $(SRC_DIR)/kernel/kernel.ld
 
 # Флаги пользовательских ELF-программ (programs/): тот же freestanding
 # набор, но без PIE/PIC — образ линкуется по фиксированному адресу
 # 0x400000 (programs/common/program.ld, или свой program.ld программы)
 # и загружается kernel/elf.c. Каталог самой программы добавляется
 # через -I в правилах объектов ниже (см. OBJECT_RULE).
-PROG_CFLAGS  := -m32 -ffreestanding -nostdlib -Os \
-                -mno-sse -mno-sse2 -mno-mmx \
+PROG_CFLAGS  := -m64 -ffreestanding -nostdlib -Os \
+                -msse -msse2 -mno-mmx -mno-red-zone -msoft-float \
                 -fomit-frame-pointer -fno-stack-protector \
                 -fno-asynchronous-unwind-tables -fno-pie -fno-pic \
                 -fcf-protection=none -ffunction-sections -fdata-sections \
@@ -284,7 +284,7 @@ $(DEVFS_O): $(SRC_DIR)/drivers/filesystem/devfs.c $(SRC_DIR)/drivers/filesystem/
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
-	$(CC) -m32 -c $< -o $@
+	$(CC) -m64 -c $< -o $@
 
 $(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -293,7 +293,7 @@ $(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/idt_asm.o: $(SRC_DIR)/kernel/idt_asm.S | $(KERNEL_DIR)
-	$(CC) -m32 -c $< -o $@
+	$(CC) -m64 -c $< -o $@
 
 $(KERNEL_DIR)/panic.o: $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -311,7 +311,7 @@ $(VBE_TRAMP_BIN): $(VBE_TRAMP_ASM) | $(KERNEL_DIR)
 	$(NASM) -f bin $< -o $@
 
 $(VBE_TRAMP_O): $(VBE_TRAMP_BIN)
-	cd $(KERNEL_DIR) && $(LD) -m elf_i386 -r -b binary vbe_tramp.bin -o vbe_tramp.o
+	cd $(KERNEL_DIR) && $(LD) -m elf_x86_64 -r -b binary vbe_tramp.bin -o vbe_tramp.o
 
 $(VBE_O): $(VBE_C) $(SRC_DIR)/kernel/vbe.h $(SRC_DIR)/boot/bootinfo.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling vbe.c..."
@@ -345,7 +345,7 @@ $(SCHED_O): $(SCHED_C) $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/heap.h $(SRC_
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(SCHED_ASM_O): $(SCHED_ASM) | $(KERNEL_DIR)
-	$(CC) -m32 -c $< -o $@
+	$(CC) -m64 -c $< -o $@
 
 $(SMP_O): $(SMP_C) $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -698,15 +698,15 @@ $(FAT32_BIN): $(FAT32_ASM) $(BOOT_COMMON) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR
 	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) $(FAT32_EXT_FLAGS) $< -o $@
 
 # Загрузчик хранится в файле BOOT.BIN, а не в фиксированных секторах.
-$(BOOT_BIN): $(BOOTLOADER_ASM) $(BOOT_INC_DIR)layout.inc $(BOOT_INC_DIR)gdt.asm $(BOOT_INC_DIR)idt.asm $(BOOT_INC_DIR)print.asm $(BOOT_INC_DIR)vbe.asm $(BOOT_INC_DIR)biosinfo.asm $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(BOOT_BIN): $(BOOTLOADER_ASM) $(BOOT_INC_DIR)layout.inc $(BOOT_INC_DIR)gdt.asm $(BOOT_INC_DIR)idt.asm $(BOOT_INC_DIR)print.asm $(BOOT_INC_DIR)vbe.asm $(BOOT_INC_DIR)biosinfo.asm $(BOOT_INC_DIR)longmode.asm $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) $< -o $@
 
 # Загрузочный образ для CD (El Torito): ровно один CD-сектор, ядро читает
 # напрямую с CD по EDD, без MBR/FAT32 — см. boot/iso_boot.asm.
-$(ISO_BOOT_BIN): $(SRC_DIR)/boot/iso_boot.asm $(BOOT_COMMON) $(BOOT_INC_DIR)gdt.asm $(BOOT_INC_DIR)idt.asm $(BOOT_INC_DIR)vbe.asm $(BOOT_INC_DIR)biosinfo.asm $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_BOOT_BIN): $(SRC_DIR)/boot/iso_boot.asm $(BOOT_COMMON) $(BOOT_INC_DIR)gdt.asm $(BOOT_INC_DIR)idt.asm $(BOOT_INC_DIR)vbe.asm $(BOOT_INC_DIR)biosinfo.asm $(BOOT_INC_DIR)longmode.asm $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) $< -o $@
 
-# 3) Kernel entry point (32-bit asm)
+# 3) Kernel entry point (64-bit asm)
 $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	@echo "🔨 Assembling kernel entry..."
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
@@ -728,7 +728,7 @@ $(POWER_O): $(POWER_C) $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/vide
 	@echo "🔨 Compiling power.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(ACPI_O): $(ACPI_C) $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/pic.h | $(KERNEL_DIR)
+$(ACPI_O): $(ACPI_C) $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/pic.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling acpi.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -765,7 +765,7 @@ $(USB_KBD_O): $(USB_KBD_C) $(SRC_DIR)/drivers/usb/usb_keyboard.h $(SRC_DIR)/driv
 # Линковка ядра
 $(KERNEL_ELF): $(KERNEL_OBJECTS) $(SRC_DIR)/kernel/kernel.ld | $(KERNEL_DIR)
 	@echo "🔗 Linking kernel..."
-	$(LD) $(LDFLAGS) $(KERNEL_OBJECTS) `$(CC) -m32 -print-libgcc-file-name` -o $@
+	$(LD) $(LDFLAGS) $(KERNEL_OBJECTS) `$(CC) -m64 -print-libgcc-file-name` -o $@
 
 # Конвертация ELF в бинарный формат
 $(KERNEL_BIN): $(KERNEL_ELF)
@@ -823,7 +823,7 @@ $(BUILD_DIR)/efi_main.o: $(EFI_DIR)/main.c $(EFI_DIR)/efi.h $(SRC_DIR)/boot/boot
 	@command -v $(CLANG_EFI) >/dev/null 2>&1 || { echo "Нужен clang для сборки UEFI-загрузчика"; exit 1; }
 	$(CLANG_EFI) $(EFI_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/efi_pm32.o: $(EFI_DIR)/pm32.S | $(BUILD_DIR)
+$(BUILD_DIR)/efi_pm32.o: $(EFI_DIR)/pm32.S $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	$(CLANG_EFI) --target=x86_64-windows -ffreestanding -c $< -o $@
 
 $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
@@ -917,15 +917,15 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(MAKEFILE_DIR)/Mak
 # программы (объект: distr/programs/$(1)/<basename>.o).
 define OBJECT_RULE
 $(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(SRC_DIR)/kernel/syscall.h | $(PROG_BUILD_DIR)/$(1)
-	$(if $(filter %.c,$(2)),$(CC) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m32 -fno-pie -fno-pic -c $$< -o $$@)
+	$(if $(filter %.c,$(2)),$(CC) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m64 -fno-pie -fno-pic -c $$< -o $$@)
 endef
 
 # Линковка одной программы $(1) -> programs/$(1).elf (+ все её объекты).
 define PROGRAM_TEMPLATE
-$(PROGRAMS_DIR)/$(1).elf: $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(call program_ldscript,$(1))
+$(PROGRAMS_DIR)/$(1).elf: $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(call program_ldscript,$(1)) $(MAKEFILE_DIR)/Makefile
 	@mkdir -p $$(dir $$@)
 	@echo "🔗 Linking programs/$(1).elf..."
-	$(LD) -m elf_i386 -T $(call program_ldscript,$(1)) --gc-sections $(call program_objs,$(1)) $(call program_common_objs,$(1)) `$(CC) -m32 -print-libgcc-file-name` -o $$@
+	$(LD) -m elf_x86_64 -T $(call program_ldscript,$(1)) --gc-sections $(call program_objs,$(1)) $(call program_common_objs,$(1)) `$(CC) -m64 -print-libgcc-file-name` -o $$@
 	@ls -lh $$@
 $(foreach s,$(call program_srcs,$(1)),$(eval $(call OBJECT_RULE,$(1),$(s))))
 endef
@@ -945,10 +945,10 @@ $(PROG_BUILD_DIR)/common/libdelta.o: $(PROG_COMMON_DIR)/libdelta.c $(PROG_COMMON
 $(PROG_BUILD_DIR)/common/deltaipc.o: $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/ipc.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
-$(PROG_BUILD_DIR)/common/crt0.o: $(PROG_COMMON_DIR)/crt0.S | $(PROG_BUILD_DIR)/common
-	$(CC) -m32 -fno-pie -fno-pic -c $< -o $@
+$(PROG_BUILD_DIR)/common/crt0.o: $(PROG_COMMON_DIR)/crt0.S $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) -m64 -fno-pie -fno-pic -c $< -o $@
 
-$(PROG_BUILD_DIR)/common/string.o: $(SRC_DIR)/drivers/filesystem/fatfs/string.c $(SRC_DIR)/drivers/filesystem/fatfs/string.h | $(PROG_BUILD_DIR)/common
+$(PROG_BUILD_DIR)/common/string.o: $(SRC_DIR)/drivers/filesystem/fatfs/string.c $(SRC_DIR)/drivers/filesystem/fatfs/string.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
 $(PROG_BUILD_DIR) $(PROG_BUILD_DIR)/common:
@@ -974,7 +974,7 @@ clean:
 # Help
 # =============================================================================
 help:
-	@echo "deltaos - Simple x86 OS (32-bit protected mode)"
+	@echo "deltaos - Simple x86_64 OS (long mode)"
 	@echo ""
 	@echo "Usage: make [target]"
 	@echo ""

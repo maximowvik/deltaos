@@ -249,14 +249,14 @@ struct sys_mouse_info {
  * syscall_dispatch() reads arguments from arg1..arg5 and writes the
  * result into eax. */
 struct syscall_regs {
-    uint32_t edi;
-    uint32_t esi;
-    uint32_t ebp;
-    uint32_t esp; /* pushal's saved ESP (unused) */
-    uint32_t ebx;
-    uint32_t edx;
-    uint32_t ecx;
-    uint32_t eax;
+    uint64_t edi;
+    uint64_t esi;
+    uint64_t ebp;
+    uint64_t esp; /* dummy saved RSP (unused) */
+    uint64_t ebx;
+    uint64_t edx;
+    uint64_t ecx;
+    uint64_t eax;
 };
 
 /* Install the (single) IDT gate for int 0x80. Called once from main()

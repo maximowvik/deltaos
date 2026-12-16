@@ -49,7 +49,7 @@ void ipc_signal_deliver(int pid);
 /* --- Shared memory ----------------------------------------------------- */
 int ipc_shm_create(uint32_t key, uint32_t size);
 int ipc_shm_get_info(int id, uint32_t *size_out, uint32_t *pages_out,
-                     uint32_t *phys_out);
+                     uint64_t *phys_out);
 int ipc_shm_add_attach(int id, int pid, uint32_t virt);
 int ipc_shm_find_attach(int pid, uint32_t virt, int *id_out,
                         uint32_t *pages_out);

@@ -12,9 +12,12 @@
   и El Torito ISO; текстовый старт 80×25 (`boot/vbe.asm`), переключение
   в VBE 1024×748/1024×768 в ядре (`kernel/vbe.c`, `kernel/vbe_tramp.asm`),
   E820/RSDP (`boot/biosinfo.asm`).
-- [Переход в защищённый режим](1.1.2-protected-mode.md) — `mov_to_pm`
-  на BIOS-пути и `uefi_enter_pm32` на UEFI-пути; контракт `entry.asm`.
-- [GDT](1.1.2-gdt.md) — `boot/gdt.asm`, селекторы `0x08/0x10`.
+- [Переход в long mode](1.1.2-protected-mode.md) — BIOS/ISO:
+  `boot/longmode.asm` (4-уровневые таблицы по `0x90000`, `EFER.LME`,
+  `CR0.PG`, GDT64); UEFI: `boot/efi/pm32.S` остаётся в long mode и
+  переключает CR3 на собственные identity-таблицы; контракт `entry.asm`.
+- [GDT](1.1.2-gdt.md) — `boot/gdt.asm`, селекторы `0x08/0x10`
+  (64-битный код `L=1` и flat data).
 - [IDT](1.1.2-idt.md) — временная `boot/idt.asm` и полная
   `kernel/idt.c`/`idt_asm.S`, вектор `0x80`.
 
@@ -28,15 +31,18 @@
 ## Пункт 1.2.1 «Физическая память»
 
 - [Physical memory allocator](1.2.1-physmem.md) — `kernel/physmem.c`;
-  нормализованная карта памяти от загрузчиков (`memmap_*` в `boot_info`,
-  таблица по `MEMMAP_ADDR` 0x6000), bitmap-аллокатор страниц от 1 MiB,
-  метка `Y` в debugcon при успешной инициализации.
+  64-битная нормализованная карта памяти от загрузчиков (`memmap_*` в
+  `boot_info`, `mem_region_t` по `MEMMAP_ADDR` 0x6000), bitmap-аллокатор
+  страниц от 1 MiB с поддержкой RAM выше 4 ГиБ, метка `Y` в debugcon;
+  `physmem_installed_bytes()` считает установленную RAM суммой usable-регионов.
 
 ## Пункт 1.2.2 «Виртуальная память»
 
 - [Virtual memory / paging / CoW](1.2.2-vmem.md) — `kernel/vmem.c`;
-  двухуровневые таблицы 4 KiB без железа (хост-тестируемо), полная
-  identity-карта 4 GiB + CR3/CR0.PG|WP в ядре, refcount'ы кадров, метка `V` в debugcon
+  4-уровневые таблицы x86_64 (PML4/PDPT/PD/PT, 4 KiB, хост-тестируемо),
+  identity-карта RAM (низкие 2 МиБ постранично, далее 2-МиБ страницы,
+  участок 4–8 МиБ оставлен под ELF), поддержка RAM выше 4 GiB,
+  CR3/CR0.PG|WP в ядре, refcount'ы кадров, метка `V` в debugcon
   после `Y` (`v` — paging недоступен), обработчик #PF разрешает только
   CoW-записи, команда shell `vmem`.
 
@@ -76,7 +82,7 @@
 - [Базовый вытесняющий планировщик](1.4.1-scheduler.md) —
   `kernel/sched.{h,c}`, `kernel/sched_asm.S`: PCB на 8 слотов,
   состояния `FREE/READY/RUNNING/TERMINATED`, round-robin с квантом 2 тика,
-  переключение через сохранённый `pushal`-кадр в `idt_common_stub`,
+  переключение через сохранённый 64-битный кадр в `idt_common_stub`,
   таймерная преемпция из IRQ0 (`sched_tick()`), кооперативный yield
   через `int 0x81` и `SYS_YIELD`, `SYS_GETPID`; команды shell `sched`
   и `schedtest`, тесты `test-sched` и `test-sched-qemu`.
@@ -239,7 +245,10 @@
   вызываемый из `panic()`, фатальных исключений и `SYS_BSOD=127`; на BSOD
   работают Ctrl+Alt+Del (перезагрузка) и ACPI-сигнал выключения; программа
   `programs/bsod/` (`/programs/debug/bsod.elf [code]`); тест
-  `make test-bsod-qemu`.
+  `make test-bsod-qemu`. ACPI-драйвер `drivers/acpi/acpi.c` входит в
+  ACPI-режим через `FADT.SMI_CMD/ACPI_ENABLE` с ожиданием `SCI_EN`,
+  разбирает XSDT/RSDT, DSDT/SSDT `_S5`, настраивает level-trigger SCI в
+  ELCR, обрабатывает PWRBTN и выполняет двухфазное S5-выключение.
 
 ## Драйверы: структура и USB-клавиатура
 

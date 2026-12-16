@@ -9,7 +9,8 @@
  * до включения прерываний где-либо. */
 void idt_init(void);
 
-/* Вызывается из idt_common_stub: regs — кадр pushal (EDI первым). */
-void idt_exception_handler(uint32_t vector, uint32_t err_code, uint32_t *regs);
+/* Вызывается из 64-битного idt_common_stub: regs — 21-qword кадр:
+ * rdi..rax, r8..r15, vector, errcode, rip, cs, rflags. */
+void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs);
 
 #endif

@@ -111,9 +111,8 @@ mov_to_pm:
   or eax, 1
   mov cr0, eax
 
-  ; Far jump to kernel at 0x10000 using flat code segment (selector 8)
-  ; Must use dword to get a 32-bit offset (jmp word truncates 0x10000 -> 0x0000)
-  jmp dword CODE_SEG:KERNEL_ADDR
+  ; Переход в long mode через 32-битный код загрузчика (см. longmode.asm).
+  jmp dword CODE_SEG:enter_long_mode
 
 ; Эти две константы заменяет tools/make_iso.py при сборке ISO.
 ; Значения должны оставаться уникальными 4-байтными сигнатурами в образе.
@@ -136,6 +135,7 @@ vbe_fail       db 'VBE graphics unavailable, using VGA text mode', 13, 10, 0
 %include "idt.asm"
 %include "print.asm"
 %include "disk.asm"
+%include "longmode.asm"
 
 ; El Torito в режиме no-emulation загружает образ целиком одним extent'ом;
 ; образ обязан уместиться в один CD-сектор (иначе NASM упадёт на times).

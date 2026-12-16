@@ -1,22 +1,7 @@
-; kernel/vbe_tramp.asm — 32-bit protected-mode -> real-mode -> BIOS VBE call.
-;
-; The blob is position-fixed at 0x1000, copied there by
-; kernel/vbe.c and called as a flat 32-bit function. It saves the protected
-; mode state, switches to real mode, asks VBE BIOS for a 1024x748 LFB mode
-; (falling back to standard 1024x768; 32 bpp preferred, then 8 bpp), and
-; returns to protected mode with the original GDT/IDT/paging restored.
-;
-; Shared data block (DS=0 real mode, flat protected mode):
-;   0x1A00  req_width  (word)   input
-;   0x1A02  req_height (word)   input
-;   0x1A04  status     (word)   out: 1 ok, 0 fail
-;   0x1A06  mode       (word)   out: chosen VBE mode (without LFB bit)
-;   0x1A08  width      (word)   out
-;   0x1A0A  height     (word)   out
-;   0x1A0C  bpp        (word)   out
-;   0x1A0E  pitch      (word)   out: bytes per scanline
-;   0x1A10  fb_addr    (dword)  out: physical linear framebuffer address
-;   0x1A14..0x1A1E scratch for real-mode scanner.
+; kernel/vbe_tramp.asm — вызов VBE BIOS из 64-битного ядра.
+; Блоб фиксирован по физическому адресу 0x1000 (identity-карта), поэтому
+; код и данные доступны и в long mode, и в compatibility/protected/real mode.
+; Состояние long mode (GDT/IDT/CR0/стек) сохраняется и восстанавливается.
 
 %define VBE_DATA      0x1A00
 %define VBE_REQ_W     0x1A00
@@ -39,21 +24,37 @@
 %define VBE_MODE_ADDR 0x1800
 %define BOOT_REAL_SP  0x7A00
 
-BITS 32
+BITS 64
 ORG 0x1000
 
 vbe_tramp_start:
-    pushfd
+    pushfq
     cli
-    pushad
-    mov [saved_esp], esp
-    mov eax, cr0
+    push rbp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [saved_rsp], rsp
+    mov rax, cr0
     mov [saved_cr0], eax
     sgdt [saved_gdtr]
     sidt [saved_idtr]
+    lgdt [temp_gdtr64]
+    jmp far [rel compat_ptr]
 
-    ; Disable paging before leaving protected mode. The copied blob and
-    ; kernel stack are identity-mapped below 1 MiB.
+BITS 32
+pm32_compat:
+    mov ax, 0x20
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    mov esp, BOOT_REAL_SP
+
+    ; Выключить paging и перейти к старому 32->16->real пути.
     mov eax, cr0
     and eax, 0x7FFFFFFF
     mov cr0, eax
@@ -282,22 +283,30 @@ pm32_entry:
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    lgdt [saved_gdtr]
-    lidt [saved_idtr]
-    jmp 0x08:return32
+    lgdt [saved_gdtr]          ; kernel GDT (64-bit code @0x08), low 32 base
+    ; Восстановить CR0 (PG|PE|WP) и вернуться в long mode.
+    mov eax, [saved_cr0]
+    mov cr0, eax
+    jmp dword 0x08:return64
 
-return32:
+BITS 64
+return64:
+    lgdt [saved_gdtr]
     mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    mov eax, [saved_cr0]
-    mov cr0, eax
-    mov esp, [saved_esp]
-    popad
-    popfd
+    lidt [saved_idtr]
+    mov rsp, [saved_rsp]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    popfq
     ret
 
 align 8
@@ -319,11 +328,18 @@ temp_gdt_end:
 temp_gdtr:
     dw temp_gdt_end - temp_gdt - 1
     dd temp_gdt
+temp_gdtr64:
+    dw temp_gdt_end - temp_gdt - 1
+    dq temp_gdt
+compat_ptr:
+    dq pm32_compat
+    dw 0x18
 
-saved_esp:  dd 0
+align 8
+saved_rsp:  dq 0
 saved_cr0:  dd 0
-saved_gdtr: times 6 db 0
-saved_idtr: times 6 db 0
+saved_gdtr: times 10 db 0
+saved_idtr: times 10 db 0
 real_idtr:
     dw 0x03FF
     dd 0x00000000
