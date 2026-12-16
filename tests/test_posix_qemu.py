@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
 if SCALE <= 0:
     raise SystemExit("TIMEOUT_SCALE must be positive")
-QEMU = os.environ.get("QEMU", "qemu-system-i386")
+QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 PROMPT = rb"deltaos> "
 
 

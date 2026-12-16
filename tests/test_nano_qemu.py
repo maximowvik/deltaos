@@ -19,7 +19,7 @@ import test_status_qemu as T
 
 ROOT = Path(__file__).resolve().parent.parent
 SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
-QEMU = os.environ.get("QEMU", "qemu-system-i386")
+QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 PROMPT = b"deltaos> "
 
 

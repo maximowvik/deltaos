@@ -63,7 +63,8 @@ CC           := gcc
 LD           := ld
 OBJCOPY      := objcopy
 DD           := dd
-QEMU         := qemu-system-i386
+QEMU         := qemu-system-x86_64
+QEMU_MEM     ?= 4096
 PYTHON       := python3
 GDB          := gdb
 
@@ -109,7 +110,7 @@ DATA_DRIVE :=
 endif
 
 # Для headless-проверок используйте make run-headless.
-QEMU_FLAGS   := -m 256 -display gtk -vga std $(QEMU_FLAGS_EXTRA)
+QEMU_FLAGS   := -m $(QEMU_MEM) -display gtk -vga std $(QEMU_FLAGS_EXTRA)
 
 # Образ диска: MBR, затем FAT32 с BOOT.BIN и KERNEL.BIN в корне.
 FAT32_PART_LBA     := 2048
@@ -636,7 +637,7 @@ qemu: run
 # Headless-прогон (для CI / проверки без дисплея)
 run-headless: $(DISK_IMG)
 	@echo "▶️  Starting QEMU (headless)..."
-	@$(QEMU) $(BOOT_DRIVE) $(DATA_DRIVE) -m 256 -display none -vga std \
+	@$(QEMU) $(BOOT_DRIVE) $(DATA_DRIVE) -m $(QEMU_MEM) -display none -vga std \
 	    -debugcon stdio $(QEMU_FLAGS_EXTRA)
 
 # ISO-образ и запуск с него (BIOS, CD-ROM). Работает из любого каталога:

@@ -2,7 +2,7 @@
 """Headless status-bar and shell integration test; only Python stdlib is needed.
 
 Run from any directory: python3 tests/test_status_qemu.py
-Requires make, nasm, a 32-bit-capable GCC/binutils, and qemu-system-i386.
+Requires make, nasm, a x86_64 GCC/binutils, and qemu-system-x86_64.
 QEMU and TIMEOUT_SCALE can be set in the environment. The build, FAT32 disk,
 serial log, QMP socket and screenshots live in a temporary directory; no data
 image is attached. TIMEOUT_SCALE increases timeouts on slower CI machines.
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
 if SCALE <= 0:
     raise SystemExit("TIMEOUT_SCALE must be positive")
-QEMU = os.environ.get("QEMU", "qemu-system-i386")
+QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 PROMPT = b"deltaos> "
 PROMPT_PREFIX_RE = re.compile(rb"\[[^\[\]\r\n]*\] deltaos> $")
 CELL_HEIGHT = 24

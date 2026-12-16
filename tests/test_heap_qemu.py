@@ -2,7 +2,7 @@
 """Kernel heap (TODO 1.2.3) boot integration test.
 
 Builds the FAT32 disk image with `make all` (into a temporary BUILD_DIR),
-boots it under qemu-system-i386 with SeaBIOS, and checks via debugcon
+boots it under qemu-system-x86_64 with SeaBIOS, and checks via debugcon
 (port 0xE9) the ordered stage markers of the boot chain ending in the new
 heap marker:
 
@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
 if SCALE <= 0:
     raise SystemExit("TIMEOUT_SCALE must be positive")
-QEMU = os.environ.get("QEMU", "qemu-system-i386")
+QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 MARKERS = b"GMAPKCYVH"
 HEAP_LOG = re.compile(
     rb"\[heap\] slab allocator on: \d+ slabs, \d+/\d+ objects, "

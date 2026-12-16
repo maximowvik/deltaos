@@ -2,7 +2,7 @@
 """Force the kernel's VGA-text fallback in a temporary build and test it.
 
 Run: python3 tests/test_status_text_qemu.py
-Requires Python 3, make, nasm, 32-bit-capable GCC/binutils and qemu-system-i386.
+Requires Python 3, make, nasm, x86_64 GCC/binutils and qemu-system-x86_64.
 QEMU and TIMEOUT_SCALE have the same meanings as in test_status_qemu.py.
 Only temporary copies of the shared VBE include and the bootloader are
 patched; no project disk is attached.

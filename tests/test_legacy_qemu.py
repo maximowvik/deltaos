@@ -2,7 +2,7 @@
 """Legacy (BIOS) boot integration test: HDD/FAT32 and ISO/El Torito paths.
 
 Builds both images with `make all iso` (into a temporary BUILD_DIR), boots
-each under qemu-system-i386 with SeaBIOS, and checks via debugcon (port
+each under qemu-system-x86_64 with SeaBIOS, and checks via debugcon (port
 0xE9) the ordered stage markers of the legacy boot chain:
 
     G  VBE switch enabled later by kernel before shell
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
 if SCALE <= 0:
     raise SystemExit("TIMEOUT_SCALE must be positive")
-QEMU = os.environ.get("QEMU", "qemu-system-i386")
+QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 MARKERS = b"GMAPKC"
 
 
