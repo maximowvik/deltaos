@@ -8,9 +8,10 @@
 | `drivers/input/` | Ввод: клавиатуры, мыши, touchscreen | PS/2-клавиатура (`keyboard/`), PS/2-мышь (`mouse/`) |
 | `drivers/block/` | Блочные устройства: SATA/AHCI, NVMe, USB storage | Каталог класса; существующие реализации ATA/ATAPI, AHCI и floppy пока находятся в `drivers/storage/` |
 | `drivers/net/` | Сетевые устройства: Ethernet, Wi-Fi, Bluetooth | Каталог класса; встроенный loopback `lo` пока находится в `kernel/lcompat_types.c` |
-| `drivers/gpu/` | Графика: DRM/KMS-драйверы GPU | Каталог класса; VGA/framebuffer-бэкенд пока находится в `drivers/video/` |
-| `drivers/audio/` | Звук: HDA, USB Audio | Каталог класса; встроенный `sndnull` пока находится в `kernel/lcompat_types.c` |
+| `drivers/gpu/` | Графика: DRM/KMS-драйверы GPU | `qemu-vga/` — внешний драйвер QEMU std VGA (Bochs VBE); VGA/framebuffer-бэкенд ядра пока в `drivers/video/` |
+| `drivers/audio/` | Звук: HDA, USB Audio | `qemu-ac97/`, `intel-hda/` (универсальный HDA), `es1371/` (ES1370/1371/1373), `sb16/`; встроенный `sndnull` в `kernel/lcompat_types.c` |
 | `drivers/usb/` | USB-контроллеры и устройства | UHCI-хост и HID boot-клавиатура (`usb_keyboard.c`) |
+| `drivers/virt/` | Виртуальные устройства гипервизоров | `vboxguest/` — внешний драйвер Oracle VirtualBox VMMDev (`80EE:CAFE`) |
 
 Вспомогательные подсистемы и существующие пути:
 
@@ -36,4 +37,12 @@
 проверяет пакеты и загружает их через `lcompat`/`usrdrv`; ошибки пакета,
 sandbox-нарушения и падения драйверов приводят к BSOD. Пустой
 `/system/drivers/` — штатный режим работы shell на встроенных драйверах.
-Подробности: `Documents/os/2.3.2-driver-packages.md`.
+Системные внешние драйверы: `qemu-vga` (`drivers/gpu/qemu-vga/`),
+`qemu-ac97` (`drivers/audio/qemu-ac97/`), `vboxguest`
+(`drivers/virt/vboxguest/`), `vboxvideo` (`drivers/gpu/vboxvideo/`),
+`intel-hda` (`drivers/audio/intel-hda/`), `es1371`
+(`drivers/audio/es1371/`) и `sb16` (`drivers/audio/sb16/`).
+Подробности: `Documents/os/2.3.2-driver-packages.md`,
+`Documents/os/2.3.3-qemu-drivers.md`,
+`Documents/os/2.3.4-vbox-drivers.md`,
+`Documents/os/2.3.5-audio-drivers.md`.

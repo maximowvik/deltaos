@@ -2,9 +2,11 @@
 """QEMU integration test for external driver packages (/system/drivers).
 
 Scenarios:
-  * empty /system/drivers: shell starts with built-in kernel drivers only;
-  * valid package: okdrv.drv + driver_manifest.json + okdrv.conf + extra file loaded
-    at boot, runs and is visible via `drivers`;
+  * empty /system/drivers (системные пакеты удалены): shell starts with
+    built-in kernel drivers only;
+  * valid package: базовые qemu-ac97/qemu-vga + okdrv.drv +
+    driver_manifest.json + okdrv.conf + extra file loaded at boot, runs and
+    is visible via `drivers` (count=8);
   * legacy package: manifest.json (без driver_manifest.json) загружается
     как fallback;
   * broken manifest / broken ELF -> BSOD DRIVER_PACKAGE_INVALID (0xC0);
@@ -72,8 +74,20 @@ def stop_vm(process, qmp, log):
         log.close()
 
 
+def clear_system_drivers(image):
+    subprocess.run(["mdeltree", "-i", f"{image}@@{PART_OFFSET}",
+                    "::system/drivers"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def inject_package(image, name, files):
     volume = f"{image}@@{PART_OFFSET}"
+    subprocess.run(["mmd", "-i", volume, "::system"],
+                   check=False, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    subprocess.run(["mmd", "-i", volume, "::system/drivers"],
+                   check=False, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
     subprocess.run(["mmd", "-i", volume, f"::system/drivers/{name}"],
                    check=False, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
@@ -90,6 +104,7 @@ def package_files(directory):
 def scenario_empty(directory, base):
     disk = directory / "disk-empty.img"
     shutil.copyfile(base, disk)
+    clear_system_drivers(disk)
     process, qmp, guest, log, _serial = start_vm(directory, disk, "empty")
     try:
         guest.wait_for(PROMPT, seconds=90)
@@ -115,10 +130,24 @@ def scenario_valid(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("drivers")
-        check(b"DRIVERS: count=1" in out,
-              f"valid package not reported: {out!r}")
+        check(b"DRIVERS: count=8" in out,
+              f"system+test packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"okdrv metadata/state missing: {out!r}")
+        check(b"qemu-ac97 1.0.0 type=3 state=RUNNING" in out,
+              f"qemu-ac97 missing from drivers: {out!r}")
+        check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
+              f"qemu-vga missing from drivers: {out!r}")
+        check(b"vboxguest 1.0.0 type=0 state=RUNNING" in out,
+              f"vboxguest missing from drivers: {out!r}")
+        check(b"vboxvideo 1.0.0 type=2 state=RUNNING" in out,
+              f"vboxvideo missing from drivers: {out!r}")
+        check(b"intel-hda 1.0.0 type=3 state=RUNNING" in out,
+              f"intel-hda missing from drivers: {out!r}")
+        check(b"es1371 1.0.0 type=3 state=RUNNING" in out,
+              f"es1371 missing from drivers: {out!r}")
+        check(b"sb16 1.0.0 type=3 state=RUNNING" in out,
+              f"sb16 missing from drivers: {out!r}")
         check(b"conf=okdrv.conf" in out,
               f"manifest conf not reported: {out!r}")
         out = guest.type_command("ls /system/drivers/okdrv")
@@ -146,7 +175,7 @@ def scenario_legacy(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("drivers")
-        check(b"DRIVERS: count=1" in out,
+        check(b"DRIVERS: count=8" in out,
               f"legacy manifest package not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"legacy manifest metadata/state missing: {out!r}")

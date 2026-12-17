@@ -9,7 +9,7 @@
 #include "kernel/syscall.h"
 
 extern int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
-extern void delta_sleep(unsigned milliseconds);
+extern void delta_yield(void);
 
 extern const delta_driver_desc_t delta_driver_descriptor;
 
@@ -27,7 +27,7 @@ int delta_main(unsigned arg)
     for (;;) {
         if (delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0) >= 0)
             break;
-        delta_sleep(20);
+        delta_yield();
     }
     if (desc->exit)
         desc->exit();

@@ -1005,6 +1005,61 @@ int delta_lxmod_info(const char *name, struct sys_lxmod_info *out)
                      (uint32_t)(uintptr_t)out);
 }
 
+int delta_drv_pci_find(unsigned vendor, unsigned device)
+{
+    return sys_call2(SYS_DRV_PCI_FIND, vendor, device);
+}
+
+int delta_drv_pci_find_class(unsigned class_code, unsigned index)
+{
+    return sys_call2(SYS_DRV_PCI_FIND_CLASS, class_code, index);
+}
+
+uint32_t delta_drv_pci_read(unsigned packed, unsigned offset)
+{
+    return (uint32_t)sys_call2(SYS_DRV_PCI_READ, packed, offset);
+}
+
+int delta_drv_pci_write(unsigned packed, unsigned offset, uint32_t value)
+{
+    return sys_call3(SYS_DRV_PCI_WRITE, packed, offset, value) == 0 ? 0 : -1;
+}
+
+int delta_drv_io_read(unsigned port, unsigned width)
+{
+    return sys_call2(SYS_DRV_IO_READ, port, width);
+}
+
+int delta_drv_io_write(unsigned port, unsigned width, uint32_t value)
+{
+    return sys_call3(SYS_DRV_IO_WRITE, port, width, value) == 0 ? 0 : -1;
+}
+
+void *delta_drv_mmio_map(uint64_t phys, unsigned length)
+{
+    uint32_t addr = (uint32_t)sys_call3(SYS_DRV_MMIO_MAP,
+                                        (uint32_t)(phys & 0xFFFFFFFFu),
+                                        (uint32_t)(phys >> 32), length);
+    return (void *)(uintptr_t)addr;
+}
+
+void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out)
+{
+    uint32_t addr = (uint32_t)sys_call2(SYS_DRV_DMA_ALLOC, length,
+                                        (uint32_t)(uintptr_t)phys_out);
+    return (void *)(uintptr_t)addr;
+}
+
+int delta_drv_fb_get(struct sys_drv_fb_info *out)
+{
+    return sys_call1(SYS_DRV_FB_GET, (uint32_t)(uintptr_t)out);
+}
+
+int delta_drv_fb_set(const struct sys_drv_fb_info *info)
+{
+    return sys_call1(SYS_DRV_FB_SET, (uint32_t)(uintptr_t)info) == 0 ? 0 : -1;
+}
+
 /* Devices and block devices (TODO 1.7.5). */
 static blockdev_info_t g_blockdev_info;
 

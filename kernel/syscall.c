@@ -33,6 +33,8 @@
 #include "driver.h"
 #include "usrdrv.h"
 #include "lcompat.h"
+#include "drivers/bus/pci.h"
+#include "boot/bootinfo.h"
 #include "bsod.h"
 #include "shell.h"
 #include "selftest.h"
@@ -73,6 +75,151 @@ static void serial_write(const char *s)
         while (!(ser_inb(0x3F8 + 5) & 0x20)) { }
         ser_outb(0x3F8, (uint8_t)*s++);
     }
+}
+
+/* Hardware access for external user-space drivers (driver_id > 0). */
+static void sys_outb(uint16_t port, uint8_t value);
+static uint8_t sys_inb(uint16_t port);
+
+static inline uint16_t sys_inw(uint16_t port)
+{
+    uint16_t val;
+    __asm__ volatile("inw %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+static inline uint32_t sys_inl(uint16_t port)
+{
+    uint32_t val;
+    __asm__ volatile("inl %1, %0" : "=a"(val) : "Nd"(port));
+    return val;
+}
+
+static inline void sys_outw(uint16_t port, uint16_t val)
+{
+    __asm__ volatile("outw %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline void sys_outl(uint16_t port, uint32_t val)
+{
+    __asm__ volatile("outl %0, %1" : : "a"(val), "Nd"(port));
+}
+
+typedef struct sys_pci_find_ctx {
+    uint16_t vendor;
+    uint16_t device;
+    int found;
+    unsigned packed;
+} sys_pci_find_ctx_t;
+
+static void sys_pci_find_cb(unsigned bus, unsigned device, unsigned function,
+                            void *ctx)
+{
+    sys_pci_find_ctx_t *c = (sys_pci_find_ctx_t *)ctx;
+
+    if (!c || c->found)
+        return;
+    if (pci_config_read16(bus, device, function, 0x00) != c->vendor ||
+        pci_config_read16(bus, device, function, 0x02) != c->device)
+        return;
+    c->found = 1;
+    c->packed = ((bus & 0xFFu) << 16) | ((device & 0x1Fu) << 8) |
+                (function & 0x07u);
+}
+
+static int sys_drv_pci_find(unsigned vendor, unsigned device)
+{
+    sys_pci_find_ctx_t ctx = { 0, 0, 0, 0 };
+
+    if (vendor > 0xFFFFu || device > 0xFFFFu)
+        return -1;
+    ctx.vendor = (uint16_t)vendor;
+    ctx.device = (uint16_t)device;
+    (void)pci_enumerate(sys_pci_find_cb, &ctx);
+    return ctx.found ? (int)ctx.packed : -1;
+}
+
+typedef struct {
+    unsigned class_code;
+    unsigned index;
+    unsigned seen;
+    int found;
+    unsigned packed;
+} sys_pci_find_class_ctx_t;
+
+static void sys_pci_find_class_cb(unsigned bus, unsigned device,
+                                  unsigned function, void *ctx)
+{
+    sys_pci_find_class_ctx_t *c = (sys_pci_find_class_ctx_t *)ctx;
+    uint32_t class_reg;
+    unsigned code;
+
+    if (!c || c->found)
+        return;
+    class_reg = pci_config_read32(bus, device, function, 0x08);
+    code = (class_reg >> 8) & 0xFFFFFFu;
+    if (code != c->class_code)
+        return;
+    if (c->seen++ != c->index)
+        return;
+    c->found = 1;
+    c->packed = ((bus & 0xFFu) << 16) | ((device & 0x1Fu) << 8) |
+                (function & 0x07u);
+}
+
+static int sys_drv_pci_find_class(unsigned class_code, unsigned index)
+{
+    sys_pci_find_class_ctx_t ctx;
+
+    if (class_code > 0xFFFFFFu || index > 255u)
+        return -1;
+    ctx.class_code = class_code;
+    ctx.index = index;
+    ctx.seen = 0;
+    ctx.found = 0;
+    ctx.packed = 0;
+    (void)pci_enumerate(sys_pci_find_class_cb, &ctx);
+    return ctx.found ? (int)ctx.packed : -1;
+}
+
+static int sys_drv_pci_valid(unsigned packed, unsigned offset)
+{
+    unsigned bus = (packed >> 16) & 0xFFu;
+    unsigned dev = (packed >> 8) & 0xFFu;
+    unsigned fn = packed & 0x07u;
+
+    if (packed > 0xFFFFFFu || dev >= 32u || (offset & 3u) != 0 ||
+        offset > 0xFCu)
+        return 0;
+    (void)bus;
+    (void)fn;
+    return 1;
+}
+
+static uint32_t sys_drv_io_read(unsigned port, unsigned width)
+{
+    if (port > 0xFFFFu || (width != 1u && width != 2u && width != 4u) ||
+        port + width > 0x10000u)
+        return (uint32_t)-1;
+    if (width == 1u)
+        return sys_inb((uint16_t)port);
+    if (width == 2u)
+        return sys_inw((uint16_t)port);
+    return sys_inl((uint16_t)port);
+}
+
+static int sys_drv_io_write(unsigned port, unsigned width, uint32_t value)
+{
+    if (port > 0xFFFFu || (width != 1u && width != 2u && width != 4u) ||
+        port + width > 0x10000u)
+        return -1;
+    if (width == 1u)
+        sys_outb((uint16_t)port, (uint8_t)value);
+    else if (width == 2u)
+        sys_outw((uint16_t)port, (uint16_t)value);
+    else
+        sys_outl((uint16_t)port, value);
+    return 0;
 }
 
 /* Gate 0x80 устанавливает idt_init() (kernel/idt.c). Функция оставлена
@@ -1248,6 +1395,140 @@ void syscall_dispatch(struct syscall_regs *regs)
             (const char *)(uintptr_t)a1,
             (struct sys_lxmod_info *)(uintptr_t)a2);
         break;
+    case SYS_DRV_PCI_FIND:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)sys_drv_pci_find((unsigned)a1, (unsigned)a2);
+        break;
+    case SYS_DRV_PCI_FIND_CLASS:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)sys_drv_pci_find_class((unsigned)a1, (unsigned)a2);
+        break;
+    case SYS_DRV_PCI_READ:
+        if (drv_id <= 0 || !sys_drv_pci_valid((unsigned)a1, (unsigned)a2)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)pci_config_read32(((unsigned)a1 >> 16) & 0xFFu,
+                                          ((unsigned)a1 >> 8) & 0x1Fu,
+                                          (unsigned)a1 & 0x07u,
+                                          (unsigned)a2);
+        break;
+    case SYS_DRV_PCI_WRITE:
+        if (drv_id <= 0 || !sys_drv_pci_valid((unsigned)a1, (unsigned)a2)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        pci_config_write32(((unsigned)a1 >> 16) & 0xFFu,
+                           ((unsigned)a1 >> 8) & 0x1Fu,
+                           (unsigned)a1 & 0x07u, (unsigned)a2, (uint32_t)a3);
+        ret = 0;
+        break;
+    case SYS_DRV_IO_READ:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = sys_drv_io_read((unsigned)a1, (unsigned)a2);
+        break;
+    case SYS_DRV_IO_WRITE:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = sys_drv_io_write((unsigned)a1, (unsigned)a2, (uint32_t)a3) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRV_MMIO_MAP: {
+        uint64_t phys;
+        uint32_t virt = 0;
+        if (drv_id <= 0) {
+            ret = 0;
+            break;
+        }
+        phys = (uint64_t)(uint32_t)a1 | ((uint64_t)(uint32_t)a2 << 32);
+        ret = proc_user_map_phys_current(phys, (uint32_t)a3, &virt) == 0
+                  ? virt : 0u;
+        break;
+    }
+    case SYS_DRV_DMA_ALLOC: {
+        uint32_t virt = 0;
+        uint64_t phys = 0;
+        if (drv_id <= 0 || !a2) {
+            ret = 0;
+            break;
+        }
+        if (proc_user_dma_alloc_current((uint32_t)a1, &virt, &phys) != 0 ||
+            phys > 0xFFFFFFFFULL) {
+            ret = 0;
+            break;
+        }
+        *(uint32_t *)(uintptr_t)a2 = (uint32_t)phys;
+        ret = virt;
+        break;
+    }
+    case SYS_DRV_FB_GET: {
+        struct sys_drv_fb_info *out = (struct sys_drv_fb_info *)(uintptr_t)a1;
+        boot_info_t *bi = (boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;
+        if (drv_id <= 0 || !out) {
+            ret = 0;
+            break;
+        }
+        sys_memzero(out, sizeof(*out));
+        if (bi->magic == BOOTINFO_MAGIC && bi->fb.width != 0 &&
+            bi->fb.height != 0 && bi->fb.pitch != 0 &&
+            (bi->fb.addr != 0 || bi->fb_addr_hi != 0)) {
+            out->addr_lo = bi->fb.addr;
+            out->addr_hi = bi->fb_addr_hi;
+            out->pitch = bi->fb.pitch;
+            out->width = bi->fb.width;
+            out->height = bi->fb.height;
+            out->bpp = bi->fb.bpp;
+            out->format = bi->fb_format;
+            ret = 1;
+        } else {
+            ret = 0;
+        }
+        break;
+    }
+    case SYS_DRV_FB_SET: {
+        const struct sys_drv_fb_info *in =
+            (const struct sys_drv_fb_info *)(uintptr_t)a1;
+        boot_info_t *bi = (boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;
+        uint64_t addr;
+        if (drv_id <= 0 || !in || in->width < 320u || in->width > 4096u ||
+            in->height < 200u || in->height > 2160u ||
+            (in->bpp != 8u && in->bpp != 32u) || in->pitch == 0 ||
+            in->pitch < in->width * (in->bpp / 8u) ||
+            in->format > 1u ||
+            (in->addr_lo == 0 && in->addr_hi == 0)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        addr = (uint64_t)in->addr_lo | ((uint64_t)in->addr_hi << 32);
+        if (addr == 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        vga_init_framebuffer(addr, in->pitch, in->width, in->height,
+                             in->bpp, in->format);
+        if (bi->magic == BOOTINFO_MAGIC) {
+            bi->fb.addr = in->addr_lo;
+            bi->fb_addr_hi = in->addr_hi;
+            bi->fb.pitch = in->pitch;
+            bi->fb.width = in->width;
+            bi->fb.height = in->height;
+            bi->fb.bpp = in->bpp;
+            bi->fb_format = in->format;
+        }
+        ret = 0;
+        break;
+    }
     default:
         break;
     }

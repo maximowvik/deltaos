@@ -28,8 +28,11 @@
 - 🔌 **User-space драйверы (2.1.2):** менеджер `usrdrv` (`kernel/usrdrv.{h,c}`): загрузка ELF-драйверов отдельными процессами, версионирование (`major.minor[.patch]`) и ABI, sandbox-allowlist syscall, кооперативная выгрузка через IPC и crash recovery с лимитом перезапусков; syscall 130–133 и обёртки `delta_userdrv_*`
 - 🧩 **Linux Driver Compatibility Layer (2.2.1):** `kernel/lcompat.{h,c}` — конвертер `linuxk_open/read/write/ioctl/close` → HAL и адаптер Linux `file_operations` → `hal_device_ops_t`, менеджер user-space модулей с зависимостями/циклами и таблица символов (встроенные `linuxk_*`, импорты/экспорты модулей); syscall 134–137 и `delta_lxmod_*`
 - 🎛 **Типы драйверов (2.2.2):** `kernel/lcompat_types.{h,c}` — реестры и адаптеры input (события `EV_KEY/REL/ABS`), DRM/KMS (`mode_set/page_flip/dpms`), ALSA PCM (`set_params/read/write/trigger`, встроенный `sndnull`) и network netdev (MAC/MTU/TX/RX, встроенный loopback `lo`); поле `driver_type` в метаданных модулей
-- 📁 **Структура драйверов (2.3.1):** канонические каталоги `drivers/input/`, `drivers/block/`, `drivers/net/`, `drivers/gpu/`, `drivers/audio/`, `drivers/usb/` с README; legacy-пути `drivers/storage/` и `drivers/video/` сохранены
+- 📁 **Структура драйверов (2.3.1):** канонические каталоги `drivers/input/`, `drivers/block/`, `drivers/net/`, `drivers/gpu/`, `drivers/audio/`, `drivers/usb/`, `drivers/virt/` с README; legacy-пути `drivers/storage/` и `drivers/video/` сохранены
 - 📦 **Внешние пакеты драйверов:** `/system/drivers/<name>/` с `driver_manifest.json`, ELF64 `<name>.drv`, `*.conf` и доп. файлами; SDK `drivers/common/driver_entry.{h,c}` и макрос `DELTA_DRIVER_REGISTER`; сборка `make drivers`, загрузка и проверка при старте, BSOD `0xC0`/`0xC1`/`0xC2` при битом пакете, sandbox-нарушении или падении драйвера; при пустом `/system/drivers/` shell работает на встроенных драйверах ядра
+- 🖥️ **Внешние драйверы QEMU:** `qemu-vga` (QEMU std VGA / Bochs VBE 1024x768x32 через `SYS_DRV_FB_GET/SET`, MMIO framebuffer) и `qemu-ac97` (Intel 82801AA AC'97, DMA PCM Out 48 кГц stereo, проверка WAV); драйверный доступ к PCI/I/O/MMIO/DMA — только для `driver_id > 0`
+- 🔊 **Аудиодрайверы ВМ и универсальный HDA:** `intel-hda` (PCI класс `0403`, CORB/RIRB, обход codec-виджетов DAC→pin, BDL DMA 48 кГц stereo S16 — QEMU/VirtualBox/VMware HDA и ноутбуки/матплаты), `es1371` (ES1370/ES1371/ES1373 — QEMU/VMware), `sb16` (Sound Blaster 16, ISA `0x220`, 8-bit DMA); новый syscall `SYS_DRV_PCI_FIND_CLASS` (147)
+- 📦 **Внешние драйверы VirtualBox:** `vboxguest` (PCI `80EE:CAFE`, VMMDev: проверка `vmmdev_memory` и `VMMDEVREQ_GET_HOST_VERSION`) и `vboxvideo` (PCI `80EE:BEEF`, VBE 1024x768x32, framebuffer BAR0); при отсутствии устройств сообщают `device not present` и не блокируют загрузку
 - 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF64 x86_64 (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь (IntelliMouse-колесо) с SVG-курсором и прокруткой истории консоли в framebuffer
@@ -198,10 +201,13 @@ make clean
 | `test-usrdrv-qemu` | QEMU-тест user-space драйверов (2.1.2): версионирование, загрузка/выгрузка `udrv.elf`, sandbox-отказы, crash recovery и очистка процессов |
 | `test-lcompat` | Host-тест Linux Driver Compatibility Layer (2.2.1): транслятор Linux API → HAL, адаптер ops, таблица символов, зависимости/циклы/импорты модулей (87 checks) |
 | `test-lcompat-types` | Host-тест типов драйверов (2.2.2): input, DRM/KMS, ALSA PCM, встроенный `sndnull`, network netdev и loopback `lo` (107 checks) |
-| `test-driver-dirs` | Host-тест структуры драйверов (2.3.1): канонические каталоги, README, существующие драйверы и legacy-пути (55 checks) |
+| `test-driver-dirs` | Host-тест структуры драйверов (2.3.1): канонические каталоги, README, существующие драйверы и legacy-пути (60 checks) |
 | `test-driver-pkg` | Host-тест разбора `driver_manifest.json` внешних драйверов (27 checks) |
 | `test-driver-entry` | Host-тест шаблона `driver_entry.c` и макроса `DELTA_DRIVER_REGISTER` (13 checks) |
-| `test-driverpkg-qemu` | QEMU-тест `/system/drivers/<name>/`: загрузка `*.drv`/`.conf`/доп. файлов, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
+| `test-driverpkg-qemu` | QEMU-тест `/system/drivers/<name>/`: системные `qemu-vga`/`qemu-ac97` + тестовые пакеты, legacy-манифест, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
+| `test-video-audio-qemu` | QEMU-тест внешних драйверов QEMU: `qemu-vga` (Bochs VBE 1024x768x32, MMIO write test) и `qemu-ac97` (DMA PCM Out, ненулевой WAV), а также сценарий без AC'97 |
+| `test-audio-drivers` | QEMU-тест `intel-hda`, `es1371` (ES1370) и `sb16`: маркеры инициализации и ненулевой WAV |
+| `test-vbox-drivers` | QEMU-тест отсутствия устройств VirtualBox (`device not present`) и реальный запуск временной VM VirtualBox: `VBOXGUEST ready` + `VBOXVIDEO ready set=ok mode=1024x768 bpp=32` |
 | `test-lxcompat-qemu` | QEMU-тест 2.2.1: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` через `lxdrv.elf`, проверяет порядок, импорты, выгрузку/перезагрузку, `proc` и `schedtest` |
 | `test-lxtypes-qemu` | QEMU-тест 2.2.2: `/programs/lxtypetest.elf` регистрирует и загружает модули типов `input/drm_kms/alsa/net`, проверяет `driver_type`, очистку `proc` и `schedtest` |
 | `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |

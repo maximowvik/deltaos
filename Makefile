@@ -457,7 +457,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-driver-entry test-driver-packages test-driverpkg-qemu test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-driver-entry test-driver-packages test-driverpkg-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -675,6 +675,15 @@ test-driver-entry:
 
 test-driverpkg-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_driverpkg_qemu.py
+
+test-video-audio-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_video_audio_qemu.py
+
+test-audio-drivers:
+	$(PYTHON) $(SRC_DIR)/tests/test_audio_drivers_qemu.py
+
+test-vbox-drivers:
+	$(PYTHON) $(SRC_DIR)/tests/test_vbox_drivers.py
 
 test-usrdrv-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_usrdrv_qemu.py
@@ -1150,6 +1159,9 @@ help:
 	@echo "  test-driver-entry - Host-тест шаблона driver_entry.c и макроса DELTA_DRIVER_REGISTER"
 	@echo "  test-driver-packages - Собрать тестовые пакеты *.drv (tests/drivers/*)"
 	@echo "  test-driverpkg-qemu - QEMU-тест /system/drivers: загрузка *.drv, BSOD и shell без драйверов"
+	@echo "  test-video-audio-qemu - QEMU-тест внешних qemu-vga (Bochs VBE) и qemu-ac97 (WAV)"
+	@echo "  test-audio-drivers - QEMU-тест intel-hda, es1371 (ES1370) и sb16 с WAV"
+	@echo "  test-vbox-drivers - QEMU/VirtualBox-тест внешних vboxguest (VMMDev) и vboxvideo"
 	@echo "  test-lxcompat-qemu- QEMU-тест загрузки user-space модулей, зависимостей и импорта символов"
 	@echo "  test-lxtypes-qemu - QEMU-тест модулей с типами input/drm/alsa/net и их загрузки"
 	@echo "  test-iso9660      - Host-тест ISO9660/Joliet драйвера CD/DVD (read-only)"

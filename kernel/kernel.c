@@ -908,6 +908,17 @@ int main(void)
             boot_serial("VBE graphics unavailable: staying in VGA text mode 80x25\n");
             klog_print(KLOG_WARNING, "[video] VBE switch failed, VGA text mode 80x25\n");
         }
+    } else if (info->magic == BOOTINFO_MAGIC &&
+               info->firmware == BOOTINFO_FIRMWARE_BIOS &&
+               (info->fb.addr != 0 || info->fb_addr_hi != 0) &&
+               info->fb.width != 0 && info->fb.height != 0) {
+        /* Framebuffer был включён внешним видео-драйвером (qemu-vga). */
+        status_init();
+        vga_cursor_init();
+        if (mouse_present())
+            vga_mouse_center();
+        klog_print(KLOG_INFO, "[video] graphics ready before shell: %ux%ux%u\n",
+                   info->fb.width, info->fb.height, info->fb.bpp);
     }
 
     /* The interactive shell is a separate user-space program (programs/

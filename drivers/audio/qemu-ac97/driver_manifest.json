@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "qemu-ac97",
+  "version": "1.0.0",
+  "binary": "qemu-ac97.drv",
+  "type": "alsa",
+  "max_restarts": 0,
+  "description": "QEMU AC'97 (Intel 82801AA) external audio driver"
+}

@@ -272,7 +272,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 ## Пункт 2.1.2 «User-space драйверы»
 
 - [User-space драйверы](2.1.2-usrdrv.md) — `kernel/usrdrv.{h,c}`: реестр
-  из 8 драйверов, загрузка ELF как изолированного процесса с `driver_id`,
+  из 16 драйверов, загрузка ELF как изолированного процесса с `driver_id`,
   версионирование `major.minor[.patch]` и проверка ABI, sandbox-allowlist
   syscall с учётом `sandbox_denials`, кооперативная выгрузка по IPC
   `USRDRV_MSG_UNLOAD`, отложенный crash recovery через
@@ -321,13 +321,44 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   на встроенных драйверах ядра; команда shell `drivers`; SDK `drivers/common/driver_entry.{h,c}` и
   макрос `DELTA_DRIVER_REGISTER`; host-тесты `make test-driver-pkg`
   (27 checks) и `make test-driver-entry` (13 checks), QEMU-тест
-  `make test-driverpkg-qemu`.
+  `make test-driverpkg-qemu` (7 сценариев); драйверы оборудования QEMU и
+  `SYS_DRV_*` — в [2.3.3-qemu-drivers.md](2.3.3-qemu-drivers.md); драйверы
+  Oracle VirtualBox — в [2.3.4-vbox-drivers.md](2.3.4-vbox-drivers.md).
+
+## Внешние драйверы QEMU (видео и аудио)
+
+- [Внешние драйверы QEMU](2.3.3-qemu-drivers.md) — `drivers/gpu/qemu-vga/`
+  (QEMU std VGA / Bochs VBE 1024x768x32, `SYS_DRV_FB_GET/SET`, MMIO) и
+  `drivers/audio/qemu-ac97/` (Intel 82801AA AC'97, PCI bus master DMA,
+  48 кГц stereo S16); syscall `SYS_DRV_PCI_*`, `SYS_DRV_IO_*`,
+  `SYS_DRV_MMIO_MAP`, `SYS_DRV_DMA_ALLOC`, `SYS_DRV_FB_*` только для
+  `driver_id > 0`; `driver_entry.c` использует `delta_yield()`;
+  QEMU-тест `make test-video-audio-qemu`.
+
+## Внешние драйверы VirtualBox (VMMDev и VBoxVideo)
+
+- [Внешние драйверы VirtualBox](2.3.4-vbox-drivers.md) —
+  `drivers/virt/vboxguest/` (PCI `80EE:CAFE`, проверка `vmmdev_memory`,
+  `VMMDEVREQ_GET_HOST_VERSION`) и `drivers/gpu/vboxvideo/` (PCI
+  `80EE:BEEF`, BAR0 framebuffer, VBE 1024x768x32); при отсутствии
+  устройства оба сообщают `device not present`; QEMU+VirtualBox-тест
+  `make test-vbox-drivers`.
+
+## Внешние аудиодрайверы (ВМ и универсальный HDA)
+
+- [Внешние аудиодрайверы](2.3.5-audio-drivers.md) —
+  `drivers/audio/intel-hda/` (PCI класс `0403`, CORB/RIRB, обход
+  codec-виджетов, BDL DMA 48 кГц stereo S16 — QEMU/VirtualBox/VMware HDA и
+  ноутбуки/матплаты), `drivers/audio/es1371/` (ES1370/ES1371/ES1373,
+  QEMU/VMware), `drivers/audio/sb16/` (Sound Blaster 16, ISA `0x220`);
+  syscall `SYS_DRV_PCI_FIND_CLASS` (147); QEMU-тест
+  `make test-audio-drivers`.
 
 ## Пункт 2.3.1 «Структура директории /drivers/»
 
 - [Структура директории drivers](2.3.1-driver-dirs.md) — канонические
   каталоги классов `drivers/input/`, `drivers/block/`, `drivers/net/`,
-  `drivers/gpu/`, `drivers/audio/`, `drivers/usb/` с README-описаниями;
+  `drivers/gpu/`, `drivers/audio/`, `drivers/usb/`, `drivers/virt/` с README-описаниями;
   существующие реализации PS/2, USB, storage и video сохранены, legacy-пути
   `drivers/storage/` и `drivers/video/` зафиксированы; host-тест
   `make test-driver-dirs`.
@@ -473,10 +504,13 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-usrdrv-qemu` | `tests/test_usrdrv_qemu.py` | QEMU: `/programs/usrdrvtest.elf` — версии/ABI, load/unload `udrv.elf`, sandbox-отказы, crash recovery (`max_restarts=2`, `crashes=3`, `restarts=2`, `last_status=42`), `proc` и `schedtest` |
 | `make test-lcompat` | `tests/lcompat_host_test.c`, `tests/run_lcompat_test.sh` | host: транслятор Linux API → HAL, адаптер ops → `hal_device_ops_t`, таблица символов, зависимости/циклы/импорты, load/unload/poll (87 checks) |
 | `make test-lcompat-types` | `tests/lcompat_types_host_test.c`, `tests/run_lcompat_types_test.sh` | host: input-события, DRM/KMS режимы и page flip/DPMS, ALSA PCM и `sndnull`, netdev и loopback `lo` (107 checks) |
-| `make test-driver-dirs` | `tests/test_driver_dirs.py` | host: канонические каталоги `drivers/{input,block,net,gpu,audio,usb}`, README, существующие драйверы и legacy-пути (55 checks) |
+| `make test-driver-dirs` | `tests/test_driver_dirs.py` | host: канонические каталоги `drivers/{input,block,net,gpu,audio,usb,virt}`, README, существующие драйверы и legacy-пути (60 checks) |
 | `make test-driver-pkg` | `tests/driverpkg_parse_test.c`, `tests/run_driverpkg_parse_test.sh` | host: разбор `driver_manifest.json` внешних драйверов (27 checks) |
 | `make test-driver-entry` | `tests/driver_entry_test.c`, `tests/run_driver_entry_test.sh` | host: `driver_entry.c`, init/exit, ожидание `USRDRV_MSG_UNLOAD`, макрос `DELTA_DRIVER_REGISTER` (13 checks) |
-| `make test-driverpkg-qemu` | `tests/test_driverpkg_qemu.py` | QEMU: `/system/drivers/<name>/` — загрузка `*.drv`, `.conf` и доп. файлов, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
+| `make test-driverpkg-qemu` | `tests/test_driverpkg_qemu.py` | QEMU: `/system/drivers/<name>/` — системные `qemu-vga`/`qemu-ac97` + `okdrv`/`badcall`/`crashdrv`, legacy `manifest.json`, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов (7 сценариев) |
+| `make test-video-audio-qemu` | `tests/test_video_audio_qemu.py` | QEMU: `qemu-vga` Bochs VBE 1024x768x32 + MMIO write test, `qemu-ac97` DMA PCM Out 48 кГц и ненулевой WAV; сценарий без AC'97 |
+| `make test-audio-drivers` | `tests/test_audio_drivers_qemu.py` | QEMU: `intel-hda` (`hda-output`, 48 кГц, WAV), `ES1370` (ветка `es1371`, 44.1 кГц, WAV) и `sb16` (8-bit DMA, WAV) |
+| `make test-vbox-drivers` | `tests/test_vbox_drivers.py` | QEMU без устройств VirtualBox (`vboxguest`/`vboxvideo` → `device not present`) и реальная VirtualBox VM: маркеры `VBOXGUEST ready` и `VBOXVIDEO ready ... set=ok mode=1024x768 bpp=32` |
 | `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
 | `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/lxtypetest.elf` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |

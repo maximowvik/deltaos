@@ -278,6 +278,18 @@ int delta_userdrv_load(const char *name, unsigned arg);
 int delta_userdrv_unload(const char *name);
 int delta_userdrv_info(const char *name, struct sys_userdrv_info *out);
 
+/* Hardware access for user-space driver processes (driver_id > 0). */
+int delta_drv_pci_find(unsigned vendor, unsigned device);
+int delta_drv_pci_find_class(unsigned class_code, unsigned index);
+uint32_t delta_drv_pci_read(unsigned packed, unsigned offset);
+int delta_drv_pci_write(unsigned packed, unsigned offset, uint32_t value);
+int delta_drv_io_read(unsigned port, unsigned width);
+int delta_drv_io_write(unsigned port, unsigned width, uint32_t value);
+void *delta_drv_mmio_map(uint64_t phys, unsigned length);
+void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out);
+int delta_drv_fb_get(struct sys_drv_fb_info *out);
+int delta_drv_fb_set(const struct sys_drv_fb_info *info);
+
 /* Linux Driver Compatibility Layer (TODO 2.2.1). */
 int delta_lxmod_register(const struct sys_lxmod_desc *desc);
 int delta_lxmod_load(const char *name);

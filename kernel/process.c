@@ -10,6 +10,7 @@ static int g_host_current_pid = 1;
 #include "sched.h"
 #include "vmem.h"
 #include "heap.h"
+#include "physmem.h"
 #include "elf.h"
 #include "thread.h"
 #include "ipc.h"
@@ -536,6 +537,24 @@ int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages)
     (void)pid;
     (void)virt;
     (void)pages;
+    return -1;
+}
+
+int proc_user_map_phys_current(uint64_t phys, uint32_t length,
+                               uint32_t *addr_out)
+{
+    (void)phys;
+    (void)length;
+    (void)addr_out;
+    return -1;
+}
+
+int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
+                                uint64_t *phys_out)
+{
+    (void)length;
+    (void)virt_out;
+    (void)phys_out;
     return -1;
 }
 
@@ -1080,6 +1099,80 @@ int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages)
         return -1;
     vm = (vm_space_t *)p->vm;
     return vm_unmap_range(vm, virt, pages) == VM_OK ? 0 : -1;
+}
+
+int proc_user_map_phys_current(uint64_t phys, uint32_t length,
+                               uint32_t *addr_out)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    vm_space_t *vm;
+    uint32_t pages, base = 0, i;
+    uint64_t total, span;
+
+    if (!p || !p->is_user || !p->vm || !addr_out || length == 0)
+        return -1;
+    if ((phys & (VM_PAGE_SIZE - 1u)) != 0)
+        return -1;
+    total = (uint64_t)length + VM_PAGE_SIZE - 1u;
+    if (total > 0xFFFFFFFFu)
+        return -1;
+    pages = (uint32_t)(total / VM_PAGE_SIZE);
+    span = (uint64_t)pages * VM_PAGE_SIZE;
+    if (pages == 0 || span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+        return -1;
+    if (phys + span < phys)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    if (proc_find_free_block(vm, pages, &base) != 0)
+        return -1;
+    for (i = 0; i < pages; i++) {
+        if (map_memory(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
+                       phys + (uint64_t)i * VM_PAGE_SIZE,
+                       VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PCD |
+                       VM_PAGE_PWT | VM_PAGE_NO_REF) != VM_OK) {
+            if (i)
+                (void)vm_unmap_range(vm, base, i);
+            return -1;
+        }
+    }
+    *addr_out = base;
+    return 0;
+}
+
+int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
+                                uint64_t *phys_out)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    uint64_t phys, arr[64], n;
+    uint32_t pages, i;
+    uint8_t *dst;
+
+    if (!p || !p->is_user || !p->vm || !virt_out || !phys_out || length == 0)
+        return -1;
+    if ((uint64_t)length + VM_PAGE_SIZE - 1u > 0xFFFFFFFFu)
+        return -1;
+    pages = (uint32_t)(((uint64_t)length + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE);
+    if (pages == 0 || pages > 64)
+        return -1;
+    phys = alloc_pages(pages);
+    if (!phys)
+        return -1;
+    if (phys + (uint64_t)pages * VM_PAGE_SIZE > 0x100000000ULL) {
+        free_pages(phys, pages);
+        return -1;
+    }
+    n = (uint64_t)pages * VM_PAGE_SIZE;
+    dst = (uint8_t *)(uintptr_t)phys;
+    for (uint64_t j = 0; j < n; j++)
+        dst[j] = 0;
+    for (i = 0; i < pages; i++)
+        arr[i] = phys + (uint64_t)i * VM_PAGE_SIZE;
+    if (proc_user_map_shared(p->pid, arr, pages, virt_out) != 0) {
+        free_pages(phys, pages);
+        return -1;
+    }
+    *phys_out = phys;
+    return 0;
 }
 
 static int proc_mmap_range_free(vm_space_t *vm, uint32_t base, uint32_t pages,

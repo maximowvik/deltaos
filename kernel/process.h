@@ -15,7 +15,7 @@
  * планировщика через proc_start().
  */
 
-#define PROC_MAX        16
+#define PROC_MAX        32
 #define PROC_NAME_MAX   32
 #define PROC_PID_INIT   1
 #define PROC_MMAP_MAX   16
@@ -142,6 +142,13 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
                            uint32_t length, uint32_t prot, uint32_t flags,
                            uint32_t *addr_out);
 int proc_user_munmap_current(uint32_t addr, uint32_t length);
+/* Map a physical MMIO range into the current user process (driver only). */
+int proc_user_map_phys_current(uint64_t phys, uint32_t length,
+                               uint32_t *addr_out);
+/* Allocate a physically contiguous DMA buffer and map it into the current
+ * user process (driver only). Returns 0 on success. */
+int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
+                                uint64_t *phys_out);
 
 #ifdef PROC_HOST_TEST
 void proc_set_host_current(int pid);

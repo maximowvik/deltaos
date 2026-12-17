@@ -13,7 +13,7 @@
  * стеком; контекст сохраняется как кадр pushal + CPU iret-рамка.
  */
 
-#define SCHED_MAX_TASKS       8
+#define SCHED_MAX_TASKS       32
 #define SCHED_MAX_CPUS        8
 #define SCHED_STACK_SIZE      4096u
 #define SCHED_QUANTUM_TICKS   2u

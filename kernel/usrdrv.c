@@ -81,6 +81,20 @@ static void usrdrv_clear_entry(usrdrv_entry_t *e)
     e->critical = 0;
 }
 
+static uint64_t usrdrv_irq_save(void)
+{
+    uint64_t flags;
+
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void usrdrv_irq_restore(uint64_t flags)
+{
+    if (flags & 0x200u)
+        __asm__ volatile("sti" : : : "memory");
+}
+
 static usrdrv_entry_t *usrdrv_find(const char *name, int *idx_out)
 {
     unsigned i;
@@ -255,14 +269,20 @@ int usrdrv_load(const char *name, unsigned arg)
     e->last_status = 0;
     e->unload_requested = 0;
     e->arg = arg;
-    pid = proc_spawn_elf_driver(PROC_PID_INIT, e->path, arg, idx + 1);
-    if (pid <= 0) {
-        e->state = USRDRV_STATE_FAILED;
-        e->pid = 0;
-        return -1;
+    {
+        uint64_t flags = usrdrv_irq_save();
+
+        pid = proc_spawn_elf_driver(PROC_PID_INIT, e->path, arg, idx + 1);
+        if (pid <= 0) {
+            e->state = USRDRV_STATE_FAILED;
+            e->pid = 0;
+            usrdrv_irq_restore(flags);
+            return -1;
+        }
+        e->state = USRDRV_STATE_RUNNING;
+        e->pid = pid;
+        usrdrv_irq_restore(flags);
     }
-    e->state = USRDRV_STATE_RUNNING;
-    e->pid = pid;
     return pid;
 }
 
@@ -337,6 +357,16 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_GET_ARGS:
     case SYS_DELTA_IPC_SEND:
     case SYS_DELTA_IPC_RECV:
+    case SYS_DRV_PCI_FIND:
+    case SYS_DRV_PCI_FIND_CLASS:
+    case SYS_DRV_PCI_READ:
+    case SYS_DRV_PCI_WRITE:
+    case SYS_DRV_IO_READ:
+    case SYS_DRV_IO_WRITE:
+    case SYS_DRV_MMIO_MAP:
+    case SYS_DRV_DMA_ALLOC:
+    case SYS_DRV_FB_GET:
+    case SYS_DRV_FB_SET:
         return 1;
     default:
         return 0;
@@ -406,6 +436,8 @@ void usrdrv_poll(void)
         }
         e->crashes++;
         if (e->restarts < e->max_restarts) {
+            uint64_t flags = usrdrv_irq_save();
+
             e->restarts++;
             newpid = proc_spawn_elf_driver(PROC_PID_INIT, e->path, e->arg,
                                            (int)i + 1);
@@ -416,6 +448,7 @@ void usrdrv_poll(void)
                 e->state = USRDRV_STATE_FAILED;
                 e->pid = 0;
             }
+            usrdrv_irq_restore(flags);
         } else {
             e->state = USRDRV_STATE_FAILED;
             e->pid = 0;

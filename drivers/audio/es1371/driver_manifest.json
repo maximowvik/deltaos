@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "es1371",
+  "version": "1.0.0",
+  "binary": "es1371.drv",
+  "type": "alsa",
+  "max_restarts": 0,
+  "description": "Ensoniq ES1370/ES1371/ES1373 (VMware/QEMU) audio driver"
+}

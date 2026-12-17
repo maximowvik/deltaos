@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "vboxvideo",
+  "version": "1.0.0",
+  "binary": "vboxvideo.drv",
+  "type": "drm_kms",
+  "max_restarts": 0,
+  "description": "Oracle VirtualBox VBoxVideo external display driver"
+}

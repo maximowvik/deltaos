@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "qemu-vga",
+  "version": "1.0.0",
+  "binary": "qemu-vga.drv",
+  "type": "drm_kms",
+  "max_restarts": 0,
+  "description": "QEMU std VGA (Bochs VBE) external display driver"
+}

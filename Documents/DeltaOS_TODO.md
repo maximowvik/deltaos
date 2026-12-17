@@ -617,9 +617,9 @@
 
 - [x] **2.3.1.T1** Host-тест `tests/test_driver_dirs.py`
   (`make test-driver-dirs`): проверка канонических каталогов
-  `drivers/{input,block,net,gpu,audio,usb}`, README-описаний, сохранности
+  `drivers/{input,block,net,gpu,audio,usb,virt}`, README-описаний, сохранности
   существующих драйверов и legacy-путей `drivers/storage`/`drivers/video`
-  (55 checks); документация `Documents/os/2.3.1-driver-dirs.md`
+  (60 checks); документация `Documents/os/2.3.1-driver-dirs.md`
 
 ### Внешние пакеты драйверов `/system/drivers/` (расширение 2.3.1/2.3.2)
 
@@ -640,7 +640,7 @@
 - [x] **2.3.1.E5** Тесты: host-тест парсера `tests/driverpkg_parse_test.c`
   (`make test-driver-pkg`, 27 checks), тестовые пакеты
   `tests/drivers/{okdrv,badcall,crashdrv}`, QEMU-тест
-  `tests/test_driverpkg_qemu.py` (`make test-driverpkg-qemu`, 6 сценариев);
+  `tests/test_driverpkg_qemu.py` (`make test-driverpkg-qemu`, 7 сценариев);
   документация `Documents/os/2.3.2-driver-packages.md`
 
 - [x] **2.3.2** Фοpмaт дpaйвepoв
@@ -662,9 +662,79 @@
   (`make test-driver-entry`, 13 checks): `driver_entry.c`, init/exit,
   ожидание `USRDRV_MSG_UNLOAD`, макрос `DELTA_DRIVER_REGISTER`
 - [x] **2.3.2.T3** QEMU-тест `tests/test_driverpkg_qemu.py`
-  (`make test-driverpkg-qemu`): пакеты `okdrv`/`badcall`/`crashdrv`
+  (`make test-driverpkg-qemu`, 7 сценариев): пакеты `okdrv`/`badcall`/`crashdrv`
   собраны с `driver_manifest.json` и SDK `driver_entry.c`; проверка
-  загрузки, `drivers`, BSOD `0xC0`/`0xC1`/`0xC2`
+  загрузки, `drivers`, legacy `manifest.json`, BSOD `0xC0`/`0xC1`/`0xC2`
+
+### Внешние драйверы QEMU: видео и аудио
+
+- [x] **2.3.3** Внешние драйверы QEMU (видео и аудио)
+
+  - [x] Добавить драйверные syscall `SYS_DRV_PCI_FIND/READ/WRITE`,
+    `SYS_DRV_IO_READ/WRITE`, `SYS_DRV_MMIO_MAP`, `SYS_DRV_DMA_ALLOC`,
+    `SYS_DRV_FB_GET/SET` (только `driver_id > 0`), обёртки `delta_drv_*`
+  - [x] Портировать QEMU std VGA / Bochs VBE как внешний пакет
+    `drivers/gpu/qemu-vga/` (1024x768x32, framebuffer MMIO-проверка,
+    `SYS_DRV_FB_SET`, UEFI GOP fallback)
+  - [x] Портировать QEMU AC'97 / Intel 82801AA как внешний пакет
+    `drivers/audio/qemu-ac97/` (PCI bus master, PCM Out на `NABM+0x10`,
+    48 кГц stereo S16 DMA, тестовый тон)
+  - [x] Исправить `driver_entry.c` (`delta_yield` в ожидании unload) и
+    гонку регистрации pid/state в `usrdrv_load`/`usrdrv_poll`
+  - [x] Обновить `tests/test_driverpkg_qemu.py` под системные драйверы и
+    добавить `tests/test_video_audio_qemu.py` (проверка WAV и кадра)
+  - [x] Документация `Documents/os/2.3.3-qemu-drivers.md`
+
+### Тесты по пункту 2.3.3
+
+- [x] **2.3.3.T1** QEMU-тест `tests/test_video_audio_qemu.py`
+  (`make test-video-audio-qemu`): `qemu-vga` (маркеры, `drivers`,
+  скриншот 1024x768) и `qemu-ac97` (WAV с ненулевыми PCM-данными), плюс
+  сценарий без AC'97
+- [x] **2.3.3.T2** Регрессии: `make test-driver-pkg` (27 checks),
+  `make test-driver-entry` (13 checks), `make test-driver-dirs`
+  (60 checks), `make test-driverpkg-qemu` (7 сценариев),
+  `make test-status-qemu`, `make test-shell-qemu`
+
+### Внешние драйверы VirtualBox (VMMDev и VBoxVideo)
+
+- [x] **2.3.4** Внешние драйверы Oracle VirtualBox
+
+  - [x] Портировать VMMDev / VBoxGuest (`80EE:CAFE`) как внешний пакет
+    `drivers/virt/vboxguest/`: BAR0 I/O, BAR1 MMIO `vmmdev_memory`
+    (`version=1`, `size>31`), `VMMDEVREQ_GET_HOST_VERSION`
+  - [x] Портировать VBoxVideo (`80EE:BEEF`) как внешний пакет
+    `drivers/gpu/vboxvideo/`: BAR0 framebuffer, VBE 1024x768x32,
+    `SYS_DRV_FB_SET`
+  - [x] Условная инициализация: при отсутствии PCI-устройства драйверы
+    сообщают `device not present` и завершают init успешно
+  - [x] Добавить `tests/test_vbox_drivers.py` (`make test-vbox-drivers`):
+    QEMU-сценарий отсутствия и реальная VirtualBox VM с `vboxvga`
+  - [x] Обновить `tests/test_video_audio_qemu.py`, `tests/test_driverpkg_qemu.py`
+    и `tests/test_driver_dirs.py` под новые системные драйверы
+  - [x] Документация `Documents/os/2.3.4-vbox-drivers.md`
+
+### Внешние аудиодрайверы ВМ и универсальный Intel HDA
+
+- [x] **2.3.5** Внешние аудиодрайверы (ВМ и ноутбуки/матплаты)
+
+  - [x] Добавить `SYS_DRV_PCI_FIND_CLASS` (147), разрешить в sandbox,
+    обёртка `delta_drv_pci_find_class`
+  - [x] Портировать универсальный Intel HDA (`drivers/audio/intel-hda/`):
+    поиск по классу `0403`, CORB/RIRB, обход codec-виджетов DAC→mixer/
+    selector→pin, D0/amp/EAPD/pin control, BDL DMA 48 кГц stereo S16
+  - [x] Портировать Ensoniq ES1370/ES1371/ES1373 (`drivers/audio/es1371/`):
+    DAC1 44.1 кГц stereo S16, ES1370 WTSRSEL и ES1371 SRC+AC97
+  - [x] Портировать Sound Blaster 16 (`drivers/audio/sb16/`): ISA `0x220`,
+    DSP reset/version, 8-bit mono 22.05 кГц через auto-init DMA 8237 ch1
+  - [x] Условная инициализация: `device not present` при отсутствии
+    устройств; ошибки probe не блокируют загрузку
+  - [x] Поднять лимиты загрузки драйверов: `SCHED_MAX_TASKS=32`,
+    `PROC_MAX=32`, `USRDRV_MAX=16`, `DRIVERPKG_MAX=16`,
+    `LCOMPAT_MODULE_MAX=16`
+  - [x] Добавить `tests/test_audio_drivers_qemu.py` (`make test-audio-drivers`)
+    и обновить QEMU-регрессии под 7 системных драйверов
+  - [x] Документация `Documents/os/2.3.5-audio-drivers.md`
 
 ### 2.4 Управлeниe драйвepaми (2 недели)
 

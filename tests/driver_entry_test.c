@@ -25,6 +25,10 @@ void delta_sleep(unsigned milliseconds)
     (void)milliseconds;
 }
 
+void delta_yield(void)
+{
+}
+
 static int test_init(unsigned arg)
 {
     init_arg = (int)arg;

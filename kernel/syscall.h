@@ -172,7 +172,20 @@
 #define SYS_LXMOD_UNLOAD             136 /* (name) -> 0/-1 */
 #define SYS_LXMOD_INFO               137 /* (name, struct sys_lxmod_info *) -> 1/0 */
 
-#define LCOMPAT_MODULE_MAX           8u
+/* Hardware access for user-space driver processes (driver_id > 0).
+ * Ordinary processes receive -1 from these calls. */
+#define SYS_DRV_PCI_FIND             138 /* (vendor, device) -> packed bus/dev/fn or -1 */
+#define SYS_DRV_PCI_READ             139 /* (packed, offset) -> 32-bit config value */
+#define SYS_DRV_PCI_WRITE            140 /* (packed, offset, value) -> 0/-1 */
+#define SYS_DRV_IO_READ              141 /* (port, width 1/2/4) -> value or -1 */
+#define SYS_DRV_IO_WRITE             142 /* (port, width, value) -> 0/-1 */
+#define SYS_DRV_MMIO_MAP             143 /* (phys_lo, phys_hi, length) -> user virt or 0 */
+#define SYS_DRV_DMA_ALLOC            144 /* (length, uint32_t *phys_out) -> user virt or 0 */
+#define SYS_DRV_FB_GET               145 /* (struct sys_drv_fb_info *) -> 1 active / 0 none */
+#define SYS_DRV_FB_SET               146 /* (const struct sys_drv_fb_info *) -> 0/-1 */
+#define SYS_DRV_PCI_FIND_CLASS       147 /* (class_code=(base<<16)|(sub<<8)|progif, index) -> packed or -1 */
+
+#define LCOMPAT_MODULE_MAX           16u
 #define LCOMPAT_NAME_MAX             32u
 #define LCOMPAT_VERSION_MAX          16u
 #define LCOMPAT_PATH_MAX             64u
@@ -321,6 +334,16 @@ struct sys_lxmod_desc {
     char deps[LCOMPAT_DEPS_MAX][LCOMPAT_NAME_MAX];
     char imports[LCOMPAT_SYMBOLS_MAX][LCOMPAT_SYMBOL_NAME_MAX];
     char exports[LCOMPAT_SYMBOLS_MAX][LCOMPAT_SYMBOL_NAME_MAX];
+};
+
+struct sys_drv_fb_info {
+    uint32_t addr_lo;
+    uint32_t addr_hi;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bpp;
+    uint32_t format;
 };
 
 struct sys_lxmod_info {
