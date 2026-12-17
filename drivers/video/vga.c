@@ -321,20 +321,31 @@ static void fb_mouse_show(void)
 
 static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
 {
+    u32 x_end = x + w;
     if (g_gfx)
         fb_mouse_hide();
-    for (u32 row = 0; row < h; row++) {
-        u32 yy = y + row;
-        volatile u8 *line = g_fb + (u32)yy * g_pitch;
-        volatile u32 *line32 = (volatile u32 *)line;
-        for (u32 col = 0; col < w; col++) {
-            u32 xx = x + col;
-            if (xx < g_w && yy < g_h) {
-                if (g_fb_bpp == 32)
-                    line32[xx] = fb_pixel(c);
-                else
-                    line[xx] = c;
-            }
+    if (x_end > g_w)
+        x_end = g_w;
+    if (g_fb_bpp == 32) {
+        u32 pix = fb_pixel(c);
+        for (u32 row = 0; row < h; row++) {
+            u32 yy = y + row;
+            volatile u32 *line32;
+            if (yy >= g_h || x >= x_end)
+                continue;
+            line32 = (volatile u32 *)(g_fb + yy * g_pitch);
+            for (u32 xx = x; xx < x_end; xx++)
+                line32[xx] = pix;
+        }
+    } else {
+        for (u32 row = 0; row < h; row++) {
+            u32 yy = y + row;
+            volatile u8 *line;
+            if (yy >= g_h || x >= x_end)
+                continue;
+            line = g_fb + yy * g_pitch;
+            for (u32 xx = x; xx < x_end; xx++)
+                line[xx] = c;
         }
     }
     if (g_gfx)
@@ -359,20 +370,50 @@ static void fb_draw_cell_vals(u32 cx, u32 cy, u32 ch, u8 fg, u8 bg)
         return;
     }
 
-    for (u32 y = 0; y < FB_CELL_H; y++) {
-        volatile u8 *line = g_fb + (u32)(py + y) * g_pitch;
-        volatile u32 *line32 = (volatile u32 *)line;
-        const u8 *grow = glyph + y * FB_CELL_W;
-        for (u32 x = 0; x < FB_CELL_W; x++) {
-            u32 xx = px + x;
-            u8 px_idx;
-            if (xx >= g_w || py + y >= g_h)
-                continue;
-            px_idx = fb_blend(bg, fg, grow[x]);
-            if (g_fb_bpp == 32)
-                line32[xx] = fb_pixel(px_idx);
-            else
-                line[xx] = px_idx;
+    if (g_fb_bpp == 32) {
+        /* Прямой 32bpp alpha-blend: без поиска ближайшего цвета палитры
+         * и без лишнего fb_pixel() на каждый пиксель глифа. */
+        const u8 *bgc = fb_palette_rgb[bg];
+        const u8 *fgc = fb_palette_rgb[fg];
+        u32 bg_raw = fb_pixel(bg);
+        u32 fg_raw = fb_pixel(fg);
+        for (u32 y = 0; y < FB_CELL_H; y++) {
+            volatile u32 *line32;
+            const u8 *grow = glyph + y * FB_CELL_W;
+            if (py + y >= g_h)
+                break;
+            line32 = (volatile u32 *)(g_fb + (u32)(py + y) * g_pitch);
+            for (u32 x = 0; x < FB_CELL_W; x++) {
+                u32 xx = px + x;
+                u8 a;
+                u32 raw;
+                if (xx >= g_w)
+                    continue;
+                a = grow[x];
+                if (a == 0u) {
+                    raw = bg_raw;
+                } else if (a == 255u) {
+                    raw = fg_raw;
+                } else {
+                    u32 ia = a, ib = 255u - ia;
+                    u8 r = (u8)((bgc[0] * ib + fgc[0] * ia + 127u) / 255u);
+                    u8 g = (u8)((bgc[1] * ib + fgc[1] * ia + 127u) / 255u);
+                    u8 b = (u8)((bgc[2] * ib + fgc[2] * ia + 127u) / 255u);
+                    raw = fb_pack_rgb(r, g, b);
+                }
+                line32[xx] = raw;
+            }
+        }
+    } else {
+        for (u32 y = 0; y < FB_CELL_H; y++) {
+            volatile u8 *line = g_fb + (u32)(py + y) * g_pitch;
+            const u8 *grow = glyph + y * FB_CELL_W;
+            for (u32 x = 0; x < FB_CELL_W; x++) {
+                u32 xx = px + x;
+                if (xx >= g_w || py + y >= g_h)
+                    continue;
+                line[xx] = fb_blend(bg, fg, grow[x]);
+            }
         }
     }
     if (g_gfx)
@@ -689,6 +730,8 @@ void vga_set_status_line(const char *left, const char *right)
     u32 right_start = right_end - right_len;
     u32 left_end = right_len && right_start > margin ? right_start - 1 : right_start;
 
+    if (g_gfx)
+        fb_mouse_hide();
     for (u32 x = 0; x < cols; ++x) {
         u32 ch = ' ';
         if (x >= right_start && x < right_end) ch = (u8)*right++;
@@ -706,6 +749,8 @@ void vga_set_status_line(const char *left, const char *right)
             if (video[x] != cell) video[x] = cell;
         }
     }
+    if (g_gfx)
+        fb_mouse_show();
 }
 
 // Выводит один символ на экран в текущей позиции курсора

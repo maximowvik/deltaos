@@ -2,34 +2,31 @@
 #include "version.h"
 #include "rtc_format.h"
 #include "drivers/video/vga.h"
+#include "timer.h"
 #include <stdint.h>
 
 #define STATUS_LEFT "DeltaOS " DELTA_OS_VERSION " | Kernel " DELTA_KERNEL_VERSION
+#define STATUS_HZ_MIN 24u
+#define STATUS_HZ_MAX 144u
 
-/* PIT channel 2 is reserved for the status service. Its 65535-cycle mode-0
- * one-shot expires after about 55 ms. Polling avoids enabling interrupts in a
- * kernel without an IDT. Keep the PC speaker disabled while it is in use. */
-#define PIT_PERIODS_PER_UPDATE 4
-static unsigned periods;
-static unsigned poll_divider;
+/* PIT channel 0 тикает с частотой 1000 Гц (IRQ0). Кадровый аккумулятор
+ * выдаёт статус/UI с заданной частотой (по умолчанию 60 Гц), синхронно с
+ * монитором, без программирования PIT-канала 2. */
+static unsigned refresh_hz = STATUS_REFRESH_HZ;
+static uint32_t last_tick;
+static uint32_t frame_accum;
+static uint32_t frame_count;
+static int frame_clock_ready;
 
-static inline void out8(uint16_t port, uint8_t value)
+static unsigned status_clamp_hz(unsigned hz)
 {
-    __asm__ volatile("outb %0, %1" : : "a"(value), "Nd"(port));
-}
-
-static inline uint8_t in8(uint16_t port)
-{
-    uint8_t value;
-    __asm__ volatile("inb %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
-}
-
-static void pit_arm(void)
-{
-    out8(0x43, 0xb0); /* channel 2, lobyte/hibyte, mode 0, binary */
-    out8(0x42, 0xff);
-    out8(0x42, 0xff);
+    if (hz == 0u)
+        return STATUS_REFRESH_HZ;
+    if (hz < STATUS_HZ_MIN)
+        return STATUS_HZ_MIN;
+    if (hz > STATUS_HZ_MAX)
+        return STATUS_HZ_MAX;
+    return hz;
 }
 
 void status_refresh(void)
@@ -46,23 +43,56 @@ void status_refresh(void)
 
 void status_init(void)
 {
-    uint8_t control = in8(0x61);
-    out8(0x61, (uint8_t)((control | 1u) & ~2u));
-    pit_arm();
-    periods = poll_divider = 0;
+    refresh_hz = STATUS_REFRESH_HZ;
+    last_tick = timer_get_ticks();
+    frame_accum = 0;
+    frame_count = 0;
+    frame_clock_ready = 1;
     status_refresh();
 }
 
 void status_poll(void)
 {
-    /* The keyboard is polled more often than the timer. A completed one-shot
-     * stays asserted until rearmed, so a busy command cannot lose the event. */
-    if (++poll_divider < 256) return;
-    poll_divider = 0;
-    if (!(in8(0x61) & 0x20)) return;
-    pit_arm();
-    if (++periods >= PIT_PERIODS_PER_UPDATE) {
-        periods = 0;
-        status_refresh();
+    uint32_t now;
+    uint32_t delta;
+
+    if (!frame_clock_ready) {
+        last_tick = timer_get_ticks();
+        frame_accum = 0;
+        frame_clock_ready = 1;
+        return;
     }
+    now = timer_get_ticks();
+    delta = now - last_tick;
+    if (delta == 0u)
+        return;
+    last_tick = now;
+    /* После долгой синхронной команды не догоняем сотни кадров, а
+     * показываем один свежий кадр. */
+    if (delta > 200u)
+        delta = 200u;
+    frame_accum += delta * refresh_hz;
+    if (frame_accum < 1000u)
+        return;
+    frame_accum %= 1000u;
+    frame_count++;
+    status_refresh();
+}
+
+unsigned status_refresh_hz(void)
+{
+    return refresh_hz;
+}
+
+unsigned status_set_refresh_hz(unsigned hz)
+{
+    refresh_hz = status_clamp_hz(hz);
+    frame_accum = 0;
+    last_tick = timer_get_ticks();
+    return refresh_hz;
+}
+
+uint32_t status_frame_count(void)
+{
+    return frame_count;
 }

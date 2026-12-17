@@ -277,6 +277,7 @@ static void shell_help(void) {
     dbg_print("  drivers      - Show external driver packages loaded from /system/drivers\n");
     dbg_print("  fonts        - Show loaded font atlas statistics\n");
     dbg_print("  fonttest     - Print Latin/Cyrillic sample (font system check)\n");
+    dbg_print("  refresh [hz] - Show/set display refresh rate (default 60 Hz)\n");
     dbg_print("  /system/delta-driver.elf [list|info|load|unload|autoload] - manage drivers\n");
     dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
@@ -863,6 +864,35 @@ static void shell_execute(const char* cmd) {
         print_string(sample, VGA_LIGHTCYAN, COLOR_DEFAULT);
         serial_print(sample);
         vga_update_cursor(0, 6);
+    } else if (str_eq(cmd, "refresh") ||
+               (cmd[0] == 'r' && cmd[1] == 'e' && cmd[2] == 'f' &&
+                cmd[3] == 'r' && cmd[4] == 'e' && cmd[5] == 's' &&
+                cmd[6] == 'h' && cmd[7] == ' ')) {
+        char line[96];
+        if (cmd[7] == ' ') {
+            unsigned hz = 0;
+            const char *p = cmd + 8;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            while (*p >= '0' && *p <= '9') {
+                if (hz < 1000u)
+                    hz = hz * 10u + (unsigned)(*p - '0');
+                p++;
+            }
+            if (hz == 0u) {
+                out("Usage: refresh [hz]\n", VGA_YELLOW);
+            } else {
+                (void)status_set_refresh_hz(hz);
+                ksnprintf(line, sizeof(line), "REFRESH: rate=%u Hz\n",
+                          status_refresh_hz());
+                out(line, VGA_LIGHTCYAN);
+            }
+        } else {
+            ksnprintf(line, sizeof(line),
+                      "REFRESH: rate=%u Hz frames=%u\n",
+                      status_refresh_hz(), (unsigned)status_frame_count());
+            out(line, VGA_LIGHTCYAN);
+        }
     } else if (str_eq(cmd, "drivers")) {
         int count = driverpkg_count();
         char line[160];

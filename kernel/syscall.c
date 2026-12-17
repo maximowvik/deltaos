@@ -413,8 +413,7 @@ static void sys_serial_putc(char c)
 }
 
 /* PIT channel 2 one-shot; ~1.19 MHz, so N ms needs N*1193 counts.
- * status.c also uses channel 2, so a sleep briefly disturbs the status
- * clock; status_poll() re-arms it afterwards. */
+ * status.c uses PIT channel 0 ticks (IRQ0), so channel 2 here is free. */
 static void sys_sleep_ms(uint32_t ms)
 {
     while (ms) {

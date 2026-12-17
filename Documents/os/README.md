@@ -364,6 +364,15 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `SYS_DRV_PKG_COUNT/INFO/LOAD/UNLOAD` (148–151) и `SYS_HW_MATCH` (152);
   QEMU-тест `make test-driverpkg-qemu`.
 
+## Обновление экрана (60 Гц)
+
+- [Обновление экрана](display-refresh.md) — `kernel/status.{h,c}`:
+  кадровый аккумулятор на PIT IRQ0 (1000 Гц) с частотой 60 Гц вместо
+  прежнего опроса PIT-канала 2 (~4.5 Гц); настраиваемая частота
+  `refresh [hz]` (24..144 Гц), счётчик кадров, 32bpp alpha-blend без
+  палитры и батчинг статусной строки в `drivers/video/vga.c`;
+  QEMU-тест `make test-refresh-qemu`.
+
 ## Система шрифтов (UTF-8, Latin + Cyrillic)
 
 - [Система шрифтов](font-system.md) — `drivers/video/font.{h,c}`:
