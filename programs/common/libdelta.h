@@ -74,6 +74,8 @@ void delta_exit(void);
 /* Console (syscalls). vga_print/serial_print keep the kernel names. */
 void vga_put_cell(int x, int y, char c, unsigned short fg_color,
                   unsigned short bg_color);
+void vga_put_cell_cp(int x, int y, unsigned int cp,
+                     unsigned short fg_color, unsigned short bg_color);
 unsigned vga_screen_cols(void);
 unsigned vga_screen_rows(void);
 void vga_cursor_set_visibility(int visible);
@@ -281,6 +283,11 @@ int delta_userdrv_info(const char *name, struct sys_userdrv_info *out);
 /* Hardware access for user-space driver processes (driver_id > 0). */
 int delta_drv_pci_find(unsigned vendor, unsigned device);
 int delta_drv_pci_find_class(unsigned class_code, unsigned index);
+int delta_drv_pkg_count(void);
+int delta_drv_pkg_info(unsigned index, struct sys_drv_pkg_info *out);
+int delta_drv_pkg_load(const char *name, unsigned fatal);
+int delta_drv_pkg_unload(const char *name);
+int delta_hw_match(const char *spec);
 uint32_t delta_drv_pci_read(unsigned packed, unsigned offset);
 int delta_drv_pci_write(unsigned packed, unsigned offset, uint32_t value);
 int delta_drv_io_read(unsigned port, unsigned width);

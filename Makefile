@@ -60,7 +60,11 @@ TEST_PROGRAM_NAMES := testmenu
 TEST_PROGRAM_ELFS := $(sort $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST_PROGRAM_NAMES))))
 APP_PROGRAM_ELFS  := $(filter-out $(TEST_PROGRAM_ELFS),$(ALL_PROGRAM_ELFS))
 SYSTEM_SHELL_ELF := $(PROGRAMS_DIR)/shell.elf
-USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF),$(APP_PROGRAM_ELFS))
+SYSTEM_DRIVER_ELF := $(PROGRAMS_DIR)/delta-driver.elf
+ETC_DRIVERS_CONF := $(SRC_DIR)/etc/drivers.conf
+SYSTEM_FONTS_DIR := $(SRC_DIR)/assets/fonts
+SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF),$(APP_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -188,6 +192,7 @@ KERNEL_O       := $(KERNEL_DIR)/kernel.o
 SHELL_O        := $(KERNEL_DIR)/shell.o
 SELFTEST_O     := $(KERNEL_DIR)/selftest.o
 VGA_O          := $(KERNEL_DIR)/vga.o
+FONT_O         := $(KERNEL_DIR)/font.o
 POWER_O        := $(KERNEL_DIR)/power.o
 ACPI_O         := $(KERNEL_DIR)/acpi.o
 RTC_O          := $(KERNEL_DIR)/rtc.o
@@ -260,7 +265,7 @@ ISO_EFI_PREREQ :=
 ISO_EFI_OPT    :=
 endif
 
-KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(POWER_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
+KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FONT_O) $(POWER_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(MOUSE_O) \
                   $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
@@ -457,7 +462,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-driver-entry test-driver-packages test-driverpkg-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -646,6 +651,9 @@ test-fs:
 test-fs-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_fs_qemu.py
 
+test-fonts-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_fonts_qemu.py
+
 test-vfs:
 	sh $(SRC_DIR)/tests/run_vfs_test.sh
 
@@ -816,8 +824,12 @@ $(SELFTEST_O): $(SELFTEST_C) $(SRC_DIR)/kernel/selftest.h $(SRC_DIR)/kernel/sche
 	@echo "🔨 Compiling selftest.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/drivers/video/mouse_cursor.h | $(KERNEL_DIR)
+$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/drivers/video/font.h $(SRC_DIR)/drivers/video/mouse_cursor.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling vga.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(FONT_O): $(SRC_DIR)/drivers/video/font.c $(SRC_DIR)/drivers/video/font.h $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling font.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(POWER_O): $(POWER_C) $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
@@ -870,7 +882,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating FAT32 disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -889,6 +901,12 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 	    mcopy -o -i "$$volume" "$(BOOT_BIN)" ::system/BOOT.BIN </dev/null; \
 	    mcopy -o -i "$$volume" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$volume" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mcopy -o -i "$$volume" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
+	    mmd -i "$$volume" ::system/fonts </dev/null || true; \
+	    mcopy -o -i "$$volume" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
+	    mcopy -o -i "$$volume" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
+	    mmd -i "$$volume" ::etc </dev/null || true; \
+	    mcopy -o -i "$$volume" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
 	    mmd -i "$$volume" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
@@ -910,10 +928,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(ALL_
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(ALL_PROGRAM_ELFS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -935,7 +953,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -948,6 +966,12 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS
 	    mmd -i "$$img@@1048576" ::system </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
+	    mmd -i "$$img@@1048576" ::system/fonts </dev/null || true; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
+	    mmd -i "$$img@@1048576" ::etc </dev/null || true; \
+	    mcopy -o -i "$$img@@1048576" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
 	    mmd -i "$$img@@1048576" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
@@ -967,7 +991,7 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
@@ -978,6 +1002,12 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TAR
 	    mmd -i "$$img" ::system </dev/null || true; \
 	    mcopy -o -i "$$img" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
+	    mmd -i "$$img" ::system/fonts </dev/null || true; \
+	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
+	    mmd -i "$$img" ::etc </dev/null || true; \
+	    mcopy -o -i "$$img" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
 	    mmd -i "$$img" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
@@ -1159,6 +1189,7 @@ help:
 	@echo "  test-driver-entry - Host-тест шаблона driver_entry.c и макроса DELTA_DRIVER_REGISTER"
 	@echo "  test-driver-packages - Собрать тестовые пакеты *.drv (tests/drivers/*)"
 	@echo "  test-driverpkg-qemu - QEMU-тест /system/drivers: загрузка *.drv, BSOD и shell без драйверов"
+	@echo "  test-fonts-qemu   - QEMU-тест системы шрифтов: .dfnt Latin/Cyrillic, UTF-8 и рендеринг"
 	@echo "  test-video-audio-qemu - QEMU-тест внешних qemu-vga (Bochs VBE) и qemu-ac97 (WAV)"
 	@echo "  test-audio-drivers - QEMU-тест intel-hda, es1371 (ES1370) и sb16 с WAV"
 	@echo "  test-vbox-drivers - QEMU/VirtualBox-тест внешних vboxguest (VMMDev) и vboxvideo"

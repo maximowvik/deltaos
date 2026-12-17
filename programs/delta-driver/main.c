@@ -1,0 +1,713 @@
+/* delta-driver — управление внешними пакетами драйверов /system/drivers.
+ * Пункт 2.4: отдельная ELF-программа в /system/delta-driver.elf.
+ * Читает политику автозагрузки из /etc/drivers.conf, проверяет наличие
+ * устройства через SYS_HW_MATCH и загружает только подходящие пакеты. */
+#include "libdelta.h"
+
+#define DRV_CFG_PATH   "/etc/drivers.conf"
+#define DRV_CFG_CAP    4096u
+#define DRV_MAX_POLICY 32u
+#define DRV_NAME_CAP   20u
+#define DRV_MATCH_CAP  64u
+#define DRV_OUT_CAP    192u
+
+typedef struct drv_policy {
+    char name[DRV_NAME_CAP];
+    char match[DRV_MATCH_CAP];
+    int autoload;
+    int configured;
+} drv_policy_t;
+
+static drv_policy_t g_policy[DRV_MAX_POLICY];
+static unsigned g_policy_count;
+static char g_cfg[DRV_CFG_CAP];
+static unsigned g_cfg_len;
+
+static unsigned drv_strlen(const char *s)
+{
+    unsigned n = 0;
+    if (!s)
+        return 0;
+    while (s[n])
+        n++;
+    return n;
+}
+
+static int drv_streq(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    while (*a && *b && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static int drv_starts(const char *s, const char *p)
+{
+    while (*p) {
+        if (*s++ != *p++)
+            return 0;
+    }
+    return 1;
+}
+
+static void drv_copy(char *dst, unsigned cap, const char *src)
+{
+    unsigned i = 0;
+    if (!dst || cap == 0)
+        return;
+    while (src && src[i] && i + 1 < cap) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void drv_append(char *dst, unsigned cap, unsigned *pos, const char *src)
+{
+    unsigned i = 0;
+    if (!dst || !pos || !src)
+        return;
+    while (src[i] && *pos + 1 < cap) {
+        dst[*pos] = src[i];
+        *pos += 1;
+        i++;
+    }
+    if (cap)
+        dst[*pos] = '\0';
+}
+
+static void drv_append_char(char *dst, unsigned cap, unsigned *pos, char c)
+{
+    if (!dst || !pos || *pos + 1 >= cap)
+        return;
+    dst[*pos] = c;
+    *pos += 1;
+    dst[*pos] = '\0';
+}
+
+static void drv_append_uint(char *dst, unsigned cap, unsigned *pos, unsigned v)
+{
+    char tmp[12];
+    unsigned n = 0;
+    if (v == 0) {
+        drv_append_char(dst, cap, pos, '0');
+        return;
+    }
+    while (v > 0 && n < sizeof(tmp)) {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    while (n > 0)
+        drv_append_char(dst, cap, pos, tmp[--n]);
+}
+
+static void drv_out(const char *s, int to_vga, int to_serial)
+{
+    if (to_vga)
+        delta_vga_print(s);
+    if (to_serial)
+        delta_serial_print(s);
+}
+
+static const char *drv_state_name(int state)
+{
+    if (state == USRDRV_STATE_RUNNING)
+        return "RUNNING";
+    if (state == USRDRV_STATE_STOPPED)
+        return "STOPPED";
+    if (state == USRDRV_STATE_CRASHED)
+        return "CRASHED";
+    if (state == USRDRV_STATE_FAILED)
+        return "FAILED";
+    return "UNKNOWN";
+}
+
+static void drv_policy_add(const char *name, const char *match, int autoload)
+{
+    unsigned i;
+    if (!name || !name[0] || g_policy_count >= DRV_MAX_POLICY)
+        return;
+    for (i = 0; i < g_policy_count; i++) {
+        if (drv_streq(g_policy[i].name, name))
+            break;
+    }
+    if (i == g_policy_count)
+        g_policy_count++;
+    drv_copy(g_policy[i].name, sizeof(g_policy[i].name), name);
+    drv_copy(g_policy[i].match, sizeof(g_policy[i].match), match ? match : "");
+    g_policy[i].autoload = autoload;
+    g_policy[i].configured = 0;
+}
+
+static void drv_policy_defaults(void)
+{
+    drv_policy_add("intel-hda", "pci-class:0403", 1);
+    drv_policy_add("es1371", "pci:1274:1371|pci:1274:5000", 1);
+    drv_policy_add("qemu-ac97", "pci:8086:2415", 1);
+    drv_policy_add("sb16", "sb16:0x220", 1);
+    drv_policy_add("qemu-vga", "pci:1234:1111", 1);
+    drv_policy_add("vboxguest", "pci:80ee:cafe", 1);
+    drv_policy_add("vboxvideo", "pci:80ee:beef", 1);
+}
+
+static int drv_policy_index(const char *name)
+{
+    unsigned i;
+    for (i = 0; i < g_policy_count; i++) {
+        if (drv_streq(g_policy[i].name, name))
+            return (int)i;
+    }
+    return -1;
+}
+
+static void drv_trim(char *s)
+{
+    unsigned n, start = 0, end;
+    if (!s)
+        return;
+    n = drv_strlen(s);
+    while (s[start] == ' ' || s[start] == '\t' || s[start] == '\r')
+        start++;
+    end = n;
+    while (end > start &&
+           (s[end - 1] == ' ' || s[end - 1] == '\t' ||
+            s[end - 1] == '\r' || s[end - 1] == '\n'))
+        end--;
+    if (start > 0) {
+        unsigned i;
+        for (i = start; i < end; i++)
+            s[i - start] = s[i];
+    }
+    s[end - start] = '\0';
+}
+
+/* Разбор /etc/drivers.conf: строки "имя match [auto|manual|yes|no]".
+ * Комментарии начинаются с '#'. */
+static void drv_cfg_parse_line(char *line)
+{
+    char *p = line;
+    char *name;
+    char *match;
+    char *flag;
+    int autoload = 1;
+
+    drv_trim(line);
+    if (!*line || *line == '#')
+        return;
+    name = p;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    if (*p)
+        *p++ = '\0';
+    while (*p == ' ' || *p == '\t')
+        p++;
+    match = p;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    if (*p)
+        *p++ = '\0';
+    while (*p == ' ' || *p == '\t')
+        p++;
+    flag = p;
+    if (*flag)
+        drv_trim(flag);
+    if (drv_streq(flag, "manual") || drv_streq(flag, "no") ||
+        drv_streq(flag, "off") || drv_streq(flag, "0"))
+        autoload = 0;
+    drv_trim(name);
+    drv_trim(match);
+    if (!name[0])
+        return;
+    drv_policy_add(name, match, autoload);
+}
+
+static void drv_cfg_load(void)
+{
+    unsigned len = 0;
+    unsigned start = 0, i;
+    char line[128];
+
+    g_cfg[0] = '\0';
+    g_cfg_len = 0;
+    drv_policy_defaults();
+    if (!fs_file_read(DRV_CFG_PATH, g_cfg, DRV_CFG_CAP - 1u, &len))
+        return;
+    if (len >= DRV_CFG_CAP)
+        len = DRV_CFG_CAP - 1u;
+    g_cfg[len] = '\0';
+    g_cfg_len = len;
+    for (i = 0; i <= len; i++) {
+        if (i == len || g_cfg[i] == '\n') {
+            unsigned n = i - start;
+            unsigned k;
+            if (n >= sizeof(line))
+                n = sizeof(line) - 1u;
+            for (k = 0; k < n; k++)
+                line[k] = g_cfg[start + k];
+            line[n] = '\0';
+            drv_cfg_parse_line(line);
+            start = i + 1u;
+        }
+    }
+}
+
+static int drv_cfg_save(void)
+{
+    char buf[DRV_CFG_CAP];
+    unsigned pos = 0;
+    unsigned i;
+
+    for (i = 0; i < g_policy_count; i++) {
+        drv_append(buf, sizeof(buf), &pos, g_policy[i].name);
+        drv_append_char(buf, sizeof(buf), &pos, ' ');
+        drv_append(buf, sizeof(buf), &pos,
+                   g_policy[i].match[0] ? g_policy[i].match : "none");
+        drv_append_char(buf, sizeof(buf), &pos, ' ');
+        drv_append(buf, sizeof(buf), &pos,
+                   g_policy[i].autoload ? "auto" : "manual");
+        drv_append_char(buf, sizeof(buf), &pos, '\n');
+    }
+    return fs_file_write(DRV_CFG_PATH, buf, pos);
+}
+
+static int drv_match_one(const char *spec)
+{
+    char token[DRV_MATCH_CAP];
+    unsigned n = 0;
+
+    if (!spec || !spec[0])
+        return 0;
+    if (drv_streq(spec, "any") || drv_streq(spec, "*"))
+        return 1;
+    if (drv_streq(spec, "none"))
+        return 0;
+    while (spec[n] && spec[n] != '|' && n + 1u < sizeof(token)) {
+        token[n] = spec[n];
+        n++;
+    }
+    token[n] = '\0';
+    drv_trim(token);
+    if (!token[0])
+        return 0;
+    return delta_hw_match(token) == 1 ? 1 : 0;
+}
+
+static int drv_hw_present(const char *match)
+{
+    unsigned i = 0;
+    if (!match || !match[0])
+        return 0;
+    if (drv_streq(match, "any") || drv_streq(match, "*"))
+        return 1;
+    if (drv_streq(match, "none"))
+        return 0;
+    while (match[i]) {
+        unsigned start = i, n;
+        char spec[DRV_MATCH_CAP];
+        while (match[i] && match[i] != '|')
+            i++;
+        n = i - start;
+        if (n >= sizeof(spec))
+            n = sizeof(spec) - 1u;
+        {
+            unsigned k;
+            for (k = 0; k < n; k++)
+                spec[k] = match[start + k];
+            spec[n] = '\0';
+        }
+        if (drv_match_one(spec))
+            return 1;
+        if (match[i] == '|')
+            i++;
+    }
+    return 0;
+}
+
+static int drv_find_pkg(const char *name)
+{
+    int count = delta_drv_pkg_count();
+    int i;
+    for (i = 0; i < count; i++) {
+        struct sys_drv_pkg_info info;
+        if (!delta_drv_pkg_info((unsigned)i, &info))
+            continue;
+        if (drv_streq(info.name, name))
+            return i;
+    }
+    return -1;
+}
+
+static int drv_get_info(const char *name, struct sys_drv_pkg_info *out)
+{
+    int idx = drv_find_pkg(name);
+    if (idx < 0)
+        return 0;
+    return delta_drv_pkg_info((unsigned)idx, out);
+}
+
+static void drv_print_usage(void)
+{
+    static const char *lines =
+        "Usage: delta-driver <command> [args]\n"
+        "  list                 list packages and states\n"
+        "  info <name>          package details\n"
+        "  load <name> [--force] load if device present\n"
+        "  unload <name>        unload package\n"
+        "  autoload             load configured packages with devices\n"
+        "  enable <name>        enable autoload in " DRV_CFG_PATH "\n"
+        "  disable <name>       disable autoload in " DRV_CFG_PATH "\n";
+    drv_out(lines, 1, 1);
+}
+
+static int drv_cmd_list(int to_vga, int to_serial)
+{
+    int count = delta_drv_pkg_count();
+    int i;
+    char line[DRV_OUT_CAP];
+
+    for (i = 0; i < count; i++) {
+        struct sys_drv_pkg_info info;
+        int pidx;
+        unsigned pos = 0;
+        if (!delta_drv_pkg_info((unsigned)i, &info))
+            continue;
+        pidx = drv_policy_index(info.name);
+        drv_append(line, sizeof(line), &pos, "PKG ");
+        drv_append(line, sizeof(line), &pos, info.name);
+        drv_append_char(line, sizeof(line), &pos, ' ');
+        drv_append(line, sizeof(line), &pos,
+                   info.version[0] ? info.version : "?");
+        drv_append(line, sizeof(line), &pos, " type=");
+        drv_append_uint(line, sizeof(line), &pos, info.driver_type);
+        drv_append(line, sizeof(line), &pos, " state=");
+        drv_append(line, sizeof(line), &pos, drv_state_name(info.state));
+        drv_append(line, sizeof(line), &pos, " pid=");
+        drv_append_uint(line, sizeof(line), &pos,
+                        (unsigned)(info.pid < 0 ? 0 : info.pid));
+        drv_append(line, sizeof(line), &pos, " match=");
+        if (pidx >= 0)
+            drv_append(line, sizeof(line), &pos,
+                       g_policy[pidx].match[0] ? g_policy[pidx].match : "none");
+        else
+            drv_append(line, sizeof(line), &pos, "none");
+        drv_append(line, sizeof(line), &pos, " autoload=");
+        drv_append(line, sizeof(line), &pos,
+                   (pidx >= 0 && g_policy[pidx].autoload) ? "yes" : "no");
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+    }
+    {
+        unsigned pos = 0;
+        drv_append(line, sizeof(line), &pos, "PKG count=");
+        drv_append_uint(line, sizeof(line), &pos, (unsigned)count);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+    }
+    return 0;
+}
+
+static int drv_cmd_info(const char *name, int to_vga, int to_serial)
+{
+    struct sys_drv_pkg_info info;
+    char line[DRV_OUT_CAP];
+    unsigned pos = 0;
+    int pidx;
+
+    if (!drv_get_info(name, &info)) {
+        drv_out("PKG error: package not found\n", to_vga, to_serial);
+        return 1;
+    }
+    pidx = drv_policy_index(info.name);
+    drv_append(line, sizeof(line), &pos, "PKG ");
+    drv_append(line, sizeof(line), &pos, info.name);
+    drv_append(line, sizeof(line), &pos, " ");
+    drv_append(line, sizeof(line), &pos, info.version);
+    drv_append(line, sizeof(line), &pos, " type=");
+    drv_append_uint(line, sizeof(line), &pos, info.driver_type);
+    drv_append(line, sizeof(line), &pos, " state=");
+    drv_append(line, sizeof(line), &pos, drv_state_name(info.state));
+    drv_append(line, sizeof(line), &pos, " pid=");
+    drv_append_uint(line, sizeof(line), &pos,
+                    (unsigned)(info.pid < 0 ? 0 : info.pid));
+    drv_append(line, sizeof(line), &pos, " path=");
+    drv_append(line, sizeof(line), &pos, info.path);
+    drv_append(line, sizeof(line), &pos, " match=");
+    drv_append(line, sizeof(line), &pos,
+               (pidx >= 0 && g_policy[pidx].match[0]) ? g_policy[pidx].match : "none");
+    drv_append(line, sizeof(line), &pos, " autoload=");
+    drv_append(line, sizeof(line), &pos,
+               (pidx >= 0 && g_policy[pidx].autoload) ? "yes" : "no");
+    drv_append_char(line, sizeof(line), &pos, '\n');
+    drv_out(line, to_vga, to_serial);
+    return 0;
+}
+
+static int drv_cmd_load(const char *name, int force, int to_vga, int to_serial)
+{
+    struct sys_drv_pkg_info info;
+    int pidx;
+    char line[DRV_OUT_CAP];
+    unsigned pos = 0;
+
+    if (!drv_get_info(name, &info)) {
+        drv_out("PKG error: package not found\n", to_vga, to_serial);
+        return 1;
+    }
+    if (info.state == USRDRV_STATE_RUNNING) {
+        drv_append(line, sizeof(line), &pos, "PKG already running: ");
+        drv_append(line, sizeof(line), &pos, info.name);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+        return 0;
+    }
+    pidx = drv_policy_index(info.name);
+    if (!force && pidx >= 0 && g_policy[pidx].match[0] &&
+        !drv_hw_present(g_policy[pidx].match)) {
+        drv_append(line, sizeof(line), &pos,
+                   "PKG skip: device not present (use --force to override): ");
+        drv_append(line, sizeof(line), &pos, info.name);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+        return 0;
+    }
+    if (delta_drv_pkg_load(info.name, 0) != 0) {
+        drv_append(line, sizeof(line), &pos, "PKG load failed: ");
+        drv_append(line, sizeof(line), &pos, name);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+        return 1;
+    }
+    drv_append(line, sizeof(line), &pos, "PKG loaded: ");
+    drv_append(line, sizeof(line), &pos, info.name);
+    drv_append_char(line, sizeof(line), &pos, '\n');
+    drv_out(line, to_vga, to_serial);
+    return 0;
+}
+
+static int drv_cmd_unload(const char *name, int to_vga, int to_serial)
+{
+    struct sys_drv_pkg_info info;
+    char line[DRV_OUT_CAP];
+    unsigned pos = 0;
+
+    if (!drv_get_info(name, &info)) {
+        drv_out("PKG error: package not found\n", to_vga, to_serial);
+        return 1;
+    }
+    if (delta_drv_pkg_unload(name) != 0) {
+        drv_append(line, sizeof(line), &pos, "PKG unload failed: ");
+        drv_append(line, sizeof(line), &pos, name);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+        return 1;
+    }
+    drv_append(line, sizeof(line), &pos, "PKG unloaded: ");
+    drv_append(line, sizeof(line), &pos, name);
+    drv_append_char(line, sizeof(line), &pos, '\n');
+    drv_out(line, to_vga, to_serial);
+    return 0;
+}
+
+static int drv_cmd_autoload(int to_vga, int to_serial)
+{
+    int count = delta_drv_pkg_count();
+    int i;
+    int loaded = 0, skipped = 0, failed = 0;
+    char line[DRV_OUT_CAP];
+
+    for (i = 0; i < count; i++) {
+        struct sys_drv_pkg_info info;
+        int pidx;
+        const char *match;
+        int autoload;
+        unsigned pos = 0;
+
+        if (!delta_drv_pkg_info((unsigned)i, &info))
+            continue;
+        if (info.state == USRDRV_STATE_RUNNING)
+            continue;
+        pidx = drv_policy_index(info.name);
+        match = pidx >= 0 ? g_policy[pidx].match : "";
+        autoload = pidx >= 0 ? g_policy[pidx].autoload : 0;
+        if (!autoload) {
+            drv_append(line, sizeof(line), &pos, "DELTA-DRIVER: skip ");
+            drv_append(line, sizeof(line), &pos, info.name);
+            drv_append(line, sizeof(line), &pos, " (autoload disabled)\n");
+            drv_out(line, to_vga, to_serial);
+            skipped++;
+            continue;
+        }
+        if (!match[0] || drv_streq(match, "none")) {
+            drv_append(line, sizeof(line), &pos, "DELTA-DRIVER: skip ");
+            drv_append(line, sizeof(line), &pos, info.name);
+            drv_append(line, sizeof(line), &pos,
+                       " (no hardware match configured)\n");
+            drv_out(line, to_vga, to_serial);
+            skipped++;
+            continue;
+        }
+        if (!drv_hw_present(match)) {
+            drv_append(line, sizeof(line), &pos, "DELTA-DRIVER: skip ");
+            drv_append(line, sizeof(line), &pos, info.name);
+            drv_append(line, sizeof(line), &pos, " (device not present)\n");
+            drv_out(line, to_vga, to_serial);
+            skipped++;
+            continue;
+        }
+        if (delta_drv_pkg_load(info.name, 1) != 0) {
+            drv_append(line, sizeof(line), &pos, "DELTA-DRIVER: failed ");
+            drv_append(line, sizeof(line), &pos, info.name);
+            drv_append_char(line, sizeof(line), &pos, '\n');
+            drv_out(line, to_vga, to_serial);
+            failed++;
+            continue;
+        }
+        drv_append(line, sizeof(line), &pos, "DELTA-DRIVER: loaded ");
+        drv_append(line, sizeof(line), &pos, info.name);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+        loaded++;
+    }
+    {
+        unsigned pos = 0;
+        drv_append(line, sizeof(line), &pos, "DELTA-DRIVER: autoload loaded=");
+        drv_append_uint(line, sizeof(line), &pos, (unsigned)loaded);
+        drv_append(line, sizeof(line), &pos, " skipped=");
+        drv_append_uint(line, sizeof(line), &pos, (unsigned)skipped);
+        drv_append(line, sizeof(line), &pos, " failed=");
+        drv_append_uint(line, sizeof(line), &pos, (unsigned)failed);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+    }
+    return failed ? 1 : 0;
+}
+
+static int drv_cmd_set_autoload(const char *name, int enabled)
+{
+    int pidx;
+    char line[DRV_OUT_CAP];
+    unsigned pos = 0;
+
+    pidx = drv_policy_index(name);
+    if (pidx < 0) {
+        struct sys_drv_pkg_info info;
+        if (!drv_get_info(name, &info)) {
+            drv_out("PKG error: package not found\n", 1, 1);
+            return 1;
+        }
+        drv_policy_add(name, "none", enabled ? 1 : 0);
+        pidx = drv_policy_index(name);
+    }
+    if (pidx < 0)
+        return 1;
+    g_policy[pidx].autoload = enabled ? 1 : 0;
+    if (drv_cfg_save()) {
+        drv_out("PKG config saved: ", 1, 1);
+        drv_out(name, 1, 1);
+        drv_out(enabled ? " (autoload enabled)\n" : " (autoload disabled)\n",
+                1, 1);
+        return 0;
+    }
+    drv_append(line, sizeof(line), &pos, "PKG error: cannot write ");
+    drv_append(line, sizeof(line), &pos, DRV_CFG_PATH);
+    drv_append_char(line, sizeof(line), &pos, '\n');
+    drv_out(line, 1, 1);
+    return 1;
+}
+
+int delta_main(unsigned drive)
+{
+    char args[256];
+    unsigned n;
+    char *p;
+    char *cmd;
+    char *arg1 = NULL;
+    char *arg2 = NULL;
+    int force = 0;
+    int rc = 0;
+
+    (void)drive;
+    args[0] = '\0';
+    n = delta_prog_args(args, sizeof(args) - 1u);
+    if (n >= sizeof(args))
+        n = sizeof(args) - 1u;
+    args[n] = '\0';
+    p = args;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    cmd = p;
+    while (*p && *p != ' ' && *p != '\t')
+        p++;
+    if (*p)
+        *p++ = '\0';
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p) {
+        arg1 = p;
+        while (*p && *p != ' ' && *p != '\t')
+            p++;
+        if (*p)
+            *p++ = '\0';
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p) {
+            arg2 = p;
+            while (*p && *p != ' ' && *p != '\t')
+                p++;
+            if (*p)
+                *p = '\0';
+            if (drv_streq(arg2, "--force"))
+                force = 1;
+        }
+    }
+
+    drv_cfg_load();
+
+    if (!cmd[0] || drv_streq(cmd, "help") || drv_streq(cmd, "--help") ||
+        drv_streq(cmd, "-h")) {
+        drv_print_usage();
+        return cmd[0] ? 0 : 1;
+    }
+    if (drv_streq(cmd, "list")) {
+        rc = drv_cmd_list(1, 1);
+    } else if (drv_streq(cmd, "info")) {
+        if (!arg1)
+            drv_out("PKG error: name required\n", 1, 1), rc = 1;
+        else
+            rc = drv_cmd_info(arg1, 1, 1);
+    } else if (drv_streq(cmd, "load")) {
+        if (!arg1)
+            drv_out("PKG error: name required\n", 1, 1), rc = 1;
+        else
+            rc = drv_cmd_load(arg1, force, 1, 1);
+    } else if (drv_streq(cmd, "unload")) {
+        if (!arg1)
+            drv_out("PKG error: name required\n", 1, 1), rc = 1;
+        else
+            rc = drv_cmd_unload(arg1, 1, 1);
+    } else if (drv_streq(cmd, "autoload")) {
+        /* При старте вывод идёт в serial и VGA (до shell); при ручном
+         * запуске из shell — в оба потока. */
+        rc = drv_cmd_autoload(1, 1);
+    } else if (drv_streq(cmd, "enable")) {
+        if (!arg1)
+            drv_out("PKG error: name required\n", 1, 1), rc = 1;
+        else
+            rc = drv_cmd_set_autoload(arg1, 1);
+    } else if (drv_streq(cmd, "disable")) {
+        if (!arg1)
+            drv_out("PKG error: name required\n", 1, 1), rc = 1;
+        else
+            rc = drv_cmd_set_autoload(arg1, 0);
+    } else {
+        drv_out("PKG error: unknown command: ", 1, 1);
+        drv_out(cmd, 1, 1);
+        drv_out("\n", 1, 1);
+        drv_print_usage();
+        rc = 1;
+    }
+    return rc;
+}

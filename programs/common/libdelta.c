@@ -95,6 +95,13 @@ void vga_put_cell(int x, int y, char c, unsigned short fg_color,
                     fg_color, bg_color);
 }
 
+void vga_put_cell_cp(int x, int y, unsigned int cp,
+                     unsigned short fg_color, unsigned short bg_color)
+{
+    (void)sys_call5(SYS_PUT_CELL_CP, (uint32_t)x, (uint32_t)y, (uint32_t)cp,
+                    fg_color, bg_color);
+}
+
 unsigned vga_screen_cols(void)
 {
     return (unsigned)sys_call1(SYS_SCREEN_COLS, 0);
@@ -1013,6 +1020,33 @@ int delta_drv_pci_find(unsigned vendor, unsigned device)
 int delta_drv_pci_find_class(unsigned class_code, unsigned index)
 {
     return sys_call2(SYS_DRV_PCI_FIND_CLASS, class_code, index);
+}
+
+int delta_drv_pkg_count(void)
+{
+    return sys_call1(SYS_DRV_PKG_COUNT, 0);
+}
+
+int delta_drv_pkg_info(unsigned index, struct sys_drv_pkg_info *out)
+{
+    return sys_call2(SYS_DRV_PKG_INFO, index, (uint32_t)(uintptr_t)out);
+}
+
+int delta_drv_pkg_load(const char *name, unsigned fatal)
+{
+    return sys_call2(SYS_DRV_PKG_LOAD, (uint32_t)(uintptr_t)name,
+                     fatal ? 1u : 0u) == 0 ? 0 : -1;
+}
+
+int delta_drv_pkg_unload(const char *name)
+{
+    return sys_call1(SYS_DRV_PKG_UNLOAD, (uint32_t)(uintptr_t)name) == 0
+               ? 0 : -1;
+}
+
+int delta_hw_match(const char *spec)
+{
+    return sys_call1(SYS_HW_MATCH, (uint32_t)(uintptr_t)spec);
 }
 
 uint32_t delta_drv_pci_read(unsigned packed, unsigned offset)

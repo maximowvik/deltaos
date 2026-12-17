@@ -4,9 +4,9 @@
 Scenarios:
   * empty /system/drivers (системные пакеты удалены): shell starts with
     built-in kernel drivers only;
-  * valid package: базовые qemu-ac97/qemu-vga + okdrv.drv +
-    driver_manifest.json + okdrv.conf + extra file loaded at boot, runs and
-    is visible via `drivers` (count=8);
+  * valid package: qemu-vga + okdrv (разрешён в /etc/drivers.conf) loaded
+    at boot; отсутствующие устройства пропускаются; okdrv виден через
+    `drivers` (count=8) и /system/delta-driver.elf;
   * legacy package: manifest.json (без driver_manifest.json) загружается
     как fallback;
   * broken manifest / broken ELF -> BSOD DRIVER_PACKAGE_INVALID (0xC0);
@@ -101,6 +101,21 @@ def package_files(directory):
             if p.is_file() and p.name != "package.stamp"]
 
 
+def inject_drivers_conf(image, extra_lines):
+    volume = f"{image}@@{PART_OFFSET}"
+    conf = ROOT / "etc" / "drivers.conf"
+    text = conf.read_text(encoding="utf-8") if conf.exists() else ""
+    if extra_lines:
+        text += "\n# test packages\n" + "\n".join(extra_lines) + "\n"
+    tmp = Path(image).with_suffix(".drivers.conf")
+    tmp.write_text(text, encoding="utf-8")
+    subprocess.run(["mmd", "-i", volume, "::etc"],
+                   check=False, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    subprocess.run(["mcopy", "-o", "-i", volume, str(tmp),
+                    "::etc/drivers.conf"], check=True)
+
+
 def scenario_empty(directory, base):
     disk = directory / "disk-empty.img"
     shutil.copyfile(base, disk)
@@ -115,6 +130,12 @@ def scenario_empty(directory, base):
               f"built-in shell fallback message missing: {out!r}")
         out = guest.type_command("help")
         check(b"drivers" in out, f"built-in shell not functional: {out!r}")
+        out = guest.type_command("ls /system")
+        check(b"delta-driver.elf" in out.lower(),
+              f"/system/delta-driver.elf missing: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG count=0" in out,
+              f"delta-driver list mismatch with empty packages: {out!r}")
         print("PASS: empty /system/drivers -> built-in shell with kernel drivers",
               flush=True)
     finally:
@@ -125,6 +146,7 @@ def scenario_valid(directory, base, pkgs):
     disk = directory / "disk-ok.img"
     shutil.copyfile(base, disk)
     inject_package(disk, "okdrv", package_files(pkgs / "okdrv"))
+    inject_drivers_conf(disk, ["okdrv any auto"])
     process, qmp, guest, log, _serial = start_vm(directory, disk, "ok")
     try:
         guest.wait_for(rb"OKDRV ready", seconds=90)
@@ -134,22 +156,60 @@ def scenario_valid(directory, base, pkgs):
               f"system+test packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"okdrv metadata/state missing: {out!r}")
-        check(b"qemu-ac97 1.0.0 type=3 state=RUNNING" in out,
-              f"qemu-ac97 missing from drivers: {out!r}")
         check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
               f"qemu-vga missing from drivers: {out!r}")
-        check(b"vboxguest 1.0.0 type=0 state=RUNNING" in out,
-              f"vboxguest missing from drivers: {out!r}")
-        check(b"vboxvideo 1.0.0 type=2 state=RUNNING" in out,
-              f"vboxvideo missing from drivers: {out!r}")
-        check(b"intel-hda 1.0.0 type=3 state=RUNNING" in out,
-              f"intel-hda missing from drivers: {out!r}")
-        check(b"es1371 1.0.0 type=3 state=RUNNING" in out,
-              f"es1371 missing from drivers: {out!r}")
-        check(b"sb16 1.0.0 type=3 state=RUNNING" in out,
-              f"sb16 missing from drivers: {out!r}")
+        check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
+              f"absent qemu-ac97 must not be loaded: {out!r}")
+        check(b"vboxguest 1.0.0 type=0 state=STOPPED" in out,
+              f"absent vboxguest must not be loaded: {out!r}")
+        check(b"vboxvideo 1.0.0 type=2 state=STOPPED" in out,
+              f"absent vboxvideo must not be loaded: {out!r}")
+        check(b"intel-hda 1.0.0 type=3 state=STOPPED" in out,
+              f"absent intel-hda must not be loaded: {out!r}")
+        check(b"es1371 1.0.0 type=3 state=STOPPED" in out,
+              f"absent es1371 must not be loaded: {out!r}")
+        check(b"sb16 1.0.0 type=3 state=STOPPED" in out,
+              f"absent sb16 must not be loaded: {out!r}")
         check(b"conf=okdrv.conf" in out,
               f"manifest conf not reported: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out,
+              f"delta-driver list missing okdrv: {out!r}")
+        check(b"PKG qemu-vga 1.0.0 type=2 state=RUNNING" in out,
+              f"delta-driver list missing qemu-vga: {out!r}")
+        check(b"PKG qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
+              f"delta-driver list should show qemu-ac97 stopped: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf load es1371")
+        check(b"device not present" in out and b"state=STOPPED" not in out,
+              f"delta-driver load must skip absent device: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf info okdrv")
+        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
+              b"path=/system/drivers/okdrv/okdrv.drv" in out and
+              b"autoload=yes" in out,
+              f"delta-driver info mismatch: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf unload okdrv")
+        check(b"PKG unloaded: okdrv" in out,
+              f"delta-driver unload failed: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=STOPPED" in out,
+              f"okdrv should be stopped after unload: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf load okdrv")
+        check(b"PKG loaded: okdrv" in out,
+              f"delta-driver reload failed: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf disable okdrv")
+        check(b"autoload disabled" in out,
+              f"delta-driver disable failed: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
+              b"autoload=no" in out,
+              f"disable was not reflected in list/config: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf enable okdrv")
+        check(b"autoload enabled" in out,
+              f"delta-driver enable failed: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
+              b"autoload=yes" in out,
+              f"enable was not reflected in list/config: {out!r}")
         out = guest.type_command("ls /system/drivers/okdrv")
         for filename in (b"okdrv.drv", b"driver_manifest.json", b"okdrv.conf",
                          b"okdrv.dat"):
@@ -170,6 +230,7 @@ def scenario_legacy(directory, base, pkgs):
             dst = "manifest.json"
         files.append((src, dst))
     inject_package(disk, "okdrv", files)
+    inject_drivers_conf(disk, ["okdrv any auto"])
     process, qmp, guest, log, _serial = start_vm(directory, disk, "legacy")
     try:
         guest.wait_for(rb"OKDRV ready", seconds=90)
@@ -179,6 +240,8 @@ def scenario_legacy(directory, base, pkgs):
               f"legacy manifest package not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"legacy manifest metadata/state missing: {out!r}")
+        check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
+              f"legacy scenario must not load absent audio: {out!r}")
         out = guest.type_command("ls /system/drivers/okdrv")
         check(b"manifest.json" in out.lower(),
               f"legacy manifest not present in package dir: {out!r}")
@@ -192,6 +255,7 @@ def scenario_bsod(directory, name, files, tag, code, label):
     disk = directory / f"disk-{tag}.img"
     shutil.copyfile(directory / "disk-empty.img", disk)
     inject_package(disk, name, files)
+    inject_drivers_conf(disk, [f"{name} any auto"])
     process, qmp, guest, log, _serial = start_vm(directory, disk, tag)
     try:
         marker = f"DELTAOS_BSOD: code=0x{code:08X} name={label}".encode()

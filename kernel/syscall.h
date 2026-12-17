@@ -184,6 +184,12 @@
 #define SYS_DRV_FB_GET               145 /* (struct sys_drv_fb_info *) -> 1 active / 0 none */
 #define SYS_DRV_FB_SET               146 /* (const struct sys_drv_fb_info *) -> 0/-1 */
 #define SYS_DRV_PCI_FIND_CLASS       147 /* (class_code=(base<<16)|(sub<<8)|progif, index) -> packed or -1 */
+#define SYS_DRV_PKG_COUNT            148 /* () -> number of /system/drivers packages */
+#define SYS_DRV_PKG_INFO             149 /* (index, struct sys_drv_pkg_info *) -> 1/0 */
+#define SYS_DRV_PKG_LOAD             150 /* (name, fatal) -> 0/-1 */
+#define SYS_DRV_PKG_UNLOAD           151 /* (name) -> 0/-1 */
+#define SYS_HW_MATCH                 152 /* (spec) -> 1 present / 0 absent / -1 bad spec */
+#define SYS_PUT_CELL_CP              153 /* (x, y, unicode cp, fg, bg) */
 
 #define LCOMPAT_MODULE_MAX           16u
 #define LCOMPAT_NAME_MAX             32u
@@ -334,6 +340,18 @@ struct sys_lxmod_desc {
     char deps[LCOMPAT_DEPS_MAX][LCOMPAT_NAME_MAX];
     char imports[LCOMPAT_SYMBOLS_MAX][LCOMPAT_SYMBOL_NAME_MAX];
     char exports[LCOMPAT_SYMBOLS_MAX][LCOMPAT_SYMBOL_NAME_MAX];
+};
+
+struct sys_drv_pkg_info {
+    char name[20];
+    char version[16];
+    char path[64];
+    char binary[32];
+    uint32_t driver_type;
+    uint32_t max_restarts;
+    uint32_t has_conf;
+    int32_t state;
+    int32_t pid;
 };
 
 struct sys_drv_fb_info {

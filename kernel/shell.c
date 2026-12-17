@@ -4,6 +4,7 @@
 #include "drivers/filesystem/part.h"
 #include "elf.h"
 #include "drivers/video/vga.h"
+#include "drivers/video/font.h"
 #include "drivers/system/power.h"
 #include "drivers/acpi/acpi.h"
 #include "drivers/rtc/rtc.h"
@@ -274,6 +275,9 @@ static void shell_help(void) {
     dbg_print("  smp          - Show CPU topology, per-CPU queues and affinity status\n");
     dbg_print("  proc         - Show process table (pid/ppid/pgid/state/exit)\n");
     dbg_print("  drivers      - Show external driver packages loaded from /system/drivers\n");
+    dbg_print("  fonts        - Show loaded font atlas statistics\n");
+    dbg_print("  fonttest     - Print Latin/Cyrillic sample (font system check)\n");
+    dbg_print("  /system/delta-driver.elf [list|info|load|unload|autoload] - manage drivers\n");
     dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
     dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
 
@@ -844,6 +848,21 @@ static void shell_execute(const char* cmd) {
         shell_smp();
     } else if (str_eq(cmd, "proc")) {
         shell_proc();
+    } else if (str_eq(cmd, "fonts")) {
+        char line[160];
+        ksnprintf(line, sizeof(line),
+                  "FONTS: builtin=%u loaded=%u files=%u cell=%ux%u\n",
+                  font_builtin_count(), font_glyph_count(),
+                  font_file_count(), font_cell_w(), font_cell_h());
+        out(line, VGA_LIGHTCYAN);
+    } else if (str_eq(cmd, "fonttest")) {
+        static const char sample[] =
+            "FONT TEST: Привет, мир! Ёжик №1\n";
+        vga_clear_screen();
+        vga_update_cursor(0, 2);
+        print_string(sample, VGA_LIGHTCYAN, COLOR_DEFAULT);
+        serial_print(sample);
+        vga_update_cursor(0, 6);
     } else if (str_eq(cmd, "drivers")) {
         int count = driverpkg_count();
         char line[160];

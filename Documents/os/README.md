@@ -354,6 +354,25 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   syscall `SYS_DRV_PCI_FIND_CLASS` (147); QEMU-тест
   `make test-audio-drivers`.
 
+## Управление драйверами (пункт 2.4)
+
+- [Управление драйверами](2.4-driver-manager.md) —
+  `/system/delta-driver.elf` (`programs/delta-driver/main.c`): команды
+  `list/info/load/unload/autoload/enable/disable`; политика
+  `/etc/drivers.conf` и проверка наличия оборудования `SYS_HW_MATCH`;
+  пакеты без подходящего устройства не загружаются; syscalls
+  `SYS_DRV_PKG_COUNT/INFO/LOAD/UNLOAD` (148–151) и `SYS_HW_MATCH` (152);
+  QEMU-тест `make test-driverpkg-qemu`.
+
+## Система шрифтов (UTF-8, Latin + Cyrillic)
+
+- [Система шрифтов](font-system.md) — `drivers/video/font.{h,c}`:
+  встроенный Latin fallback `fbfont.h` и подгружаемые `.dfnt`-шрифты
+  `/system/fonts/latin.dfnt` и `cyrillic.dfnt` (генератор `tools/make_font.c`,
+  DejaVu Sans Mono 12x24); UTF-8-декодер, Unicode BMP-ячейки консоли,
+  `SYS_PUT_CELL_CP` (153) / `vga_put_cell_cp`, boot-этап `fonts`, команды
+  shell `fonts` и `fonttest`; QEMU-тест `make test-fonts-qemu`.
+
 ## Пункт 2.3.1 «Структура директории /drivers/»
 
 - [Структура директории drivers](2.3.1-driver-dirs.md) — канонические

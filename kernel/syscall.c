@@ -33,6 +33,7 @@
 #include "driver.h"
 #include "usrdrv.h"
 #include "lcompat.h"
+#include "driverpkg.h"
 #include "drivers/bus/pci.h"
 #include "boot/bootinfo.h"
 #include "bsod.h"
@@ -80,6 +81,7 @@ static void serial_write(const char *s)
 /* Hardware access for external user-space drivers (driver_id > 0). */
 static void sys_outb(uint16_t port, uint8_t value);
 static uint8_t sys_inb(uint16_t port);
+static void sys_sleep_ms(uint32_t ms);
 
 static inline uint16_t sys_inw(uint16_t port)
 {
@@ -180,6 +182,124 @@ static int sys_drv_pci_find_class(unsigned class_code, unsigned index)
     ctx.packed = 0;
     (void)pci_enumerate(sys_pci_find_class_cb, &ctx);
     return ctx.found ? (int)ctx.packed : -1;
+}
+
+static int sys_hw_hex(char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static int sys_hw_parse_hex(const char **pp, char term, unsigned *out)
+{
+    const char *p = *pp;
+    unsigned value = 0;
+    int digits = 0;
+
+    while (*p && (term ? *p != term : 1)) {
+        int d = sys_hw_hex(*p);
+        if (d < 0 || digits >= 6)
+            return -1;
+        value = (value << 4) | (unsigned)d;
+        digits++;
+        p++;
+    }
+    if (!digits)
+        return -1;
+    if (term && *p == term)
+        p++;
+    *pp = p;
+    *out = value;
+    return 0;
+}
+
+static int sys_hw_probe_sb16(unsigned base)
+{
+    unsigned i;
+
+    if (base < 0x100u || base > 0xFF0u)
+        return 0;
+    sys_outb((uint16_t)(base + 0x06u), 1);
+    for (i = 0; i < 1000u; i++)
+        (void)sys_inb(0x80u);
+    sys_sleep_ms(1);
+    sys_outb((uint16_t)(base + 0x06u), 0);
+    for (i = 0; i < 20000u; i++) {
+        uint8_t st = sys_inb((uint16_t)(base + 0x0Eu));
+        if (st & 0x80u) {
+            uint8_t data = sys_inb((uint16_t)(base + 0x0Au));
+            return data == 0xAAu ? 1 : 0;
+        }
+    }
+    return 0;
+}
+
+static int sys_hw_match(const char *spec)
+{
+    char buf[64];
+    unsigned n = 0;
+    const char *p;
+
+    if (!spec)
+        return -1;
+    while (spec[n] && n + 1u < sizeof(buf)) {
+        buf[n] = spec[n];
+        n++;
+    }
+    buf[n] = '\0';
+    if (n == 0 || spec[n] != '\0')
+        return -1;
+    if (buf[0] == 'p' && buf[1] == 'c' && buf[2] == 'i' &&
+        buf[3] == ':') {
+        unsigned vendor = 0, device = 0;
+        p = buf + 4;
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+            p += 2;
+        if (sys_hw_parse_hex(&p, ':', &vendor) != 0 ||
+            sys_hw_parse_hex(&p, '\0', &device) != 0)
+            return -1;
+        return sys_drv_pci_find(vendor, device) >= 0 ? 1 : 0;
+    }
+    if (buf[0] == 'p' && buf[1] == 'c' && buf[2] == 'i' &&
+        buf[3] == '-' && buf[4] == 'c' && buf[5] == 'l' &&
+        buf[6] == 'a' && buf[7] == 's' && buf[8] == 's' &&
+        buf[9] == ':') {
+        unsigned code = 0;
+        p = buf + 10;
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+            p += 2;
+        if (sys_hw_parse_hex(&p, '\0', &code) != 0)
+            return -1;
+        /* Короткая запись "0403" (база+подкласс) дополняется prog-if=0. */
+        if (code <= 0xFFFFu)
+            code <<= 8;
+        return sys_drv_pci_find_class(code, 0) >= 0 ? 1 : 0;
+    }
+    if (buf[0] == 's' && buf[1] == 'b' && buf[2] == '1' &&
+        buf[3] == '6' && buf[4] == ':') {
+        unsigned base = 0;
+        const char *q = buf + 5;
+        if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X')) {
+            p = q + 2;
+            if (sys_hw_parse_hex(&p, '\0', &base) != 0)
+                return -1;
+        } else {
+            if (!*q)
+                return -1;
+            while (*q) {
+                if (*q < '0' || *q > '9')
+                    return -1;
+                base = base * 10u + (unsigned)(*q - '0');
+                if (base > 0xFFFFu)
+                    return -1;
+                q++;
+            }
+        }
+        return sys_hw_probe_sb16(base);
+    }
+    return -1;
 }
 
 static int sys_drv_pci_valid(unsigned packed, unsigned offset)
@@ -709,6 +829,11 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_PUT_CELL:
         vga_put_cell((int)a1, (int)a2, (char)a3,
                      (unsigned short)a4, (unsigned short)a5);
+        ret = 0;
+        break;
+    case SYS_PUT_CELL_CP:
+        vga_put_cell_cp((int)a1, (int)a2, (unsigned)a3,
+                        (unsigned short)a4, (unsigned short)a5);
         ret = 0;
         break;
     case SYS_SCREEN_COLS:
@@ -1408,6 +1533,59 @@ void syscall_dispatch(struct syscall_regs *regs)
             break;
         }
         ret = (uint32_t)sys_drv_pci_find_class((unsigned)a1, (unsigned)a2);
+        break;
+    case SYS_DRV_PKG_COUNT:
+        ret = (uint32_t)driverpkg_count();
+        break;
+    case SYS_DRV_PKG_INFO: {
+        struct sys_drv_pkg_info *out =
+            (struct sys_drv_pkg_info *)(uintptr_t)a2;
+        driverpkg_info_t info;
+        if (!out || !driverpkg_info_at((unsigned)a1, &info)) {
+            ret = 0;
+            break;
+        }
+        sys_memzero(out, sizeof(*out));
+        {
+            unsigned k = 0;
+            while (info.name[k] && k + 1u < sizeof(out->name)) {
+                out->name[k] = info.name[k]; k++;
+            }
+            out->name[k] = '\0';
+            k = 0;
+            while (info.version[k] && k + 1u < sizeof(out->version)) {
+                out->version[k] = info.version[k]; k++;
+            }
+            out->version[k] = '\0';
+            k = 0;
+            while (info.path[k] && k + 1u < sizeof(out->path)) {
+                out->path[k] = info.path[k]; k++;
+            }
+            out->path[k] = '\0';
+            k = 0;
+            while (info.binary[k] && k + 1u < sizeof(out->binary)) {
+                out->binary[k] = info.binary[k]; k++;
+            }
+            out->binary[k] = '\0';
+        }
+        out->driver_type = info.driver_type;
+        out->max_restarts = info.max_restarts;
+        out->has_conf = info.has_conf;
+        out->state = info.state;
+        out->pid = info.pid;
+        ret = 1;
+        break;
+    }
+    case SYS_DRV_PKG_LOAD:
+        ret = driverpkg_load_by_name((const char *)(uintptr_t)a1,
+                                     (int)(a2 & 1u)) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRV_PKG_UNLOAD:
+        ret = driverpkg_unload_by_name((const char *)(uintptr_t)a1) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_HW_MATCH:
+        ret = (uint32_t)sys_hw_match((const char *)(uintptr_t)a1);
         break;
     case SYS_DRV_PCI_READ:
         if (drv_id <= 0 || !sys_drv_pci_valid((unsigned)a1, (unsigned)a2)) {

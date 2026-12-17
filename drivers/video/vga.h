@@ -61,6 +61,9 @@ void scroll_screen(void);
  * are absolute screen cells; row 0 is the status bar and is left alone
  * by callers. Out-of-range coordinates are ignored. */
 void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short bg_color);
+/* Unicode codepoint variant for UTF-8/Cyrillic-capable TUI programs. */
+void vga_put_cell_cp(int x, int y, unsigned int cp,
+                     unsigned short fg_color, unsigned short bg_color);
 
 /* Actual console size in character cells (80x25 in text mode; for
  * the 1024x768 graphics mode: 85x32). Used by TUI programs to lay out

@@ -333,7 +333,8 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors):
 
 
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
-              debug_programs=None, system_shell=None):
+              debug_programs=None, system_shell=None, system_driver=None,
+              drivers_conf=None, system_fonts=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -462,6 +463,26 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         shell_extent = next_sector
         next_sector += (len(system_shell) + SECTOR - 1) // SECTOR
 
+    driver_extent = None
+    if system_driver is not None:
+        driver_extent = next_sector
+        next_sector += (len(system_driver) + SECTOR - 1) // SECTOR
+
+    conf_extent = None
+    if drivers_conf is not None:
+        conf_extent = next_sector
+        next_sector += (len(drivers_conf) + SECTOR - 1) // SECTOR
+
+    font_entries = []
+    for name, data in sorted(system_fonts or [], key=lambda item: item[0]):
+        if not name or "/" in name or "\\" in name:
+            raise ValueError(f"недопустимое имя шрифта: {name!r}")
+        font_entries.append((name, data))
+    font_extents = []
+    for name, data in font_entries:
+        font_extents.append(next_sector)
+        next_sector += (len(data) + SECTOR - 1) // SECTOR
+
     efi_lba = None
     if efi_image is not None:
         efi_lba = next_sector
@@ -478,10 +499,20 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             (plain_iso_name("shell.elf", system_plain_used), shell_extent,
              len(system_shell))
         )
+    if system_driver is not None:
+        system_plain_names.append(
+            (plain_iso_name("delta-driver.elf", system_plain_used),
+             driver_extent, len(system_driver))
+        )
     system_joliet_names = [("KERNEL.BIN", kernel_lba, len(kernel))]
     if system_shell is not None:
         system_joliet_names.append(("shell.elf", shell_extent, len(system_shell)))
+    if system_driver is not None:
+        system_joliet_names.append(
+            ("delta-driver.elf", driver_extent, len(system_driver))
+        )
 
+    has_fonts = bool(font_entries)
     dummy_system_plain = [
         directory_record(0, SECTOR, 2, b"\x00", date7),
         directory_record(0, SECTOR, 2, b"\x01", date7),
@@ -496,12 +527,74 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         directory_record(0, size, 0, ucs2be(name), date7)
         for name, _, size in system_joliet_names
     ]
+    if has_fonts:
+        dummy_system_plain.append(
+            directory_record(0, SECTOR, 2, b"FONTS", date7)
+        )
+        dummy_system_joliet.append(
+            directory_record(0, SECTOR, 2, ucs2be("fonts"), date7)
+        )
     system_plain_lba = next_sector
     system_plain_size = len(pack_directory(dummy_system_plain))
     next_sector += system_plain_size // SECTOR
     system_joliet_lba = next_sector
     system_joliet_size = len(pack_directory(dummy_system_joliet))
     next_sector += system_joliet_size // SECTOR
+
+    fonts_plain_lba = fonts_plain_size = 0
+    fonts_joliet_lba = fonts_joliet_size = 0
+    font_plain_names = []
+    font_joliet_names = []
+    if has_fonts:
+        font_plain_used = set()
+        for name, data in font_entries:
+            font_plain_names.append((plain_iso_name(name, font_plain_used), data))
+            font_joliet_names.append((name, data))
+        dummy_fonts_plain = [
+            directory_record(0, SECTOR, 2, b"\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x01", date7),
+        ] + [
+            directory_record(0, len(data), 0, pname, date7)
+            for pname, data in font_plain_names
+        ]
+        dummy_fonts_joliet = [
+            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+        ] + [
+            directory_record(0, len(data), 0, ucs2be(name), date7)
+            for name, data in font_joliet_names
+        ]
+        fonts_plain_size = len(pack_directory(dummy_fonts_plain))
+        fonts_plain_lba = next_sector
+        next_sector += fonts_plain_size // SECTOR
+        fonts_joliet_size = len(pack_directory(dummy_fonts_joliet))
+        fonts_joliet_lba = next_sector
+        next_sector += fonts_joliet_size // SECTOR
+
+    etc_plain_lba = etc_plain_size = 0
+    etc_joliet_lba = etc_joliet_size = 0
+    etc_plain_name = etc_joliet_name = None
+    if drivers_conf is not None:
+        etc_plain_used = set()
+        etc_plain_name = plain_iso_name("drivers.conf", etc_plain_used)
+        etc_joliet_name = "drivers.conf"
+        dummy_etc_plain = [
+            directory_record(0, SECTOR, 2, b"\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x01", date7),
+            directory_record(0, len(drivers_conf), 0, etc_plain_name, date7),
+        ]
+        dummy_etc_joliet = [
+            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+            directory_record(0, len(drivers_conf), 0,
+                             ucs2be(etc_joliet_name), date7),
+        ]
+        etc_plain_size = len(pack_directory(dummy_etc_plain))
+        etc_plain_lba = next_sector
+        next_sector += etc_plain_size // SECTOR
+        etc_joliet_size = len(pack_directory(dummy_etc_joliet))
+        etc_joliet_lba = next_sector
+        next_sector += etc_joliet_size // SECTOR
     total_sectors = next_sector
 
     root_plain_records = [
@@ -524,6 +617,14 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         directory_record(system_joliet_lba, system_joliet_size, 2,
                          ucs2be("system"), date7),
     ]
+    if drivers_conf is not None:
+        root_plain_records.append(
+            directory_record(etc_plain_lba, etc_plain_size, 2, b"ETC", date7)
+        )
+        root_joliet_records.append(
+            directory_record(etc_joliet_lba, etc_joliet_size, 2,
+                             ucs2be("etc"), date7)
+        )
     if efi_image is not None:
         root_plain_records.append(
             directory_record(efi_lba, len(efi_image), 0, EFI_NAME, date7)
@@ -620,11 +721,70 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         directory_record(extent, size, 0, ucs2be(name), date7)
         for name, extent, size in system_joliet_names
     ]
+    if has_fonts:
+        system_plain_records.append(
+            directory_record(fonts_plain_lba, fonts_plain_size, 2,
+                             b"FONTS", date7)
+        )
+        system_joliet_records.append(
+            directory_record(fonts_joliet_lba, fonts_joliet_size, 2,
+                             ucs2be("fonts"), date7)
+        )
     system_plain_bytes = pack_directory(system_plain_records)
     system_joliet_bytes = pack_directory(system_joliet_records)
     if len(system_plain_bytes) != system_plain_size or \
        len(system_joliet_bytes) != system_joliet_size:
         raise ValueError("размер каталога /system изменился при сборке")
+
+    fonts_plain_bytes = b""
+    fonts_joliet_bytes = b""
+    if has_fonts:
+        fonts_plain_records = [
+            directory_record(fonts_plain_lba, fonts_plain_size, 2,
+                             b"\x00", date7),
+            directory_record(system_plain_lba, system_plain_size, 2,
+                             b"\x01", date7),
+        ] + [
+            directory_record(extent, len(data), 0, pname, date7)
+            for (pname, data), extent in zip(font_plain_names, font_extents)
+        ]
+        fonts_joliet_records = [
+            directory_record(fonts_joliet_lba, fonts_joliet_size, 2,
+                             b"\x00\x00", date7),
+            directory_record(system_joliet_lba, system_joliet_size, 2,
+                             b"\x00\x01", date7),
+        ] + [
+            directory_record(extent, len(data), 0, ucs2be(name), date7)
+            for (name, data), extent in zip(font_joliet_names, font_extents)
+        ]
+        fonts_plain_bytes = pack_directory(fonts_plain_records)
+        fonts_joliet_bytes = pack_directory(fonts_joliet_records)
+        if len(fonts_plain_bytes) != fonts_plain_size or \
+           len(fonts_joliet_bytes) != fonts_joliet_size:
+            raise ValueError("размер каталога /system/fonts изменился при сборке")
+
+    etc_plain_bytes = b""
+    etc_joliet_bytes = b""
+    if drivers_conf is not None:
+        etc_plain_records = [
+            directory_record(etc_plain_lba, etc_plain_size, 2, b"\x00", date7),
+            directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
+            directory_record(conf_extent, len(drivers_conf), 0,
+                             etc_plain_name, date7),
+        ]
+        etc_joliet_records = [
+            directory_record(etc_joliet_lba, etc_joliet_size, 2,
+                             b"\x00\x00", date7),
+            directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2,
+                             b"\x00\x01", date7),
+            directory_record(conf_extent, len(drivers_conf), 0,
+                             ucs2be(etc_joliet_name), date7),
+        ]
+        etc_plain_bytes = pack_directory(etc_plain_records)
+        etc_joliet_bytes = pack_directory(etc_joliet_records)
+        if len(etc_plain_bytes) != etc_plain_size or \
+           len(etc_joliet_bytes) != etc_joliet_size:
+            raise ValueError("размер каталога /etc изменился при сборке")
 
     image = bytearray(total_sectors * SECTOR)
 
@@ -671,6 +831,17 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     put_sector(system_joliet_lba, system_joliet_bytes)
     if system_shell is not None:
         put_sector(shell_extent, system_shell)
+    if system_driver is not None:
+        put_sector(driver_extent, system_driver)
+    if has_fonts:
+        put_sector(fonts_plain_lba, fonts_plain_bytes)
+        put_sector(fonts_joliet_lba, fonts_joliet_bytes)
+        for (name, data), extent in zip(font_entries, font_extents):
+            put_sector(extent, data)
+    if drivers_conf is not None:
+        put_sector(conf_extent, drivers_conf)
+        put_sector(etc_plain_lba, etc_plain_bytes)
+        put_sector(etc_joliet_lba, etc_joliet_bytes)
     if has_programs:
         put_sector(plain_dir_lba, plain_prog_bytes)
         put_sector(joliet_dir_lba, joliet_prog_bytes)
@@ -704,6 +875,22 @@ def main(argv=None):
         "--system-shell",
         default=None,
         help="ELF shell для /system/shell.elf",
+    )
+    parser.add_argument(
+        "--system-driver",
+        default=None,
+        help="ELF delta-driver для /system/delta-driver.elf",
+    )
+    parser.add_argument(
+        "--drivers-conf",
+        default=None,
+        help="конфигурация драйверов для /etc/drivers.conf",
+    )
+    parser.add_argument(
+        "--system-font",
+        action="append",
+        default=[],
+        help="файл шрифта .dfnt для /system/fonts/<имя> (можно повторять)",
     )
     parser.add_argument(
         "--program",
@@ -743,6 +930,16 @@ def main(argv=None):
         system_shell = (
             Path(args.system_shell).read_bytes() if args.system_shell else None
         )
+        system_driver = (
+            Path(args.system_driver).read_bytes() if args.system_driver else None
+        )
+        drivers_conf = (
+            Path(args.drivers_conf).read_bytes() if args.drivers_conf else None
+        )
+        system_fonts = []
+        for font_path in args.system_font:
+            path = Path(font_path)
+            system_fonts.append((path.name, path.read_bytes()))
         programs = []
         for program_path in args.program:
             path = Path(program_path)
@@ -756,7 +953,8 @@ def main(argv=None):
 
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
-                        debug_programs, system_shell)
+                        debug_programs, system_shell, system_driver,
+                        drivers_conf, system_fonts)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

@@ -2,8 +2,8 @@
 """Integration test for external VirtualBox vboxguest/vboxvideo drivers.
 
 Scenarios:
-  * QEMU without VirtualBox PCI devices: both packages load, report
-    "device not present" and boot continues;
+  * QEMU without VirtualBox PCI devices: delta-driver пропускает оба
+    пакета как отсутствующие устройства, boot продолжается;
   * real VirtualBox (when VBoxManage/VBoxHeadless are available): a
     temporary VM with vboxvga initializes vboxguest (VMMDev host version)
     and vboxvideo (1024x768x32 framebuffer) and reaches the shell.
@@ -73,13 +73,15 @@ def scenario_qemu_absent(directory, base):
     process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL,
                                stdout=log, stderr=subprocess.STDOUT)
     try:
-        data = wait_serial(serial, b"VBOXVIDEO: device not present",
-                           process, seconds=90)
+        data = wait_serial(
+            serial,
+            re.escape(b"DELTA-DRIVER: skip vboxvideo (device not present)"),
+            process, seconds=90)
         wait_serial(serial, re.escape(PROMPT), process, seconds=90)
         data = serial.read_bytes()
-        check(b"VBOXGUEST: device not present" in data,
+        check(b"DELTA-DRIVER: skip vboxguest (device not present)" in data,
               f"vboxguest absence not reported: {data[-1500:]!r}")
-        check(b"VBOXVIDEO: device not present" in data,
+        check(b"DELTA-DRIVER: skip vboxvideo (device not present)" in data,
               f"vboxvideo absence not reported: {data[-1500:]!r}")
         check(b"BOOT SELF-TEST: PASS" in data,
               f"boot self-test failed without VBox: {data[-1500:]!r}")

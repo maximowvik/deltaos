@@ -32,5 +32,9 @@ void driverpkg_init(void);
 int driverpkg_load_boot(void);
 int driverpkg_count(void);
 int driverpkg_info_at(unsigned index, driverpkg_info_t *out);
+/* Загрузить/выгрузить ранее просканированный пакет по имени. fatal=1
+ * сохраняет прежнее boot-поведение: ошибка -> соответствующий BSOD. */
+int driverpkg_load_by_name(const char *name, int fatal);
+int driverpkg_unload_by_name(const char *name);
 
 #endif /* KERNEL_DRIVERPKG_H */

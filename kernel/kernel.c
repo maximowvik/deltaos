@@ -5,6 +5,7 @@
 #include <boot/bootinfo.h>
 
 #include "drivers/video/vga.h"
+#include "drivers/video/font.h"
 #include "idt.h"
 #include "syscall.h"
 #include "shell.h"
@@ -505,6 +506,18 @@ static int boot_probe_devfs(void)
     return 0;
 }
 
+static int boot_probe_fonts(void)
+{
+    int latin = font_load_file("/system/fonts/latin.dfnt");
+    int cyrillic = font_load_file("/system/fonts/cyrillic.dfnt");
+
+    klog_print(KLOG_INFO,
+               "[font] latin=%d cyrillic=%d loaded=%u files=%u builtin=%u cell=%ux%u\n",
+               latin, cyrillic, font_glyph_count(), font_file_count(),
+               font_builtin_count(), font_cell_w(), font_cell_h());
+    return (latin && cyrillic) ? 0 : 2;
+}
+
 static int boot_probe_drivers(void)
 {
     int id = driver_load("nullchar");
@@ -551,6 +564,18 @@ static int boot_probe_drivers(void)
             return 1;
     }
     (void)driverpkg_load_boot();
+    {
+        uint32_t fsize = 0;
+        int is_dir = 0;
+        if (fs_stat_path("/system/delta-driver.elf", &fsize, &is_dir) &&
+            !is_dir) {
+            elf_set_prog_args("autoload");
+            if (elf_load_and_run("/system/delta-driver.elf",
+                                 fs_get_cur_drive()) != 0)
+                klog_print(KLOG_WARNING,
+                           "[delta-driver] autoload did not complete\n");
+        }
+    }
     return 0;
 }
 
@@ -575,6 +600,7 @@ static const boot_stage_t boot_stages[] = {
     { "block",        0, boot_probe_block },
     { "vfs",          0, boot_probe_vfs },
     { "devfs",        0, boot_probe_devfs },
+    { "fonts",        1, boot_probe_fonts },
     { "drivers",      0, boot_probe_drivers },
 };
 
@@ -629,6 +655,7 @@ int main(void)
     /* Ранний printk/klog (пункт 1.1.4 TODO): debugcon работает уже сейчас,
      * до VGA, и переживает будущие падения в журнале (shell `dmesg`). */
     klog_init();
+    font_init(); /* встроенный latin fallback; файлы .dfnt грузятся на этапе fonts */
     exc_init(); /* статистика исключений (1.3.2); границы стека — ниже, после vmem */
     klog_print(KLOG_INFO, "[boot] DeltaOS %s (early printk ready)\n",
                DELTA_OS_VERSION);

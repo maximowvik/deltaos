@@ -7,8 +7,8 @@ Scenarios:
     440 Hz stereo square wave through DMA. The test checks the serial
     markers, `drivers`, a 1024x768 screenshot and the captured WAV PCM
     data (must contain non-zero samples);
-  * no AC'97 device: qemu-ac97 reports "device not present" without
-    failing boot, while qemu-vga still brings up the framebuffer.
+  * no AC'97 device: delta-driver пропускает qemu-ac97 как отсутствующее
+    устройство, boot продолжается, qemu-vga поднимает framebuffer;
 """
 
 import os
@@ -128,16 +128,9 @@ def scenario_audio_video(directory, base):
               f"qemu-vga marker missing: {data[-1500:]!r}")
         check(re.search(AC97_MARKER, data) is not None,
               f"qemu-ac97 marker missing: {data[-1500:]!r}")
-        check(b"VBOXGUEST: device not present" in data,
-              f"vboxguest absence not reported: {data[-1500:]!r}")
-        check(b"VBOXVIDEO: device not present" in data,
-              f"vboxvideo absence not reported: {data[-1500:]!r}")
-        check(b"INTEL-HDA: device not present" in data,
-              f"intel-hda absence not reported: {data[-1500:]!r}")
-        check(b"ES1371: device not present" in data,
-              f"es1371 absence not reported: {data[-1500:]!r}")
-        check(b"SB16: device not present" in data,
-              f"sb16 absence not reported: {data[-1500:]!r}")
+        for pkg in ("vboxguest", "vboxvideo", "intel-hda", "es1371", "sb16"):
+            check(f"DELTA-DRIVER: skip {pkg} (device not present)".encode() in data,
+                  f"{pkg} absence not reported as skip: {data[-1500:]!r}")
 
         out = guest.type_command("drivers")
         check(b"DRIVERS: count=7" in out,
@@ -146,16 +139,10 @@ def scenario_audio_video(directory, base):
               f"qemu-vga not running: {out!r}")
         check(b"qemu-ac97 1.0.0 type=3 state=RUNNING" in out,
               f"qemu-ac97 not running: {out!r}")
-        check(b"vboxguest 1.0.0 type=0 state=RUNNING" in out,
-              f"vboxguest not running: {out!r}")
-        check(b"vboxvideo 1.0.0 type=2 state=RUNNING" in out,
-              f"vboxvideo not running: {out!r}")
-        check(b"intel-hda 1.0.0 type=3 state=RUNNING" in out,
-              f"intel-hda not running: {out!r}")
-        check(b"es1371 1.0.0 type=3 state=RUNNING" in out,
-              f"es1371 not running: {out!r}")
-        check(b"sb16 1.0.0 type=3 state=RUNNING" in out,
-              f"sb16 not running: {out!r}")
+        for pkg, typ in (("vboxguest", 0), ("vboxvideo", 2),
+                         ("intel-hda", 3), ("es1371", 3), ("sb16", 3)):
+            check(f"{pkg} 1.0.0 type={typ} state=STOPPED".encode() in out,
+                  f"{pkg} must not be loaded without device: {out!r}")
 
         out = guest.type_command("ls /system/drivers/qemu-vga")
         for name in (b"qemu-vga.drv", b"driver_manifest.json"):
@@ -210,21 +197,18 @@ def scenario_no_audio(directory, base):
         data = serial.read_bytes()
         check(re.search(VGA_MARKER, data) is not None,
               f"qemu-vga marker missing without AC97: {data[-1500:]!r}")
-        check(b"QEMU-AC97: device not present" in data,
-              f"qemu-ac97 absence not reported: {data[-1500:]!r}")
-        check(b"VBOXGUEST: device not present" in data,
-              f"vboxguest absence not reported: {data[-1500:]!r}")
-        check(b"VBOXVIDEO: device not present" in data,
-              f"vboxvideo absence not reported: {data[-1500:]!r}")
-        check(b"INTEL-HDA: device not present" in data,
-              f"intel-hda absence not reported: {data[-1500:]!r}")
-        check(b"ES1371: device not present" in data,
-              f"es1371 absence not reported: {data[-1500:]!r}")
-        check(b"SB16: device not present" in data,
-              f"sb16 absence not reported: {data[-1500:]!r}")
+        check(b"DELTA-DRIVER: skip qemu-ac97 (device not present)" in data,
+              f"qemu-ac97 absence not reported as skip: {data[-1500:]!r}")
+        for pkg in ("vboxguest", "vboxvideo", "intel-hda", "es1371", "sb16"):
+            check(f"DELTA-DRIVER: skip {pkg} (device not present)".encode() in data,
+                  f"{pkg} absence not reported as skip: {data[-1500:]!r}")
         out = guest.type_command("drivers")
         check(b"DRIVERS: count=7" in out,
               f"expected seven system drivers without AC97: {out!r}")
+        check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
+              f"absent qemu-ac97 should be stopped: {out!r}")
+        check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
+              f"qemu-vga should stay running: {out!r}")
         print("PASS: qemu-ac97 absent -> boot continues; qemu-vga active",
               flush=True)
     finally:

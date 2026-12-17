@@ -66,6 +66,12 @@ def run(directory):
     build = directory / "build"
     subprocess.run(["make", f"BUILD_DIR={build}", f"VBE_C={stub}", "all"],
                    cwd=ROOT, check=True, timeout=180 * SCALE)
+    # For a pure VGA text-mode boot, do not autoload external video drivers
+    # (qemu-vga would switch the framebuffer before vbe_enter_graphics()).
+    disk = build / "simple_disk.img"
+    subprocess.run(["mdeltree", "-i", f"{disk}@@1048576",
+                    "::system/drivers"], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     serial = directory / "serial.log"
     qmp_path = directory / "qmp.sock"
     qemu_log = directory / "qemu.log"
@@ -88,9 +94,9 @@ def run(directory):
                   f"kernel did not report VGA text fallback in serial: {serial_text[-2000:]!r}")
             for expected in (
                     "[done] load memory", "[done] load interrupts",
-                    "[done] load rtc", "[done] load drivers",
+                    "[done] load rtc", "[done] load fonts", "[done] load drivers",
                     "[done] load usb", "[done] load acpi",
-                    "BOOT SELF-TEST: PASS (done=21 failed=0 skipped=0)"):
+                    "BOOT SELF-TEST: PASS (done=22 failed=0 skipped=0)"):
                 check(expected in serial_text,
                       f"boot self-test line missing from serial: {expected!r}")
             rows = physical_vga(qmp, directory)

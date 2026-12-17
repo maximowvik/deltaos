@@ -105,17 +105,19 @@ static int dp_path_join(char *dst, unsigned cap, const char *base,
     dst[0] = '\0';
     if (dp_append(dst, cap, &pos, base) != 0)
         return -1;
-    if (pos > 0 && dst[pos - 1] != '/') {
-        if (dp_append(dst, cap, &pos, "/") != 0)
-            return -1;
-    }
     if (name && name[0]) {
+        if (pos > 0 && dst[pos - 1] != '/') {
+            if (dp_append(dst, cap, &pos, "/") != 0)
+                return -1;
+        }
         if (dp_append(dst, cap, &pos, name) != 0)
             return -1;
     }
     if (file && file[0]) {
-        if (dp_append(dst, cap, &pos, "/") != 0)
-            return -1;
+        if (pos > 0 && dst[pos - 1] != '/') {
+            if (dp_append(dst, cap, &pos, "/") != 0)
+                return -1;
+        }
         if (dp_append(dst, cap, &pos, file) != 0)
             return -1;
     }
@@ -182,8 +184,6 @@ static int driverpkg_load_one(const char *name, unsigned index)
     uint32_t file_size = 0;
     int is_dir = 0;
     driverpkg_manifest_t manifest;
-    struct sys_lxmod_desc desc;
-    struct sys_userdrv_info ui;
     driverpkg_record_t *rec;
 
     if (dp_path_join(base, sizeof(base), "/system/drivers", name, 0) != 0)
@@ -232,23 +232,6 @@ static int driverpkg_load_one(const char *name, unsigned index)
             driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "conf file");
     }
 
-    dp_zero(&desc, sizeof(desc));
-    dp_copy(desc.name, sizeof(desc.name), manifest.name);
-    dp_copy(desc.version, sizeof(desc.version), manifest.version);
-    dp_copy(desc.path, sizeof(desc.path), binary_path);
-    desc.arg = 0;
-    desc.max_restarts = manifest.max_restarts;
-    desc.driver_type = manifest.driver_type;
-    if (lcompat_register_module(&desc) <= 0)
-        driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat register");
-    if (usrdrv_set_critical(manifest.name, 1) != 0)
-        driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "critical flag");
-    if (lcompat_load_module(manifest.name) != 0)
-        driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat load");
-    if (!usrdrv_info(manifest.name, &ui) ||
-        ui.state != USRDRV_STATE_RUNNING)
-        driverpkg_fatal(BSOD_STOP_DRIVER_CRASHED, "driver not running");
-
     rec = &g_driverpkgs[index];
     dp_zero(rec, sizeof(*rec));
     dp_copy(rec->name, sizeof(rec->name), manifest.name);
@@ -260,7 +243,7 @@ static int driverpkg_load_one(const char *name, unsigned index)
     rec->max_restarts = manifest.max_restarts;
     rec->has_conf = manifest.has_conf;
     g_driverpkg_count = index + 1u;
-    klog_print(KLOG_INFO, "[driverpkg] loaded %s %s type=%u path=%s\n",
+    klog_print(KLOG_INFO, "[driverpkg] found %s %s type=%u path=%s\n",
                rec->name, rec->version, rec->driver_type, rec->path);
     return 0;
 }
@@ -298,9 +281,85 @@ int driverpkg_load_boot(void)
         if (driverpkg_load_one(ctx.names[i], i) != 0)
             break;
     }
-    klog_print(KLOG_INFO, "[driverpkg] boot load complete: %u package(s)\n",
+    klog_print(KLOG_INFO, "[driverpkg] scan complete: %u package(s)\n",
                g_driverpkg_count);
     return (int)g_driverpkg_count;
+}
+
+static int driverpkg_find_index(const char *name)
+{
+    unsigned i;
+
+    if (!name || !name[0])
+        return -1;
+    for (i = 0; i < g_driverpkg_count; i++) {
+        if (dp_streq(g_driverpkgs[i].name, name))
+            return (int)i;
+    }
+    return -1;
+}
+
+int driverpkg_load_by_name(const char *name, int fatal)
+{
+    int idx = driverpkg_find_index(name);
+    driverpkg_record_t *rec;
+    struct sys_lxmod_desc desc;
+    struct sys_userdrv_info ui;
+
+    if (idx < 0) {
+        if (fatal)
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "unknown package");
+        return -1;
+    }
+    rec = &g_driverpkgs[idx];
+    if (usrdrv_info(rec->name, &ui)) {
+        if (ui.state == USRDRV_STATE_RUNNING)
+            return 0;
+        if (ui.state != USRDRV_STATE_STOPPED) {
+            if (fatal)
+                driverpkg_fatal(BSOD_STOP_DRIVER_CRASHED, "driver state");
+            return -1;
+        }
+    } else {
+        dp_zero(&desc, sizeof(desc));
+        dp_copy(desc.name, sizeof(desc.name), rec->name);
+        dp_copy(desc.version, sizeof(desc.version), rec->version);
+        dp_copy(desc.path, sizeof(desc.path), rec->path);
+        desc.arg = 0;
+        desc.max_restarts = rec->max_restarts;
+        desc.driver_type = rec->driver_type;
+        if (lcompat_register_module(&desc) <= 0) {
+            if (fatal)
+                driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat register");
+            return -1;
+        }
+        if (usrdrv_set_critical(rec->name, 1) != 0) {
+            if (fatal)
+                driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "critical flag");
+            return -1;
+        }
+    }
+    if (lcompat_load_module(rec->name) != 0) {
+        if (fatal)
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat load");
+        return -1;
+    }
+    if (!usrdrv_info(rec->name, &ui) ||
+        ui.state != USRDRV_STATE_RUNNING) {
+        if (fatal)
+            driverpkg_fatal(BSOD_STOP_DRIVER_CRASHED, "driver not running");
+        return -1;
+    }
+    klog_print(KLOG_INFO, "[driverpkg] loaded %s %s type=%u path=%s\n",
+               rec->name, rec->version, rec->driver_type, rec->path);
+    return 0;
+}
+
+int driverpkg_unload_by_name(const char *name)
+{
+    if (driverpkg_find_index(name) < 0)
+        return -1;
+    return lcompat_unload_module(name) == 0 ? 0 : -1;
 }
 
 int driverpkg_count(void)

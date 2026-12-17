@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "vga.h"
 #include "fbfont.h"
+#include "font.h"
 #include "mouse_cursor.h"
 #include "kernel/heap.h"
 
@@ -146,7 +147,7 @@ static u32 g_fb_format = 0;   /* FB_FORMAT_BGR / FB_FORMAT_RGB (bootinfo.h) */
 static volatile u8 *g_fb = 0;
 static u32 g_pitch = 0, g_w = 0, g_h = 0;
 static u32 g_cols = VGA_WIDTH, g_rows = VGA_HEIGHT;
-static u8 g_chars[FB_MAX_COLS * FB_MAX_ROWS]; /* тень сетки: символы */
+static u16 g_chars[FB_MAX_COLS * FB_MAX_ROWS]; /* тень сетки: Unicode BMP */
 static u8 g_fg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет текста */
 static u8 g_bg[FB_MAX_COLS * FB_MAX_ROWS];    /* тень сетки: цвет фона */
 static int fb_drawn_x = -1, fb_drawn_y = -1;  /* где нарисован курсор */
@@ -157,7 +158,7 @@ static int fb_drawn_x = -1, fb_drawn_y = -1;  /* где нарисован ку�
  * на «живой» экран. Работает для framebuffer-консоли. */
 #define SB_LINES 128
 #define SB_CELLS (SB_LINES * FB_MAX_COLS)
-static u8 *sb_ch;
+static u16 *sb_ch;
 static u8 *sb_fg;
 static u8 *sb_bg;
 static unsigned sb_start;   /* индекс самой старой строки в кольце */
@@ -340,24 +341,28 @@ static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
         fb_mouse_show();
 }
 
-static void fb_draw_cell_vals(u32 cx, u32 cy, u8 ch, u8 fg, u8 bg)
+static void fb_draw_cell_vals(u32 cx, u32 cy, u32 ch, u8 fg, u8 bg)
 {
     u32 px = cx * FB_CELL_W, py = cy * FB_CELL_H;
-    u32 gi;
+    const u8 *glyph;
 
     if (cx >= g_cols || cy >= g_rows)
         return;
     if (g_gfx)
         fb_mouse_hide();
-    if (ch >= FBFONT_FIRST && ch < FBFONT_FIRST + FBFONT_COUNT)
-        gi = (u32)(ch - FBFONT_FIRST);
-    else
-        gi = '?' - FBFONT_FIRST; /* fallback для непечатаемых/неизвестных */
+    glyph = font_glyph(ch);
+    if (!glyph)
+        glyph = font_glyph('?');
+    if (!glyph) {
+        if (g_gfx)
+            fb_mouse_show();
+        return;
+    }
 
     for (u32 y = 0; y < FB_CELL_H; y++) {
         volatile u8 *line = g_fb + (u32)(py + y) * g_pitch;
         volatile u32 *line32 = (volatile u32 *)line;
-        const u8 *grow = fbfont_glyphs[gi][y];
+        const u8 *grow = glyph + y * FB_CELL_W;
         for (u32 x = 0; x < FB_CELL_W; x++) {
             u32 xx = px + x;
             u8 px_idx;
@@ -389,7 +394,7 @@ void vga_scrollback_init(void)
     if (sb_ch && sb_fg && sb_bg)
         return;
     if (!sb_ch)
-        sb_ch = (u8 *)kmalloc(SB_CELLS);
+        sb_ch = (u16 *)kmalloc(sizeof(u16) * SB_CELLS);
     if (!sb_fg)
         sb_fg = (u8 *)kmalloc(SB_CELLS);
     if (!sb_bg)
@@ -401,7 +406,9 @@ void vga_scrollback_init(void)
             kfree(sb_fg);
         if (sb_bg)
             kfree(sb_bg);
-        sb_ch = sb_fg = sb_bg = NULL;
+        sb_ch = NULL;
+        sb_fg = NULL;
+        sb_bg = NULL;
     }
     sb_start = 0;
     sb_count = 0;
@@ -442,7 +449,8 @@ static void fb_redraw_view(void)
         int stream = (int)sb_count - sb_view + r;
         int sy = CONSOLE_TOP + r;
         for (u32 x = 0; x < g_cols; x++) {
-            u8 ch = ' ', fg = FB_DEFAULT_FG, bg = FB_DEFAULT_BG;
+            u32 ch = ' ';
+            u8 fg = FB_DEFAULT_FG, bg = FB_DEFAULT_BG;
             if (stream < (int)sb_count) {
                 if (stream >= 0 && sb_ch && sb_fg && sb_bg) {
                     unsigned idx = (sb_start + (unsigned)stream) % SB_LINES;
@@ -585,7 +593,7 @@ static void fb_newline(void)
     vga_update_cursor_hw();
 }
 
-static void fb_put_char(char c, unsigned short fg_color, unsigned short bg_color)
+static void fb_put_codepoint(u32 c, unsigned short fg_color, unsigned short bg_color)
 {
     u8 fg;
     if (sb_view != 0) {
@@ -619,7 +627,9 @@ static void fb_put_char(char c, unsigned short fg_color, unsigned short bg_color
     }
 
     u32 idx = (u32)cursor_y * g_cols + (u32)cursor_x;
-    g_chars[idx] = (u8)c;
+    if (c > 0xFFFFu)
+        c = 0xFFFDu;
+    g_chars[idx] = (u16)c;
     g_fg[idx] = fg;
     g_bg[idx] = bg;
     fb_draw_cell((u32)cursor_x, (u32)cursor_y);
@@ -680,19 +690,19 @@ void vga_set_status_line(const char *left, const char *right)
     u32 left_end = right_len && right_start > margin ? right_start - 1 : right_start;
 
     for (u32 x = 0; x < cols; ++x) {
-        u8 ch = ' ';
+        u32 ch = ' ';
         if (x >= right_start && x < right_end) ch = (u8)*right++;
         else if (x >= margin && x < left_end && *left) ch = (u8)*left++;
 
         if (g_gfx) {
-            if (g_chars[x] == ch && g_fg[x] == STATUS_FG && g_bg[x] == FB_STATUS_BG)
+            if (g_chars[x] == (u16)ch && g_fg[x] == STATUS_FG && g_bg[x] == FB_STATUS_BG)
                 continue;
-            g_chars[x] = ch;
+            g_chars[x] = (u16)ch;
             g_fg[x] = STATUS_FG;
             g_bg[x] = FB_STATUS_BG;
             fb_draw_cell(x, 0);
         } else {
-            u16 cell = (VGA_COLOR(STATUS_FG, STATUS_BG) << 8) | ch;
+            u16 cell = (VGA_COLOR(STATUS_FG, STATUS_BG) << 8) | (u8)ch;
             if (video[x] != cell) video[x] = cell;
         }
     }
@@ -707,7 +717,7 @@ void print_char(
 {
     if (g_gfx) {
         /* Цветовой режим: fg/bg как в палитре 256 цветов */
-        fb_put_char(symbol, fg_color, bg_color);
+        fb_put_codepoint((unsigned char)symbol, fg_color, bg_color);
         return;
     }
 
@@ -856,10 +866,29 @@ void print_string(
     unsigned short bg_color
 )
 {
-    // Проходим по каждому символу строки, пока не дойдём до конца строки (символ '\0')
-    for (int i = 0; str[i] != '\0'; i++) {
-        // Выводим текущий символ
-        print_char(str[i], fg_color, bg_color);
+    if (!str)
+        return;
+    if (g_gfx) {
+        while (*str) {
+            unsigned adv = 0;
+            unsigned cp = font_utf8_decode(str, &adv);
+            if (!adv)
+                break;
+            fb_put_codepoint(cp, fg_color, bg_color);
+            str += adv;
+        }
+        return;
+    }
+    while (*str) {
+        unsigned adv = 0;
+        unsigned cp = font_utf8_decode(str, &adv);
+        if (!adv)
+            break;
+        if (cp == '\n' || cp == '\t' || cp < 0x100u)
+            print_char((char)cp, fg_color, bg_color);
+        else
+            print_char('?', fg_color, bg_color);
+        str += adv;
     }
 }
 
@@ -904,7 +933,8 @@ void scroll_screen() {
 
 }
 
-void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short bg_color)
+void vga_put_cell_cp(int x, int y, unsigned int cp,
+                     unsigned short fg_color, unsigned short bg_color)
 {
     if (x < 0 || y < 0) return;
     if (g_gfx) {
@@ -914,7 +944,8 @@ void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short 
         fg = (fg_color == COLOR_DEFAULT) ? FB_DEFAULT_FG : (u8)fg_color;
         bg = (bg_color == COLOR_DEFAULT) ? FB_DEFAULT_BG : (u8)bg_color;
         idx = (u32)y * g_cols + (u32)x;
-        g_chars[idx] = (u8)c;
+        if (cp > 0xFFFFu) cp = 0xFFFDu;
+        g_chars[idx] = (u16)cp;
         g_fg[idx] = fg;
         g_bg[idx] = bg;
         fb_draw_cell((u32)x, (u32)y);
@@ -923,7 +954,13 @@ void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short 
     if (x >= VGA_WIDTH || y >= VGA_HEIGHT) return;
     if (bg_color == COLOR_DEFAULT) bg_color = VGA_BLACK;
     if (fg_color == COLOR_DEFAULT) fg_color = VGA_LIGHTGRAY;
-    video[GET_INDEX(x, y)] = (VGA_COLOR(fg_color, bg_color) << 8) | (u8)c;
+    if (cp >= 0x100u) cp = '?';
+    video[GET_INDEX(x, y)] = (VGA_COLOR(fg_color, bg_color) << 8) | (u8)cp;
+}
+
+void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short bg_color)
+{
+    vga_put_cell_cp(x, y, (unsigned char)c, fg_color, bg_color);
 }
 
 unsigned vga_screen_cols(void)
@@ -1126,7 +1163,7 @@ typedef struct {
     u32 cols;
     u32 rows;
     unsigned short text[VGA_WIDTH * VGA_HEIGHT];
-    u8 chars[FB_MAX_COLS * FB_MAX_ROWS];
+    u16 chars[FB_MAX_COLS * FB_MAX_ROWS];
     u8 fg[FB_MAX_COLS * FB_MAX_ROWS];
     u8 bg[FB_MAX_COLS * FB_MAX_ROWS];
 } vga_snapshot_t;
