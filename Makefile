@@ -913,7 +913,8 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYST
 	    $(DD) if="$(FAT32_BIN)" of="$$img" bs=512 seek=$$(( $(FAT32_PART_LBA) + $(FAT32_EXT_SECTOR) )) conv=notrunc status=none; \
 	    volume="$$img@@$$(( $(FAT32_PART_LBA) * 512 ))"; \
 	    mmd -i "$$volume" ::system </dev/null || true; \
-	    mcopy -o -i "$$volume" "$(BOOT_BIN)" ::system/BOOT.BIN </dev/null; \
+	    mmd -i "$$volume" ::system/boot </dev/null || true; \
+	    mcopy -o -i "$$volume" "$(BOOT_BIN)" ::system/boot/BOOT.BIN </dev/null; \
 	    mcopy -o -i "$$volume" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$volume" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
 	    mcopy -o -i "$$volume" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
@@ -968,7 +969,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -979,6 +980,9 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(
 	    mmd -i "$$img@@1048576" ::EFI/BOOT </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI </dev/null; \
 	    mmd -i "$$img@@1048576" ::system </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/boot </dev/null || true; \
+	    mcopy -o -i "$$img@@1048576" "$(BOOT_BIN)" ::system/boot/BOOT.BIN </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
@@ -1006,7 +1010,7 @@ $(ESP_IMG): $(EFI_APP) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
@@ -1015,6 +1019,9 @@ $(ISO_EFI_IMG): $(EFI_APP) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF
 	    mmd -i "$$img" ::EFI/BOOT </dev/null; \
 	    mcopy -o -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI </dev/null; \
 	    mmd -i "$$img" ::system </dev/null || true; \
+	    mmd -i "$$img" ::system/boot </dev/null || true; \
+	    mcopy -o -i "$$img" "$(BOOT_BIN)" ::system/boot/BOOT.BIN </dev/null; \
+	    mcopy -o -i "$$img" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \

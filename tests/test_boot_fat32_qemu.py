@@ -74,17 +74,36 @@ class Fat32Fixture:
         system_entry = bytes(root_data[system_off:system_off + 32])
         sys_cluster = ((struct.unpack_from("<H", system_entry, 20)[0] << 16) |
                        struct.unpack_from("<H", system_entry, 26)[0])
-        sys_data = self.read(self.cluster(sys_cluster), SECTOR)
-        entries = {sys_data[i:i + 11]: sys_data[i:i + 32]
-                   for i in range(0, SECTOR, 32)}
-        boot = self.move_head(entries[b"BOOT    BIN"], boot_head)
-        kernel = self.move_head(entries[b"KERNEL  BIN"], kernel_head)
+        sys_data = bytearray(self.read(self.cluster(sys_cluster), SECTOR))
+        boot_dir_entry = None
+        kernel_off = None
+        for off in range(0, SECTOR, 32):
+            name = sys_data[off:off + 11]
+            if name == b"BOOT       ":
+                boot_dir_entry = bytes(sys_data[off:off + 32])
+            elif name == b"KERNEL  BIN":
+                kernel_off = off
+        check(boot_dir_entry is not None, "SYSTEM/BOOT directory entry is missing")
+        check(kernel_off is not None, "KERNEL.BIN entry is missing in SYSTEM")
+        boot_dir_cluster = ((struct.unpack_from("<H", boot_dir_entry, 20)[0] << 16) |
+                            struct.unpack_from("<H", boot_dir_entry, 26)[0])
+        boot_dir_data = bytearray(self.read(self.cluster(boot_dir_cluster), SECTOR))
+        boot_off = None
+        for off in range(0, SECTOR, 32):
+            if boot_dir_data[off:off + 11] == b"BOOT    BIN":
+                boot_off = off
+                break
+        check(boot_off is not None, "BOOT.BIN entry is missing in SYSTEM/BOOT")
+        boot = self.move_head(bytes(boot_dir_data[boot_off:boot_off + 32]), boot_head)
+        boot_dir_data[boot_off:boot_off + 32] = boot
+        self.write(self.cluster(boot_dir_cluster), bytes(boot_dir_data))
+        kernel = self.move_head(bytes(sys_data[kernel_off:kernel_off + 32]), kernel_head)
         check(self.fat(root_tail) == 0, "root tail cluster is not free")
         # У SYSTEM один кластер: переносим каталог в удалённый кластер,
         # чтобы загрузчик прошёл цепочку каталогов и затем цепочки файлов.
         self.set_fat(root_tail, EOC)
         self.set_fat(sys_cluster, 0)
-        self.write(self.cluster(root_tail), (boot + kernel).ljust(SECTOR, b"\0"))
+        self.write(self.cluster(root_tail), (boot_dir_entry + kernel).ljust(SECTOR, b"\0"))
         system_entry = bytearray(system_entry)
         struct.pack_into("<H", system_entry, 20, root_tail >> 16)
         struct.pack_into("<H", system_entry, 26, root_tail & 0xFFFF)

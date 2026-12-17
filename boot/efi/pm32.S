@@ -2,8 +2,8 @@
  * boot/efi/pm32.S — передача управления 64-битному ядру DeltaOS из UEFI.
  *
  * UEFI уже работает в long mode с paging. Мы строим собственные
- * 4-уровневые identity-таблицы (0x90000..0x95FFF, первые 4 ГиБ
- * 2-МиБ страницами), кладём GDT64 в 0x96000, переключаем CR3 и
+ * 4-уровневые identity-таблицы (0x100000..0x105FFF, первые 4 ГиБ
+ * 2-МиБ страницами), кладём GDT64 в 0x106000, переключаем CR3 и
  * прыгаем в kernel/entry.asm (BITS 64, физический адрес 0x10000).
  *
  * Имя uefi_enter_pm32 сохранено для совместимости с boot/efi/main.c,
@@ -17,28 +17,28 @@
 uefi_enter_pm32:
 	cli
 
-	/* Обнулить 6 страниц: PML4 0x90000, PDPT 0x91000, PD0..3 0x92000..0x95000. */
-	movl	$0x90000, %edi
+	/* Обнулить 6 страниц: PML4 0x100000, PDPT 0x101000, PD0..3 0x102000..0x105000. */
+	movl	$0x100000, %edi
 	xorl	%eax, %eax
 	movl	$((6 * 4096) / 4), %ecx
 	rep stosl
 
-	/* PML4[0] -> PDPT 0x91000: present | writable. */
-	movl	$0x91003, 0x90000
-	movl	$0, 0x90004
+	/* PML4[0] -> PDPT 0x101000: present | writable. */
+	movl	$0x101003, 0x100000
+	movl	$0, 0x100004
 
 	/* PDPT[0..3] -> PD0..PD3: P|RW. */
-	movl	$0x92003, 0x91000
-	movl	$0, 0x91004
-	movl	$0x93003, 0x91008
-	movl	$0, 0x9100c
-	movl	$0x94003, 0x91010
-	movl	$0, 0x91014
-	movl	$0x95003, 0x91018
-	movl	$0, 0x9101c
+	movl	$0x102003, 0x101000
+	movl	$0, 0x101004
+	movl	$0x103003, 0x101008
+	movl	$0, 0x10100c
+	movl	$0x104003, 0x101010
+	movl	$0, 0x101014
+	movl	$0x105003, 0x101018
+	movl	$0, 0x10101c
 
 	/* 2048 записей PD: identity 2-МиБ страницы 0..0xFFE00000, P|RW|PS. */
-	movl	$0x92000, %edi
+	movl	$0x102000, %edi
 	movl	$0x00000083, %eax
 	movl	$2048, %ecx
 1:
@@ -48,13 +48,13 @@ uefi_enter_pm32:
 	addq	$8, %rdi
 	loop	1b
 
-	/* GDT64 в 0x96000: null, 0x08 64-bit code, 0x10 flat data. */
+	/* GDT64 в 0x106000: null, 0x08 64-bit code, 0x10 flat data. */
 	xorl	%eax, %eax
-	movq	%rax, 0x96000
+	movq	%rax, 0x106000
 	movabsq	$0x00AF9A000000FFFF, %rax
-	movq	%rax, 0x96008
+	movq	%rax, 0x106008
 	movabsq	$0x00CF92000000FFFF, %rax
-	movq	%rax, 0x96010
+	movq	%rax, 0x106010
 
 	lgdt	gdt64_descriptor(%rip)
 
@@ -91,22 +91,22 @@ uefi_enter_pm32:
 	movb	$'P', %al
 	outb	%al, %dx
 
-	/* Скопировать короткий переходник в низкую память 0x97000: после
+	/* Скопировать короткий переходник в низкую память 0x107000: после
 	 * переключения CR3 на identity-карту первых 4 ГиБ код BOOTX64.EFI
 	 * может оказаться выше 4 ГиБ и стать недоступным для выборки. */
 	cld
 	leaq	low_tramp(%rip), %rsi
-	movq	$0x97000, %rdi
+	movq	$0x107000, %rdi
 	movl	$(low_tramp_end - low_tramp), %ecx
 	rep movsb
 
 	/* Прыжок в низкую копию, пока активны таблицы UEFI. */
-	movq	$0x97000, %rax
+	movq	$0x107000, %rax
 	jmp	*%rax
 
 low_tramp:
 	cli
-	movq	$0x90000, %rax
+	movq	$0x100000, %rax
 	movq	%rax, %cr3
 	pushq	$0x08
 	movq	$0x10000, %rax
@@ -124,4 +124,4 @@ low_tramp_end:
 	.balign 8
 gdt64_descriptor:
 	.word	23
-	.quad	0x96000
+	.quad	0x106000

@@ -54,6 +54,10 @@ void elf_reserve_memory(void)
     physmem_reserve(0x400000u, 0x800000u);
     physmem_reserve((uint64_t)(uintptr_t)ELF_FILE_BUF,
                     (uint64_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
+    /* Временные загрузочные таблицы, GDT и переходник (boot/longmode.asm,
+     * boot/efi/pm32.S) на 0x100000..0x107FFF используются до переключения
+     * CR3 в vmem_init() — не отдаём их аллокатору заранее. */
+    physmem_reserve(0x100000u, 0x108000u);
 }
 
 typedef struct {

@@ -24,6 +24,8 @@ typedef struct driverpkg_record {
     uint32_t driver_type;
     uint32_t max_restarts;
     uint32_t has_conf;
+    uint32_t dep_count;
+    char deps[DRIVERPKG_DEPS_MAX][DRIVERPKG_NAME_MAX];
 } driverpkg_record_t;
 
 typedef struct driverpkg_list_ctx {
@@ -242,6 +244,12 @@ static int driverpkg_load_one(const char *name, unsigned index)
     rec->driver_type = manifest.driver_type;
     rec->max_restarts = manifest.max_restarts;
     rec->has_conf = manifest.has_conf;
+    rec->dep_count = manifest.dep_count;
+    {
+        unsigned di;
+        for (di = 0; di < manifest.dep_count; di++)
+            dp_copy(rec->deps[di], sizeof(rec->deps[di]), manifest.deps[di]);
+    }
     g_driverpkg_count = index + 1u;
     klog_print(KLOG_INFO, "[driverpkg] found %s %s type=%u path=%s\n",
                rec->name, rec->version, rec->driver_type, rec->path);
@@ -299,59 +307,124 @@ static int driverpkg_find_index(const char *name)
     return -1;
 }
 
-int driverpkg_load_by_name(const char *name, int fatal)
+static int driverpkg_dep_dfs(int idx, int *state, int *order, unsigned *count)
 {
-    int idx = driverpkg_find_index(name);
     driverpkg_record_t *rec;
+    unsigned i;
+
+    if (idx < 0 || (unsigned)idx >= g_driverpkg_count)
+        return -1;
+    if (state[idx] == 1)
+        return -1; /* цикл зависимостей */
+    if (state[idx] == 2)
+        return 0;
+    state[idx] = 1;
+    rec = &g_driverpkgs[idx];
+    for (i = 0; i < rec->dep_count; i++) {
+        int dep = driverpkg_find_index(rec->deps[i]);
+
+        if (dep < 0)
+            return -1; /* отсутствующая зависимость */
+        if (driverpkg_dep_dfs(dep, state, order, count) != 0)
+            return -1;
+    }
+    state[idx] = 2;
+    if (*count >= DRIVERPKG_MAX)
+        return -1;
+    order[(*count)++] = idx;
+    return 0;
+}
+
+static int driverpkg_ensure_registered(driverpkg_record_t *rec, int fatal)
+{
     struct sys_lxmod_desc desc;
     struct sys_userdrv_info ui;
+    unsigned i;
 
-    if (idx < 0) {
-        if (fatal)
-            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "unknown package");
-        return -1;
-    }
-    rec = &g_driverpkgs[idx];
     if (usrdrv_info(rec->name, &ui)) {
         if (ui.state == USRDRV_STATE_RUNNING)
-            return 0;
+            return 1;
         if (ui.state != USRDRV_STATE_STOPPED) {
             if (fatal)
                 driverpkg_fatal(BSOD_STOP_DRIVER_CRASHED, "driver state");
             return -1;
         }
-    } else {
-        dp_zero(&desc, sizeof(desc));
-        dp_copy(desc.name, sizeof(desc.name), rec->name);
-        dp_copy(desc.version, sizeof(desc.version), rec->version);
-        dp_copy(desc.path, sizeof(desc.path), rec->path);
-        desc.arg = 0;
-        desc.max_restarts = rec->max_restarts;
-        desc.driver_type = rec->driver_type;
-        if (lcompat_register_module(&desc) <= 0) {
-            if (fatal)
-                driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat register");
-            return -1;
-        }
-        if (usrdrv_set_critical(rec->name, 1) != 0) {
-            if (fatal)
-                driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "critical flag");
-            return -1;
-        }
+        return 0;
     }
-    if (lcompat_load_module(rec->name) != 0) {
+    dp_zero(&desc, sizeof(desc));
+    dp_copy(desc.name, sizeof(desc.name), rec->name);
+    dp_copy(desc.version, sizeof(desc.version), rec->version);
+    dp_copy(desc.path, sizeof(desc.path), rec->path);
+    desc.arg = 0;
+    desc.max_restarts = rec->max_restarts;
+    desc.driver_type = rec->driver_type;
+    desc.dep_count = rec->dep_count;
+    if (rec->dep_count > LCOMPAT_DEPS_MAX) {
         if (fatal)
-            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat load");
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "too many deps");
         return -1;
     }
-    if (!usrdrv_info(rec->name, &ui) ||
-        ui.state != USRDRV_STATE_RUNNING) {
+    for (i = 0; i < rec->dep_count; i++)
+        dp_copy(desc.deps[i], sizeof(desc.deps[i]), rec->deps[i]);
+    if (lcompat_register_module(&desc) <= 0) {
         if (fatal)
-            driverpkg_fatal(BSOD_STOP_DRIVER_CRASHED, "driver not running");
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat register");
         return -1;
     }
-    klog_print(KLOG_INFO, "[driverpkg] loaded %s %s type=%u path=%s\n",
-               rec->name, rec->version, rec->driver_type, rec->path);
+    if (usrdrv_set_critical(rec->name, 1) != 0) {
+        if (fatal)
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "critical flag");
+        return -1;
+    }
+    return 0;
+}
+
+int driverpkg_load_by_name(const char *name, int fatal)
+{
+    int start = driverpkg_find_index(name);
+    int state[DRIVERPKG_MAX];
+    int order[DRIVERPKG_MAX];
+    unsigned order_count = 0;
+    unsigned pos;
+    struct sys_userdrv_info ui;
+
+    if (start < 0) {
+        if (fatal)
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "unknown package");
+        return -1;
+    }
+    dp_zero(state, sizeof(state));
+    dp_zero(order, sizeof(order));
+    if (driverpkg_dep_dfs(start, state, order, &order_count) != 0) {
+        if (fatal)
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID,
+                            "dependency missing or cycle");
+        return -1;
+    }
+    for (pos = 0; pos < order_count; pos++) {
+        driverpkg_record_t *rec = &g_driverpkgs[order[pos]];
+        int reg = driverpkg_ensure_registered(rec, fatal);
+
+        if (reg < 0)
+            return -1;
+        if (reg > 0) {
+            /* Уже запущен (например, зависимость загружена ранее). */
+            continue;
+        }
+        if (lcompat_load_module(rec->name) != 0) {
+            if (fatal)
+                driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat load");
+            return -1;
+        }
+        if (!usrdrv_info(rec->name, &ui) ||
+            ui.state != USRDRV_STATE_RUNNING) {
+            if (fatal)
+                driverpkg_fatal(BSOD_STOP_DRIVER_CRASHED, "driver not running");
+            return -1;
+        }
+        klog_print(KLOG_INFO, "[driverpkg] loaded %s %s type=%u path=%s\n",
+                   rec->name, rec->version, rec->driver_type, rec->path);
+    }
     return 0;
 }
 
@@ -384,6 +457,12 @@ int driverpkg_info_at(unsigned index, driverpkg_info_t *out)
     out->driver_type = rec->driver_type;
     out->max_restarts = rec->max_restarts;
     out->has_conf = rec->has_conf;
+    out->dep_count = rec->dep_count;
+    {
+        unsigned di;
+        for (di = 0; di < rec->dep_count; di++)
+            dp_copy(out->deps[di], sizeof(out->deps[di]), rec->deps[di]);
+    }
     out->state = USRDRV_STATE_STOPPED;
     if (usrdrv_info(rec->name, &ui)) {
         out->state = ui.state;

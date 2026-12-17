@@ -575,6 +575,18 @@ static int boot_probe_drivers(void)
                                  fs_get_cur_drive()) != 0)
                 klog_print(KLOG_WARNING,
                            "[delta-driver] autoload did not complete\n");
+            {
+                int hpid = proc_spawn_elf_from(PROC_PID_INIT,
+                                               "/system/delta-driver.elf",
+                                               DRV_PKG_HOTPLUG_ARG);
+                if (hpid > 0)
+                    klog_print(KLOG_INFO,
+                               "[delta-driver] hotplug watcher pid=%d\n",
+                               hpid);
+                else
+                    klog_print(KLOG_WARNING,
+                               "[delta-driver] hotplug watcher failed\n");
+            }
         }
     }
     return 0;

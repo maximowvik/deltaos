@@ -52,9 +52,9 @@
 
 ## 1. Модель исполнения: коротко и честно
 
-Программа DeltaOS — это отдельный 32-битный ELF-файл (`ET_EXEC`, i386,
-little-endian), который ядро загружает в память по команде shell и сразу
-передаёт ему управление (`kernel/elf.c`). Программы **не** линкуются в
+Программа DeltaOS — это отдельный 64-битный ELF64-файл (`ET_EXEC`, x86_64,
+little-endian, `ELFCLASS64`/`ELFDATA2LSB`), который ядро загружает в память
+по команде shell и сразу передаёт ему управление (`kernel/elf.c`). Программы **не** линкуются в
 ядро и не являются его частью.
 
 Важные ограничения текущей реализации (не баг, а устройство):
@@ -89,11 +89,13 @@ little-endian), который ядро загружает в память по 
 
 | Параметр | Значение |
 |---|---|
-| Адрес линковки (`PROG_BASE`) | `0x400000` |
-| Верх стека программы | `0x800000` (стек — верхние 64 КиБ области) |
-| Предел сегментов | `< 0x7F0000` |
+| Базовый виртуальный адрес образа (`ELF_PROG_BASE`) | `0x400000` |
+| Предел сегментов (`ELF_LOAD_LIMIT`) | `< 0x7EE000` |
+| Верх стека программы (`ELF_STACK_TOP`) | `0x7FE000` (стек — 16 страниц по 4 КиБ ниже верха) |
+| Страница контекста fork (`ELF_CTX_PAGE`) | `0x7FE000` |
+| Размер страницы | 4 КиБ |
 | Буфер файла при загрузке | 2 МиБ (файл программы должен помещаться) |
-| Тип ELF | `ELFCLASS32`, little-endian, `ET_EXEC`, `EM_386` |
+| Тип ELF | `ELFCLASS64`, `ELFDATA2LSB`, `ET_EXEC`, `EM_X86_64` (62) |
 | Сегменты | только `PT_LOAD`, точка входа внутри загруженного сегмента; пустые `PT_LOAD` (программа без `.data`/`.bss`) загрузчик пропускает |
 
 ---
@@ -125,7 +127,8 @@ int delta_main(unsigned drive)   /* drive — аргумент от shell, см.
 - возвращаемое значение игнорируется: возврат из `delta_main` превращается
   в `SYS_EXIT`. Для немедленного выхода из глубины кода есть `delta_exit();`
 - `main()` не используется — загрузчик прыгает на `_start` из `crt0.S`,
-  который берёт аргумент из регистра EBX и вызывает `delta_main`.
+  который передаёт аргумент из регистра RDI в `delta_main` (вызов по
+  контракту long mode, см. `programs/common/crt0.S`).
 
 ---
 
@@ -135,9 +138,11 @@ int delta_main(unsigned drive)   /* drive — аргумент от shell, см.
 
 - читает файл целиком (до 2 МиБ), копирует каждый `PT_LOAD` по его
   `p_vaddr`, обнуляет хвост BSS (`p_memsz > p_filesz`) и прыгает на
-  `e_entry` на отдельном стеке программы (верх `0x800000`);
-- в EBX передаёт `arg`, первым слотом на стеке лежит «resume-адрес» в
-  shell — этого достаточно, чтобы `crt0.S` мог вызвать `delta_main`.
+  `e_entry` на отдельном стеке программы (верх `0x7FE000`, 16 страниц по
+  4 КиБ ниже верха);
+- в RDI передаёт `arg` (длинный режим x86_64), первым слотом на стеке лежит
+  «resume-адрес» в shell — этого достаточно, чтобы `crt0.S` мог вызвать
+  `delta_main`.
 
 Что такое `arg` сегодня: **физический номер диска** (0..15, см. §5),
 разобранный shell из необязательного аргумента программы. Если аргумент не
@@ -181,9 +186,9 @@ deltaos> ./nano.elf /notes.txt
 ## 4. Системные вызовы (`int 0x80`)
 
 Источник истины по номерам — `kernel/syscall.h`, реализация —
-`kernel/syscall.c` (+ `kernel/syscall_asm.S`). Вызов: номер в EAX,
-аргументы EBX, ECX, EDX, ESI, EDI, результат в EAX; неизвестный номер
-возвращает `-1`. Номера только добавляются в конец, старые не переиспользуются.
+`kernel/syscall.c` (+ `kernel/syscall_asm.S`). Вызов: номер в RAX/EAX,
+аргументы RBX, RCX, RDX, RSI, RDI (EBX, ECX, EDX, ESI, EDI), результат в
+RAX/EAX; неизвестный номер возвращает `-1`. Номера только добавляются в конец, старые не переиспользуются.
 
 | № | Имя | Аргументы → результат | Смысл |
 |---|---|---|---|
@@ -648,7 +653,7 @@ unsigned prog_args(char *buffer, unsigned capacity);
 programs/
 ├── common/                 # общее для всех программ, программой НЕ является
 │   ├── crt0.S              # _start -> delta_main(drive) -> SYS_EXIT
-│   ├── program.ld          # линковка по 0x400000 (text/data сегменты)
+│   ├── program.ld          # 64-битный линкер-скрипт (addr 0x400000, text/data)
 │   ├── libdelta.h/.c       # обёртки над int 0x80 (§5)
 │   ├── deltaipc.h/.c       # DeltaIPC: протокол, сериализация, D-Bus (§5)
 │   ├── testfs.h            # helper для тестов: поиск writable-тома и пути
@@ -677,10 +682,14 @@ programs/
    (ядро + программы + образ диска).
 
 Makefile сам: найдёт каталог, скомпилирует каждый исходник в
-`distr/programs/<имя>/<базовое имя>.o` (флаги `-m32 -ffreestanding
--nostdlib -Os -mno-sse -mno-mmx -msoft-float -fno-pie`, как у ядра), прилинкует
-общие `crt0.o`/`libdelta.o`/`string.o` из `programs/common/` и положит
-результат в **`programs/<имя>.elf`**. При следующей сборке образа диска
+`distr/programs/<имя>/<базовое имя>.o` (флаги `PROG_CFLAGS`: `-m64
+-ffreestanding -nostdlib -Os -msse -msse2 -mno-mmx -mno-red-zone
+-msoft-float -fno-pie -fno-pic -fcf-protection=none -ffunction-sections
+-fdata-sections`; `.S`/`.s` — `gcc -m64 -fno-pie -fno-pic`), прилинкует
+`ld -m elf_x86_64 -T programs/common/program.ld --gc-sections` общие
+`crt0.o`/`libdelta.o`/`string.o` из `programs/common/` и 64-битный `libgcc`
+(`$(CC) -m64 -print-libgcc-file-name`), положит результат в
+**`programs/<имя>.elf`**. При следующей сборке образа диска
 (`make`) этот файл автоматически попадёт на FAT32-диск: приложения — в
 `/programs/<имя>.elf`, а тестовые/отладочные программы из
 `TEST_PROGRAM_NAMES` (см. Makefile) — в `/programs/debug/<имя>.elf`.
@@ -729,9 +738,25 @@ drivers/filesystem/part.c
 Makefile скопирует его в `/programs/<имя>.elf` **без пересборки** — так же,
 как и собранные из исходников программы.
 
-Требования к готовому ELF — те же, что к собранному (§1): ELF32 LE
-`ET_EXEC` i386, сегменты `PT_LOAD` от `0x400000`, точка входа `_start`,
-программа определяет `delta_main(unsigned)`.
+Требования к готовому ELF — те же, что к собранному (§1): ELF64 LE
+(`ELFCLASS64`, `ELFDATA2LSB`), `ET_EXEC`, `EM_X86_64` (62), сегменты
+`PT_LOAD` в пределах `0x400000`..`0x7EE000` (4-КиБ страницы), точка входа
+`_start`, программа определяет `delta_main(unsigned)`.
+
+Пример ручной сборки (64-битный линкер-скрипт `programs/common/program.ld`;
+адрес `0x400000` — базовый виртуальный адрес пользовательского образа
+x86_64):
+
+```bash
+gcc -m64 -ffreestanding -nostdlib -Os -fno-pie -fno-pic \
+    -Iprograms/common -I. -Ikernel -Idrivers -Idrivers/filesystem \
+    -c programs/hello/hello.c -o hello.o
+gcc -m64 -fno-pie -fno-pic -c programs/common/crt0.S -o crt0.o
+ld -m elf_x86_64 -T programs/common/program.ld --gc-sections \
+    hello.o crt0.o distr/programs/common/libdelta.o \
+    distr/programs/common/string.o `gcc -m64 -print-libgcc-file-name` \
+    -o programs/hello.elf
+```
 
 Нюансы:
 
@@ -783,9 +808,10 @@ make run-headless   # без окна; вывод в debugcon — в stdio
   в терминале при headless-запуске, добавь перенаправление serial,
   например: `make run-headless QEMU_FLAGS_EXTRA="-serial stdio"`;
 - диагностика ELF на хосте: `file programs/<имя>.elf`,
-  `readelf -l programs/<имя>.elf` (проверь `Entry point` в районе
-  `0x400000`, сегменты `LOAD` от `0x400000`), `nm`/`objdump -d` — обычным
-  хостовым `binutils`, файл не stripped по умолчанию;
+  `readelf -h -l programs/<имя>.elf` (проверь `ELF64`, `x86-64`,
+  `EXEC`, `Entry point` в районе `0x400000`, сегменты `LOAD` в пределах
+  `0x400000`..`0x7EE000`), `nm`/`objdump -d` — обычным хостовым `binutils`,
+  файл не stripped по умолчанию;
 - на хост-Linux программа не запускается: она говорит с ядром DeltaOS
   через `int 0x80` с нашими номерами сисколлов, а не с Linux;
 - краш программы выглядит как зависание системы (ring 0, §1): сужай
@@ -813,6 +839,9 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 | Старая таблица разделов после записи | Забыт `fs_invalidate_drive(drive)` после правки секторов (§5) |
 | Обрезается правый край на графическом экране | Ширина 85 ячеек в 1024×768, а не 80: спрашивай `vga_screen_cols()`/`vga_screen_rows()` и пересчитывай раскладку (§5) |
 | Программа не пересобирается после правки ELF вручную | Есть каталог исходников с тем же именем: он главнее готового ELF (§6.5) |
+| `elf: not a 64-bit little-endian ELF file` | Файл не ELF64 LE (собран не под x86_64 или повреждён); пересобери с `gcc -m64`/`ld -m elf_x86_64` (§6.5) |
+| `elf: unsupported ELF type or machine` | Не `ET_EXEC` или `e_machine` не `EM_X86_64` (62) — загрузчик принимает только 64-битный x86_64 исполняемый ELF (§1) |
+| `elf: segment outside the program load area` | Сегмент `PT_LOAD` вне `0x400000`..`0x7EE000` — проверь линкер-скрипт `programs/common/program.ld` (§1) |
 
 ---
 

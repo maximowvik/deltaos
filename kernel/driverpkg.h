@@ -21,6 +21,8 @@ typedef struct driverpkg_info {
     uint32_t driver_type;
     uint32_t max_restarts;
     uint32_t has_conf;
+    uint32_t dep_count;
+    char deps[DRIVERPKG_DEPS_MAX][DRIVERPKG_NAME_MAX];
     int state;
     int pid;
 } driverpkg_info_t;

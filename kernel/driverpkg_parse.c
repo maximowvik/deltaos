@@ -248,7 +248,8 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
         SEEN_BINARY = 1u << 3,
         SEEN_CONF = 1u << 4,
         SEEN_TYPE = 1u << 5,
-        SEEN_RESTARTS = 1u << 6
+        SEEN_RESTARTS = 1u << 6,
+        SEEN_DEPS = 1u << 7
     };
 
     if (!json || !out || len == 0)
@@ -340,6 +341,51 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
             } else {
                 return -1;
             }
+        } else if (p.s[p.pos] == '[') {
+            uint32_t d;
+            if (!dp_streq(key, "deps") || (seen & SEEN_DEPS))
+                return -1;
+            p.pos++;
+            dp_skip_ws(&p);
+            if (p.pos >= p.len)
+                return -1;
+            if (p.s[p.pos] == ']') {
+                p.pos++;
+                seen |= SEEN_DEPS;
+            } else {
+                for (;;) {
+                    if (out->dep_count >= DRIVERPKG_DEPS_MAX)
+                        return -1;
+                    if (dp_parse_string(&p, val, sizeof(val)) != 0 ||
+                        !driverpkg_name_valid(val))
+                        return -1;
+                    for (d = 0; d < out->dep_count; d++) {
+                        if (dp_streq(out->deps[d], val))
+                            return -1;
+                    }
+                    if (dp_copy(out->deps[out->dep_count],
+                                sizeof(out->deps[out->dep_count]), val,
+                                dp_strlen(val)) != 0)
+                        return -1;
+                    out->dep_count++;
+                    dp_skip_ws(&p);
+                    if (p.pos >= p.len)
+                        return -1;
+                    if (p.s[p.pos] == ',') {
+                        p.pos++;
+                        dp_skip_ws(&p);
+                        if (p.pos >= p.len || p.s[p.pos] == ']')
+                            return -1;
+                        continue;
+                    }
+                    if (p.s[p.pos] == ']') {
+                        p.pos++;
+                        break;
+                    }
+                    return -1;
+                }
+                seen |= SEEN_DEPS;
+            }
         } else if (p.s[p.pos] >= '0' && p.s[p.pos] <= '9') {
             uint32_t num = 0;
             if (dp_parse_uint(&p, &num) != 0)
@@ -408,6 +454,10 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
     if (out->has_conf &&
         !driverpkg_file_valid(out->conf, ".conf", sizeof(out->conf)))
         return -1;
+    for (unsigned d = 0; d < out->dep_count; d++) {
+        if (dp_streq(out->deps[d], out->name))
+            return -1;
+    }
     if (max_restarts > USRDRV_RESTART_LIMIT)
         return -1;
     out->max_restarts = max_restarts;

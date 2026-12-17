@@ -119,17 +119,21 @@ def run(directory):
             check(pixel(shot, 10, 10) != pixel(shot, T.SCREEN_W - 10, T.SCREEN_H - 10),
                   "mc panels did not render a colored UI")
 
-            # Cursor starts at (512,384); left panel row 5 -> system.
-            mouse_click(guest, qmp, -392, -252, rb"MC SELECT system\n")
+            # Cursor starts at (512,384). Root entries are:
+            #   .., etc, programs, system  (rows 3,4,5,6)
+            # Left panel row 6 -> system.
+            mouse_click(guest, qmp, -392, -228, rb"MC SELECT system\n")
             shot = guest.screenshot()
-            cursor_box_has_icon(shot, 120, 132)
+            cursor_box_has_icon(shot, 120, 156)
 
-            # Right panel row 4 -> programs, row 5 -> system; enter /system
-            # and select BOOT.BIN on the same row.
+            # Right panel row 5 -> programs, row 6 -> system; enter /system.
             mouse_click(guest, qmp, 480, -24, rb"MC SELECT programs\n")
             mouse_click(guest, qmp, 0, 24, rb"MC SELECT system\n")
             guest.key("ret")
             guest.wait_for(rb"MC PATH /system\n", seconds=5)
+            mouse_click(guest, qmp, 0, -48, rb"MC SELECT boot\n")
+            guest.key("ret")
+            guest.wait_for(rb"MC PATH /system/boot\n", seconds=5)
             mouse_click(guest, qmp, 0, 0, rb"MC SELECT BOOT\.BIN\n")
 
             guest.key("f3")
@@ -144,6 +148,8 @@ def run(directory):
             # Second launch: keyboard navigation into /programs and F3 view.
             type_command_until(guest, "/programs/mc.elf", rb"MC READY /\n")
             time.sleep(0.15 * SCALE)
+            guest.key("down")
+            time.sleep(0.09 * SCALE)
             guest.key("down")
             time.sleep(0.09 * SCALE)
             guest.key("ret")

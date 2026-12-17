@@ -49,17 +49,18 @@ SECTIONS
         _stack_guard_start = .;
         . = . + 0x1000; /* 4 KiB guard-страница */
 
-        /* Ядерный стек: 48 KiB. entry.asm ставит ESP = _stack_end
+        /* Ядерный стек: 80 KiB. entry.asm ставит ESP = _stack_end
          * (верх стека; стек растёт вниз от этой точки к _stack_start).
-         * 48 KiB оставляют запас под снимок экрана TUI и рост .bss. */
+         * 80 KiB оставляют запас под снимок экрана TUI и рост .bss. */
         _stack_start = .;
-        . = . + 0xC000; /* 48 KiB стека */
+        . = . + 0x14000; /* 80 KiB стека */
         _stack_end = .;
     } :data
 
-    /* Должно совпадать с KERNEL_LIMIT (boot/layout.inc), стек выше.
+    /* Ниже EBDA/VGA (0x9F000): стек ядра должен заканчиваться до 0x9F000.
+     * Временные таблицы загрузчика живут отдельно на 0x100000..0x107FFF.
      * ASSERT — после стека, иначе _stack_start уедет выше _bss_end. */
-    ASSERT(_stack_end <= 0x90000, "Kernel stack exceeds 0x90000")
+    ASSERT(_stack_end <= 0x9F000, "Kernel stack exceeds 0x9F000")
 
     /* Отбрасываем ненужные секции */
     /DISCARD/ :

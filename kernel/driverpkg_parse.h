@@ -12,6 +12,7 @@
 #define DRIVERPKG_NAME_MAX        20u /* включая NUL; путь < USRDRV_PATH_MAX */
 #define DRIVERPKG_VERSION_MAX     16u
 #define DRIVERPKG_FILE_MAX        32u
+#define DRIVERPKG_DEPS_MAX         4u
 
 typedef struct driverpkg_manifest {
     uint32_t format;
@@ -22,6 +23,8 @@ typedef struct driverpkg_manifest {
     uint32_t has_conf;
     uint32_t driver_type;
     uint32_t max_restarts;
+    uint32_t dep_count;
+    char deps[DRIVERPKG_DEPS_MAX][DRIVERPKG_NAME_MAX];
 } driverpkg_manifest_t;
 
 int driverpkg_parse_manifest(const char *json, unsigned len,

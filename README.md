@@ -55,12 +55,12 @@
 │                      Userland (programs/)                   │
 │                   cfdisk.elf (ELF, 0x400000)                │
 ├─────────────────────────────────────────────────────────────┤
-│                    Kernel (protected mode, 0x10000)         │
+│                    Kernel (x86_64 long mode, 0x10000)        │
 │  entry.asm → kernel.c → shell, syscalls, VGA, IDT, ACPI, RTC│
 │  fs: FAT32, NTFS (GRUB shim), block devices, part tables   │
 ├─────────────────────────────────────────────────────────────┤
 │                    Bootloader (BOOT.BIN)                    │
-│  GDT → IDT → текст 80x25 → protected mode → jump to kernel  │
+│  GDT/IDT → текст 80x25 → long mode → jump to kernel          │
 ├─────────────────────────────────────────────────────────────┤
 │                    BIOS / UEFI firmware                     │
 │  MBR (Legacy)  |  El Torito (ISO)  |  OVMF + ESP (UEFI)   │
@@ -69,7 +69,7 @@
 
 ### 2.2 Тип ядра
 
-**Монолитное ядро в защищённом режиме** с модульной структурой:
+**Монолитное 64-битное ядро (x86_64 long mode)** с модульной структурой:
 
 - Критичные подсистемы (ввод-вывод, файловая система, прерывания) — в `kernel-space`
 - Пользовательские программы — отдельные ELF-бинарники, загружаются по фиксированному адресу `0x400000`
@@ -143,7 +143,7 @@ ls /usr/share/ovmf/x64/OVMF.4m.fd   # или укажите свой OVMF_FD=
 sudo pacman -S base-devel nasm dosfstools mtools python qemu-full clang lld ovmf parted
 
 # Debian / Ubuntu
-sudo apt install build-essential gcc-multilib nasm dosfstools mtools \
+sudo apt install build-essential nasm dosfstools mtools \
     python3 qemu-system-x86 clang lld ovmf parted
 ```
 

@@ -73,14 +73,6 @@ static inline uint8_t ser_inb(uint16_t port)
     __asm__ volatile("inb %1, %0" : "=a"(val) : "Nd"(port));
     return val;
 }
-static void serial_write(const char *s)
-{
-    while (*s) {
-        while (!(ser_inb(0x3F8 + 5) & 0x20)) { }
-        ser_outb(0x3F8, (uint8_t)*s++);
-    }
-}
-
 /* Hardware access for external user-space drivers (driver_id > 0). */
 static void sys_outb(uint16_t port, uint8_t value);
 static uint8_t sys_inb(uint16_t port);
@@ -390,11 +382,180 @@ static void sys_memzero(void *dst, uint32_t n)
     while (n--) *p++ = 0;
 }
 
-static void sys_memcopy(void *dst, const void *src, uint32_t n)
+#define SYS_USER_RANGE_END ((uint64_t)ELF_CTX_PAGE + VM_PAGE_SIZE)
+
+static void sys_serial_putc(char c);
+
+static __attribute__((noinline)) vm_space_t *sys_user_space(void)
 {
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    while (n--) *d++ = *s++;
+    int pid = proc_current_pid();
+    const process_t *p = proc_find(pid);
+
+    if (!p || !p->is_user || !p->vm)
+        return 0;
+    return (vm_space_t *)p->vm;
+}
+
+static __attribute__((noinline)) int sys_user_page_ok(vm_space_t *space, uintptr_t page, int write)
+{
+    uint64_t phys = 0;
+    uint32_t flags = 0;
+
+    if (!vm_translate(space, page, &phys, &flags))
+        return 0;
+    if (!(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER))
+        return 0;
+    if (write && !(flags & VM_PAGE_WRITABLE)) {
+        if (!(flags & VM_PAGE_COW))
+            return 0;
+        if (vm_cow_resolve(space, page) != VM_OK)
+            return 0;
+    }
+    return 1;
+}
+
+static __attribute__((noinline)) int sys_user_range_valid(uintptr_t addr, uint64_t size, int write)
+{
+    uint64_t end;
+    vm_space_t *space;
+
+    if (addr < ELF_PROG_BASE || addr >= SYS_USER_RANGE_END)
+        return 0;
+    if (size > SYS_USER_RANGE_END - addr)
+        return 0;
+    if (size == 0)
+        return 1;
+    space = sys_user_space();
+    if (!space)
+        return 0;
+    end = (uint64_t)addr + size;
+    for (uint64_t page = (uint64_t)addr & ~(VM_PAGE_SIZE - 1u);
+         page < end; page += VM_PAGE_SIZE) {
+        if (!sys_user_page_ok(space, (uintptr_t)page, write))
+            return 0;
+    }
+    return 1;
+}
+
+static __attribute__((noinline)) int is_user_ptr_valid(const void *ptr, uint32_t size)
+{
+    return sys_user_range_valid((uintptr_t)ptr, size, 0);
+}
+
+static __attribute__((noinline)) int is_user_ptr_writable(const void *ptr, uint32_t size)
+{
+    return sys_user_range_valid((uintptr_t)ptr, size, 1);
+}
+
+static __attribute__((noinline)) int copy_from_user(void *dst, uintptr_t src, uint32_t len)
+{
+    vm_space_t *space;
+    uint32_t off = 0;
+
+    if (len == 0)
+        return 0;
+    if (!dst || !sys_user_range_valid(src, len, 0))
+        return -1;
+    space = sys_user_space();
+    if (!space)
+        return -1;
+    while (off < len) {
+        uint64_t phys = 0;
+        uint32_t flags = 0, chunk;
+        uintptr_t va = src + off;
+        if (!vm_translate(space, va, &phys, &flags))
+            return -1;
+        chunk = (uint32_t)(VM_PAGE_SIZE - (va & (VM_PAGE_SIZE - 1u)));
+        if (chunk > len - off)
+            chunk = len - off;
+        for (uint32_t i = 0; i < chunk; i++)
+            ((uint8_t *)dst)[off + i] =
+                ((const uint8_t *)(uintptr_t)phys)[i];
+        off += chunk;
+    }
+    return 0;
+}
+
+static __attribute__((noinline)) int copy_to_user(uintptr_t dst, const void *src, uint32_t len)
+{
+    uint32_t off = 0;
+
+    if (len == 0)
+        return 0;
+    if (!src || !sys_user_range_valid(dst, len, 1))
+        return -1;
+    while (off < len) {
+        vm_space_t *space = sys_user_space();
+        uint64_t phys = 0;
+        uint32_t flags = 0, chunk;
+        uintptr_t va = dst + off;
+        if (!space || !vm_translate(space, va, &phys, &flags))
+            return -1;
+        chunk = (uint32_t)(VM_PAGE_SIZE - (va & (VM_PAGE_SIZE - 1u)));
+        if (chunk > len - off)
+            chunk = len - off;
+        for (uint32_t i = 0; i < chunk; i++)
+            ((uint8_t *)(uintptr_t)phys)[i] =
+                ((const uint8_t *)src)[off + i];
+        off += chunk;
+    }
+    return 0;
+}
+
+static __attribute__((noinline)) int copy_user_string(char *dst, uint32_t cap, uintptr_t src)
+{
+    vm_space_t *space;
+    uint32_t i = 0;
+
+    if (!dst || cap == 0)
+        return -1;
+    space = sys_user_space();
+    if (!space)
+        return -1;
+    while (i + 1u < cap) {
+        uintptr_t va = src + i;
+        uint64_t phys = 0;
+        uint32_t flags = 0;
+        char c;
+        if (va < ELF_PROG_BASE || va >= SYS_USER_RANGE_END)
+            return -1;
+        if (!vm_translate(space, va, &phys, &flags) ||
+            !(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER))
+            return -1;
+        c = *(const char *)(uintptr_t)phys;
+        dst[i++] = c;
+        if (c == '\0')
+            return (int)(i - 1u);
+    }
+    dst[cap - 1u] = '\0';
+    return -1;
+}
+
+static __attribute__((noinline)) int user_write_string(uintptr_t addr, int serial)
+{
+    vm_space_t *space = sys_user_space();
+
+    if (!space)
+        return -1;
+    for (uint32_t i = 0; i < 0x100000u; i++) {
+        uintptr_t va = addr + i;
+        uint64_t phys = 0;
+        uint32_t flags = 0;
+        char c;
+        if (va < ELF_PROG_BASE || va >= SYS_USER_RANGE_END)
+            return -1;
+        if (!vm_translate(space, va, &phys, &flags) ||
+            !(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER))
+            return -1;
+        c = *(const char *)(uintptr_t)phys;
+        if (c == '\0')
+            return 0;
+        if (serial)
+            sys_serial_putc(c);
+        else
+            print_char(c, COLOR_DEFAULT, COLOR_DEFAULT);
+    }
+    return -1;
 }
 
 static void sys_outb(uint16_t port, uint8_t value)
@@ -568,7 +729,8 @@ static int sys_fd_read(int fd, void *buffer, uint32_t count)
     if (f->pos >= f->size) return 0;
     n = f->size - f->pos;
     if (n > count) n = count;
-    sys_memcopy(buffer, f->data + f->pos, n);
+    if (copy_to_user((uintptr_t)buffer, f->data + f->pos, n) != 0)
+        return -1;
     f->pos += n;
     return (int)n;
 }
@@ -600,7 +762,8 @@ static int sys_fd_write(int fd, const void *buffer, uint32_t count)
 
     if (f->pos > f->size)
         sys_memzero(f->data + f->size, f->pos - f->size);
-    sys_memcopy(f->data + f->pos, buffer, count);
+    if (copy_from_user(f->data + f->pos, (uintptr_t)buffer, count) != 0)
+        return -1;
     f->pos = new_size;
     if (new_size > f->size) f->size = new_size;
     f->dirty = 1;
@@ -700,25 +863,28 @@ static int sys_ioctl(int fd, int request, void *arg)
 
     if (fd >= 0 && fd <= 2) {
         if (request == DELTA_IOCTL_TIOCGWINSZ) {
-            struct sys_winsize *ws = (struct sys_winsize *)arg;
-            if (!ws)
+            struct sys_winsize ws;
+            if (!arg ||
+                !is_user_ptr_writable(arg, sizeof(ws)))
                 return -1;
-            ws->ws_row = (uint16_t)vga_screen_rows();
-            ws->ws_col = (uint16_t)vga_screen_cols();
-            ws->ws_xpixel = 0;
-            ws->ws_ypixel = 0;
-            return 0;
+            ws.ws_row = (uint16_t)vga_screen_rows();
+            ws.ws_col = (uint16_t)vga_screen_cols();
+            ws.ws_xpixel = 0;
+            ws.ws_ypixel = 0;
+            return copy_to_user((uintptr_t)arg, &ws, sizeof(ws)) == 0 ? 0 : -1;
         }
         return -1;
     }
     f = sys_fd_get(fd);
     if (f) {
         if (request == DELTA_IOCTL_FIONREAD) {
-            int *out = (int *)arg;
-            if (!out || f->pipe_dir != 0)
+            int value;
+            if (!arg || f->pipe_dir != 0 ||
+                !is_user_ptr_writable(arg, sizeof(value)))
                 return -1;
-            *out = (int)(f->size > f->pos ? f->size - f->pos : 0);
-            return 0;
+            value = (int)(f->size > f->pos ? f->size - f->pos : 0);
+            return copy_to_user((uintptr_t)arg, &value, sizeof(value)) == 0
+                       ? 0 : -1;
         }
         return -1;
     }
@@ -772,27 +938,32 @@ static int sys_stdin_read(char *dst, uint32_t count)
 }
 
 typedef struct {
-    struct sys_dirent *entries;
+    uintptr_t entries;
     unsigned max_entries;
     unsigned count;
+    int error;
 } sys_dir_ctx_t;
 
 static void sys_read_dir_cb(const char *name, uint32_t size, int is_dir, void *ctx)
 {
     sys_dir_ctx_t *c = (sys_dir_ctx_t *)ctx;
-    struct sys_dirent *e;
+    struct sys_dirent e;
     unsigned i = 0;
 
-    if (!c || c->count >= c->max_entries) return;
-    e = &c->entries[c->count];
-    sys_memzero(e, sizeof(*e));
+    if (!c || c->error || c->count >= c->max_entries) return;
+    sys_memzero(&e, sizeof(e));
     while (name && name[i] && i + 1 < SYS_DIRENT_NAME) {
-        e->name[i] = name[i];
+        e.name[i] = name[i];
         i++;
     }
-    e->name[i] = '\0';
-    e->size = size;
-    e->is_dir = is_dir ? 1 : 0;
+    e.name[i] = '\0';
+    e.size = size;
+    e.is_dir = is_dir ? 1 : 0;
+    if (copy_to_user(c->entries + (uintptr_t)c->count * sizeof(e),
+                     &e, sizeof(e)) != 0) {
+        c->error = 1;
+        return;
+    }
     c->count++;
 }
 
@@ -856,40 +1027,77 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = 0;
         break;
     case SYS_WRITE_STRING:
-        print_string((const char *)(uintptr_t)a1, COLOR_DEFAULT, COLOR_DEFAULT);
-        ret = 0;
+        ret = user_write_string((uintptr_t)a1, 0) == 0 ? 0u : (uint32_t)-1;
         break;
     case SYS_WRITE_SERIAL:
-        serial_write((const char *)(uintptr_t)a1);
-        ret = 0;
+        ret = user_write_string((uintptr_t)a1, 1) == 0 ? 0u : (uint32_t)-1;
         break;
-    case SYS_BLOCK_READ:
-        ret = block_read(a1, a2, (void *)(uintptr_t)a3) ? 1 : 0;
+    case SYS_BLOCK_READ: {
+        uint8_t tmp[512];
+        if (!block_read(a1, a2, tmp)) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a3, tmp, sizeof(tmp)) == 0 ? 1u : 0u;
         break;
-    case SYS_BLOCK_WRITE:
-        ret = block_write(a1, a2, (const void *)(uintptr_t)a3) ? 1 : 0;
+    }
+    case SYS_BLOCK_WRITE: {
+        uint8_t tmp[512];
+        if (copy_from_user(tmp, (uintptr_t)a3, sizeof(tmp)) != 0) {
+            ret = 0;
+            break;
+        }
+        ret = block_write(a1, a2, tmp) ? 1 : 0;
         break;
+    }
     case SYS_BLOCK_PRESENT:
         ret = block_present(a1) ? 1 : 0;
         break;
     case SYS_BLOCK_SECTOR_COUNT:
         ret = block_sector_count(a1);
         break;
-    case SYS_BLOCK_MODEL:
-        block_model(a1, (char *)(uintptr_t)a2, a3);
-        ret = 0;
+    case SYS_BLOCK_MODEL: {
+        char tmp[128];
+        uint32_t cap = a3 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a3;
+        uint32_t n;
+        block_model(a1, tmp, cap);
+        n = sys_strlen(tmp) + 1u;
+        if (n > cap) n = cap;
+        if (cap && copy_to_user((uintptr_t)a2, tmp, n) != 0)
+            ret = (uint32_t)-1;
+        else
+            ret = 0;
         break;
+    }
     case SYS_BLOCK_KIND:
         ret = (uint32_t)block_kind(a1);
         break;
-    case SYS_BLOCK_NAME:
-        block_name(a1, (char *)(uintptr_t)a2, a3);
-        ret = 0;
+    case SYS_BLOCK_NAME: {
+        char tmp[128];
+        uint32_t cap = a3 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a3;
+        uint32_t n;
+        block_name(a1, tmp, cap);
+        n = sys_strlen(tmp) + 1u;
+        if (n > cap) n = cap;
+        if (cap && copy_to_user((uintptr_t)a2, tmp, n) != 0)
+            ret = (uint32_t)-1;
+        else
+            ret = 0;
         break;
-    case SYS_BLOCK_PART_NAME:
-        block_part_name(a1, a2, (char *)(uintptr_t)a3, a4);
-        ret = 0;
+    }
+    case SYS_BLOCK_PART_NAME: {
+        char tmp[128];
+        uint32_t cap = a4 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a4;
+        uint32_t n;
+        block_part_name(a1, a2, tmp, cap);
+        n = sys_strlen(tmp) + 1u;
+        if (n > cap) n = cap;
+        if (cap && copy_to_user((uintptr_t)a3, tmp, n) != 0)
+            ret = (uint32_t)-1;
+        else
+            ret = 0;
         break;
+    }
     case SYS_FS_INVALIDATE:
         fs_invalidate_drive(a1);
         ret = 0;
@@ -905,21 +1113,39 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_FILE_READ: {
         unsigned len = 0;
-        /* The fourth argument (*out_len) is passed in ESI (a4); the
-         * dispatcher used to read EDI (a5), so every caller saw len=0
-         * even when the bytes had been copied. */
-        if (a4)
-            *((unsigned *)(uintptr_t)a4) = 0;
-        ret = fs_read_file_full((const char *)(uintptr_t)a1,
-                                (void *)(uintptr_t)a2, a3, &len) ? 1 : 0;
-        if (a4)
-            *((unsigned *)(uintptr_t)a4) = len;
+        uint32_t cap = (uint32_t)a3;
+        char path[FS_PATH_CAP];
+        if (a4 && !is_user_ptr_writable((void *)(uintptr_t)a4, sizeof(unsigned))) {
+            ret = 0;
+            break;
+        }
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            a3 > 0xFFFFFFFFu || !a2 || cap == 0 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, cap)) {
+            if (a4) {
+                unsigned zero = 0;
+                (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
+            }
+            ret = 0;
+            break;
+        }
+        ret = fs_read_file_full(path, (void *)(uintptr_t)a2, cap, &len) ? 1 : 0;
+        if (a4 && copy_to_user((uintptr_t)a4, &len, sizeof(len)) != 0)
+            ret = 0;
         break;
     }
-    case SYS_FILE_WRITE:
-        ret = fs_write_file_full((const char *)(uintptr_t)a1,
-                                 (const void *)(uintptr_t)a2, a3) ? 1 : 0;
+    case SYS_FILE_WRITE: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            a3 > 0xFFFFFFFFu ||
+            (a3 && !is_user_ptr_valid((const void *)(uintptr_t)a2, (uint32_t)a3))) {
+            ret = 0;
+            break;
+        }
+        ret = fs_write_file_full(path, (const void *)(uintptr_t)a2,
+                                 (uint32_t)a3) ? 1 : 0;
         break;
+    }
     case SYS_GET_MODS:
         /* Modifiers latched with the last SYS_POLL_KEY result, not the
          * live state: the key may already be released by now. */
@@ -927,16 +1153,25 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_GET_ARGS: {
         const char *s = elf_get_prog_args();
-        char *dst = (char *)(uintptr_t)a1;
-        unsigned cap = a2, i = 0;
-        if (dst && cap) {
-            while (s[i] && i + 1 < cap) {
-                dst[i] = s[i];
-                ++i;
-            }
-            dst[i] = '\0';
+        unsigned cap = (uint32_t)a2, i = 0;
+        if (a2 > 0xFFFFFFFFu) {
+            ret = (uint32_t)-1;
+            break;
         }
-        ret = i;
+        if (cap && (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1, cap))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (a1 && cap) {
+            while (s[i] && i + 1 < cap) ++i;
+            if (copy_to_user((uintptr_t)a1, s, i + 1u) != 0) {
+                ret = (uint32_t)-1;
+                break;
+            }
+            ret = i;
+        } else {
+            ret = 0;
+        }
         break;
     }
     case SYS_GET_TIME: {
@@ -945,20 +1180,21 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_GET_DATETIME: {
-        struct sys_datetime *out = (struct sys_datetime *)(uintptr_t)a1;
+        struct sys_datetime out;
         rtc_datetime_t dt;
-        if (!out || !rtc_read_datetime(&dt)) {
+        if (!a1 || !rtc_read_datetime(&dt) ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(out))) {
             ret = 0;
         } else {
             int32_t days = sys_days_from_civil((int)dt.year, dt.month, dt.day);
-            out->year = dt.year;
-            out->month = dt.month;
-            out->day = dt.day;
-            out->hour = dt.hour;
-            out->minute = dt.minute;
-            out->second = dt.second;
-            out->weekday = (uint8_t)(((days + 4) % 7 + 7) % 7);
-            ret = 1;
+            out.year = dt.year;
+            out.month = dt.month;
+            out.day = dt.day;
+            out.hour = dt.hour;
+            out.minute = dt.minute;
+            out.second = dt.second;
+            out.weekday = (uint8_t)(((days + 4) % 7 + 7) % 7);
+            ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
         }
         break;
     }
@@ -973,40 +1209,83 @@ void syscall_dispatch(struct syscall_regs *regs)
         sched_yield();
         ret = 0;
         break;
-    case SYS_MEM_ALLOC:
-        ret = (uint64_t)(uintptr_t)kmalloc((uint32_t)a1);
+    case SYS_MEM_ALLOC: {
+        uint32_t addr = 0;
+        ret = proc_user_heap_alloc_current((uint32_t)a1, &addr) == 0
+                  ? (uint64_t)addr : 0u;
         break;
+    }
     case SYS_MEM_FREE:
-        kfree((void *)(uintptr_t)a1);
-        ret = 0;
+        ret = proc_user_heap_free_current((uint32_t)(uintptr_t)a1) == 0
+                  ? 0u : (uint32_t)-1;
         break;
-    case SYS_MEM_REALLOC:
-        ret = (uint64_t)(uintptr_t)krealloc((void *)(uintptr_t)a1, (uint32_t)a2);
+    case SYS_MEM_REALLOC: {
+        uint32_t addr = 0;
+        ret = proc_user_heap_realloc_current((uint32_t)(uintptr_t)a1,
+                                             (uint32_t)a2, &addr) == 0
+                  ? (uint64_t)addr : 0u;
         break;
-    case SYS_OPEN:
-        ret = (uint32_t)sys_fd_open((const char *)(uintptr_t)a1, a2);
+    }
+    case SYS_OPEN: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)sys_fd_open(path, a2);
         break;
-    case SYS_READ:
-        if (a1 == 0)
-            ret = (uint32_t)sys_stdin_read((char *)(uintptr_t)a2, a3);
-        else
-            ret = (uint32_t)sys_fd_read((int)a1, (void *)(uintptr_t)a2, a3);
-        break;
-    case SYS_WRITE:
-        if (a1 == 1 || a1 == 2) {
-            const char *p = (const char *)(uintptr_t)a2;
-            uint32_t n;
-            for (n = 0; n < a3; ++n) {
-                if (a1 == 1)
-                    print_char(p[n], COLOR_DEFAULT, COLOR_DEFAULT);
-                else
-                    sys_serial_putc(p[n]);
-            }
-            ret = a3;
+    }
+    case SYS_READ: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_writable((void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (a1 == 0) {
+            char tmp[8];
+            uint32_t want = count < sizeof(tmp) ? count : (uint32_t)sizeof(tmp);
+            int n = sys_stdin_read(tmp, want);
+            if (n > 0 && copy_to_user((uintptr_t)a2, tmp, (uint32_t)n) != 0)
+                n = -1;
+            ret = (uint32_t)n;
         } else {
-            ret = (uint32_t)sys_fd_write((int)a1, (const void *)(uintptr_t)a2, a3);
+            ret = (uint32_t)sys_fd_read((int)a1, (void *)(uintptr_t)a2, count);
         }
         break;
+    }
+    case SYS_WRITE: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_valid((const void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (a1 == 1 || a1 == 2) {
+            uint8_t tmp[128];
+            uint32_t off = 0;
+            int bad = 0;
+            while (off < count) {
+                uint32_t chunk = count - off;
+                if (chunk > sizeof(tmp)) chunk = (uint32_t)sizeof(tmp);
+                if (copy_from_user(tmp, (uintptr_t)a2 + off, chunk) != 0) {
+                    bad = 1;
+                    break;
+                }
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    if (a1 == 1)
+                        print_char((char)tmp[i], COLOR_DEFAULT, COLOR_DEFAULT);
+                    else
+                        sys_serial_putc((char)tmp[i]);
+                }
+                off += chunk;
+            }
+            ret = bad ? (uint32_t)-1 : count;
+        } else {
+            ret = (uint32_t)sys_fd_write((int)a1, (const void *)(uintptr_t)a2, count);
+        }
+        break;
+    }
     case SYS_CLOSE:
         ret = (uint32_t)sys_fd_close((int)a1);
         break;
@@ -1016,23 +1295,54 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_STAT: {
         uint32_t size = 0;
         int is_dir = 0;
-        ret = fs_stat_path((const char *)(uintptr_t)a1, &size, &is_dir) ? 1 : 0;
-        if (ret) {
-            if (a2) *((uint32_t *)(uintptr_t)a2) = size;
-            if (a3) *((int *)(uintptr_t)a3) = is_dir;
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_stat_path(path, &size, &is_dir) ? 1 : 0;
+        if (ret && a2) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(size)) ||
+                copy_to_user((uintptr_t)a2, &size, sizeof(size)) != 0) {
+                ret = 0;
+                break;
+            }
+        }
+        if (ret && a3) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a3, sizeof(is_dir)) ||
+                copy_to_user((uintptr_t)a3, &is_dir, sizeof(is_dir)) != 0)
+                ret = 0;
         }
         break;
     }
-    case SYS_UNLINK:
-        ret = fs_unlink_path((const char *)(uintptr_t)a1) ? 1 : 0;
+    case SYS_UNLINK: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_unlink_path(path) ? 1 : 0;
         break;
-    case SYS_MKDIR:
-        ret = fs_mkdir_path((const char *)(uintptr_t)a1) ? 1 : 0;
+    }
+    case SYS_MKDIR: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_mkdir_path(path) ? 1 : 0;
         break;
-    case SYS_RENAME:
-        ret = fs_rename_path((const char *)(uintptr_t)a1,
-                             (const char *)(uintptr_t)a2) ? 1 : 0;
+    }
+    case SYS_RENAME: {
+        char oldp[FS_PATH_CAP], newp[FS_PATH_CAP];
+        if (copy_user_string(oldp, sizeof(oldp), (uintptr_t)a1) < 0 ||
+            copy_user_string(newp, sizeof(newp), (uintptr_t)a2) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_rename_path(oldp, newp) ? 1 : 0;
         break;
+    }
     case SYS_SET_CURSOR:
         vga_update_cursor((int)a1, (int)a2);
         ret = 0;
@@ -1055,61 +1365,87 @@ void syscall_dispatch(struct syscall_regs *regs)
     }
     case SYS_READ_DIR: {
         sys_dir_ctx_t ctx;
-        const char *path = (const char *)(uintptr_t)a1;
-        if (!path || !a2 || a3 == 0) {
+        char path[FS_PATH_CAP];
+        uint64_t bytes;
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            !a2 || a3 == 0 || a3 > 0xFFFFFFFFu) {
             ret = (uint32_t)-1;
             break;
         }
-        ctx.entries = (struct sys_dirent *)(uintptr_t)a2;
-        ctx.max_entries = a3;
+        bytes = (uint64_t)a3 * sizeof(struct sys_dirent);
+        if (bytes > 0xFFFFFFFFu ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, (uint32_t)bytes)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ctx.entries = (uintptr_t)a2;
+        ctx.max_entries = (uint32_t)a3;
         ctx.count = 0;
-        ret = fs_list_dir(path, sys_read_dir_cb, &ctx) ? (uint32_t)ctx.count
-                                                       : (uint32_t)-1;
+        ctx.error = 0;
+        ret = (fs_list_dir(path, sys_read_dir_cb, &ctx) && !ctx.error)
+                  ? (uint32_t)ctx.count : (uint32_t)-1;
         break;
     }
     case SYS_MOUSE_STATE: {
-        struct sys_mouse_info *out = (struct sys_mouse_info *)(uintptr_t)a1;
+        struct sys_mouse_info out;
         int mx = 0, my = 0;
         unsigned buttons = 0;
-        if (!out) {
+        if (!a1 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(out))) {
             ret = (uint32_t)-1;
             break;
         }
         mouse_get_state(&mx, &my, &buttons);
-        out->x = mx;
-        out->y = my;
-        out->buttons = buttons;
-        out->packets = mouse_packet_count();
-        ret = 1;
+        out.x = mx;
+        out.y = my;
+        out.buttons = buttons;
+        out.packets = mouse_packet_count();
+        ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
         break;
     }
     case SYS_GET_CWD: {
-        char *buf = (char *)(uintptr_t)a1;
         const char *cwd = fs_get_cur_dir();
-        uint32_t cap = a2, i = 0;
-        if (!buf || cap == 0) {
+        char empty = '\0';
+        uint32_t n, cap;
+        if (!cwd) cwd = &empty;
+        if (!a1 || a2 == 0 || a2 > 0xFFFFFFFFu) {
             ret = (uint32_t)-1;
             break;
         }
-        while (cwd && cwd[i] && i + 1 < cap) {
-            buf[i] = cwd[i];
-            i++;
+        cap = (uint32_t)a2;
+        n = sys_strlen(cwd);
+        if (n + 1u > cap)
+            n = cap - 1u;
+        if (!is_user_ptr_writable((void *)(uintptr_t)a1, n + 1u) ||
+            copy_to_user((uintptr_t)a1, cwd, n) != 0 ||
+            copy_to_user((uintptr_t)a1 + n, "\0", 1) != 0) {
+            ret = (uint32_t)-1;
+            break;
         }
-        buf[i] = '\0';
-        ret = i;
+        ret = n;
         break;
     }
     case SYS_GET_CWD_LOCATOR: {
-        char *buf = (char *)(uintptr_t)a1;
-        uint32_t cap = a2, i = 0;
-        if (!buf || cap == 0) {
+        char tmp[FS_PATH_CAP];
+        uint32_t cap, n;
+        if (!a1 || a2 == 0 || a2 > 0xFFFFFFFFu) {
             ret = (uint32_t)-1;
             break;
         }
-        fs_format_cur_locator(buf, cap);
-        while (buf[i] && i + 1 < cap) i++;
-        buf[i] = '\0';
-        ret = i;
+        cap = (uint32_t)a2;
+        if (cap > sizeof(tmp))
+            cap = (uint32_t)sizeof(tmp);
+        fs_format_cur_locator(tmp, cap);
+        n = sys_strlen(tmp);
+        if (n + 1u > cap)
+            n = cap - 1u;
+        tmp[n] = '\0';
+        if (!is_user_ptr_writable((void *)(uintptr_t)a1, n + 1u) ||
+            copy_to_user((uintptr_t)a1, tmp, n + 1u) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = n;
         break;
     }
     case SYS_GETPPID:
@@ -1133,9 +1469,10 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_EXEC: {
         uint64_t cr3 = 0, frame = 0;
-        const char *path = (const char *)(uintptr_t)a1;
         const process_t *p;
-        if (proc_user_exec_current(path, fs_get_cur_drive(), &cr3, &frame) != 0) {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            proc_user_exec_current(path, fs_get_cur_drive(), &cr3, &frame) != 0) {
             ret = (uint32_t)-1;
             break;
         }
@@ -1151,11 +1488,19 @@ void syscall_dispatch(struct syscall_regs *regs)
         int target = (int)a1;
         int status_out = 0;
         int r;
+        if (a2 && !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(int))) {
+            ret = (uint32_t)-1;
+            break;
+        }
         for (;;) {
             r = proc_wait(pid, target, &status_out);
             if (r > 0) {
-                if (a2)
-                    *(int *)(uintptr_t)a2 = status_out;
+                if (a2 &&
+                    copy_to_user((uintptr_t)a2, &status_out,
+                                 sizeof(status_out)) != 0) {
+                    ret = (uint32_t)-1;
+                    break;
+                }
                 ret = (uint32_t)r;
                 break;
             }
@@ -1176,12 +1521,20 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_THREAD_JOIN: {
         int status_out = 0;
+        if (a2 && !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(int))) {
+            ret = (uint32_t)-1;
+            break;
+        }
         if (thread_user_join(proc_current_pid(), (int)a1, &status_out) != 0) {
             ret = (uint32_t)-1;
         } else {
-            if (a2)
-                *(int *)(uintptr_t)a2 = status_out;
-            ret = 0;
+            if (a2 &&
+                copy_to_user((uintptr_t)a2, &status_out,
+                             sizeof(status_out)) != 0) {
+                ret = (uint32_t)-1;
+            } else {
+                ret = 0;
+            }
         }
         break;
     }
@@ -1234,16 +1587,16 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     case SYS_PIPE: {
         int fds[2];
-        if (!a1) {
+        if (!a1 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(fds))) {
             ret = (uint32_t)-1;
             break;
         }
         if (sys_pipe_create_fds(fds) != 0) {
             ret = (uint32_t)-1;
+        } else if (copy_to_user((uintptr_t)a1, fds, sizeof(fds)) != 0) {
+            ret = (uint32_t)-1;
         } else {
-            int *out = (int *)(uintptr_t)a1;
-            out[0] = fds[0];
-            out[1] = fds[1];
             ret = 0;
         }
         break;
@@ -1300,19 +1653,34 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_MQ_CREATE:
         ret = (uint32_t)ipc_mq_create(a1, proc_current_pid());
         break;
-    case SYS_MQ_SEND:
-        ret = ipc_mq_send((int)a1, a2, (const void *)(uintptr_t)a3, a4) == 0
+    case SYS_MQ_SEND: {
+        uint32_t len = (uint32_t)a4;
+        if (a4 > 0xFFFFFFFFu ||
+            (len && !is_user_ptr_valid((const void *)(uintptr_t)a3, len))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = ipc_mq_send((int)a1, a2, (const void *)(uintptr_t)a3, len) == 0
                   ? 0u : (uint32_t)-1;
         break;
+    }
     case SYS_MQ_RECV: {
         ipc_msg_t msg;
-        uint32_t cap = a4;
+        uint32_t cap = (uint32_t)a4;
+        if (a4 > 0xFFFFFFFFu) {
+            ret = (uint32_t)-1;
+            break;
+        }
         if (ipc_mq_recv((int)a1, a2, &msg) != 1) {
             ret = (uint32_t)-1;
         } else {
             if (a3 && msg.len) {
                 uint32_t n = msg.len < cap ? msg.len : cap;
-                sys_memcopy((void *)(uintptr_t)a3, msg.data, n);
+                if (n && (!is_user_ptr_writable((void *)(uintptr_t)a3, n) ||
+                          copy_to_user((uintptr_t)a3, msg.data, n) != 0)) {
+                    ret = (uint32_t)-1;
+                    break;
+                }
             }
             ret = msg.len;
         }
@@ -1332,13 +1700,25 @@ void syscall_dispatch(struct syscall_regs *regs)
         shell_boot();
         ret = 0;
         break;
-    case SYS_SHELL_CMD:
-        shell_run_command((const char *)(uintptr_t)a1);
+    case SYS_SHELL_CMD: {
+        char cmd[512];
+        if (copy_user_string(cmd, sizeof(cmd), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        shell_run_command(cmd);
         ret = 0;
         break;
-    case SYS_SHELL_INFO:
-        ret = shell_info_execute((const char *)(uintptr_t)a1) ? 1u : 0u;
+    }
+    case SYS_SHELL_INFO: {
+        char cmd[512];
+        if (copy_user_string(cmd, sizeof(cmd), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = shell_info_execute(cmd) ? 1u : 0u;
         break;
+    }
     case SYS_UI_POLL:
         mouse_poll();
         status_poll();
@@ -1348,49 +1728,105 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = (uint32_t)vga_scrollback((int)a1);
         break;
     case SYS_DELTA_STAT: {
-        const char *path = (const char *)(uintptr_t)a1;
-        object_info_t *out = (object_info_t *)(uintptr_t)a2;
-        if (!path || !out)
+        char path[FS_PATH_CAP];
+        object_info_t out;
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            !a2 || !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(out))) {
             ret = (uint32_t)-1;
-        else
-            ret = vfs_stat(path, out) ? 1u : 0u;
+            break;
+        }
+        if (!vfs_stat(path, &out)) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
         break;
     }
-    case SYS_DELTA_GET_TYPE:
-        ret = (uint32_t)vfs_get_type((const char *)(uintptr_t)a1);
+    case SYS_DELTA_GET_TYPE: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)vfs_get_type(path);
         break;
-    case SYS_DELTA_DEVICE_OPEN:
-        ret = (uint32_t)devfs_device_open((const char *)(uintptr_t)a1,
-                                          (int)a2);
+    }
+    case SYS_DELTA_DEVICE_OPEN: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_device_open(name, (int)a2);
         break;
-    case SYS_DELTA_DEVICE_READ:
-        ret = (uint32_t)devfs_device_read((int)a1, (void *)(uintptr_t)a2, a3);
+    }
+    case SYS_DELTA_DEVICE_READ: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_writable((void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_device_read((int)a1, (void *)(uintptr_t)a2, count);
         break;
-    case SYS_DELTA_DEVICE_WRITE:
+    }
+    case SYS_DELTA_DEVICE_WRITE: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_valid((const void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = (uint32_t)devfs_device_write((int)a1,
-                                           (const void *)(uintptr_t)a2, a3);
+                                           (const void *)(uintptr_t)a2, count);
         break;
+    }
     case SYS_DELTA_DEVICE_IOCTL:
+        if (a3 && !is_user_ptr_valid((const void *)(uintptr_t)a3, 1)) {
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = (uint32_t)devfs_device_ioctl((int)a1, (int)a2,
                                            (void *)(uintptr_t)a3);
         break;
     case SYS_DELTA_DEVICE_CLOSE:
         ret = (uint32_t)devfs_device_close((int)a1);
         break;
-    case SYS_DELTA_BLOCKDEV_OPEN:
-        ret = (uint32_t)devfs_blockdev_open((const char *)(uintptr_t)a1);
+    case SYS_DELTA_BLOCKDEV_OPEN: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_blockdev_open(name);
         break;
+    }
     case SYS_DELTA_BLOCKDEV_READ: {
         uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
+        uint64_t bytes = (uint64_t)a3 * 512u;
+        if (a3 > 0xFFFFFFFFu || bytes > 0xFFFFFFFFu ||
+            (bytes && !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                            (uint32_t)bytes))) {
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = (uint32_t)devfs_blockdev_read((int)a1,
-                                            (void *)(uintptr_t)a2, a3, off);
+                                            (void *)(uintptr_t)a2,
+                                            (uint32_t)a3, off);
         break;
     }
     case SYS_DELTA_BLOCKDEV_WRITE: {
         uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
+        uint64_t bytes = (uint64_t)a3 * 512u;
+        if (a3 > 0xFFFFFFFFu || bytes > 0xFFFFFFFFu ||
+            (bytes && !is_user_ptr_valid((const void *)(uintptr_t)a2,
+                                         (uint32_t)bytes))) {
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = (uint32_t)devfs_blockdev_write((int)a1,
                                              (const void *)(uintptr_t)a2,
-                                             a3, off);
+                                             (uint32_t)a3, off);
         break;
     }
     case SYS_DELTA_BLOCKDEV_FLUSH:
@@ -1399,13 +1835,30 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_DELTA_BLOCKDEV_CLOSE:
         ret = (uint32_t)devfs_blockdev_close((int)a1);
         break;
-    case SYS_DELTA_BLOCKDEV_INFO:
-        ret = (uint32_t)devfs_blockdev_info((int)a1,
-                                            (blockdev_info_t *)(uintptr_t)a2);
+    case SYS_DELTA_BLOCKDEV_INFO: {
+        blockdev_info_t info;
+        if (!a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(info))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_blockdev_info((int)a1, &info);
+        if (ret &&
+            copy_to_user((uintptr_t)a2, &info, sizeof(info)) != 0)
+            ret = (uint32_t)-1;
         break;
-    case SYS_MMAP:
-        ret = sys_mmap((const struct sys_mmap_args *)(uintptr_t)a1);
+    }
+    case SYS_MMAP: {
+        struct sys_mmap_args args;
+        if (!a1 ||
+            !is_user_ptr_valid((const void *)(uintptr_t)a1, sizeof(args)) ||
+            copy_from_user(&args, (uintptr_t)a1, sizeof(args)) != 0) {
+            ret = 0;
+            break;
+        }
+        ret = sys_mmap(&args);
         break;
+    }
     case SYS_MUNMAP:
         ret = proc_user_munmap_current(a1, a2) == 0 ? 0u : (uint32_t)-1;
         break;
@@ -1413,40 +1866,60 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = (uint32_t)sys_ioctl((int)a1, (int)a2,
                                   (void *)(uintptr_t)a3);
         break;
-    case SYS_DELTA_SPAWN:
-        ret = (uint32_t)proc_spawn_elf_from(proc_current_pid(),
-                                            (const char *)(uintptr_t)a1, a2);
+    case SYS_DELTA_SPAWN: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)proc_spawn_elf_from(proc_current_pid(), path, a2);
         break;
+    }
     case SYS_DELTA_IPC_SEND: {
         int dst = (int)a1;
+        uint32_t len = (uint32_t)a4;
         if (!proc_find(dst)) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = ipc_mail_send(dst, a2, (const void *)(uintptr_t)a3, a4) == 0
+        if (a4 > 0xFFFFFFFFu ||
+            (len && !is_user_ptr_valid((const void *)(uintptr_t)a3, len))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = ipc_mail_send(dst, a2, (const void *)(uintptr_t)a3, len) == 0
                   ? 0u : (uint32_t)-1;
         break;
     }
     case SYS_DELTA_IPC_RECV: {
         ipc_msg_t msg;
-        uint32_t cap = a3;
+        uint32_t cap = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu) {
+            ret = (uint32_t)-1;
+            break;
+        }
         if (ipc_mail_recv(proc_current_pid(), a1, &msg) != 1) {
             ret = (uint32_t)-1;
         } else {
             if (a2 && msg.len) {
                 uint32_t n = msg.len < cap ? msg.len : cap;
-                sys_memcopy((void *)(uintptr_t)a2, msg.data, n);
+                if (n && (!is_user_ptr_writable((void *)(uintptr_t)a2, n) ||
+                          copy_to_user((uintptr_t)a2, msg.data, n) != 0)) {
+                    ret = (uint32_t)-1;
+                    break;
+                }
             }
             ret = msg.len;
         }
         break;
     }
     case SYS_DELTA_CREATE_FILE: {
-        const char *path = (const char *)(uintptr_t)a1;
+        char path[FS_PATH_CAP];
         uint32_t size = 0;
         int is_dir = 0;
         char dummy = 0;
-        if (!path || fs_stat_path(path, &size, &is_dir)) {
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            fs_stat_path(path, &size, &is_dir)) {
             ret = (uint32_t)-1;
             break;
         }
@@ -1454,27 +1927,46 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_DELTA_CREATE_DIRECTORY: {
-        const char *path = (const char *)(uintptr_t)a1;
+        char path[FS_PATH_CAP];
         uint32_t size = 0;
         int is_dir = 0;
-        if (!path || fs_stat_path(path, &size, &is_dir)) {
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            fs_stat_path(path, &size, &is_dir)) {
             ret = (uint32_t)-1;
             break;
         }
         ret = fs_mkdir_path(path) ? 0u : (uint32_t)-1;
         break;
     }
-    case SYS_DELTA_CREATE_DEVICE:
-        ret = devfs_create_device((const char *)(uintptr_t)a1, a2, a3, 0) == 0
+    case SYS_DELTA_CREATE_DEVICE: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = devfs_create_device(name, a2, a3, 0) == 0
                   ? 0u : (uint32_t)-1;
         break;
-    case SYS_DELTA_CREATE_BLOCKDEV:
-        ret = devfs_create_blockdev((const char *)(uintptr_t)a1, a2, a3, 0) == 0
+    }
+    case SYS_DELTA_CREATE_BLOCKDEV: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = devfs_create_blockdev(name, a2, a3, 0) == 0
                   ? 0u : (uint32_t)-1;
         break;
-    case SYS_DELTA_DRIVER_LOAD:
-        ret = (uint32_t)driver_load((const char *)(uintptr_t)a1);
+    }
+    case SYS_DELTA_DRIVER_LOAD: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)driver_load(path);
         break;
+    }
     case SYS_DELTA_DRIVER_UNLOAD:
         ret = driver_unload((int)a1) == 0 ? 0u : (uint32_t)-1;
         break;
@@ -1485,46 +1977,98 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_SELFTEST:
         ret = (uint32_t)selftest_run(a1);
         break;
-    case SYS_SET_PROG_ARGS:
-        elf_set_prog_args((const char *)(uintptr_t)a1);
+    case SYS_SET_PROG_ARGS: {
+        char args[128];
+        if (copy_user_string(args, sizeof(args), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        elf_set_prog_args(args);
         ret = 0;
         break;
-    case SYS_USERDRV_REGISTER:
-        ret = (uint32_t)usrdrv_register((const char *)(uintptr_t)a1,
-                                        (const char *)(uintptr_t)a2,
-                                        (const char *)(uintptr_t)a3,
+    }
+    case SYS_USERDRV_REGISTER: {
+        char name[128], version[128], path[128];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0 ||
+            copy_user_string(version, sizeof(version), (uintptr_t)a2) < 0 ||
+            copy_user_string(path, sizeof(path), (uintptr_t)a3) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)usrdrv_register(name, version, path,
                                         (unsigned)a4, (unsigned)a5);
         break;
-    case SYS_USERDRV_LOAD:
-        ret = (uint32_t)usrdrv_load((const char *)(uintptr_t)a1,
-                                    (unsigned)a2);
+    }
+    case SYS_USERDRV_LOAD: {
+        char name[128];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)usrdrv_load(name, (unsigned)a2);
         break;
-    case SYS_USERDRV_UNLOAD:
-        ret = usrdrv_unload((const char *)(uintptr_t)a1) == 0 ? 0u
-                                                             : (uint32_t)-1;
+    }
+    case SYS_USERDRV_UNLOAD: {
+        char name[128];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = usrdrv_unload(name) == 0 ? 0u : (uint32_t)-1;
         break;
-    case SYS_USERDRV_INFO:
-        ret = (uint32_t)usrdrv_info(
-            (const char *)(uintptr_t)a1,
-            (struct sys_userdrv_info *)(uintptr_t)a2);
+    }
+    case SYS_USERDRV_INFO: {
+        char name[128];
+        struct sys_userdrv_info *out =
+            (struct sys_userdrv_info *)(uintptr_t)a2;
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0 ||
+            !out || !is_user_ptr_writable(out, sizeof(*out))) {
+            ret = 0;
+            break;
+        }
+        ret = (uint32_t)usrdrv_info(name, out);
         break;
-    case SYS_LXMOD_REGISTER:
-        ret = (uint32_t)lcompat_register_module(
-            (const struct sys_lxmod_desc *)(uintptr_t)a1);
+    }
+    case SYS_LXMOD_REGISTER: {
+        const struct sys_lxmod_desc *in =
+            (const struct sys_lxmod_desc *)(uintptr_t)a1;
+        if (!in || !is_user_ptr_valid(in, sizeof(*in))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)lcompat_register_module(in);
         break;
-    case SYS_LXMOD_LOAD:
-        ret = lcompat_load_module((const char *)(uintptr_t)a1) == 0
-                  ? 0u : (uint32_t)-1;
+    }
+    case SYS_LXMOD_LOAD: {
+        char name[128];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = lcompat_load_module(name) == 0 ? 0u : (uint32_t)-1;
         break;
-    case SYS_LXMOD_UNLOAD:
-        ret = lcompat_unload_module((const char *)(uintptr_t)a1) == 0
-                  ? 0u : (uint32_t)-1;
+    }
+    case SYS_LXMOD_UNLOAD: {
+        char name[128];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = lcompat_unload_module(name) == 0 ? 0u : (uint32_t)-1;
         break;
-    case SYS_LXMOD_INFO:
-        ret = (uint32_t)lcompat_module_info(
-            (const char *)(uintptr_t)a1,
-            (struct sys_lxmod_info *)(uintptr_t)a2);
+    }
+    case SYS_LXMOD_INFO: {
+        char name[128];
+        struct sys_lxmod_info *out =
+            (struct sys_lxmod_info *)(uintptr_t)a2;
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0 ||
+            !out || !is_user_ptr_writable(out, sizeof(*out))) {
+            ret = 0;
+            break;
+        }
+        ret = (uint32_t)lcompat_module_info(name, out);
         break;
+    }
     case SYS_DRV_PCI_FIND:
         if (drv_id <= 0) {
             ret = (uint32_t)-1;
@@ -1546,7 +2090,8 @@ void syscall_dispatch(struct syscall_regs *regs)
         struct sys_drv_pkg_info *out =
             (struct sys_drv_pkg_info *)(uintptr_t)a2;
         driverpkg_info_t info;
-        if (!out || !driverpkg_info_at((unsigned)a1, &info)) {
+        if (!out || !is_user_ptr_writable(out, sizeof(*out)) ||
+            !driverpkg_info_at((unsigned)a1, &info)) {
             ret = 0;
             break;
         }
@@ -1578,20 +2123,52 @@ void syscall_dispatch(struct syscall_regs *regs)
         out->has_conf = info.has_conf;
         out->state = info.state;
         out->pid = info.pid;
+        out->dep_count = info.dep_count <= SYS_DRV_PKG_DEPS_MAX
+                             ? info.dep_count : SYS_DRV_PKG_DEPS_MAX;
+        {
+            unsigned di;
+            for (di = 0; di < out->dep_count; di++) {
+                unsigned k = 0;
+                while (info.deps[di][k] &&
+                       k + 1u < SYS_DRV_PKG_DEP_NAME_MAX) {
+                    out->deps[di][k] = info.deps[di][k];
+                    k++;
+                }
+                out->deps[di][k] = '\0';
+            }
+        }
         ret = 1;
         break;
     }
-    case SYS_DRV_PKG_LOAD:
-        ret = driverpkg_load_by_name((const char *)(uintptr_t)a1,
-                                     (int)(a2 & 1u)) == 0 ? 0u : (uint32_t)-1;
-        break;
-    case SYS_DRV_PKG_UNLOAD:
-        ret = driverpkg_unload_by_name((const char *)(uintptr_t)a1) == 0
+    case SYS_DRV_PKG_LOAD: {
+        char name[32];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = driverpkg_load_by_name(name, (int)(a2 & 1u)) == 0
                   ? 0u : (uint32_t)-1;
         break;
-    case SYS_HW_MATCH:
-        ret = (uint32_t)sys_hw_match((const char *)(uintptr_t)a1);
+    }
+    case SYS_DRV_PKG_UNLOAD: {
+        char name[32];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = driverpkg_unload_by_name(name) == 0
+                  ? 0u : (uint32_t)-1;
         break;
+    }
+    case SYS_HW_MATCH: {
+        char spec[64];
+        if (copy_user_string(spec, sizeof(spec), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)sys_hw_match(spec);
+        break;
+    }
     case SYS_DRV_PCI_READ:
         if (drv_id <= 0 || !sys_drv_pci_valid((unsigned)a1, (unsigned)a2)) {
             ret = (uint32_t)-1;
@@ -1642,7 +2219,8 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_DRV_DMA_ALLOC: {
         uint32_t virt = 0;
         uint64_t phys = 0;
-        if (drv_id <= 0 || !a2) {
+        if (drv_id <= 0 || !a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(uint32_t))) {
             ret = 0;
             break;
         }
@@ -1651,14 +2229,21 @@ void syscall_dispatch(struct syscall_regs *regs)
             ret = 0;
             break;
         }
-        *(uint32_t *)(uintptr_t)a2 = (uint32_t)phys;
+        {
+            uint32_t phys32 = (uint32_t)phys;
+            if (copy_to_user((uintptr_t)a2, &phys32, sizeof(phys32)) != 0) {
+                ret = 0;
+                break;
+            }
+        }
         ret = virt;
         break;
     }
     case SYS_DRV_FB_GET: {
         struct sys_drv_fb_info *out = (struct sys_drv_fb_info *)(uintptr_t)a1;
         boot_info_t *bi = (boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;
-        if (drv_id <= 0 || !out) {
+        if (drv_id <= 0 || !out ||
+            !is_user_ptr_writable(out, sizeof(*out))) {
             ret = 0;
             break;
         }
@@ -1684,7 +2269,9 @@ void syscall_dispatch(struct syscall_regs *regs)
             (const struct sys_drv_fb_info *)(uintptr_t)a1;
         boot_info_t *bi = (boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;
         uint64_t addr;
-        if (drv_id <= 0 || !in || in->width < 320u || in->width > 4096u ||
+        if (drv_id <= 0 || !in ||
+            !is_user_ptr_valid(in, sizeof(*in)) ||
+            in->width < 320u || in->width > 4096u ||
             in->height < 200u || in->height > 2160u ||
             (in->bpp != 8u && in->bpp != 32u) || in->pitch == 0 ||
             in->pitch < in->width * (in->bpp / 8u) ||
@@ -1753,34 +2340,61 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_GET_UPTIME_MS:
         ret = (uint64_t)timer_get_ticks();
         break;
-    case SYS_DRM_INFO:
-        ret = (uint32_t)drm_kms_info((uint32_t)a1,
-                                     (struct sys_drm_info *)(uintptr_t)a2);
+    case SYS_DRM_INFO: {
+        struct sys_drm_info *out = (struct sys_drm_info *)(uintptr_t)a2;
+        if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)drm_kms_info((uint32_t)a1, out);
         break;
-    case SYS_DRM_MODE_GET:
-        ret = (uint32_t)drm_kms_mode_get((uint32_t)a1, (uint32_t)a2,
-                                         (struct sys_drm_mode *)(uintptr_t)a3);
+    }
+    case SYS_DRM_MODE_GET: {
+        struct sys_drm_mode *out = (struct sys_drm_mode *)(uintptr_t)a3;
+        if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)drm_kms_mode_get((uint32_t)a1, (uint32_t)a2, out);
         break;
-    case SYS_DRM_SET_MODE:
-        ret = drm_kms_set_mode((uint32_t)a1,
-                               (const struct sys_drm_mode_req *)(uintptr_t)a2)
-                  == 0 ? 0u : (uint32_t)-1;
+    }
+    case SYS_DRM_SET_MODE: {
+        const struct sys_drm_mode_req *req =
+            (const struct sys_drm_mode_req *)(uintptr_t)a2;
+        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = drm_kms_set_mode((uint32_t)a1, req) == 0
+                  ? 0u : (uint32_t)-1;
         break;
+    }
     case SYS_DRM_FB_CREATE: {
         uint32_t id = 0;
-        ret = drm_kms_fb_create((uint32_t)a1,
-                                (const struct sys_drm_fb_req *)(uintptr_t)a2,
-                                &id) == 0 ? id : (uint32_t)-1;
+        const struct sys_drm_fb_req *req =
+            (const struct sys_drm_fb_req *)(uintptr_t)a2;
+        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = drm_kms_fb_create((uint32_t)a1, req, &id) == 0
+                  ? id : (uint32_t)-1;
         break;
     }
     case SYS_DRM_FB_DESTROY:
         ret = drm_kms_fb_destroy((uint32_t)a1, (uint32_t)a2) == 0
                   ? 0u : (uint32_t)-1;
         break;
-    case SYS_DRM_FB_INFO:
-        ret = (uint32_t)drm_kms_fb_info((uint32_t)a1, (uint32_t)a2,
-                                        (struct sys_drm_fb_info *)(uintptr_t)a3);
+    case SYS_DRM_FB_INFO: {
+        struct sys_drm_fb_info *out =
+            (struct sys_drm_fb_info *)(uintptr_t)a3;
+        if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)drm_kms_fb_info((uint32_t)a1, (uint32_t)a2, out);
         break;
+    }
     case SYS_DRM_FB_MAP: {
         uint32_t virt = 0;
         ret = drm_kms_fb_map((uint32_t)a1, (uint32_t)a2, &virt) == 0

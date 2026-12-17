@@ -77,9 +77,12 @@ def scenario(directory):
         check(b"[dir]  system\n" in out and b"[dir]  programs\n" in out,
               f"ls on the boot drive must show system/programs, got {out!r}")
         out = guest.type_command("ls /system")
-        for name in (b"[file] BOOT.BIN\n", b"[file] KERNEL.BIN\n",
+        for name in (b"[dir]  boot\n", b"[file] KERNEL.BIN\n",
                      b"[file] shell.elf\n", b"[dir]  drivers\n"):
             check(name in out, f"ls /system missing {name!r}: {out!r}")
+        out = guest.type_command("ls /system/boot")
+        check(b"[file] BOOT.BIN\n" in out,
+              f"ls /system/boot missing BOOT.BIN: {out!r}")
 
         check(guest.type_command("mkdir NEWDIR") == b"", "mkdir printed unexpectedly")
         check(guest.type_command("touch NEWDIR/NOTE.TXT") == b"",

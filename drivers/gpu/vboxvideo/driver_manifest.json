@@ -5,5 +5,8 @@
   "binary": "vboxvideo.drv",
   "type": "drm_kms",
   "max_restarts": 0,
+  "deps": [
+    "drm-kms"
+  ],
   "description": "Oracle VirtualBox VBoxVideo external display driver"
 }

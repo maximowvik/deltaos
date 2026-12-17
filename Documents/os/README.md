@@ -36,7 +36,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   в VBE 1024×748/1024×768 в ядре (`kernel/vbe.c`, `kernel/vbe_tramp.asm`),
   E820/RSDP (`boot/biosinfo.asm`).
 - [Переход в long mode](1.1.2-protected-mode.md) — BIOS/ISO:
-  `boot/longmode.asm` (4-уровневые таблицы по `0x90000`, `EFER.LME`,
+  `boot/longmode.asm` (4-уровневые таблицы по `0x100000`, `EFER.LME`,
   `CR0.PG`, GDT64); UEFI: `boot/efi/pm32.S` остаётся в long mode и
   переключает CR3 на собственные identity-таблицы; контракт `entry.asm`.
 - [GDT](1.1.2-gdt.md) — `boot/gdt.asm`, селекторы `0x08/0x10`

@@ -9,6 +9,10 @@ Scenarios:
     `drivers` (count=10) и /system/delta-driver.elf;
   * legacy package: manifest.json (без driver_manifest.json) загружается
     как fallback;
+  * dependency package: depdrv (deps: [okdrv]) загружается после okdrv,
+    выгрузка зависимости блокируется, ручная загрузка подтягивает deps;
+  * hot-plug: фоновый watcher и `delta-driver hotplug --once` загружают
+    присутствующий драйвер, выключенный из autoload;
   * broken manifest / broken ELF -> BSOD DRIVER_PACKAGE_INVALID (0xC0);
   * forbidden syscall -> BSOD DRIVER_SANDBOX_VIOLATION (0xC1);
   * driver returning/terminating -> BSOD DRIVER_CRASHED (0xC2).
@@ -20,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -223,6 +228,87 @@ def scenario_valid(directory, base, pkgs):
         stop_vm(process, qmp, log)
 
 
+def scenario_dependency(directory, base, pkgs):
+    disk = directory / "disk-dep.img"
+    shutil.copyfile(base, disk)
+    inject_package(disk, "okdrv", package_files(pkgs / "okdrv"))
+    inject_package(disk, "depdrv", package_files(pkgs / "depdrv"))
+    inject_drivers_conf(disk, ["okdrv any auto", "depdrv any auto"])
+    process, qmp, guest, log, serial = start_vm(directory, disk, "dep")
+    try:
+        guest.wait_for(rb"DEPDRV ready", seconds=90)
+        guest.wait_for(PROMPT, seconds=90)
+        data = serial.read_bytes()
+        check(b"OKDRV ready" in data and b"DEPDRV ready" in data,
+              f"dependency markers missing: {data[-1200:]!r}")
+        check(data.index(b"OKDRV ready") < data.index(b"DEPDRV ready"),
+              "okdrv must be loaded before depdrv")
+        out = guest.type_command("/programs/debug/testmenu.elf drivers")
+        check(b"DRIVERS: count=11" in out,
+              f"dependency packages not reported: {out!r}")
+        check(b"okdrv 1.0.0 type=4 state=RUNNING" in out and
+              b"depdrv 1.0.0 type=0 state=RUNNING" in out,
+              f"dependency packages not running: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf info depdrv")
+        check(b"deps=okdrv" in out,
+              f"deps not reported by info: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf unload okdrv")
+        check(b"PKG unload failed: okdrv" in out,
+              f"running dependency should block unload: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf unload depdrv")
+        check(b"PKG unloaded: depdrv" in out,
+              f"depdrv unload failed: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf unload okdrv")
+        check(b"PKG unloaded: okdrv" in out,
+              f"okdrv unload failed after depdrv: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf load depdrv")
+        check(b"PKG loaded: depdrv" in out,
+              f"manual depdrv load failed: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
+              b"PKG depdrv 1.0.0 type=0 state=RUNNING" in out,
+              f"manual load did not load dependency: {out!r}")
+        print("PASS: dependency ordering, unload guard and recursive load",
+              flush=True)
+    finally:
+        stop_vm(process, qmp, log)
+
+
+def scenario_hotplug(directory, base, pkgs):
+    disk = directory / "disk-hotplug.img"
+    shutil.copyfile(base, disk)
+    inject_package(disk, "okdrv", package_files(pkgs / "okdrv"))
+    inject_drivers_conf(disk, ["okdrv any manual"])
+    process, qmp, guest, log, serial = start_vm(directory, disk, "hotplug")
+    try:
+        guest.wait_for(PROMPT, seconds=90)
+        deadline = time.monotonic() + 30 * SCALE
+        data = serial.read_bytes()
+        while b"DELTA-HOTPLUG: watching" not in data:
+            check(process.poll() is None,
+                  f"QEMU exited while waiting for hotplug watcher ({process.returncode})")
+            check(time.monotonic() < deadline,
+                  f"hotplug watcher missing in serial: {data[-1200:]!r}")
+            time.sleep(0.05)
+            data = serial.read_bytes()
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=STOPPED" in out,
+              f"manual okdrv must stay stopped at boot: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf enable okdrv")
+        check(b"autoload enabled" in out,
+              f"hotplug enable failed: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf hotplug --once")
+        check(b"DELTA-HOTPLUG: loaded okdrv" in out and
+              b"DELTA-HOTPLUG: scan loaded=1 failed=0" in out,
+              f"hotplug --once did not load okdrv: {out!r}")
+        out = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out,
+              f"hotplug-loaded driver not running: {out!r}")
+        print("PASS: hotplug watcher + on-demand device scan", flush=True)
+    finally:
+        stop_vm(process, qmp, log)
+
+
 def scenario_legacy(directory, base, pkgs):
     disk = directory / "disk-legacy.img"
     shutil.copyfile(base, disk)
@@ -277,7 +363,7 @@ def run(directory):
     base = build / "simple_disk.img"
     check(base.is_file(), "simple_disk.img was not created")
     pkgs = build / "test-drivers"
-    for pkg in ("okdrv", "badcall", "crashdrv"):
+    for pkg in ("okdrv", "depdrv", "badcall", "crashdrv"):
         drv = pkgs / pkg / f"{pkg}.drv"
         check(drv.is_file() and drv.read_bytes()[:4] == b"\x7fELF",
               f"{pkg}.drv is not an ELF binary")
@@ -285,6 +371,8 @@ def run(directory):
     scenario_empty(directory, base)
     scenario_valid(directory, base, pkgs)
     scenario_legacy(directory, base, pkgs)
+    scenario_dependency(directory, base, pkgs)
+    scenario_hotplug(directory, base, pkgs)
 
     bad_manifest = directory / "bad_manifest.json"
     bad_manifest.write_text('{"format": 1, "name": "broken"', encoding="ascii")

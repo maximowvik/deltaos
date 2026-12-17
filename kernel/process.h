@@ -19,12 +19,19 @@
 #define PROC_NAME_MAX   32
 #define PROC_PID_INIT   1
 #define PROC_MMAP_MAX   16
+#define PROC_USER_HEAP_MAX 16
 
 typedef struct proc_mmap_region {
     uint32_t base;
     uint32_t pages;
     uint32_t prot;
 } proc_mmap_region_t;
+
+typedef struct proc_heap_block {
+    uint32_t base;
+    uint32_t pages;
+    uint32_t size;
+} proc_heap_block_t;
 
 typedef enum {
     PROC_STATE_FREE = 0,
@@ -53,6 +60,8 @@ typedef struct process {
     uint64_t page_dir;           /* physical PML4 for CR3 */
     proc_mmap_region_t mmaps[PROC_MMAP_MAX];
     uint32_t mmap_count;
+    proc_heap_block_t heap[PROC_USER_HEAP_MAX];
+    uint32_t heap_count;
 } process_t;
 
 /* Reset table and create init/shell process pid=1 (ppid=0, pgid=1,
@@ -149,6 +158,12 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
  * user process (driver only). Returns 0 on success. */
 int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
                                 uint64_t *phys_out);
+/* SYS_MEM_ALLOC/FREE/REALLOC: allocate pages in the current user process
+ * (ELF_PROG_BASE..ELF_LOAD_LIMIT) and map them via vm_user_ensure_page. */
+int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out);
+int proc_user_heap_free_current(uint32_t addr);
+int proc_user_heap_realloc_current(uint32_t addr, uint32_t size,
+                                   uint32_t *addr_out);
 
 #ifdef PROC_HOST_TEST
 void proc_set_host_current(int pid);

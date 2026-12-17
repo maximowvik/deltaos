@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "depdrv",
+  "version": "1.0.0",
+  "type": "generic",
+  "max_restarts": 0,
+  "deps": ["okdrv"],
+  "description": "DeltaOS dependency ordering integration test"
+}

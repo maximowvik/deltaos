@@ -101,7 +101,7 @@ fat32_init:
 
 ; DS=0, SI = адрес 11-байтного имени 8.3, DX = сегмент назначения,
 ; ECX = ёмкость буфера в байтах (кратна 512). CF=1 при любой ошибке.
-; Файл ищется в каталоге /SYSTEM (8.3 "SYSTEM").
+; Файл ищется в каталоге /SYSTEM, а если там не найден — в /SYSTEM/BOOT.
 fat32_load_file:
   cld
   mov [target_name_ptr], si
@@ -119,10 +119,25 @@ fat32_load_file:
   shl eax, 16
   mov ax, [di + 26]
   and eax, 0x0FFFFFFF
+  mov [system_cluster], eax
 
   mov si, [target_name_ptr]
   call fat32_find_entry
+  jnc .found
+  mov eax, [system_cluster]
+  mov si, boot_dir_name
+  call fat32_find_entry
   jc .fail
+  test byte [di + 11], 0x10     ; BOOT должен быть каталогом
+  jz .fail
+  movzx eax, word [di + 20]
+  shl eax, 16
+  mov ax, [di + 26]
+  and eax, 0x0FFFFFFF
+  mov si, [target_name_ptr]
+  call fat32_find_entry
+  jc .fail
+.found:
   test byte [di + 11], 0x10     ; искомый файл не должен быть каталогом
   jnz .fail
 
@@ -263,6 +278,7 @@ read_buffer:
 boot_drive   db 0
 boot_name    db 'BOOT    BIN'
 system_name  db 'SYSTEM     '
+boot_dir_name db 'BOOT       '
 volume_error db 'FAT32: invalid boot volume', 13, 10, 0
 file_error   db 'FAT32: cannot load BOOT.BIN', 13, 10, 0
 
@@ -277,6 +293,7 @@ name_ptr     dw 0
 target_name_ptr dw 0
 dest_segment dw 0
 sectors_left dw 0
+system_cluster dd 0
 
 %include "disk.asm"
 %include "print.asm"

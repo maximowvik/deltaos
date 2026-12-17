@@ -2,10 +2,11 @@
 ;
 ; Включается в конец bootloader.asm / iso_boot.asm (после boot/gdt.asm).
 ; Строит временные 4-уровневые таблицы страниц по физическому адресу
-; 0x90000 (identity-map первых 4 GiB 2-МиБ страницами), включает PAE,
+; 0x100000 (identity-map первых 4 GiB 2-МиБ страницами), включает PAE,
 ; EFER.LME и CR0.PG, загружает 64-битную GDT и прыгает в KERNEL_ADDR
-; (kernel/entry.asm в BITS 64). 0x90000..0x96000 не пересекается с
-; KERNEL.BIN/BSS/стеком (стек ядра заканчивается ниже 0x90000).
+; (kernel/entry.asm в BITS 64). 0x100000..0x107FFF выше KERNEL.BIN,
+; BSS и стека ядра (стек заканчивается ниже 0x9F000); physmem резервирует
+; этот диапазон в elf_reserve_memory() до vmem_init().
 
 BITS 32
 
@@ -14,7 +15,7 @@ enter_long_mode:
 
     ; В protected mode после дальнего прыжка CS уже 0x08, но DS/ES/SS
     ; всё ещё имеют real-mode селектор 0 / limit 64 КиБ (VirtualBox и
-    ; реальный CPU ловят #GP на записи в 0x90000). Перезагружаем их
+    ; реальный CPU ловят #GP на записи в 0x100000). Перезагружаем их
     ; flat-дескриптором данных 0x10 и ставим 32-битный стек.
     mov ax, DATA_SEG
     mov ds, ax
@@ -24,25 +25,25 @@ enter_long_mode:
     mov ss, ax
     mov esp, BOOT_STACK
 
-    ; Обнулить 6 страниц: PML4, PDPT и 4 PD (0x90000..0x95FFF).
-    mov edi, 0x90000
+    ; Обнулить 6 страниц: PML4, PDPT и 4 PD (0x100000..0x105FFF).
+    mov edi, 0x100000
     xor eax, eax
     mov ecx, (6 * 4096) / 4
     rep stosd
 
-    ; PML4[0] -> PDPT (0x91000): present | writable.
-    mov dword [0x90000], 0x91003
-    mov dword [0x90004], 0
+    ; PML4[0] -> PDPT (0x101000): present | writable.
+    mov dword [0x100000], 0x101003
+    mov dword [0x100004], 0
 
-    ; PDPT[0..3] -> PD0..PD3 (0x92000 + i*0x1000).
-    mov dword [0x91000], 0x92003
-    mov dword [0x91008], 0x93003
-    mov dword [0x91010], 0x94003
-    mov dword [0x91018], 0x95003
+    ; PDPT[0..3] -> PD0..PD3 (0x102000 + i*0x1000).
+    mov dword [0x101000], 0x102003
+    mov dword [0x101008], 0x103003
+    mov dword [0x101010], 0x104003
+    mov dword [0x101018], 0x105003
 
     ; 2048 записей PD (по 512 на 1 GiB): 2-МиБ identity-страницы,
     ; адреса 0..0xFFE00000. Флаги: P|RW|PS = 0x83.
-    mov edi, 0x92000
+    mov edi, 0x102000
     mov eax, 0x00000083
     mov ecx, 2048
 .fill_pd:
@@ -52,7 +53,7 @@ enter_long_mode:
     add edi, 8
     loop .fill_pd
 
-    mov eax, 0x90000
+    mov eax, 0x100000
     mov cr3, eax
 
     mov eax, cr4

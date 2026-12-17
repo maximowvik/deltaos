@@ -747,12 +747,12 @@
   - [x] Написать enable/disable команды
 
 
-- [ ] **2.4.2** Автозагрузка
+- [x] **2.4.2** Автозагрузка
 
   - [x] Создать /etc/drivers.conf
   - [x] Реализовать auto-load при старте
-  - [ ] Добавить dependency ordering
-  - [ ] Написать hot-plug поддержку
+  - [x] Добавить dependency ordering
+  - [x] Написать hot-plug поддержку
 
 ---
 

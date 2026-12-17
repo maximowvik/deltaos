@@ -29,7 +29,7 @@ int main(void)
           "minimal manifest accepted");
     check(strcmp(m.name, "okdrv") == 0 && strcmp(m.binary, "okdrv.drv") == 0 &&
           strcmp(m.version, "1.0.0") == 0 && m.driver_type == LCOMPAT_DRV_GENERIC &&
-          m.max_restarts == 0 && !m.has_conf,
+          m.max_restarts == 0 && !m.has_conf && m.dep_count == 0,
           "minimal defaults");
 
     check(parse_ok("{\"format\":1,\"name\":\"net_drv\",\"version\":\"2.5\","
@@ -42,6 +42,41 @@ int main(void)
           m.max_restarts == 3,
           "full manifest fields");
 
+    check(parse_ok("{\"format\":1,\"name\":\"net_drv\",\"version\":\"1.0\","
+                   "\"deps\":[\"base\",\"bus\"]}", &m) &&
+          m.dep_count == 2 && strcmp(m.deps[0], "base") == 0 &&
+          strcmp(m.deps[1], "bus") == 0,
+          "deps array parsed in order");
+    check(parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                   "\"deps\":[]}", &m) && m.dep_count == 0,
+          "empty deps array accepted");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":[\"b\",\"b\"]}", &m),
+          "duplicate dependency rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":[\"b\",\"c\",\"d\",\"e\",\"f\"]}", &m),
+          "too many dependencies rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":[\"../bad\"]}", &m),
+          "bad dependency name rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":[\"a\"]}", &m),
+          "self dependency rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":\"b\"}", &m),
+          "deps must be array");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":[1]}", &m),
+          "non-string dependency rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":[\"b\",]}", &m),
+          "trailing comma in deps rejected");
+    check(parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                   "\"deps\":[\"b\"]}", &m),
+          "valid deps sanity");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"deps\":[\"b\"],\"deps\":[\"c\"]}", &m),
+          "duplicate deps key rejected");
     check(parse_ok("{\"format\":1,\"name\":\"a_b\",\"version\":\"1.2\","
                    "\"type\":\"audio\"}", &m) && m.driver_type == LCOMPAT_DRV_ALSA,
           "audio alias maps to ALSA");

@@ -5,5 +5,8 @@
   "binary": "qemu-vga.drv",
   "type": "drm_kms",
   "max_restarts": 0,
+  "deps": [
+    "drm-kms"
+  ],
   "description": "QEMU std VGA (Bochs VBE) external display driver"
 }

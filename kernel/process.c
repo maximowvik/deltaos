@@ -77,6 +77,7 @@ static void proc_clear_slot(process_t *p)
         p->mmaps[i].prot = 0;
     }
     p->mmap_count = 0;
+    p->heap_count = 0;
 }
 
 static void proc_release_user_vm(process_t *p)
@@ -101,6 +102,7 @@ static void proc_release_user_vm(process_t *p)
     p->is_user = 0;
     p->page_dir = 0;
     p->mmap_count = 0;
+    p->heap_count = 0;
 #endif
 }
 
@@ -274,6 +276,9 @@ int proc_fork(int parent_pid)
     child->mmap_count = parent->mmap_count;
     for (int i = 0; i < PROC_MMAP_MAX; i++)
         child->mmaps[i] = parent->mmaps[i];
+    child->heap_count = parent->heap_count;
+    for (int i = 0; i < PROC_USER_HEAP_MAX; i++)
+        child->heap[i] = parent->heap[i];
     return pid;
 }
 
@@ -558,6 +563,28 @@ int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
     (void)length;
     (void)virt_out;
     (void)phys_out;
+    return -1;
+}
+
+int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out)
+{
+    (void)size;
+    (void)addr_out;
+    return -1;
+}
+
+int proc_user_heap_free_current(uint32_t addr)
+{
+    (void)addr;
+    return -1;
+}
+
+int proc_user_heap_realloc_current(uint32_t addr, uint32_t size,
+                                   uint32_t *addr_out)
+{
+    (void)addr;
+    (void)size;
+    (void)addr_out;
     return -1;
 }
 
@@ -992,6 +1019,7 @@ int proc_user_exec_current(const char *path, unsigned drive,
     p->exit_code = 0;
     p->entry = 0;
     p->mmap_count = 0;
+    p->heap_count = 0;
     proc_set_name_from_path(p, path);
     sched_current_set_space(nvm, nvm->pd_phys, ELF_INITIAL_FRAME_ESP);
     *cr3_out = nvm->pd_phys;
@@ -1345,6 +1373,141 @@ int proc_user_munmap_current(uint32_t addr, uint32_t length)
             p->mmaps[i].pages = left;
         }
     }
+    return 0;
+}
+
+static int proc_copy_user_range(vm_space_t *vm, uint32_t dst, uint32_t src,
+                                uint32_t len)
+{
+    while (len > 0) {
+        uint64_t dphys = 0, sphys = 0;
+        uint32_t chunk, drem, srem;
+        uint8_t *d;
+        const uint8_t *s;
+        if (!vm_translate(vm, dst, &dphys, 0) ||
+            !vm_translate(vm, src, &sphys, 0))
+            return -1;
+        drem = VM_PAGE_SIZE - (dst & (VM_PAGE_SIZE - 1u));
+        srem = VM_PAGE_SIZE - (src & (VM_PAGE_SIZE - 1u));
+        chunk = len;
+        if (chunk > drem) chunk = drem;
+        if (chunk > srem) chunk = srem;
+        d = (uint8_t *)(uintptr_t)dphys;
+        s = (const uint8_t *)(uintptr_t)sphys;
+        for (uint32_t i = 0; i < chunk; i++)
+            d[i] = s[i];
+        dst += chunk;
+        src += chunk;
+        len -= chunk;
+    }
+    return 0;
+}
+
+int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    vm_space_t *vm;
+    uint64_t total;
+    uint32_t pages, base = 0, i;
+
+    if (!p || !p->is_user || !p->vm || !addr_out || size == 0)
+        return -1;
+    if (p->heap_count >= PROC_USER_HEAP_MAX)
+        return -1;
+    total = (uint64_t)size + VM_PAGE_SIZE - 1u;
+    if (total > 0xFFFFFFFFu)
+        return -1;
+    pages = (uint32_t)(total / VM_PAGE_SIZE);
+    if (pages == 0 ||
+        (uint64_t)pages * VM_PAGE_SIZE > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    if (proc_find_free_block(vm, pages, &base) != 0)
+        return -1;
+    for (i = 0; i < pages; i++) {
+        if (vm_user_ensure_page(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
+                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+            if (i)
+                (void)vm_unmap_range(vm, base, i);
+            return -1;
+        }
+    }
+    p->heap[p->heap_count].base = base;
+    p->heap[p->heap_count].pages = pages;
+    p->heap[p->heap_count].size = size;
+    p->heap_count++;
+    *addr_out = base;
+    return 0;
+}
+
+int proc_user_heap_free_current(uint32_t addr)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    vm_space_t *vm;
+    int found = -1;
+    int rc;
+
+    if (!p || !p->is_user || !p->vm)
+        return -1;
+    if (addr == 0)
+        return 0;
+    for (uint32_t i = 0; i < p->heap_count; i++) {
+        if (p->heap[i].base == addr) {
+            found = (int)i;
+            break;
+        }
+    }
+    if (found < 0)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    rc = vm_unmap_range(vm, addr, p->heap[found].pages);
+    for (uint32_t i = (uint32_t)found; i + 1u < p->heap_count; i++)
+        p->heap[i] = p->heap[i + 1u];
+    p->heap_count--;
+    return rc == VM_OK ? 0 : -1;
+}
+
+int proc_user_heap_realloc_current(uint32_t addr, uint32_t size,
+                                   uint32_t *addr_out)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    int found = -1;
+    uint32_t capacity, newaddr = 0, copy_len;
+
+    if (!p || !p->is_user || !p->vm || !addr_out)
+        return -1;
+    if (addr == 0)
+        return proc_user_heap_alloc_current(size, addr_out);
+    if (size == 0) {
+        if (proc_user_heap_free_current(addr) != 0)
+            return -1;
+        *addr_out = 0;
+        return 0;
+    }
+    for (uint32_t i = 0; i < p->heap_count; i++) {
+        if (p->heap[i].base == addr) {
+            found = (int)i;
+            break;
+        }
+    }
+    if (found < 0)
+        return -1;
+    capacity = p->heap[found].pages * (uint32_t)VM_PAGE_SIZE;
+    if (size <= capacity) {
+        p->heap[found].size = size;
+        *addr_out = addr;
+        return 0;
+    }
+    if (proc_user_heap_alloc_current(size, &newaddr) != 0)
+        return -1;
+    copy_len = p->heap[found].size < size ? p->heap[found].size : size;
+    if (copy_len &&
+        proc_copy_user_range((vm_space_t *)p->vm, newaddr, addr, copy_len) != 0) {
+        (void)proc_user_heap_free_current(newaddr);
+        return -1;
+    }
+    (void)proc_user_heap_free_current(addr);
+    *addr_out = newaddr;
     return 0;
 }
 

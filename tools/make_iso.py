@@ -759,20 +759,12 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     root_plain_records = [
         directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x00", date7),
         directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
-        directory_record(BOOT_CATALOG_SECTOR, SECTOR, 0, BOOT_CATALOG_NAME,
-                         date7),
-        directory_record(BOOT_IMAGE_SECTOR, len(boot_image), 0,
-                         BOOT_IMAGE_NAME, date7),
         directory_record(system_plain_lba, system_plain_size, 2,
                          b"SYSTEM", date7),
     ]
     root_joliet_records = [
         directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2, b"\x00\x00", date7),
         directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2, b"\x00\x01", date7),
-        directory_record(BOOT_CATALOG_SECTOR, SECTOR, 0, ucs2be("BOOT.CAT"),
-                         date7),
-        directory_record(BOOT_IMAGE_SECTOR, len(boot_image), 0,
-                         ucs2be("ISOBOOT.BIN"), date7),
         directory_record(system_joliet_lba, system_joliet_size, 2,
                          ucs2be("system"), date7),
     ]
@@ -783,14 +775,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         root_joliet_records.append(
             directory_record(etc_joliet_lba, etc_joliet_size, 2,
                              ucs2be("etc"), date7)
-        )
-    if efi_image is not None:
-        root_plain_records.append(
-            directory_record(efi_lba, len(efi_image), 0, EFI_NAME, date7)
-        )
-        root_joliet_records.append(
-            directory_record(efi_lba, len(efi_image), 0, ucs2be("EFI.IMG"),
-                             date7)
         )
     if has_programs:
         root_plain_records.append(

@@ -7,7 +7,7 @@ BOOT_STACK      equ 0x7000        ; растёт вниз, выше boot_info и
 VBR_ADDR        equ 0x7C00        ; BPB остаётся доступен после загрузки VBR
 BOOT_ADDR       equ 0x8000        ; BOOT.BIN
 KERNEL_ADDR     equ 0x10000       ; KERNEL.BIN (см. kernel/kernel.ld)
-KERNEL_LIMIT    equ 0x80000       ; ниже стека ядра (0x90000)
+KERNEL_LIMIT    equ 0x80000       ; ниже BSS/стека ядра (стек до 0x9F000)
 
 %define SECTOR_SIZE 512
 

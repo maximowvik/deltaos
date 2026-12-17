@@ -189,6 +189,10 @@
 #define SYS_DRV_PKG_LOAD             150 /* (name, fatal) -> 0/-1 */
 #define SYS_DRV_PKG_UNLOAD           151 /* (name) -> 0/-1 */
 #define SYS_HW_MATCH                 152 /* (spec) -> 1 present / 0 absent / -1 bad spec */
+#define SYS_DRV_PKG_DEPS_MAX         4u
+#define SYS_DRV_PKG_DEP_NAME_MAX     20u
+/* Аргумент spawn (drive) для фонового hot-plug наблюдателя delta-driver. */
+#define DRV_PKG_HOTPLUG_ARG          0x48504C47u
 #define SYS_PUT_CELL_CP              153 /* (x, y, unicode cp, fg, bg) */
 #define SYS_SHELL_INFO               154 /* (const char *cmd) -> 1 handled / 0 unknown */
 
@@ -381,6 +385,8 @@ struct sys_drv_pkg_info {
     uint32_t has_conf;
     int32_t state;
     int32_t pid;
+    uint32_t dep_count;
+    char deps[SYS_DRV_PKG_DEPS_MAX][SYS_DRV_PKG_DEP_NAME_MAX];
 };
 
 struct sys_drv_fb_info {
