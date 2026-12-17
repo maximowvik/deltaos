@@ -28,6 +28,11 @@
 #include "heap.h"
 #include "exceptions.h"
 #include "vmem.h"
+#include "kstack.h"
+#include "tss.h"
+extern char _stack_start;
+extern char _stack_end;
+extern char _stack_guard_start;
 #endif
 
 #ifdef SCHED_HOST_TEST
@@ -116,6 +121,74 @@ static void sched_set_stack_check(int kernel_stack)
     exc_set_stack_check_enabled(kernel_stack);
 #else
     (void)kernel_stack;
+#endif
+}
+
+#ifndef SCHED_HOST_TEST
+static uintptr_t sched_stack_top(const sched_task_t *t)
+{
+    if (!t || t->stack_base == 0 || t->stack_size == 0)
+        return 0;
+    return (t->stack_base + t->stack_size) & ~(uintptr_t)0xFu;
+}
+
+static void sched_apply_task_stack(int cpu, int idx)
+{
+    sched_task_t *t;
+    uintptr_t top;
+
+    if (idx < 0 || idx >= SCHED_MAX_TASKS)
+        return;
+    t = &g_tasks[idx];
+    top = sched_stack_top(t);
+    if (top && cpu >= 0 && (unsigned)cpu < TSS_MAX_CPUS)
+        (void)tss_set_rsp0((unsigned)cpu, (uint64_t)top);
+    if (idx == 0 || (t->vm_space == 0 && t->stack_base != 0 && top)) {
+        if (t->stack_base && top) {
+            uint32_t low = (uint32_t)t->stack_base;
+            uint32_t guard = (uint32_t)t->stack_guard;
+            exc_set_task_stack_bounds(low, (uint32_t)top, guard,
+                                      guard ? guard + 4096u : 0u);
+            exc_set_stack_check_enabled(1);
+        } else {
+            exc_set_stack_check_enabled(0);
+        }
+    } else {
+        /* Пользовательские задачи до ring3-этапа работают на user-стеке:
+         * их границы не совпадают с kernel-стеком. */
+        exc_set_stack_check_enabled(0);
+    }
+}
+#endif
+
+static int sched_prepare_task_stack(int slot)
+{
+    sched_task_t *t = &g_tasks[slot];
+
+#ifndef SCHED_HOST_TEST
+    {
+        void *base = kstack_stack_base((unsigned)(slot - 1));
+        uint32_t guard = kstack_slot_guard((unsigned)(slot - 1));
+        if (base && guard) {
+            t->stack_base = (uintptr_t)base;
+            t->stack_size = KSTACK_STACK_SIZE;
+            t->stack_guard = (uintptr_t)guard;
+            return 0;
+        }
+    }
+    if (t->stack_base == 0) {
+        t->stack_base = (uintptr_t)sched_alloc_stack(SCHED_STACK_SIZE);
+        t->stack_size = SCHED_STACK_SIZE;
+        t->stack_guard = 0;
+    }
+    return t->stack_base != 0 ? 0 : -1;
+#else
+    if (t->stack_base == 0) {
+        t->stack_base = (uintptr_t)sched_alloc_stack(SCHED_STACK_SIZE);
+        t->stack_size = SCHED_STACK_SIZE;
+        t->stack_guard = 0;
+    }
+    return t->stack_base != 0 ? 0 : -1;
 #endif
 }
 
@@ -315,6 +388,7 @@ static void sched_reset_task(sched_task_t *t)
     t->esp = 0;
     t->stack_base = 0;
     t->stack_size = 0;
+    t->stack_guard = 0;
     t->quantum_left = 0;
     t->base_priority = SCHED_PRIO_DEFAULT;
     t->priority = SCHED_PRIO_DEFAULT;
@@ -445,8 +519,13 @@ static void sched_commit_switch(int cpu, int next_idx, int preempt, int hard)
     g_switches++;
     if (preempt)
         g_preempts++;
-    if (cpu == 0)
+    if (cpu == 0) {
+#ifndef SCHED_HOST_TEST
+        sched_apply_task_stack(cpu, next_idx);
+#else
         sched_set_stack_check(next_idx == 0);
+#endif
+    }
     if (hard)
         sched_request_switch(next);
 }
@@ -469,8 +548,13 @@ static int sched_idle_start(int cpu, int hard)
     g_cpus[cpu].current = next;
     g_cpus[cpu].switches++;
     g_switches++;
-    if (cpu == 0)
+    if (cpu == 0) {
+#ifndef SCHED_HOST_TEST
+        sched_apply_task_stack(cpu, next);
+#else
         sched_set_stack_check(next == 0);
+#endif
+    }
     if (hard)
         sched_request_switch(t);
     return t->id;
@@ -526,6 +610,12 @@ void sched_init(void)
     g_tasks[0].quantum_left = SCHED_QUANTUM_TICKS;
     g_tasks[0].cpu = 0;
     g_tasks[0].affinity_mask = 1u;
+#ifndef SCHED_HOST_TEST
+    g_tasks[0].stack_base = (uintptr_t)&_stack_start;
+    g_tasks[0].stack_size = (uint32_t)((uintptr_t)&_stack_end -
+                                       (uintptr_t)&_stack_start);
+    g_tasks[0].stack_guard = (uintptr_t)&_stack_guard_start;
+#endif
     g_cpus[0].current = 0;
     g_initialized = 1;
     g_default_affinity = sched_valid_mask();
@@ -540,7 +630,11 @@ void sched_init(void)
     sched_switch_esp = 0;
     sched_switch_cr3 = 0;
     sched_switch_space = 0;
+#ifndef SCHED_HOST_TEST
+    sched_apply_task_stack(0, 0);
+#else
     sched_set_stack_check(1);
+#endif
 }
 
 int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
@@ -567,12 +661,7 @@ int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
         return -1;
     }
 
-    if (g_tasks[slot].stack_base == 0) {
-        g_tasks[slot].stack_base =
-            (uintptr_t)sched_alloc_stack(SCHED_STACK_SIZE);
-        g_tasks[slot].stack_size = SCHED_STACK_SIZE;
-    }
-    if (g_tasks[slot].stack_base == 0) {
+    if (sched_prepare_task_stack(slot) != 0) {
         sched_reset_task(&g_tasks[slot]);
         irq_restore(flags);
         return -1;
@@ -657,6 +746,21 @@ int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
     g_tasks[slot].name = name ? name : "user";
     g_tasks[slot].state = SCHED_STATE_READY;
     g_tasks[slot].esp = user_frame_esp;
+#ifndef SCHED_HOST_TEST
+    {
+        void *kbase = kstack_stack_base((unsigned)(slot - 1));
+        uint32_t kguard = kstack_slot_guard((unsigned)(slot - 1));
+        if (kbase && kguard) {
+            g_tasks[slot].stack_base = (uintptr_t)kbase;
+            g_tasks[slot].stack_size = KSTACK_STACK_SIZE;
+            g_tasks[slot].stack_guard = (uintptr_t)kguard;
+        } else {
+            g_tasks[slot].stack_base = 0;
+            g_tasks[slot].stack_size = 0;
+            g_tasks[slot].stack_guard = 0;
+        }
+    }
+#endif
     g_tasks[slot].quantum_left = 0;
     g_tasks[slot].base_priority = prio;
     g_tasks[slot].priority = prio;

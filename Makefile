@@ -198,6 +198,9 @@ VBE_O          := $(KERNEL_DIR)/vbe.o
 VBE_TRAMP_BIN  := $(KERNEL_DIR)/vbe_tramp.bin
 VBE_TRAMP_O    := $(KERNEL_DIR)/vbe_tramp.o
 CPU_O          := $(KERNEL_DIR)/cpu.o
+GDT_O          := $(KERNEL_DIR)/gdt.o
+TSS_O          := $(KERNEL_DIR)/tss.o
+KSTACK_O       := $(KERNEL_DIR)/kstack.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 SCHED_O        := $(KERNEL_DIR)/sched.o
 SCHED_ASM_O    := $(KERNEL_DIR)/sched_asm.o
@@ -271,7 +274,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
-                  $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
+                  $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
@@ -322,6 +325,18 @@ $(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/
 $(KERNEL_DIR)/idt_asm.o: $(SRC_DIR)/kernel/idt_asm.S | $(KERNEL_DIR)
 	$(CC) -m64 -c $< -o $@
 
+$(GDT_O): $(SRC_DIR)/kernel/gdt.c $(SRC_DIR)/kernel/gdt.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling gdt.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TSS_O): $(SRC_DIR)/kernel/tss.c $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/kernel/gdt.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling tss.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KSTACK_O): $(SRC_DIR)/kernel/kstack.c $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling kstack.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(KERNEL_DIR)/panic.o: $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -368,7 +383,7 @@ $(KERNEL_DIR)/deltafs_crypt.o: $(SRC_DIR)/drivers/filesystem/deltafs_crypt.c $(S
 $(CPU_O): $(CPU_C) $(SRC_DIR)/kernel/cpu.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SCHED_O): $(SCHED_C) $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/exceptions.h | $(KERNEL_DIR)
+$(SCHED_O): $(SCHED_C) $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/tss.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(SCHED_ASM_O): $(SCHED_ASM) | $(KERNEL_DIR)
@@ -462,7 +477,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -624,7 +639,7 @@ test-exceptions: $(BUILD_DIR)/exceptions-test
 	$<
 
 $(BUILD_DIR)/exceptions-test: $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror -DEXC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c -o $@
 
 test-exceptions-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_exceptions_qemu.py
@@ -692,6 +707,9 @@ test-hal:
 
 test-driver-pkg:
 	sh $(SRC_DIR)/tests/run_driverpkg_parse_test.sh
+
+test-gdt-tss:
+	sh $(SRC_DIR)/tests/run_gdt_tss_test.sh
 
 test-driver-entry:
 	sh $(SRC_DIR)/tests/run_driver_entry_test.sh
@@ -827,7 +845,7 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/gdt.h $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 

@@ -49,7 +49,7 @@ vm_space_t *vmem_current_space(void)
     return &fake_space;
 }
 
-bool vm_handle_page_fault(vm_space_t *space, uint32_t addr, uint32_t err_code)
+bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code)
 {
     (void)space;
     (void)addr;
@@ -95,22 +95,22 @@ static void reset_all(void)
     exc_set_stack_bounds(stack_low, stack_high, guard_low, guard_high);
 }
 
-static void make_frame(uint32_t frame[13], uint32_t esp)
+static void make_frame(uint64_t frame[23], uint64_t esp)
 {
-    memset(frame, 0, 13 * sizeof(uint32_t));
-    frame[0] = 0x11111111u; /* edi */
-    frame[1] = 0x22222222u; /* esi */
-    frame[2] = stack_high - 256u; /* ebp */
-    frame[3] = esp;         /* esp (pushal-слот) */
-    frame[4] = 0x44444444u; /* ebx */
-    frame[5] = 0x55555555u; /* edx */
-    frame[6] = 0x66666666u; /* ecx */
-    frame[7] = 0x77777777u; /* eax */
-    frame[8] = 0;           /* vector (ставит вызывающий при желании) */
-    frame[9] = 0;           /* errcode */
-    frame[10] = 0x1234u;    /* eip */
-    frame[11] = 0x08u;      /* cs */
-    frame[12] = 0x202u;     /* eflags */
+    memset(frame, 0, 23 * sizeof(uint64_t));
+    frame[0] = 0x11111111ULL; /* rdi */
+    frame[1] = 0x22222222ULL; /* rsi */
+    frame[2] = stack_high - 256u; /* rbp */
+    frame[3] = esp;           /* rsp slot */
+    frame[4] = 0x44444444ULL; /* rbx */
+    frame[5] = 0x55555555ULL; /* rdx */
+    frame[6] = 0x66666666ULL; /* rcx */
+    frame[7] = 0x77777777ULL; /* rax */
+    frame[18] = 0x1234ULL;    /* rip */
+    frame[19] = 0x08ULL;      /* cs */
+    frame[20] = 0x202ULL;     /* rflags */
+    frame[21] = esp;          /* rsp */
+    frame[22] = 0x10ULL;      /* ss */
 }
 
 static void test_names_and_decode(void)
@@ -180,7 +180,7 @@ static void test_stack_bounds(void)
 
 static void test_cow_page_fault_resumed(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23];
     exc_stats_t st;
     exc_result_t r;
 
@@ -204,7 +204,7 @@ static void test_cow_page_fault_resumed(void)
 
 static void test_fatal_page_fault(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23];
     exc_stats_t st;
 
     reset_all();
@@ -214,7 +214,7 @@ static void test_fatal_page_fault(void)
     assert(halt_called);
     assert(strstr(capture, "page-fault") != NULL);
     assert(strstr(capture, "reason=not-present") != NULL);
-    assert(strstr(capture, "eip=0x1234") != NULL);
+    assert(strstr(capture, "rip=0x1234") != NULL);
     exc_get_stats(&st);
     assert(st.fatal == 1u && st.cow_resolved == 0u && st.stack_faults == 0u);
 
@@ -223,7 +223,7 @@ static void test_fatal_page_fault(void)
 
 static void test_stack_guard_page_fault(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23];
     exc_stats_t st;
 
     reset_all();
@@ -242,7 +242,7 @@ static void test_stack_guard_page_fault(void)
 
 static void test_divide_and_gp(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23];
     exc_stats_t st;
 
     reset_all();
@@ -267,7 +267,7 @@ static void test_divide_and_gp(void)
 
 static void test_stack_segment_and_esp(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23];
     exc_stats_t st;
 
     reset_all();
@@ -302,7 +302,7 @@ static void test_null_frame(void)
 
     assert(exc_dispatch(13, 0x28u, NULL, 0) == EXC_FATAL);
     assert(halt_called);
-    assert(strstr(capture, "eip=0x0") != NULL);
+    assert(strstr(capture, "rip=0x0") != NULL);
     assert(strstr(capture, "selector=0x28") != NULL);
 
     puts("null frame: OK");

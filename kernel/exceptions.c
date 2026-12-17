@@ -69,18 +69,30 @@ void exc_set_stack_check_enabled(int enabled)
     g_stack_check_enabled = enabled ? true : false;
 }
 
-void exc_set_stack_bounds(uint32_t low, uint32_t high,
-                          uint32_t guard_low, uint32_t guard_high)
+static void exc_write_stack_bounds(uint32_t low, uint32_t high,
+                                   uint32_t guard_low, uint32_t guard_high)
 {
     g_stack_low = low;
     g_stack_high = high;
     g_guard_low = guard_low;
     g_guard_high = guard_high;
-    g_guard_active = false;
     if (low != 0) {
         volatile uint32_t *canary = (volatile uint32_t *)(uintptr_t)low;
         *canary = EXC_STACK_CANARY;
     }
+}
+
+void exc_set_stack_bounds(uint32_t low, uint32_t high,
+                          uint32_t guard_low, uint32_t guard_high)
+{
+    exc_write_stack_bounds(low, high, guard_low, guard_high);
+    g_guard_active = false;
+}
+
+void exc_set_task_stack_bounds(uint32_t low, uint32_t high,
+                               uint32_t guard_low, uint32_t guard_high)
+{
+    exc_write_stack_bounds(low, high, guard_low, guard_high);
 }
 
 const char *exception_name(uint32_t vector)

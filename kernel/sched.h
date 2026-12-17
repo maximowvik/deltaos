@@ -15,7 +15,7 @@
 
 #define SCHED_MAX_TASKS       32
 #define SCHED_MAX_CPUS        8
-#define SCHED_STACK_SIZE      4096u
+#define SCHED_STACK_SIZE      16384u
 #define SCHED_QUANTUM_TICKS   2u
 #define SCHED_YIELD_VECTOR    0x81u
 #define SCHED_BALANCE_INTERVAL 16u
@@ -42,8 +42,9 @@ typedef struct sched_task {
     const char *name;               /* static debug name */
     sched_state_t state;
     uintptr_t esp;                  /* saved trap-frame pointer (pushal) */
-    uintptr_t stack_base;           /* stack memory, 0 for kernel task */
+    uintptr_t stack_base;           /* stack memory base (guard page below) */
     uint32_t stack_size;
+    uintptr_t stack_guard;          /* guard page base, 0 if none */
     uint32_t quantum_left;          /* ticks until preemption */
     int base_priority;              /* priority assigned explicitly */
     int priority;                   /* effective MLFQ priority 0..139 */
@@ -84,8 +85,8 @@ int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
 
 /* Create a READY user task whose first trap/iret frame is already built at
  * user_frame_esp in the process address space identified by vm_space and
- * page_dir. No kernel stack is needed because user code runs ring 0 on its
- * own stack; scheduler switches CR3 before restoring the frame. */
+ * page_dir. A fixed kernel stack is reserved for the task; until ring3
+ * transition (stage 3) user code still runs ring0 on its user stack. */
 int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
                            void *vm_space, uint64_t page_dir, int priority);
 

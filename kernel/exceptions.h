@@ -100,6 +100,10 @@ void exc_init(void);
  * exc_init_kernel_stack(); хост-тесты зовут напрямую с фейковыми границами. */
 void exc_set_stack_bounds(uint32_t low, uint32_t high,
                           uint32_t guard_low, uint32_t guard_high);
+/* То же, но не сбрасывает g_guard_active (используется планировщиком при
+ * переключении задач, чтобы сохранить состояние guard-страниц). */
+void exc_set_task_stack_bounds(uint32_t low, uint32_t high,
+                               uint32_t guard_low, uint32_t guard_high);
 
 /* --- Чистые классификаторы (хост-тестируемо) ----------------------------- */
 

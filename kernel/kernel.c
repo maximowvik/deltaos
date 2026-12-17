@@ -6,6 +6,9 @@
 
 #include "drivers/video/vga.h"
 #include "drivers/video/font.h"
+#include "gdt.h"
+#include "tss.h"
+#include "kstack.h"
 #include "idt.h"
 #include "syscall.h"
 #include "shell.h"
@@ -43,6 +46,8 @@
 #include "drivers/acpi/acpi.h"
 #include "drivers/rtc/rtc.h"
 #include "vbe.h"
+
+extern char _stack_end;
 
 /* Мост кучи к физическому аллокатору: paging identity-картит память,
  * поэтому виртуальный адрес страницы совпадает с физическим. */
@@ -664,6 +669,12 @@ int main(void)
     uint64_t fb_addr = 0;
     bool fb_deferred = false;
 
+    /* Собственная GDT ядра (ring0..ring3 + TSS64) и TSS CPU0 с RSP0
+     * на верх boot-стека. Загружаем до IDT: все гейты используют селектор
+     * ring0 code 0x08, который сохраняется в новой GDT. */
+    gdt_init();
+    tss_init((uint64_t)(uintptr_t)&_stack_end);
+
     /* Полная IDT (исключения + int 0x80) — до любого кода, который
      * может сгенерировать исключение. Прерывания при этом не включаем (sti): poll-ядро обходится без IRQ. */
     idt_init();
@@ -671,6 +682,15 @@ int main(void)
     /* Ранний printk/klog (пункт 1.1.4 TODO): debugcon работает уже сейчас,
      * до VGA, и переживает будущие падения в журнале (shell `dmesg`). */
     klog_init();
+    klog_print(KLOG_INFO,
+               "[gdt] ring0=0x%x/0x%x ring1=0x%x/0x%x ring2=0x%x/0x%x "
+               "ring3=0x%x/0x%x tr=0x%x rsp0=0x%llx\n",
+               GDT_SEL_RING0_CODE, GDT_SEL_RING0_DATA,
+               GDT_SEL_RING1_CODE, GDT_SEL_RING1_DATA,
+               GDT_SEL_RING2_CODE, GDT_SEL_RING2_DATA,
+               GDT_SEL_RING3_CODE, GDT_SEL_RING3_DATA,
+               tss_selector(0),
+               (unsigned long long)tss_get_rsp0(0));
     font_init(); /* встроенный latin fallback; файлы .dfnt грузятся на этапе fonts */
     exc_init(); /* статистика исключений (1.3.2); границы стека — ниже, после vmem */
     klog_print(KLOG_INFO, "[boot] DeltaOS %s (early printk ready)\n",
@@ -762,6 +782,7 @@ int main(void)
                        "[vmem] paging on: pd=0x%x mapped=%u pages\n",
                        vmem_kernel_pd_phys(),
                        vm_mapped_pages(vmem_current_space()));
+            (void)kstack_init();
             if (fb_deferred) {
                 vga_init_framebuffer((unsigned long long)fb_addr, info->fb.pitch,
                                      info->fb.width, info->fb.height,

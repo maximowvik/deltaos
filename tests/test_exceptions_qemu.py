@@ -36,7 +36,7 @@ EXC_READY = re.compile(rb"\[exc\] stack 0x[0-9a-f]+-0x[0-9a-f]+ "
 
 CASES = [
     ("div0", [re.compile(rb"!\[exc\] divide-error vector=0"),
-              re.compile(rb"!\[exc\] regs eip=0x[0-9a-f]+")]),
+              re.compile(rb"!\[exc\] regs rip=0x[0-9a-f]+")]),
     ("gp", [re.compile(rb"!\[exc\] general-protection vector=13"),
             # CPU маскирует младшие биты селектора: 0xffff -> err 0xfffc.
             re.compile(rb"selector=0xfffc")]),

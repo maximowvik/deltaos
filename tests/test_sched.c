@@ -66,14 +66,15 @@ static int test_init_and_create(void)
           a->esp != 0, "stack/frame allocated");
     CHECK(b->stack_base != 0 && b->esp != 0, "second stack allocated");
 
-    /* Initial frame layout expected by idt_common_stub. */
-    const uint32_t *f = (const uint32_t *)(uintptr_t)a->esp;
-    CHECK(f[1] == (uint32_t)(uintptr_t)(void *)0x1234, "frame ESI=arg");
-    CHECK(f[4] == (uint32_t)(uintptr_t)(void *)worker_a, "frame EBX=entry");
-    CHECK(f[10] == (uint32_t)(uintptr_t)(void *)sched_task_trampoline,
-          "frame EIP=trampoline");
-    CHECK(f[11] == 0x08, "frame CS");
-    CHECK(f[12] == 0x202, "frame EFLAGS IF");
+    /* Initial 64-bit frame layout expected by idt_common_stub:
+     * [12]=R12 entry, [13]=R13 arg, [18]=RIP, [19]=CS, [20]=RFLAGS. */
+    const uint64_t *f = (const uint64_t *)(uintptr_t)a->esp;
+    CHECK(f[13] == (uint64_t)(uintptr_t)(void *)0x1234, "frame R13=arg");
+    CHECK(f[12] == (uint64_t)(uintptr_t)(void *)worker_a, "frame R12=entry");
+    CHECK(f[18] == (uint64_t)(uintptr_t)sched_task_trampoline,
+          "frame RIP=trampoline");
+    CHECK(f[19] == 0x08u, "frame CS");
+    CHECK(f[20] == 0x202u, "frame RFLAGS IF");
 
     /* Fill remaining slots, then refuse one more. */
     int next_id = 4;
@@ -93,7 +94,7 @@ static int test_init_and_create(void)
 
 static int test_timer_preemption(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23] = {0};
     reset_host_stacks();
     sched_init();
     CHECK(sched_create_task("a", worker_a, 0) == 2, "create A");
@@ -133,7 +134,7 @@ static int test_timer_preemption(void)
 
 static int test_cooperative_yield(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23] = {0};
     reset_host_stacks();
     sched_init();
     CHECK(sched_create_task("a", worker_a, 0) == 2, "create A");
@@ -164,7 +165,7 @@ static int test_cooperative_yield(void)
 
 static int test_mlfq_priority_queues(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23] = {0};
     reset_host_stacks();
     sched_init();
     CHECK(sched_ready_count() == 0, "no ready tasks after init");
@@ -234,7 +235,7 @@ static int test_mlfq_priority_queues(void)
 
 static int test_mlfq_demotion(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23] = {0};
     reset_host_stacks();
     sched_init();
 
@@ -272,7 +273,7 @@ static int test_mlfq_demotion(void)
 
 static int test_mlfq_aging(void)
 {
-    uint32_t frame[13];
+    uint64_t frame[23] = {0};
     reset_host_stacks();
     sched_init();
 
