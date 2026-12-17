@@ -12,8 +12,7 @@
     19      Volume Descriptor Terminator
     20/21   путь-таблицы PVD (тип L/M, little/big endian)
     22/23   путь-таблицы Joliet (тип L/M)
-    24      корневой каталог PVD: BOOT.CAT;1, ISOBOOT.BIN;1, KERNEL.BIN;1,
-            PROGRAMS, опционально EFI.IMG;1
+    24      корневой каталог PVD: SYSTEM, PROGRAMS
     25      корневой каталог Joliet (UCS-2BE): те же имена + programs
     26      каталог загрузки El Torito
     27      ISOBOOT.BIN (boot/iso_boot.asm, один CD-сектор)
@@ -30,8 +29,9 @@ Joliet-дерево позволяет хранить в /programs полные 
 SVD и видит длинные имена.
 
 В /system попадают KERNEL.BIN, shell.elf, delta-driver.elf, шрифты,
-загрузочные файлы (BOOT.BIN, ISOBOOT.BIN, BOOTX64.EFI) и внешние пакеты
-драйверов /system/drivers/<name>/... (--drivers-dir). В ISOBOOT.BIN
+каталог /system/boot/ с загрузочными файлами (BOOT.CAT, ISOBOOT.BIN,
+EFI.IMG, BOOT.BIN, BOOTX64.EFI) и внешние пакеты драйверов
+/system/drivers/<name>/... (--drivers-dir). В ISOBOOT.BIN
 патчится не только LBA/размер ядра, но и общее число CD-секторов ISO
 (сигнатура 0xDEADBE03): BIOS-загрузчик читает весь ISO в RAM как
 резервный корневой диск для загрузки через Ventoy/GRUB (memdisk), когда
@@ -487,7 +487,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         next_sector += (len(drivers_conf) + SECTOR - 1) // SECTOR
 
     boot_file_entries = []
-    boot_plain_used = set()
     for bname, bdata in sorted(system_boot_files or [], key=lambda item: item[0]):
         if not bname or "/" in bname or "\\" in bname:
             raise ValueError(f"недопустимое имя системного файла: {bname!r}")
@@ -595,6 +594,44 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         efi_lba = next_sector
         next_sector += efi_sectors
 
+    # /system/boot: каталог с загрузочными файлами. Внутренние файлы El
+    # Torito (BOOT.CAT в секторе BOOT_CATALOG_SECTOR, ISOBOOT.BIN в
+    # BOOT_IMAGE_SECTOR, EFI.IMG в efi_lba) добавляются здесь, а внешние
+    # загрузочные файлы (BOOT.BIN, BOOTX64.EFI и пр.) — из system_boot_files.
+    boot_plain_used = set()
+    boot_file_lists = [("BOOT.CAT", BOOT_CATALOG_SECTOR, SECTOR),
+                       ("ISOBOOT.BIN", BOOT_IMAGE_SECTOR, len(boot_image))]
+    if efi_image is not None:
+        boot_file_lists.append(("EFI.IMG", efi_lba, len(efi_image)))
+    for bname, bdata, ext in boot_file_entries:
+        boot_file_lists.append((bname, ext, len(bdata)))
+    boot_plain_names = [(plain_iso_name(name, boot_plain_used), ext, size)
+                        for name, ext, size in boot_file_lists]
+    boot_joliet_names = [(name, ext, size) for name, ext, size in boot_file_lists]
+    has_boot = bool(boot_file_lists)
+    dummy_boot_plain = [
+        directory_record(0, SECTOR, 2, b"\x00", date7),
+        directory_record(0, SECTOR, 2, b"\x01", date7),
+    ] + [
+        directory_record(0, size, 0, name, date7)
+        for name, _, size in boot_plain_names
+    ]
+    dummy_boot_joliet = [
+        directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+        directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+    ] + [
+        directory_record(0, size, 0, ucs2be(name), date7)
+        for name, _, size in boot_joliet_names
+    ]
+    boot_plain_lba = boot_plain_size = boot_joliet_lba = boot_joliet_size = 0
+    if has_boot:
+        boot_plain_size = len(pack_directory(dummy_boot_plain))
+        boot_plain_lba = next_sector
+        next_sector += boot_plain_size // SECTOR
+        boot_joliet_size = len(pack_directory(dummy_boot_joliet))
+        boot_joliet_lba = next_sector
+        next_sector += boot_joliet_size // SECTOR
+
     # /system: KERNEL.BIN и (если передана) shell.elf — в обоих деревьях.
     system_plain_names = []
     system_plain_used = set()
@@ -611,10 +648,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             (plain_iso_name("delta-driver.elf", system_plain_used),
              driver_extent, len(system_driver))
         )
-    for bname, bdata, ext in boot_file_entries:
-        system_plain_names.append(
-            (plain_iso_name(bname, boot_plain_used), ext, len(bdata))
-        )
     system_joliet_names = [("KERNEL.BIN", kernel_lba, len(kernel))]
     if system_shell is not None:
         system_joliet_names.append(("shell.elf", shell_extent, len(system_shell)))
@@ -622,8 +655,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         system_joliet_names.append(
             ("delta-driver.elf", driver_extent, len(system_driver))
         )
-    for bname, bdata, ext in boot_file_entries:
-        system_joliet_names.append((bname, ext, len(bdata)))
 
     has_fonts = bool(font_entries)
     has_drv = bool(drv_entries)
@@ -647,6 +678,13 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         )
         dummy_system_joliet.append(
             directory_record(0, SECTOR, 2, ucs2be("fonts"), date7)
+        )
+    if has_boot:
+        dummy_system_plain.append(
+            directory_record(0, SECTOR, 2, b"BOOT", date7)
+        )
+        dummy_system_joliet.append(
+            directory_record(0, SECTOR, 2, ucs2be("boot"), date7)
         )
     if has_drv:
         dummy_system_plain.append(
@@ -860,8 +898,43 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             directory_record(drv_joliet_lba, drv_joliet_size, 2,
                              ucs2be("drivers"), date7)
         )
+    if has_boot:
+        system_plain_records.append(
+            directory_record(boot_plain_lba, boot_plain_size, 2,
+                             b"BOOT", date7)
+        )
+        system_joliet_records.append(
+            directory_record(boot_joliet_lba, boot_joliet_size, 2,
+                             ucs2be("boot"), date7)
+        )
     system_plain_bytes = pack_directory(system_plain_records)
     system_joliet_bytes = pack_directory(system_joliet_records)
+
+    boot_plain_bytes = b""
+    boot_joliet_bytes = b""
+    if has_boot:
+        boot_plain_records = [
+            directory_record(boot_plain_lba, boot_plain_size, 2, b"\x00", date7),
+            directory_record(system_plain_lba, system_plain_size, 2,
+                             b"\x01", date7),
+        ] + [
+            directory_record(extent, size, 0, name, date7)
+            for name, extent, size in boot_plain_names
+        ]
+        boot_joliet_records = [
+            directory_record(boot_joliet_lba, boot_joliet_size, 2,
+                             b"\x00\x00", date7),
+            directory_record(system_joliet_lba, system_joliet_size, 2,
+                             b"\x00\x01", date7),
+        ] + [
+            directory_record(extent, size, 0, ucs2be(name), date7)
+            for name, extent, size in boot_joliet_names
+        ]
+        boot_plain_bytes = pack_directory(boot_plain_records)
+        boot_joliet_bytes = pack_directory(boot_joliet_records)
+        if len(boot_plain_bytes) != boot_plain_size or \
+           len(boot_joliet_bytes) != boot_joliet_size:
+            raise ValueError("размер каталога /system/boot изменился при сборке")
     if len(system_plain_bytes) != system_plain_size or \
        len(system_joliet_bytes) != system_joliet_size:
         raise ValueError("размер каталога /system изменился при сборке")
@@ -1026,6 +1099,9 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         put_sector(conf_extent, drivers_conf)
         put_sector(etc_plain_lba, etc_plain_bytes)
         put_sector(etc_joliet_lba, etc_joliet_bytes)
+    if has_boot:
+        put_sector(boot_plain_lba, boot_plain_bytes)
+        put_sector(boot_joliet_lba, boot_joliet_bytes)
     for bname, bdata, ext in boot_file_entries:
         put_sector(ext, bdata)
     if has_drv:
@@ -1096,7 +1172,7 @@ def main(argv=None):
         action="append",
         default=[],
         metavar="DEST=SRC",
-        help="файл загрузчика SRC в /system/DEST (можно повторять)",
+        help="файл загрузчика SRC в /system/boot/DEST (можно повторять)",
     )
     parser.add_argument(
         "--program",
