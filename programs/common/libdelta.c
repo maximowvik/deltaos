@@ -1099,6 +1099,109 @@ int delta_drv_fb_set(const struct sys_drv_fb_info *info)
     return sys_call1(SYS_DRV_FB_SET, (uint32_t)(uintptr_t)info) == 0 ? 0 : -1;
 }
 
+int delta_drv_usb_claim(void)
+{
+    return sys_call1(SYS_DRV_USB_CLAIM, 0);
+}
+
+int delta_drv_usb_add_device(unsigned addr, unsigned vendor, unsigned product,
+                             unsigned interface_class, unsigned kind,
+                             unsigned low_speed)
+{
+    uint32_t a2 = (vendor << 16) | (product & 0xFFFFu);
+    uint32_t a3 = ((interface_class & 0xFFu) << 16) |
+                  ((kind & 0xFFu) << 8) | (low_speed & 0xFFu);
+    return sys_call3(SYS_DRV_USB_DEVICE_ADD, addr, a2, a3);
+}
+
+int delta_drv_usb_key_event(int key, unsigned mods)
+{
+    return sys_call2(SYS_DRV_USB_KEY_EVENT, (uint32_t)key, mods);
+}
+
+int delta_drv_usb_report(void)
+{
+    return sys_call1(SYS_DRV_USB_REPORT, 0);
+}
+
+uint32_t delta_uptime_ms(void)
+{
+    return (uint32_t)sys_call1(SYS_GET_UPTIME_MS, 0);
+}
+
+int delta_drm_info(unsigned card, struct sys_drm_info *out)
+{
+    return sys_call2(SYS_DRM_INFO, card, (uint32_t)(uintptr_t)out);
+}
+
+int delta_drm_mode_get(unsigned card, unsigned index,
+                       struct sys_drm_mode *out)
+{
+    return sys_call3(SYS_DRM_MODE_GET, card, index,
+                     (uint32_t)(uintptr_t)out);
+}
+
+int delta_drm_set_mode(unsigned card, unsigned width, unsigned height,
+                       unsigned bpp)
+{
+    struct sys_drm_mode_req req;
+
+    req.width = width;
+    req.height = height;
+    req.bpp = bpp;
+    return sys_call2(SYS_DRM_SET_MODE, card,
+                     (uint32_t)(uintptr_t)&req) == 0 ? 0 : -1;
+}
+
+int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
+                        unsigned bpp, unsigned format, unsigned *id_out)
+{
+    struct sys_drm_fb_req req;
+    uint32_t id;
+
+    req.width = width;
+    req.height = height;
+    req.bpp = bpp;
+    req.format = format;
+    req.flags = 0;
+    id = (uint32_t)sys_call2(SYS_DRM_FB_CREATE, card,
+                             (uint32_t)(uintptr_t)&req);
+    if (id == (uint32_t)-1)
+        return -1;
+    if (id_out)
+        *id_out = id;
+    return 0;
+}
+
+int delta_drm_fb_destroy(unsigned card, unsigned id)
+{
+    return sys_call2(SYS_DRM_FB_DESTROY, card, id) == 0 ? 0 : -1;
+}
+
+int delta_drm_fb_info(unsigned card, unsigned id,
+                      struct sys_drm_fb_info *out)
+{
+    return sys_call3(SYS_DRM_FB_INFO, card, id,
+                     (uint32_t)(uintptr_t)out);
+}
+
+void *delta_drm_fb_map(unsigned card, unsigned id)
+{
+    uint32_t addr = (uint32_t)sys_call2(SYS_DRM_FB_MAP, card, id);
+    return (void *)(uintptr_t)addr;
+}
+
+int delta_drm_fb_unmap(unsigned card, unsigned id, void *addr)
+{
+    return sys_call3(SYS_DRM_FB_UNMAP, card, id,
+                     (uint32_t)(uintptr_t)addr) == 0 ? 0 : -1;
+}
+
+int delta_drm_flip(unsigned card, unsigned id, unsigned flags)
+{
+    return sys_call3(SYS_DRM_FLIP, card, id, flags) == 0 ? 0 : -1;
+}
+
 /* Devices and block devices (TODO 1.7.5). */
 static blockdev_info_t g_blockdev_info;
 

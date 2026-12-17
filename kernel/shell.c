@@ -26,6 +26,7 @@
 #include "input/mouse/mouse.h"
 #include "drivers/usb/usb.h"
 #include "syscall.h"
+#include "drm.h"
 #include "driverpkg.h"
 
 /* The normal interactive shell is the user-space program
@@ -260,33 +261,27 @@ static void shell_clear(void) {
 
 static void shell_help(void) {
     out("Available commands:\n", VGA_LIGHTCYAN);
-    dbg_print("  ls [path], mkdir path, touch path, cat file\n  rm file, rm -rf path\n");
-    dbg_print("  cd [path]    - Change directory (cd - returns to previous)\n");
-    dbg_print("  drives/lsblk - List disks (sda, sdb...) and partitions (sda1...)\n");
-    dbg_print("  mkfs [-t fat32|exfat|deltafs] vol - Format volume, e.g. mkfs -t exfat sdb1:\n");
-    dbg_print("  pwd          - Show current directory\n");
-    dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
-    dbg_print("    e.g. date '+%d %B %Y %T'\n");
+    dbg_print("  ls [path]       - List directory contents\n");
+    dbg_print("  lsblk           - List disks, partitions and filesystems\n");
+    dbg_print("  lsusb           - List USB controllers and devices\n");
+    dbg_print("  pwd             - Show current directory\n");
+    dbg_print("  cd [path]       - Change directory (cd - returns to previous)\n");
+    dbg_print("  mkdir path      - Create directory\n");
+    dbg_print("  touch path      - Create an empty file\n");
+    dbg_print("  cat file        - Print file contents\n");
+    dbg_print("  rm file         - Remove a file\n");
+    dbg_print("  rm -rf path     - Remove a directory tree\n");
+    dbg_print("  cp SRC DST      - Copy a file (also across volumes)\n");
+    dbg_print("  mv SRC DST      - Move or rename a file/directory\n");
+    dbg_print("  rename OLD NEW  - Rename a file/directory\n");
+    dbg_print("  mkfs [-t fat32|exfat|deltafs] vol - Format a volume, e.g. sdb1:\n");
+    dbg_print("  date [+FORMAT]  - Show formatted RTC date and time\n");
+    dbg_print("  dmesg           - Print full boot/kernel/program log\n");
     dbg_print("  /system/delta-driver.elf [list|info|load|unload|autoload] - manage drivers\n");
     dbg_print("  /programs/debug/testmenu.elf [test] - tests, diagnostics and info tools\n");
-
-    print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
-    vga_print("- Shut down the system\n");
-
-    print_string("  power reboot ", VGA_YELLOW, COLOR_DEFAULT);
-    vga_print("- Reboot the system\n");
-
-    print_string("  power sleep  ", VGA_YELLOW, COLOR_DEFAULT);
-    vga_print("- Show sleep support status\n");
-
-    print_string("  acpi info    ", VGA_YELLOW, COLOR_DEFAULT);
-    vga_print("- Show ACPI details (PM1a_CNT, XSDT)\n");
-
-    print_string("  clear        ", VGA_YELLOW, COLOR_DEFAULT);
-    vga_print("- Clear the screen\n");
-
-    print_string("  help         ", VGA_YELLOW, COLOR_DEFAULT);
-    vga_print("- Show this help\n");
+    dbg_print("  power off|reboot|sleep - Power management\n");
+    dbg_print("  clear           - Clear the screen\n");
+    dbg_print("  help            - Show this help\n");
 }
 
 static int str_eq(const char* a, const char* b) {
@@ -342,11 +337,18 @@ static void shell_dmesg_emit(char c) {
 }
 
 static void shell_dmesg(void) {
+    char header[96];
     if (klog_len() == 0) {
         dbg_print("dmesg: kernel log is empty\n");
         return;
     }
-    dbg_print("--- kernel log ---\n");
+    if (klog_dropped() > 0)
+        ksnprintf(header, sizeof(header),
+                  "--- kernel log (dropped %u bytes) ---\n",
+                  (unsigned)klog_dropped());
+    else
+        ksnprintf(header, sizeof(header), "--- kernel log ---\n");
+    dbg_print(header);
     dmesg_last_char = '\0';
     klog_dump(shell_dmesg_emit);
     if (dmesg_last_char != '\n')
@@ -852,6 +854,32 @@ int shell_info_execute(const char *cmd) {
         }
         return 1;
     }
+    if (str_eq(cmd, "drm")) {
+        struct sys_drm_info di;
+        char line[192];
+
+        if (!drm_kms_info(0, &di)) {
+            out("DRM: card0 not available\n", VGA_YELLOW);
+            return 1;
+        }
+        ksnprintf(line, sizeof(line),
+                  "DRM: card0 driver=%s mode=%ux%ux%u pitch=%u fb_count=%u active=%u vram=%u/%u mode_sets=%u flips=%u caps=%u\n",
+                  di.driver, di.width, di.height, di.bpp, di.pitch,
+                  di.fb_count, di.current_fb, di.vram_used, di.vram_size,
+                  di.mode_sets, di.page_flips, di.caps);
+        out(line, VGA_LIGHTCYAN);
+        for (unsigned i = 0; i < di.mode_count; i++) {
+            struct sys_drm_mode m;
+            if (!drm_kms_mode_get(0, i, &m))
+                continue;
+            ksnprintf(line, sizeof(line),
+                      "DRM: mode[%u]=%ux%u@%u bpp=%u%s\n",
+                      i, m.width, m.height, m.refresh, m.bpp,
+                      (m.flags & DRM_MODE_PREFERRED) ? " preferred" : "");
+            out(line, VGA_LIGHTGRAY);
+        }
+        return 1;
+    }
     if (str_eq(cmd, "drivers")) {
         int count = driverpkg_count();
         char line[160];
@@ -918,28 +946,6 @@ int shell_info_execute(const char *cmd) {
         shell_fault(cmd + 6);
         return 1;
     }
-    if (str_eq(cmd, "acpi info")) {
-        vga_print("ACPI: ");
-        serial_print("ACPI: ");
-        if (acpi_available()) {
-            out("available", VGA_LIGHTGREEN);
-            vga_print(" (PM1a_CNT at 0x");
-            serial_print(" (PM1a_CNT at 0x");
-            dbg_print_hex16(acpi_pm1a_cnt_port());
-            vga_print(")");
-            serial_print(")");
-            if (acpi_xsdt_addr() != 0) {
-                vga_print(", XSDT present\n");
-                serial_print(", XSDT present\n");
-            } else {
-                vga_print(", RSDT only\n");
-                serial_print(", RSDT only\n");
-            }
-        } else {
-            out("not available\n", VGA_LIGHTRED);
-        }
-        return 1;
-    }
     return 0;
 }
 
@@ -952,6 +958,237 @@ static int is_elf_command(const char *cmd)
     if (n >= 2 && cmd[0] == '.' && cmd[1] == '/') return 1;
     return n >= 4 && cmd[n - 4] == '.' && cmd[n - 3] == 'e' &&
            cmd[n - 2] == 'l' && cmd[n - 1] == 'f';
+}
+
+static const char *shell_skip_ws(const char *p)
+{
+    while (*p == ' ' || *p == '\t') ++p;
+    return p;
+}
+
+static int shell_next_arg(const char **cursor, char *out, unsigned cap)
+{
+    const char *p;
+    char quote = 0;
+    unsigned n = 0;
+
+    if (!cursor || !out || cap == 0) return 0;
+    p = shell_skip_ws(*cursor);
+    if (!*p) { out[0] = '\0'; *cursor = p; return 0; }
+    if (*p == '\'' || *p == '"') quote = *p++;
+    while (*p) {
+        if (quote) {
+            if (*p == quote) { ++p; break; }
+        } else if (*p == ' ' || *p == '\t') {
+            break;
+        }
+        if (n + 1 < cap) out[n++] = *p;
+        ++p;
+    }
+    out[n] = '\0';
+    *cursor = shell_skip_ws(p);
+    return n > 0;
+}
+
+static int shell_two_args(const char *arg, char *src, unsigned src_cap,
+                          char *dst, unsigned dst_cap)
+{
+    const char *p = arg ? arg : "";
+    if (!shell_next_arg(&p, src, src_cap))
+        return 0;
+    if (!shell_next_arg(&p, dst, dst_cap))
+        return 0;
+    return 1;
+}
+
+static const char *shell_basename(const char *path)
+{
+    const char *base = path ? path : "";
+    const char *p;
+    for (p = base; *p; ++p)
+        if (*p == '/' || *p == ':') base = p + 1;
+    return base;
+}
+
+static int shell_join_path(char *out, unsigned cap, const char *dir,
+                           const char *name)
+{
+    unsigned n = 0;
+    while (dir && *dir && n + 1 < cap) out[n++] = *dir++;
+    if (n == 0 || (out[n - 1] != '/' && out[n - 1] != ':')) {
+        if (n + 1 < cap) out[n++] = '/';
+    } else if (out[n - 1] == ':') {
+        if (n + 1 < cap) out[n++] = '/';
+    }
+    while (name && *name && n + 1 < cap) out[n++] = *name++;
+    out[n] = '\0';
+    return name && *name == '\0';
+}
+
+static void shell_fs_error(const char *op, const char *msg, const char *path)
+{
+    char line[FS_PATH_CAP + 64];
+    ksnprintf(line, sizeof(line), "%s: %s: %s\n", op, msg, path ? path : "");
+    out(line, VGA_LIGHTRED);
+}
+
+static int shell_resolve_dest(const char *src, const char *dst_arg,
+                              char *out, unsigned cap)
+{
+    uint32_t size = 0;
+    int is_dir = 0;
+    const char *base;
+
+    if (!dst_arg || !*dst_arg) return 0;
+    if (fs_stat_path(dst_arg, &size, &is_dir) && is_dir) {
+        base = shell_basename(src);
+        if (!base || !*base) return 0;
+        if (!shell_join_path(out, cap, dst_arg, base)) return 0;
+    } else {
+        unsigned i = 0;
+        while (dst_arg[i] && i + 1 < cap) { out[i] = dst_arg[i]; ++i; }
+        out[i] = '\0';
+    }
+    return 1;
+}
+
+static int shell_copy_file(const char *op, const char *src, const char *dst)
+{
+    uint32_t size = 0;
+    int is_dir = 0;
+    char *buf = NULL;
+    char dummy = 0;
+    unsigned got = 0;
+
+    if (!fs_stat_path(src, &size, &is_dir)) {
+        shell_fs_error(op, "source not found", src);
+        return 0;
+    }
+    if (is_dir) {
+        shell_fs_error(op, "is a directory", src);
+        return 0;
+    }
+    if (size > 4u * 1024u * 1024u) {
+        shell_fs_error(op, "file too large", src);
+        return 0;
+    }
+    if (size) {
+        buf = (char *)kmalloc(size);
+        if (!buf) {
+            shell_fs_error(op, "out of memory", src);
+            return 0;
+        }
+        if (!fs_read_file_full(src, buf, size, &got)) {
+            kfree(buf);
+            shell_fs_error(op, "cannot read source", src);
+            return 0;
+        }
+        size = got;
+    }
+    if (!fs_write_file_full(dst, buf ? buf : &dummy, size)) {
+        if (buf) kfree(buf);
+        shell_fs_error(op, "cannot write destination", dst);
+        return 0;
+    }
+    if (buf) kfree(buf);
+    return 1;
+}
+
+static void shell_cp(const char *arg)
+{
+    char src[FS_PATH_CAP], dst[FS_PATH_CAP], target[FS_PATH_CAP];
+    if (!shell_two_args(arg, src, sizeof(src), dst, sizeof(dst))) {
+        out("cp: usage: cp SRC DST\n", VGA_YELLOW);
+        return;
+    }
+    if (!shell_resolve_dest(src, dst, target, sizeof(target))) {
+        out("cp: invalid destination\n", VGA_LIGHTRED);
+        return;
+    }
+    if (shell_copy_file("cp", src, target))
+        klog_print(KLOG_INFO, "[fs] cp %s -> %s\n", src, target);
+}
+
+static void shell_rename(const char *arg)
+{
+    char src[FS_PATH_CAP], dst[FS_PATH_CAP];
+    if (!shell_two_args(arg, src, sizeof(src), dst, sizeof(dst))) {
+        out("rename: usage: rename OLD NEW\n", VGA_YELLOW);
+        return;
+    }
+    if (!fs_rename_path(src, dst))
+        shell_fs_error("rename", "cannot rename", src);
+    else
+        klog_print(KLOG_INFO, "[fs] rename %s -> %s\n", src, dst);
+}
+
+static void shell_mv(const char *arg)
+{
+    char src[FS_PATH_CAP], dst[FS_PATH_CAP], target[FS_PATH_CAP];
+    uint32_t size = 0;
+    int is_dir = 0;
+    fs_stat_info_t fi;
+
+    if (!shell_two_args(arg, src, sizeof(src), dst, sizeof(dst))) {
+        out("mv: usage: mv SRC DST\n", VGA_YELLOW);
+        return;
+    }
+    if (!shell_resolve_dest(src, dst, target, sizeof(target))) {
+        out("mv: invalid destination\n", VGA_LIGHTRED);
+        return;
+    }
+    if (!fs_stat_path(src, &size, &is_dir)) {
+        shell_fs_error("mv", "source not found", src);
+        return;
+    }
+    if (fs_rename_path(src, target)) {
+        klog_print(KLOG_INFO, "[fs] mv %s -> %s\n", src, target);
+        return;
+    }
+    if (!is_dir) {
+        int readonly = fs_stat_detailed(src, &fi) && fi.readonly;
+        if (!readonly && shell_copy_file("mv", src, target)) {
+            if (!fs_unlink_path(src)) {
+                shell_fs_error("mv", "cannot remove source after copy", src);
+                return;
+            }
+            klog_print(KLOG_INFO, "[fs] mv(copy) %s -> %s\n", src, target);
+            return;
+        }
+    }
+    shell_fs_error("mv", "cannot move", src);
+}
+
+static void shell_lsusb(void)
+{
+    char buf[192];
+    int count;
+    unsigned i;
+    int controllers = usb_controller_count();
+
+    if (!usb_ready() || controllers <= 0) {
+        out("lsusb: no USB controllers\n", VGA_LIGHTGRAY);
+        return;
+    }
+    count = usb_device_count();
+    ksnprintf(buf, sizeof(buf), "Bus 001: UHCI controller, %d device(s)\n",
+              count);
+    out(buf, VGA_LIGHTCYAN);
+    for (i = 0; i < (unsigned)count; i++) {
+        usb_device_info_t info;
+        const char *kind = "device";
+        const char *speed;
+        if (!usb_device_get((int)i, &info))
+            continue;
+        if (info.kind == USB_DEVICE_KEYBOARD) kind = "keyboard";
+        else if (info.kind == USB_DEVICE_HUB) kind = "hub";
+        speed = info.low_speed ? "low" : "full";
+        ksnprintf(buf, sizeof(buf),
+                  "Bus 001 Device %03u: ID %04x:%04x class=%02x %s speed=%s\n",
+                  info.addr, info.vendor, info.product,
+                  info.interface_class, kind, speed);
+        out(buf, VGA_LIGHTGRAY);
+    }
 }
 
 static void shell_execute(const char* cmd) {
@@ -990,6 +1227,23 @@ static void shell_execute(const char* cmd) {
         fs_command("drives", "");
     } else if (str_eq(cmd, "lsblk")) {
         fs_command("lsblk", "");
+    } else if (str_eq(cmd, "lsusb")) {
+        shell_lsusb();
+    } else if (str_eq(cmd, "dmesg")) {
+        shell_dmesg();
+    } else if (str_eq(cmd, "cp")) {
+        shell_cp("");
+    } else if (cmd[0] == 'c' && cmd[1] == 'p' && (cmd[2] == ' ' || cmd[2] == '\t')) {
+        shell_cp(cmd + 2);
+    } else if (str_eq(cmd, "mv")) {
+        shell_mv("");
+    } else if (cmd[0] == 'm' && cmd[1] == 'v' && (cmd[2] == ' ' || cmd[2] == '\t')) {
+        shell_mv(cmd + 2);
+    } else if (str_eq(cmd, "rename")) {
+        shell_rename("");
+    } else if (cmd[0] == 'r' && cmd[1] == 'e' && cmd[2] == 'n' && cmd[3] == 'a' &&
+               cmd[4] == 'm' && cmd[5] == 'e' && (cmd[6] == ' ' || cmd[6] == '\t')) {
+        shell_rename(cmd + 6);
     } else if (str_eq(cmd, "pwd")) {
         print_cur_dir();
         dbg_print("\n");

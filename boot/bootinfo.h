@@ -67,7 +67,14 @@ typedef struct boot_info {
     uint32_t firmware;       /* BOOTINFO_FIRMWARE_* (offset 88) */
     uint32_t total_memory_hi;/* high 32 bits of usable RAM (offset 92) */
     uint32_t fb_addr_hi;     /* high 32 bits of framebuffer base (offset 96) */
-} boot_info_t;               /* sizeof = 100 */
+    /* Полный образ загрузочного ISO, прочитанный загрузчиком через
+     * прошивку (INT13h/EFI BlockIO) в память. Нужен при загрузке через
+     * Ventoy/GRUB, где ядро не видит виртуальный CD как ATAPI/AHCI.
+     * 0 в ramdisk_addr_lo означает отсутствие RAM-диска. */
+    uint32_t ramdisk_addr_lo;/* physical address, low 32 bits (offset 100) */
+    uint32_t ramdisk_addr_hi;/* physical address, high 32 bits (offset 104) */
+    uint32_t ramdisk_size;   /* bytes (offset 108) */
+} boot_info_t;               /* sizeof = 112 */
 
 /* Значения fb_format: dword пикселя в линейном framebuffer */
 #define FB_FORMAT_BGR 0u /* 0x00RRGGBB (память: B,G,R — GOP PixelBlueGreenRedReserved) */

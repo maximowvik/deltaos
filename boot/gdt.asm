@@ -18,6 +18,14 @@ gdt_data:
   db 11001111b  ; флаги + Limit[16-19]
   db 0x00       ; Base[24-31]
  
+gdt_code16:
+  dw 0xFFFF     ; Limit[0-15]
+  dw 0x0000     ; Base[0-15]
+  db 0x00       ; Base[16-23]
+  db 10011010b  ; ring0 code
+  db 10001111b  ; G=1, D=0 (16-bit), Limit[16-19]
+  db 0x00       ; Base[24-31]
+
 gdt_end:
 
 gdt_descriptor:
@@ -27,3 +35,4 @@ gdt_descriptor:
 ; константы (при изменении GDT поменять их в entry)
 CODE_SEG equ gdt_code - gdt_start
 DATA_SEG equ gdt_data - gdt_start
+CODE16_SEG equ gdt_code16 - gdt_start

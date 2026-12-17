@@ -1,0 +1,300 @@
+/* kernel/drm.c — мост DRM/KMS к внешнему драйверу drm-kms (TODO 4.1.1).
+ *
+ * Само DRM/KMS-ядро (режимы, Bochs VBE modeset/page flip, пул VRAM-буферов)
+ * находится во внешнем пакете /system/drivers/drm-kms/, собираемом из
+ * drivers/gpu/drm-kms/.
+ * Здесь — только:
+ *   - RPC-транспорт через IPC-ящики (drivers/common/deltaipc + kernel/ipc):
+ *     запросы кладутся в ящик процесса драйвера, ответы принимаются из
+ *     ящика вызывающего процесса чанками по kernel/drm_rpc.h;
+ *   - маппинг физического адреса буфера в адресное пространство клиента
+ *     (proc_user_map_phys_current/proc_user_unmap_shared) — единственная
+ *     операция, требующая привилегий ядра. */
+
+#include "drm.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "drm_rpc.h"
+#include "ipc.h"
+#include "printk.h"
+#include "process.h"
+#include "sched.h"
+#include "status.h"
+#include "timer.h"
+#include "usrdrv.h"
+
+#define DRM_RPC_TIMEOUT_TICKS 3000u
+#define DRM_RPC_MAX_MSGS      8u
+
+static uint32_t g_drm_seq = 1u;
+static int g_drm_ready;
+
+static int drm_call_once(uint32_t op, const uint32_t args[DRM_RPC_MAX_ARGS],
+                         int32_t *status_out, void *out, uint32_t cap,
+                         uint32_t *len_out)
+{
+    struct sys_userdrv_info ui;
+    drm_rpc_request_t req;
+    ipc_msg_t msg;
+    uint8_t buf[256];
+    uint32_t want = cap < sizeof(buf) ? cap : (uint32_t)sizeof(buf);
+    uint32_t got = 0, total = 0;
+    int saw_total = 0;
+    int32_t status = -1;
+    uint32_t start;
+    uint32_t seq;
+    unsigned i;
+
+    if (!usrdrv_info(DRM_RPC_DRIVER_NAME, &ui) ||
+        ui.state != USRDRV_STATE_RUNNING || ui.pid <= 0)
+        return -1;
+    (void)__builtin_memset(&req, 0, sizeof(req));
+    seq = g_drm_seq++;
+    if (seq == 0)
+        seq = g_drm_seq++;
+    req.seq = seq;
+    req.op = op;
+    req.pid = (uint32_t)proc_current_pid();
+    if (args)
+        for (i = 0; i < DRM_RPC_MAX_ARGS; i++)
+            req.args[i] = args[i];
+    if (ipc_mail_send(ui.pid, DRM_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
+        return -1;
+
+    start = timer_get_ticks();
+    while (!saw_total || got < total) {
+        for (i = 0; i < DRM_RPC_MAX_MSGS; i++) {
+            int r = ipc_mail_recv(proc_current_pid(), DRM_RPC_RESP_TYPE, &msg);
+            const drm_rpc_chunk_t *h;
+            uint32_t chunk;
+
+            if (r != 1)
+                break;
+            if (msg.len < DRM_RPC_CHUNK_HDR_SIZE)
+                continue;
+            h = (const drm_rpc_chunk_t *)msg.data;
+            if (h->seq != seq)
+                continue;
+            status = h->status;
+            total = h->total;
+            saw_total = 1;
+            if (h->offset != got)
+                continue;
+            chunk = msg.len - DRM_RPC_CHUNK_HDR_SIZE;
+            if (chunk > total - got)
+                chunk = total - got;
+            if (out && chunk && got < want) {
+                uint32_t room = want - got;
+                uint32_t copy = chunk < room ? chunk : room;
+                uint8_t *dst = (uint8_t *)out;
+                const uint8_t *src = msg.data + DRM_RPC_CHUNK_HDR_SIZE;
+                for (uint32_t k = 0; k < copy; k++)
+                    dst[got + k] = src[k];
+            }
+            got += chunk;
+        }
+        if (saw_total && got >= total)
+            break;
+        if ((uint32_t)(timer_get_ticks() - start) >= DRM_RPC_TIMEOUT_TICKS)
+            return -1;
+        sched_yield();
+    }
+    if (status_out)
+        *status_out = status;
+    if (len_out)
+        *len_out = got;
+    return 0;
+}
+
+void drm_kms_init(void)
+{
+    struct sys_userdrv_info ui;
+    int32_t status = -1;
+
+    g_drm_ready = 0;
+    if (!usrdrv_info(DRM_RPC_DRIVER_NAME, &ui) ||
+        ui.state != USRDRV_STATE_RUNNING || ui.pid <= 0) {
+        klog_print(KLOG_INFO,
+                   "[drm] external driver drm-kms not loaded; card0 unavailable\n");
+        return;
+    }
+    if (drm_call_once(DRM_RPC_OP_INIT, 0, &status, 0, 0, 0) != 0 ||
+        status <= 0) {
+        klog_print(KLOG_WARNING, "[drm] drm-kms init failed\n");
+        return;
+    }
+    g_drm_ready = 1;
+    {
+        struct sys_drm_info info;
+        if (drm_kms_info(0, &info))
+            klog_print(KLOG_INFO,
+                       "[drm] card0 external=%s driver=%s mode=%ux%ux%u\n",
+                       DRM_RPC_DRIVER_NAME, info.driver,
+                       info.width, info.height, info.bpp);
+    }
+}
+
+int drm_kms_ready(void)
+{
+    struct sys_userdrv_info ui;
+
+    if (!g_drm_ready)
+        return 0;
+    if (!usrdrv_info(DRM_RPC_DRIVER_NAME, &ui) ||
+        ui.state != USRDRV_STATE_RUNNING)
+        return 0;
+    return 1;
+}
+
+int drm_kms_info(uint32_t card, struct sys_drm_info *out)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+    uint32_t got = 0;
+
+    if (!out || card != 0 || !g_drm_ready)
+        return 0;
+    args[0] = card;
+    if (drm_call_once(DRM_RPC_OP_INFO, args, &status, out, sizeof(*out),
+                      &got) != 0 || status != 1 ||
+        got < sizeof(*out))
+        return 0;
+    return 1;
+}
+
+int drm_kms_mode_get(uint32_t card, uint32_t index, struct sys_drm_mode *out)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+    uint32_t got = 0;
+
+    if (!out || card != 0 || !g_drm_ready)
+        return 0;
+    args[0] = card;
+    args[1] = index;
+    if (drm_call_once(DRM_RPC_OP_MODE_GET, args, &status, out, sizeof(*out),
+                      &got) != 0 || status != 1 || got < sizeof(*out))
+        return 0;
+    return 1;
+}
+
+int drm_kms_set_mode(uint32_t card, const struct sys_drm_mode_req *req)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+
+    if (!req || card != 0 || !drm_kms_ready())
+        return -1;
+    args[0] = card;
+    args[1] = req->width;
+    args[2] = req->height;
+    args[3] = req->bpp;
+    if (drm_call_once(DRM_RPC_OP_SET_MODE, args, &status, 0, 0, 0) != 0 ||
+        status != 0)
+        return -1;
+    /* Драйвер сам вызвал SYS_DRV_FB_SET и перенастроил framebuffer-консоль
+     * через ядро; осталось обновить статусную строку для нового размера. */
+    status_refresh();
+    return 0;
+}
+
+int drm_kms_fb_create(uint32_t card, const struct sys_drm_fb_req *req,
+                      uint32_t *id_out)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+
+    if (!req || !id_out || card != 0 || !drm_kms_ready())
+        return -1;
+    args[0] = card;
+    args[1] = req->width;
+    args[2] = req->height;
+    args[3] = req->bpp;
+    args[4] = req->format;
+    args[5] = req->flags;
+    if (drm_call_once(DRM_RPC_OP_FB_CREATE, args, &status, 0, 0, 0) != 0 ||
+        status <= 0)
+        return -1;
+    *id_out = (uint32_t)status;
+    return 0;
+}
+
+int drm_kms_fb_destroy(uint32_t card, uint32_t id)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+
+    if (card != 0 || !drm_kms_ready())
+        return -1;
+    args[0] = card;
+    args[1] = id;
+    if (drm_call_once(DRM_RPC_OP_FB_DESTROY, args, &status, 0, 0, 0) != 0 ||
+        status != 0)
+        return -1;
+    return 0;
+}
+
+int drm_kms_fb_info(uint32_t card, uint32_t id, struct sys_drm_fb_info *out)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+    uint32_t got = 0;
+
+    if (!out || card != 0 || !drm_kms_ready())
+        return 0;
+    args[0] = card;
+    args[1] = id;
+    if (drm_call_once(DRM_RPC_OP_FB_INFO, args, &status, out, sizeof(*out),
+                      &got) != 0 || status != 1 || got < sizeof(*out))
+        return 0;
+    return 1;
+}
+
+int drm_kms_fb_map(uint32_t card, uint32_t id, uint32_t *virt_out)
+{
+    struct sys_drm_fb_info fi;
+    uint64_t phys;
+    uint32_t virt = 0;
+
+    if (!virt_out || card != 0 || !drm_kms_ready())
+        return -1;
+    if (!drm_kms_fb_info(card, id, &fi) || fi.size == 0)
+        return -1;
+    phys = (uint64_t)fi.phys_lo | ((uint64_t)fi.phys_hi << 32);
+    if (proc_user_map_phys_current(phys, fi.size, &virt) != 0)
+        return -1;
+    *virt_out = virt;
+    return 0;
+}
+
+int drm_kms_fb_unmap(uint32_t card, uint32_t id, uint32_t virt)
+{
+    struct sys_drm_fb_info fi;
+    uint32_t pages;
+
+    if (card != 0 || virt == 0 || !drm_kms_ready())
+        return -1;
+    if (!drm_kms_fb_info(card, id, &fi) || fi.size == 0)
+        return -1;
+    pages = (fi.size + 4095u) / 4096u;
+    return proc_user_unmap_shared(proc_current_pid(), virt, pages) == 0
+               ? 0 : -1;
+}
+
+int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+
+    if (card != 0 || !drm_kms_ready())
+        return -1;
+    args[0] = card;
+    args[1] = id;
+    args[2] = flags;
+    if (drm_call_once(DRM_RPC_OP_FLIP, args, &status, 0, 0, 0) != 0 ||
+        status != 0)
+        return -1;
+    return 0;
+}

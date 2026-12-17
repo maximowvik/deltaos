@@ -33,9 +33,9 @@
   `smptest`, `proctest`, `kthreadtest`, `deltafstest`, `deltaipctest`,
   `deltatest`, `devtest`, `inputtest`, `iptest`, `posixtest`, `syscalltest`,
   `threads`, `userfork`, `vfstest`, `lxmodtest`, `lxtypetest`, `usrdrvtest`,
-  `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`, `heap`,
-  `exc`, `dmesg`, `fonts`, `fonttest`, `drivers`, `usb`, `mouse`,
-  `refresh [hz]`, `acpi`, `fault [div0|gp|pf]`; `0`/`q` — выход), а
+  `drmtest`, `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`,
+  `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drm`, `drivers`, `usb`,
+  `mouse`, `refresh [hz]`, `fault [div0|gp|pf]`; `0`/`q` — выход), а
   `./testmenu.elf <test|диагностика>` выполняет один пункт и возвращает
   управление shell. Исходники наборов лежат в `programs/testmenu/suites/*.c`
   (включаются через `suite_*.c`); helper-режимы `--execchild`/`--msgchild`
@@ -291,7 +291,16 @@ deltaos> ./nano.elf /notes.txt
 | 129 | `SYS_SET_PROG_ARGS` | `(const char *args) → 0/-1` | Задать аргументы для следующего self-spawn/exec (`delta_set_prog_args`) |
 | 130–133 | `SYS_USERDRV_*` | — | user-space драйверы: регистрация, загрузка, выгрузка, информация |
 | 134–137 | `SYS_LXMOD_*` | — | Linux-совместимые модули (lcompat) |
-| 154 | `SYS_SHELL_INFO` | `(const char *cmd) → 1/0` | Диагностика/отладка для `testmenu.elf`: `sched`, `smp`, `proc`, `vmem`, `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drivers`, `usb`, `mouse`, `refresh [hz]`, `acpi info`, `fault div0|gp|pf` |
+| 154 | `SYS_SHELL_INFO` | `(const char *cmd) → 1/0` | Диагностика/отладка для `testmenu.elf`: `sched`, `smp`, `proc`, `vmem`, `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drivers`, `usb`, `mouse`, `refresh [hz]`, `fault div0|gp|pf` |
+| 155 | `SYS_DRM_INFO` | `(card, struct sys_drm_info *) → 1/0` | Информация о card0 (RPC к внешнему `drm-kms`) и возможностях (`delta_drm_info`) |
+| 156 | `SYS_DRM_MODE_GET` | `(card, index, struct sys_drm_mode *) → 1/0` | Список режимов DRM/KMS (`delta_drm_mode_get`) |
+| 157 | `SYS_DRM_SET_MODE` | `(card, const struct sys_drm_mode_req *) → 0/-1` | Mode setting через внешний `drm-kms` (Bochs VBE) (`delta_drm_set_mode`) |
+| 158 | `SYS_DRM_FB_CREATE` | `(card, const struct sys_drm_fb_req *) → id/-1` | Выделить scanout-буфер в VRAM (`delta_drm_fb_create`) |
+| 159 | `SYS_DRM_FB_DESTROY` | `(card, id) → 0/-1` | Освободить буфер (`delta_drm_fb_destroy`) |
+| 160 | `SYS_DRM_FB_INFO` | `(card, id, struct sys_drm_fb_info *) → 1/0` | Геометрия, offset, phys и флаги буфера (`delta_drm_fb_info`) |
+| 161 | `SYS_DRM_FB_MAP` | `(card, id) → user virt / 0` | Отобразить VRAM-буфер в процесс — direct GPU access (`delta_drm_fb_map`) |
+| 162 | `SYS_DRM_FB_UNMAP` | `(card, id, addr) → 0/-1` | Снять отображение буфера (`delta_drm_fb_unmap`) |
+| 163 | `SYS_DRM_FLIP` | `(card, id, flags) → 0/-1` | Page flip через VBE `Y_OFFSET` (`delta_drm_flip`) |
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
@@ -299,12 +308,21 @@ deltaos> ./nano.elf /notes.txt
 Приглашение shell показывает текущий том и каталог: `[sda1:/] deltaos> `
 (длинный путь слева укорачивается как `[...tail] deltaos> `).
 
+Встроенные команды оболочки: `ls`, `lsblk`, `lsusb`, `pwd`, `cd`, `mkdir`,
+`touch`, `cat`, `rm`, `rm -rf`, `cp SRC DST`, `mv SRC DST`,
+`rename OLD NEW`, `mkfs`, `date [+FORMAT]`, `dmesg`, `power off|reboot|sleep`,
+`clear`, `help`; также запускаются ELF-программы. `cp`/`mv`/`rename` —
+команды `kernel/shell.c` поверх `fs_read_file_full()`/`fs_write_file_full()`/
+`fs_rename_path()`; `dmesg` выводит полный журнал загрузки, boot-самотеста
+и жизненного цикла программ (`[prog] ...`). Диагностическая команда
+`acpi info` удалена.
+
 Программа решает prompt, редактирование строки, историю (10 записей),
 разбор и запуск команд, а привилегированные команды выполняет kernel-бэкенд
 `kernel/shell.c` (`shell_boot`/`shell_run_command`) через `SYS_SHELL_INIT` и
 `SYS_SHELL_CMD`. Диагностические/тестовые команды из shell убраны и вынесены
-в `programs/testmenu.elf`; ядро отдаёт их вывод через `SYS_SHELL_INFO`
-(`shell_info_execute`). Если ELF недоступен (например, медиа без
+в `programs/testmenu.elf` (кроме встроенного `dmesg`); ядро отдаёт их вывод
+через `SYS_SHELL_INFO` (`shell_info_execute`). Если ELF недоступен (например, медиа без
 `/system/shell.elf`), ядро откатывается на компактный встроенный цикл shell
 (`shell_main`). Колесико PS/2-мыши (IntelliMouse, 4-байтные пакеты)
 прокручивает историю консоли: `SYS_UI_POLL` отдаёт накопленную дельту, а

@@ -38,6 +38,9 @@ static inline int efi_guid_eq(const efi_guid_t *a, const efi_guid_t *b)
     return 1;
 }
 
+/* 964e5b21-6459-11d2-8e39-00a0c969723b (EFI_BLOCK_IO_PROTOCOL) */
+static const efi_guid_t EFI_BLOCK_IO_PROTOCOL_GUID =
+    {0x964e5b21u, 0x6459u, 0x11d2u, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 /* 964e5b22-6459-11d2-8e39-00a0c969723b */
 static const efi_guid_t EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID =
     {0x964e5b22u, 0x6459u, 0x11d2u, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
@@ -247,6 +250,33 @@ typedef struct {
     efi_u64 revision;
     efi_open_volume_fn open_volume;
 } efi_simple_file_system_protocol_t;
+
+typedef struct {
+    efi_u32 media_id;
+    efi_u8 removable_media;
+    efi_u8 media_present;
+    efi_u8 logical_partition;
+    efi_u8 read_only;
+    efi_u8 write_caching;
+    efi_u8 reserved[3];
+    efi_u32 block_size;
+    efi_u32 io_align;
+    efi_u64 last_block;
+} efi_block_io_media_t;
+
+struct efi_block_io_protocol;
+typedef efi_status_t (*efi_block_read_fn)(struct efi_block_io_protocol *self,
+                                          efi_u32 media_id, efi_u64 lba,
+                                          efi_u64 buffer_size, void *buffer);
+
+typedef struct efi_block_io_protocol {
+    efi_u64 revision;
+    efi_block_io_media_t *media;
+    void *reset;
+    efi_block_read_fn read_blocks;
+    void *write_blocks;
+    void *flush_blocks;
+} efi_block_io_protocol_t;
 
 typedef struct {
     efi_u64 size;

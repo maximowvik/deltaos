@@ -367,6 +367,11 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_DMA_ALLOC:
     case SYS_DRV_FB_GET:
     case SYS_DRV_FB_SET:
+    case SYS_DRV_USB_CLAIM:
+    case SYS_DRV_USB_DEVICE_ADD:
+    case SYS_DRV_USB_KEY_EVENT:
+    case SYS_DRV_USB_REPORT:
+    case SYS_GET_UPTIME_MS:
         return 1;
     default:
         return 0;

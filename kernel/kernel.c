@@ -30,6 +30,7 @@
 #include "usrdrv.h"
 #include "lcompat.h"
 #include "lcompat_types.h"
+#include "drm.h"
 #include "driverpkg.h"
 #include "drivers/filesystem/vfs.h"
 #include "drivers/filesystem/devfs.h"
@@ -613,6 +614,7 @@ static void boot_selftest_run(void)
 
     vga_clear_screen();
     boot_out("=== DeltaOS Boot Self-Test ===\n");
+    klog_append("=== DeltaOS Boot Self-Test ===\n");
     for (unsigned i = 0; i < count; i++) {
         const boot_stage_t *stage = &boot_stages[i];
         int rc = stage->probe();
@@ -632,11 +634,13 @@ static void boot_selftest_run(void)
         }
         ksnprintf(line, sizeof(line), "%s load %s\n", tag, stage->name);
         boot_out(line);
+        klog_append(line);
     }
     ksnprintf(line, sizeof(line),
               "BOOT SELF-TEST: %s (done=%u failed=%u skipped=%u)\n",
               failed ? "FAIL" : "PASS", done, failed, skipped);
     boot_out(line);
+    klog_append(line);
     if (timer_ok)
         boot_delay_ms(BOOT_SELFTEST_DISPLAY_MS);
 }
@@ -836,6 +840,14 @@ int main(void)
         }
     }
 
+    /* klog: после slab-кучи переезжаем на большой буфер (32 KiB), чтобы
+     * `dmesg` содержал полный журнал загрузки и работы программ. */
+    {
+        char *klog_buf = (char *)kmalloc(32768u);
+        if (klog_buf)
+            klog_set_storage(klog_buf, 32768u);
+    }
+
     vga_scrollback_init();
 
     /* SMP-топология (пункт 1.4.3): CPU из ACPI MADT/CPUID; per-CPU
@@ -884,14 +896,25 @@ int main(void)
     syscall_init(); /* int 0x80 для пользовательских ELF-программ */
     {
         /* Загрузочный носитель из boot_info: при загрузке с CD и
-         * подключённом HDD томом по умолчанию должен быть CD. */
+         * подключённом HDD томом по умолчанию должен быть CD. Если
+         * загрузчик положил ISO в RAM (Ventoy/GRUB), он становится
+         * загрузочным CD-томом независимо от root_dev. */
+        uint64_t rd_base = (uint64_t)info->ramdisk_addr_lo |
+                           ((uint64_t)info->ramdisk_addr_hi << 32);
         unsigned root = BOOT_ROOT_KIND(info->root_dev);
         unsigned root_kind = BLOCK_BOOT_UNKNOWN;
         unsigned root_number = BOOT_ROOT_NUMBER(info->root_dev);
         if (root == BOOT_ROOT_FLOPPY) root_kind = BLOCK_BOOT_FLOPPY;
         else if (root == BOOT_ROOT_HDD) root_kind = BLOCK_BOOT_HDD;
         else if (root == BOOT_ROOT_CD) root_kind = BLOCK_BOOT_CD;
+        if (rd_base != 0 && info->ramdisk_size != 0)
+            root_kind = BLOCK_BOOT_CD;
         block_init(root_kind, root_number);
+        if (rd_base != 0 && info->ramdisk_size != 0) {
+            if (!block_register_ramdisk(rd_base, info->ramdisk_size))
+                klog_print(KLOG_WARNING,
+                           "[block] boot ISO ramdisk registration failed\n");
+        }
     }
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'b'), "Nd"((uint16_t)0xE9));
     vfs_init();     /* VFS-слой и типизированные object_info_t (1.7.1) */
@@ -947,6 +970,7 @@ int main(void)
         klog_print(KLOG_INFO, "[video] graphics ready before shell: %ux%ux%u\n",
                    info->fb.width, info->fb.height, info->fb.bpp);
     }
+    drm_kms_init(); /* 4.1.1: card0, пул VRAM-буферов, modeset/page flip */
 
     /* The interactive shell is a separate user-space program (programs/
      * /system/shell.elf). Run it as the init process (pid 1) on the boot

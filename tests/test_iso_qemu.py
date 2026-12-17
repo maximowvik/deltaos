@@ -127,6 +127,11 @@ def check_iso_structure(iso_path, kernel_path):
           f"plain /system lacks KERNEL.BIN: {sorted(system_entries)!r}")
     check("SHELL.ELF" in system_entries,
           f"plain /system lacks SHELL.ELF: {sorted(system_entries)!r}")
+    for boot_name in ("BOOT.BIN", "BOOTX64.EFI", "ISOBOOT.BIN"):
+        check(boot_name in system_entries,
+              f"plain /system lacks {boot_name}: {sorted(system_entries)!r}")
+    check("DRIVERS" in system_entries and (system_entries["DRIVERS"][2] & 2) != 0,
+          f"plain /system lacks DRIVERS directory: {sorted(system_entries)!r}")
     extent, size, _flags = system_entries["KERNEL.BIN"]
     kernel = data[extent * SECTOR : extent * SECTOR + size]
     check(kernel == kernel_path.read_bytes(), "KERNEL.BIN in ISO /system differs from built kernel")
@@ -161,6 +166,15 @@ def check_iso_structure(iso_path, kernel_path):
                              for name, extent, size, flags in iter_directory(data, *joliet_system)}
     check({"KERNEL.BIN", "shell.elf"}.issubset(joliet_system_entries.keys()),
           f"Joliet /system lacks KERNEL.BIN/shell.elf: {sorted(joliet_system_entries)!r}")
+    for boot_name in ("BOOT.BIN", "BOOTX64.EFI", "ISOBOOT.BIN", "drivers"):
+        check(boot_name in joliet_system_entries,
+              f"Joliet /system lacks {boot_name}: {sorted(joliet_system_entries)!r}")
+    jdrv_extent, jdrv_size, jdrv_flags = joliet_system_entries["drivers"]
+    check((jdrv_flags & 2) != 0, "Joliet /system/drivers is not a directory")
+    jdrv_names = {decode_joliet(name)
+                  for name, _, _, _ in iter_directory(data, jdrv_extent, jdrv_size)}
+    check({"usb-uhci", "qemu-vga"}.issubset(jdrv_names),
+          f"Joliet /system/drivers lacks packages: {sorted(jdrv_names)!r}")
     joliet_entries = {decode_joliet(name): (extent, size, flags)
                       for name, extent, size, flags in iter_directory(data, *joliet_programs)}
     check("debug" in joliet_entries,
@@ -216,6 +230,18 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
             out = guest.type_command("ls")
             check(b"kernel.bin" in out.lower() and b"shell.elf" in out.lower(),
                   f"ISO /system listing incomplete: {out!r}")
+            check(b"drivers" in out.lower() and b"boot.bin" in out.lower() and
+                  b"isoboot.bin" in out.lower() and b"bootx64.efi" in out.lower(),
+                  f"ISO /system listing lacks drivers/boot files: {out!r}")
+            guest.type_command("cd drivers")
+            out = guest.type_command("ls")
+            check(b"usb-uhci" in out.lower() and b"qemu-vga" in out.lower(),
+                  f"ISO /system/drivers listing incomplete: {out!r}")
+            guest.type_command("cd usb-uhci")
+            out = guest.type_command("ls")
+            check(b"driver_manifest.json" in out.lower() and
+                  b"usb-uhci.drv" in out.lower(),
+                  f"ISO /system/drivers/usb-uhci listing incomplete: {out!r}")
             guest.type_command("cd /programs")
             out = guest.type_command("ls")
             check(b"debug" in out.lower(),

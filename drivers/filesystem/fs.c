@@ -57,7 +57,7 @@ typedef struct {
 
 static fs_volume_t volume_tab[FS_MAX_VOLUMES];
 static int auto_volume[BLOCK_DRIVE_COUNT] = {
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 };
 static part_table_t part_tables[BLOCK_DRIVE_COUNT];
 static int part_table_valid[BLOCK_DRIVE_COUNT];

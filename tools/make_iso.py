@@ -28,6 +28,14 @@ Joliet-дерево позволяет хранить в /programs полные 
 (deltafstest.elf и т.п.), а PVD-дерево остаётся корректным plain 8.3 для
 совместимости. Драйвер DeltaOS (drivers/filesystem/iso9660.c) предпочитает
 SVD и видит длинные имена.
+
+В /system попадают KERNEL.BIN, shell.elf, delta-driver.elf, шрифты,
+загрузочные файлы (BOOT.BIN, ISOBOOT.BIN, BOOTX64.EFI) и внешние пакеты
+драйверов /system/drivers/<name>/... (--drivers-dir). В ISOBOOT.BIN
+патчится не только LBA/размер ядра, но и общее число CD-секторов ISO
+(сигнатура 0xDEADBE03): BIOS-загрузчик читает весь ISO в RAM как
+резервный корневой диск для загрузки через Ventoy/GRUB (memdisk), когда
+ATAPI CD недоступен.
 """
 
 import argparse
@@ -56,6 +64,7 @@ KERNEL_SECTOR = BOOT_IMAGE_SECTOR + 1  # boot image занимает ровно 
 
 KERNEL_LBA_MAGIC = 0xDEADBE01
 KERNEL_SECTORS_MAGIC = 0xDEADBE02
+ISO_SECTORS_MAGIC = 0xDEADBE03
 
 # Платформа EFI в заголовке секции El Torito; образ --efi-image кладётся
 # после программ (LBA зависит от размера ядра и числа программ).
@@ -313,7 +322,8 @@ def fail(message):
     return 1
 
 
-def patched_boot_image(boot_image, kernel_lba, kernel_sectors):
+def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
+                       iso_sectors=None):
     image = bytearray(boot_image)
 
     def replace_once(magic, value, what):
@@ -329,12 +339,15 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors):
 
     replace_once(KERNEL_LBA_MAGIC, kernel_lba, "LBA ядра")
     replace_once(KERNEL_SECTORS_MAGIC, kernel_sectors, "числа секторов ядра")
+    if iso_sectors is not None:
+        replace_once(ISO_SECTORS_MAGIC, iso_sectors, "числа CD-секторов ISO")
     return bytes(image)
 
 
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               debug_programs=None, system_shell=None, system_driver=None,
-              drivers_conf=None, system_fonts=None):
+              drivers_conf=None, system_fonts=None, driver_packages=None,
+              system_boot_files=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -473,6 +486,15 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         conf_extent = next_sector
         next_sector += (len(drivers_conf) + SECTOR - 1) // SECTOR
 
+    boot_file_entries = []
+    boot_plain_used = set()
+    for bname, bdata in sorted(system_boot_files or [], key=lambda item: item[0]):
+        if not bname or "/" in bname or "\\" in bname:
+            raise ValueError(f"недопустимое имя системного файла: {bname!r}")
+        extent = next_sector
+        next_sector += (len(bdata) + SECTOR - 1) // SECTOR
+        boot_file_entries.append((bname, bdata, extent))
+
     font_entries = []
     for name, data in sorted(system_fonts or [], key=lambda item: item[0]):
         if not name or "/" in name or "\\" in name:
@@ -482,6 +504,91 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     for name, data in font_entries:
         font_extents.append(next_sector)
         next_sector += (len(data) + SECTOR - 1) // SECTOR
+
+    # Внешние пакеты драйверов: /system/drivers/<pkg>/<files>.
+    drv_entries = []
+    drv_plain_lba = drv_plain_size = 0
+    drv_joliet_lba = drv_joliet_size = 0
+    if driver_packages:
+        used_drv_plain = set()
+        for pkg_name, files in sorted(driver_packages, key=lambda item: item[0]):
+            if not pkg_name or "/" in pkg_name or "\\" in pkg_name or \
+               pkg_name in (".", ".."):
+                raise ValueError(f"недопустимое имя пакета драйвера: {pkg_name!r}")
+            try:
+                pkg_name.encode("ascii")
+            except UnicodeEncodeError:
+                raise ValueError(f"имя пакета драйвера не ASCII: {pkg_name!r}")
+            pkg_plain_name = plain_iso_name(pkg_name, used_drv_plain)
+            used_file_plain = set()
+            seen_files = set()
+            pfiles = []
+            for fname, data in sorted(files, key=lambda item: item[0]):
+                if not fname or "/" in fname or "\\" in fname or \
+                   fname in (".", ".."):
+                    raise ValueError(f"недопустимое имя файла пакета: {fname!r}")
+                if fname in seen_files:
+                    raise ValueError(f"дубликат файла пакета {pkg_name}: {fname}")
+                seen_files.add(fname)
+                try:
+                    fname.encode("ascii")
+                except UnicodeEncodeError:
+                    raise ValueError(f"имя файла пакета не ASCII: {fname!r}")
+                pname = plain_iso_name(fname, used_file_plain)
+                extent = next_sector
+                next_sector += (len(data) + SECTOR - 1) // SECTOR
+                pfiles.append((fname, pname, data, extent))
+            dummy_pkg_plain = [
+                directory_record(0, SECTOR, 2, b"\x00", date7),
+                directory_record(0, SECTOR, 2, b"\x01", date7),
+            ] + [
+                directory_record(ext, len(data), 0, pname, date7)
+                for _, pname, data, ext in pfiles
+            ]
+            dummy_pkg_joliet = [
+                directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+                directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+            ] + [
+                directory_record(ext, len(data), 0, ucs2be(fname), date7)
+                for fname, _, data, ext in pfiles
+            ]
+            pplain_size = len(pack_directory(dummy_pkg_plain))
+            pjoliet_size = len(pack_directory(dummy_pkg_joliet))
+            pplain_lba = next_sector
+            next_sector += pplain_size // SECTOR
+            pjoliet_lba = next_sector
+            next_sector += pjoliet_size // SECTOR
+            drv_entries.append({
+                "name": pkg_name,
+                "plain_name": pkg_plain_name,
+                "files": pfiles,
+                "plain_lba": pplain_lba,
+                "plain_size": pplain_size,
+                "joliet_lba": pjoliet_lba,
+                "joliet_size": pjoliet_size,
+            })
+        dummy_drv_plain = [
+            directory_record(0, SECTOR, 2, b"\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x01", date7),
+        ] + [
+            directory_record(e["plain_lba"], e["plain_size"], 2,
+                             e["plain_name"], date7)
+            for e in drv_entries
+        ]
+        dummy_drv_joliet = [
+            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+        ] + [
+            directory_record(e["joliet_lba"], e["joliet_size"], 2,
+                             ucs2be(e["name"]), date7)
+            for e in drv_entries
+        ]
+        drv_plain_size = len(pack_directory(dummy_drv_plain))
+        drv_plain_lba = next_sector
+        next_sector += drv_plain_size // SECTOR
+        drv_joliet_size = len(pack_directory(dummy_drv_joliet))
+        drv_joliet_lba = next_sector
+        next_sector += drv_joliet_size // SECTOR
 
     efi_lba = None
     if efi_image is not None:
@@ -504,6 +611,10 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             (plain_iso_name("delta-driver.elf", system_plain_used),
              driver_extent, len(system_driver))
         )
+    for bname, bdata, ext in boot_file_entries:
+        system_plain_names.append(
+            (plain_iso_name(bname, boot_plain_used), ext, len(bdata))
+        )
     system_joliet_names = [("KERNEL.BIN", kernel_lba, len(kernel))]
     if system_shell is not None:
         system_joliet_names.append(("shell.elf", shell_extent, len(system_shell)))
@@ -511,8 +622,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         system_joliet_names.append(
             ("delta-driver.elf", driver_extent, len(system_driver))
         )
+    for bname, bdata, ext in boot_file_entries:
+        system_joliet_names.append((bname, ext, len(bdata)))
 
     has_fonts = bool(font_entries)
+    has_drv = bool(drv_entries)
     dummy_system_plain = [
         directory_record(0, SECTOR, 2, b"\x00", date7),
         directory_record(0, SECTOR, 2, b"\x01", date7),
@@ -533,6 +647,13 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         )
         dummy_system_joliet.append(
             directory_record(0, SECTOR, 2, ucs2be("fonts"), date7)
+        )
+    if has_drv:
+        dummy_system_plain.append(
+            directory_record(0, SECTOR, 2, b"DRIVERS", date7)
+        )
+        dummy_system_joliet.append(
+            directory_record(0, SECTOR, 2, ucs2be("drivers"), date7)
         )
     system_plain_lba = next_sector
     system_plain_size = len(pack_directory(dummy_system_plain))
@@ -730,11 +851,73 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             directory_record(fonts_joliet_lba, fonts_joliet_size, 2,
                              ucs2be("fonts"), date7)
         )
+    if has_drv:
+        system_plain_records.append(
+            directory_record(drv_plain_lba, drv_plain_size, 2,
+                             b"DRIVERS", date7)
+        )
+        system_joliet_records.append(
+            directory_record(drv_joliet_lba, drv_joliet_size, 2,
+                             ucs2be("drivers"), date7)
+        )
     system_plain_bytes = pack_directory(system_plain_records)
     system_joliet_bytes = pack_directory(system_joliet_records)
     if len(system_plain_bytes) != system_plain_size or \
        len(system_joliet_bytes) != system_joliet_size:
         raise ValueError("размер каталога /system изменился при сборке")
+
+    drv_plain_bytes = b""
+    drv_joliet_bytes = b""
+    drv_pkg_bytes = []
+    if has_drv:
+        drv_plain_records = [
+            directory_record(drv_plain_lba, drv_plain_size, 2, b"\x00", date7),
+            directory_record(system_plain_lba, system_plain_size, 2,
+                             b"\x01", date7),
+        ] + [
+            directory_record(e["plain_lba"], e["plain_size"], 2,
+                             e["plain_name"], date7)
+            for e in drv_entries
+        ]
+        drv_joliet_records = [
+            directory_record(drv_joliet_lba, drv_joliet_size, 2,
+                             b"\x00\x00", date7),
+            directory_record(system_joliet_lba, system_joliet_size, 2,
+                             b"\x00\x01", date7),
+        ] + [
+            directory_record(e["joliet_lba"], e["joliet_size"], 2,
+                             ucs2be(e["name"]), date7)
+            for e in drv_entries
+        ]
+        drv_plain_bytes = pack_directory(drv_plain_records)
+        drv_joliet_bytes = pack_directory(drv_joliet_records)
+        if len(drv_plain_bytes) != drv_plain_size or \
+           len(drv_joliet_bytes) != drv_joliet_size:
+            raise ValueError("размер каталога /system/drivers изменился при сборке")
+        for e in drv_entries:
+            pkg_plain_records = [
+                directory_record(e["plain_lba"], e["plain_size"], 2,
+                                 b"\x00", date7),
+                directory_record(drv_plain_lba, drv_plain_size, 2,
+                                 b"\x01", date7),
+            ] + [
+                directory_record(ext, len(data), 0, pname, date7)
+                for _, pname, data, ext in e["files"]
+            ]
+            pkg_joliet_records = [
+                directory_record(e["joliet_lba"], e["joliet_size"], 2,
+                                 b"\x00\x00", date7),
+                directory_record(drv_joliet_lba, drv_joliet_size, 2,
+                                 b"\x00\x01", date7),
+            ] + [
+                directory_record(ext, len(data), 0, ucs2be(fname), date7)
+                for fname, _, data, ext in e["files"]
+            ]
+            pb = pack_directory(pkg_plain_records)
+            jb = pack_directory(pkg_joliet_records)
+            if len(pb) != e["plain_size"] or len(jb) != e["joliet_size"]:
+                raise ValueError("размер каталога пакета драйвера изменился при сборке")
+            drv_pkg_bytes.append((e, pb, jb))
 
     fonts_plain_bytes = b""
     fonts_joliet_bytes = b""
@@ -824,7 +1007,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             len(efi_image) if efi_image is not None else None,
         ),
     )
-    patched = patched_boot_image(boot_image, kernel_lba, kernel_sectors)
+    patched = patched_boot_image(boot_image, kernel_lba, kernel_sectors,
+                                 total_sectors)
     put_sector(BOOT_IMAGE_SECTOR, patched)
     put_sector(kernel_lba, kernel)
     put_sector(system_plain_lba, system_plain_bytes)
@@ -842,6 +1026,16 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         put_sector(conf_extent, drivers_conf)
         put_sector(etc_plain_lba, etc_plain_bytes)
         put_sector(etc_joliet_lba, etc_joliet_bytes)
+    for bname, bdata, ext in boot_file_entries:
+        put_sector(ext, bdata)
+    if has_drv:
+        put_sector(drv_plain_lba, drv_plain_bytes)
+        put_sector(drv_joliet_lba, drv_joliet_bytes)
+        for e, pb, jb in drv_pkg_bytes:
+            put_sector(e["plain_lba"], pb)
+            put_sector(e["joliet_lba"], jb)
+            for _, _, data, ext in e["files"]:
+                put_sector(ext, data)
     if has_programs:
         put_sector(plain_dir_lba, plain_prog_bytes)
         put_sector(joliet_dir_lba, joliet_prog_bytes)
@@ -893,6 +1087,18 @@ def main(argv=None):
         help="файл шрифта .dfnt для /system/fonts/<имя> (можно повторять)",
     )
     parser.add_argument(
+        "--drivers-dir",
+        default=None,
+        help="каталог пакетов драйверов (подкаталоги с файлами) для /system/drivers",
+    )
+    parser.add_argument(
+        "--system-boot-file",
+        action="append",
+        default=[],
+        metavar="DEST=SRC",
+        help="файл загрузчика SRC в /system/DEST (можно повторять)",
+    )
+    parser.add_argument(
         "--program",
         action="append",
         default=[],
@@ -940,6 +1146,26 @@ def main(argv=None):
         for font_path in args.system_font:
             path = Path(font_path)
             system_fonts.append((path.name, path.read_bytes()))
+        system_boot_files = []
+        for spec in args.system_boot_file:
+            if "=" not in spec:
+                return fail(f"--system-boot-file: ожидается DEST=SRC, получено {spec!r}")
+            dest_name, src_path = spec.split("=", 1)
+            if not dest_name or "/" in dest_name or "\\" in dest_name:
+                return fail(f"--system-boot-file: недопустимое имя {dest_name!r}")
+            system_boot_files.append((dest_name, Path(src_path).read_bytes()))
+        driver_packages = []
+        if args.drivers_dir:
+            drivers_root = Path(args.drivers_dir)
+            if not drivers_root.is_dir():
+                return fail(f"--drivers-dir: нет каталога {drivers_root}")
+            for pkg_dir in sorted(p for p in drivers_root.iterdir() if p.is_dir()):
+                files = []
+                for f in sorted(p for p in pkg_dir.iterdir() if p.is_file()):
+                    if f.name == "package.stamp":
+                        continue
+                    files.append((f.name, f.read_bytes()))
+                driver_packages.append((pkg_dir.name, files))
         programs = []
         for program_path in args.program:
             path = Path(program_path)
@@ -954,7 +1180,8 @@ def main(argv=None):
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
                         debug_programs, system_shell, system_driver,
-                        drivers_conf, system_fonts)
+                        drivers_conf, system_fonts, driver_packages,
+                        system_boot_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

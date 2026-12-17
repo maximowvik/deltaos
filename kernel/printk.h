@@ -15,9 +15,10 @@
  *      посимвольно в debugcon (порт 0xE9) через заменяемый backend
  *      klog_putchar() и одновременно складывают байты в кольцевой журнал.
  *      Работает до инициализации VGA и в контексте panic()/исключений.
- *   3. Журнал: фиксированное кольцо в BSS (KLOG_RING_SIZE байт), старые
- *      байты перезаписываются; просмотр — klog_copy()/klog_dump() (shell
- *      `dmesg`).
+ *   3. Журнал: ранний буфер KLOG_RING_SIZE байт в BSS; после heap_init()
+ *      ядро расширяет его через klog_set_storage() (обычно 32 КиБ). Старые
+ *      байты при переполнении перезаписываются; просмотр — klog_copy()/
+ *      klog_dump() (shell `dmesg`).
  *
  * Поддерживаемые конверсии: %c %s %d %i %u %x %X %p %% с флагами '-' и '0'
  * и десятичной шириной поля (эффективная ширина насыщается на
@@ -42,7 +43,7 @@
 
 /* Порог по умолчанию и размер кольцевого журнала. */
 #define KLOG_DEFAULT_LEVEL KLOG_INFO
-#define KLOG_RING_SIZE 4096u
+#define KLOG_RING_SIZE 1536u
 /* Ширина поля больше этого значения обрезается при разборе формата:
  * строка журнала не обязана быть шире консоли. */
 #define KLOG_MAX_WIDTH 256u
@@ -78,7 +79,7 @@ void klog_init(void);
 void klog_set_min_level(int level); /* вне 0..7 — значения зажимаются */
 int klog_get_min_level(void);
 
-/* Число байт, сейчас хранящихся в кольце (<= KLOG_RING_SIZE). */
+/* Число байт, сейчас хранящихся в кольце (<= текущей ёмкости). */
 size_t klog_len(void);
 /* Скопировать журнал от старых байт к новым в dst (не более cap-1 байт +
  * NUL при cap>0). Возврат — фактически скопировано. dst==NULL -> 0. */
@@ -100,5 +101,13 @@ int kprintk(const char *fmt, ...);
 /* Форматированный вывод с фильтром уровня (level зажимается в 0..7).
  * Отфильтрованное сообщение возвращает 0 и никуда не пишется. */
 int klog_print(int level, const char *fmt, ...);
+
+/* Unfiltered one-call append used for user-program lifecycle logs. */
+int klog_write(const char *s);
+/* Append text only to the klog ring (no debugcon side effect). */
+void klog_append(const char *s);
+/* Switch the ring to a larger caller-owned (heap) buffer, migrating the
+ * existing log in chronological order. Used once after heap_init(). */
+void klog_set_storage(char *buffer, size_t capacity);
 
 #endif /* KERNEL_PRINTK_H */

@@ -6,7 +6,7 @@ Scenarios:
     built-in kernel drivers only;
   * valid package: qemu-vga + okdrv (разрешён в /etc/drivers.conf) loaded
     at boot; отсутствующие устройства пропускаются; okdrv виден через
-    `drivers` (count=8) и /system/delta-driver.elf;
+    `drivers` (count=10) и /system/delta-driver.elf;
   * legacy package: manifest.json (без driver_manifest.json) загружается
     как fallback;
   * broken manifest / broken ELF -> BSOD DRIVER_PACKAGE_INVALID (0xC0);
@@ -152,12 +152,14 @@ def scenario_valid(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=8" in out,
+        check(b"DRIVERS: count=10" in out,
               f"system+test packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"okdrv metadata/state missing: {out!r}")
         check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
               f"qemu-vga missing from drivers: {out!r}")
+        check(b"drm-kms 1.0.0 type=2 state=RUNNING" in out,
+              f"drm-kms external driver missing from drivers: {out!r}")
         check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
               f"absent qemu-ac97 must not be loaded: {out!r}")
         check(b"vboxguest 1.0.0 type=0 state=STOPPED" in out,
@@ -236,7 +238,7 @@ def scenario_legacy(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=8" in out,
+        check(b"DRIVERS: count=10" in out,
               f"legacy manifest package not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"legacy manifest metadata/state missing: {out!r}")

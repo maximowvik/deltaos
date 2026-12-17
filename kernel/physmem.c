@@ -272,6 +272,16 @@ bool physmem_init(void)
     physmem_init_regions(regions, count, kernel_start, kernel_end,
                          bitmap_phys, (uint8_t *)(uintptr_t)bitmap_phys,
                          bitmap_bytes);
+    /* RAM-диск с образом загрузочного ISO (BIOS/Ventoy): его страницы
+     * должны оставаться занятыми до конца работы системы. */
+    if (g_ready && info->ramdisk_size != 0 &&
+        (info->ramdisk_addr_lo != 0 || info->ramdisk_addr_hi != 0)) {
+        uint64_t rd_base = (uint64_t)info->ramdisk_addr_lo |
+                           ((uint64_t)info->ramdisk_addr_hi << 32);
+        uint64_t rd_size = info->ramdisk_size;
+        if (rd_base != 0 && rd_size <= UINT64_MAX - rd_base)
+            reserve_range(rd_base, rd_base + rd_size);
+    }
     return g_ready;
 }
 

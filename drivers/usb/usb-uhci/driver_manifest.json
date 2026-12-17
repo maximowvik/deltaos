@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "usb-uhci",
+  "version": "1.0.0",
+  "binary": "usb-uhci.drv",
+  "type": "input",
+  "max_restarts": 0,
+  "description": "External USB 1.1 UHCI host driver"
+}

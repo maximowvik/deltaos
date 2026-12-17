@@ -133,12 +133,14 @@ def scenario_audio_video(directory, base):
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
 
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=7" in out,
-              f"expected seven system drivers: {out!r}")
+        check(b"DRIVERS: count=8" in out,
+              f"expected eight system drivers: {out!r}")
         check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
               f"qemu-vga not running: {out!r}")
         check(b"qemu-ac97 1.0.0 type=3 state=RUNNING" in out,
               f"qemu-ac97 not running: {out!r}")
+        check(b"drm-kms 1.0.0 type=2 state=RUNNING" in out,
+              f"drm-kms external driver not running: {out!r}")
         for pkg, typ in (("vboxguest", 0), ("vboxvideo", 2),
                          ("intel-hda", 3), ("es1371", 3), ("sb16", 3)):
             check(f"{pkg} 1.0.0 type={typ} state=STOPPED".encode() in out,
@@ -203,12 +205,14 @@ def scenario_no_audio(directory, base):
             check(f"DELTA-DRIVER: skip {pkg} (device not present)".encode() in data,
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=7" in out,
-              f"expected seven system drivers without AC97: {out!r}")
+        check(b"DRIVERS: count=8" in out,
+              f"expected eight system drivers without AC97: {out!r}")
         check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
               f"absent qemu-ac97 should be stopped: {out!r}")
         check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
               f"qemu-vga should stay running: {out!r}")
+        check(b"drm-kms 1.0.0 type=2 state=RUNNING" in out,
+              f"drm-kms external driver should stay running: {out!r}")
         print("PASS: qemu-ac97 absent -> boot continues; qemu-vga active",
               flush=True)
     finally:

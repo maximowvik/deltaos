@@ -31,7 +31,9 @@ __attribute__((weak)) void klog_putchar(char c)
 
 /* --- Кольцевой журнал -------------------------------------------------- */
 
-static char klog_ring[KLOG_RING_SIZE];
+static char klog_static_ring[KLOG_RING_SIZE];
+static char *klog_ring = klog_static_ring;
+static size_t klog_cap = KLOG_RING_SIZE;
 static size_t klog_ring_head;    /* индекс следующей записи */
 static size_t klog_ring_len;     /* сколько байт сейчас хранится */
 static size_t klog_ring_dropped; /* сколько байт перезаписано старыми */
@@ -49,16 +51,20 @@ static int klog_clamp_level(int level)
 /* Старт самой старой записи: head всегда указывает за последней. */
 static size_t klog_ring_start(void)
 {
-    return (klog_ring_head + KLOG_RING_SIZE - klog_ring_len) % KLOG_RING_SIZE;
+    if (!klog_cap)
+        return 0;
+    return (klog_ring_head + klog_cap - klog_ring_len) % klog_cap;
 }
 
 static void klog_ring_putc(char c)
 {
     if (c == '\0')
         return; /* NUL в журнал не кладём: его нельзя скопировать строкой */
+    if (!klog_ring || !klog_cap)
+        return;
     klog_ring[klog_ring_head] = c;
-    klog_ring_head = (klog_ring_head + 1) % KLOG_RING_SIZE;
-    if (klog_ring_len < KLOG_RING_SIZE)
+    klog_ring_head = (klog_ring_head + 1) % klog_cap;
+    if (klog_ring_len < klog_cap)
         klog_ring_len++;
     else
         klog_ring_dropped++; /* только что перезаписан самый старый байт */
@@ -67,12 +73,38 @@ static void klog_ring_putc(char c)
 void klog_init(void)
 {
     size_t i;
+    klog_ring = klog_static_ring;
+    klog_cap = KLOG_RING_SIZE;
     for (i = 0; i < KLOG_RING_SIZE; i++)
-        klog_ring[i] = '\0';
+        klog_static_ring[i] = '\0';
     klog_ring_head = 0;
     klog_ring_len = 0;
     klog_ring_dropped = 0;
     klog_min_level = KLOG_DEFAULT_LEVEL;
+}
+
+void klog_set_storage(char *buffer, size_t capacity)
+{
+    size_t old_len = klog_ring_len;
+    size_t old_start;
+    size_t keep;
+    size_t drop;
+    size_t i;
+
+    if (!buffer || capacity < 2)
+        return;
+    old_start = klog_ring_start();
+    keep = old_len < capacity ? old_len : capacity;
+    drop = old_len - keep;
+    for (i = 0; i < keep; i++) {
+        size_t old_pos = (old_start + drop + i) % klog_cap;
+        buffer[i] = klog_ring[old_pos];
+    }
+    klog_ring = buffer;
+    klog_cap = capacity;
+    klog_ring_len = keep;
+    klog_ring_head = keep % capacity;
+    klog_ring_dropped += drop;
 }
 
 void klog_set_min_level(int level)
@@ -104,7 +136,7 @@ size_t klog_copy(char *dst, size_t cap)
     n = klog_ring_len < cap - 1 ? klog_ring_len : cap - 1;
     start = klog_ring_start();
     for (i = 0; i < n; i++)
-        dst[i] = klog_ring[(start + i) % KLOG_RING_SIZE];
+        dst[i] = klog_ring[(start + i) % klog_cap];
     dst[n] = '\0';
     return n;
 }
@@ -117,7 +149,7 @@ void klog_dump(klog_emit_fn emit)
         return;
     start = klog_ring_start();
     for (i = 0; i < klog_ring_len; i++)
-        emit(klog_ring[(start + i) % KLOG_RING_SIZE]);
+        emit(klog_ring[(start + i) % klog_cap]);
 }
 
 /* --- Приёмники символов форматтера ------------------------------------- */
@@ -444,6 +476,21 @@ static int kvprintk(const char *fmt, va_list ap)
     sink.count = 0;
     kformat_into(&sink, fmt, ap);
     return ksink_result(&sink);
+}
+
+int klog_write(const char *s)
+{
+    if (!s)
+        return 0;
+    return kprintk("%s", s);
+}
+
+void klog_append(const char *s)
+{
+    if (!s)
+        return;
+    while (*s)
+        klog_ring_putc(*s++);
 }
 
 int kprintk(const char *fmt, ...)

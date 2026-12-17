@@ -13,6 +13,8 @@ struct block_device {
     int present;
     int kind;              /* enum block_kind */
     int ahci_atapi;        /* BLOCK_KIND_ATAPI served by AHCI, not IDE */
+    int is_ram;            /* BLOCK_KIND_ATAPI backed by boot ISO in RAM */
+    uint32_t ram_base;     /* physical/base address of the RAM image */
     unsigned sub;          /* driver-local index */
     uint32_t sectors;
     char model[48];
@@ -92,6 +94,21 @@ static int ahci_atapi_read512(unsigned sub, uint32_t lba, void *buffer)
     return 1;
 }
 
+/* Boot ISO loaded in RAM (Ventoy/firmware): the whole image is linear
+ * memory, so a 512-byte sector is a plain copy. */
+static int ram_atapi_read512(const struct block_device *dev, uint32_t lba,
+                             void *buffer)
+{
+    const uint8_t *src;
+    if (!dev || !dev->ram_base || !dev->present ||
+        (uint64_t)lba + 1u > (uint64_t)dev->sectors)
+        return 0;
+    src = (const uint8_t *)(uintptr_t)(uint64_t)dev->ram_base +
+          (uint64_t)lba * 512u;
+    memcpy(buffer, src, 512);
+    return 1;
+}
+
 static int dispatch_read(const struct block_device *dev, uint32_t lba,
                          void *buffer)
 {
@@ -101,6 +118,8 @@ static int dispatch_read(const struct block_device *dev, uint32_t lba,
     case BLOCK_KIND_FLOPPY: return floppy_read(dev->sub, lba, buffer);
     case BLOCK_KIND_RAID:   return raid_read(dev->sub, lba, buffer);
     case BLOCK_KIND_ATAPI:
+        if (dev->is_ram)
+            return ram_atapi_read512(dev, lba, buffer);
         return dev->ahci_atapi ? ahci_atapi_read512(dev->sub, lba, buffer)
                                : atapi_read512(dev->sub, lba, buffer);
     default:                return 0;
@@ -155,7 +174,10 @@ static void assign_names(void)
         if (dev->kind == BLOCK_KIND_IDE || dev->kind == BLOCK_KIND_SATA) {
             set_name_sdx(dev->name, sd_index++);
         } else if (dev->kind == BLOCK_KIND_ATAPI) {
-            name_with_index(dev->name, "sr", sr_index++);
+            if (!dev->is_ram || !dev->name[0])
+                name_with_index(dev->name, "sr", sr_index++);
+            else
+                sr_index++;
         } else if (dev->kind == BLOCK_KIND_FLOPPY) {
             name_with_index(dev->name, "fd", dev->sub);
         } else if (dev->kind == BLOCK_KIND_RAID) {
@@ -203,6 +225,39 @@ int block_register_virtual(int kind, unsigned sub_index, uint32_t sectors,
     return -1;
 }
 
+static void ensure_init(void);
+static void assign_names(void);
+static void assign_letters(void);
+
+int block_register_ramdisk(uint64_t base, uint64_t size)
+{
+    struct block_device *dev;
+    uint64_t sectors;
+
+    ensure_init();
+    if (base == 0 || size < 2048u || (base & 0x1FFu) != 0)
+        return 0;
+    if (base > 0xFFFFFFFFULL)
+        return 0; /* kernel identity map covers the low 4 GiB only */
+    sectors = size / 512u;
+    if (sectors == 0 || sectors > 0xFFFFFFFFULL)
+        return 0;
+    dev = &devices[BLOCK_RAM_BASE];
+    dev->present = 1;
+    dev->kind = BLOCK_KIND_ATAPI;
+    dev->ahci_atapi = 0;
+    dev->is_ram = 1;
+    dev->ram_base = (uint32_t)base;
+    dev->sub = 0;
+    dev->sectors = (uint32_t)sectors;
+    copy_text(dev->model, sizeof(dev->model), "DeltaOS ISO RAM disk");
+    dev->name[0] = '\0';
+    dev->letter = 0;
+    assign_names();
+    assign_letters();
+    return 1;
+}
+
 void block_init(unsigned kind_in, unsigned number_in)
 {
     static const unsigned char ide_sd_index[BLOCK_IDE_COUNT] = {
@@ -214,6 +269,10 @@ void block_init(unsigned kind_in, unsigned number_in)
     block_initialized = 1;
     boot_kind = kind_in;
     boot_number = number_in;
+    for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
+        devices[drive].is_ram = 0;
+        devices[drive].ram_base = 0;
+    }
 
     for (drive = 0; drive < BLOCK_IDE_COUNT; ++drive) {
         struct block_device *dev = &devices[drive];
@@ -498,7 +557,11 @@ unsigned block_boot_slot(void)
     }
     if (boot_kind == BLOCK_BOOT_CD) {
         /* Booted from CD/DVD: prefer the ATAPI medium even when an HDD
-         * (e.g. an empty VDI/VMDK) is attached as drive 0. */
+         * (e.g. an empty VDI/VMDK) is attached as drive 0. A boot ISO
+         * loaded in RAM (Ventoy/firmware) takes priority over hardware. */
+        struct block_device *ramdev = &devices[BLOCK_RAM_BASE];
+        if (ramdev->present && ramdev->is_ram)
+            return BLOCK_RAM_BASE;
         for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
             struct block_device *dev = &devices[drive];
             if (dev->present && dev->kind == BLOCK_KIND_ATAPI)
@@ -528,7 +591,7 @@ int block_read2048(unsigned drive, uint32_t lba, void *buffer)
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !bytes)
         return 0;
-    if (devices[drive].kind == BLOCK_KIND_ATAPI) {
+    if (devices[drive].kind == BLOCK_KIND_ATAPI && !devices[drive].is_ram) {
         if (lba >= devices[drive].sectors / 4u) return 0;
         if (devices[drive].ahci_atapi)
             return ahci_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);

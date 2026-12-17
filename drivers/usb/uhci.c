@@ -183,6 +183,10 @@ static uint16_t g_io;
 static int g_usb_initialized;
 static int g_controller_count;
 static int g_uhci_ready;
+static int g_sys_claimed;
+static int g_sys_kbd_present;
+static unsigned g_sys_reports;
+static unsigned g_sys_keystrokes;
 static int g_kbd_attached;
 static unsigned g_kbd_addr;
 static unsigned g_kbd_ep;
@@ -200,6 +204,11 @@ struct usb_hub {
     unsigned char port_used[USB_MAX_HUB_PORTS];
 };
 
+#define USB_MAX_DEVICES 16
+
+static struct usb_device_info g_devices[USB_MAX_DEVICES];
+static unsigned g_device_count;
+
 static struct usb_hub g_hubs[USB_MAX_HUBS];
 static unsigned g_hub_count;
 static unsigned g_next_addr = 1;
@@ -211,6 +220,77 @@ static unsigned usb_alloc_addr(void)
     if (g_next_addr > 127)
         g_next_addr = 1;
     return addr;
+}
+
+static void usb_record_device(unsigned addr, int low_speed,
+                              const uint8_t dev[18],
+                              unsigned interface_class, unsigned kind)
+{
+    struct usb_device_info *info;
+
+    if (g_device_count >= USB_MAX_DEVICES)
+        return;
+    info = &g_devices[g_device_count++];
+    info->addr = addr;
+    info->vendor = (unsigned)dev[8] | ((unsigned)dev[9] << 8);
+    info->product = (unsigned)dev[10] | ((unsigned)dev[11] << 8);
+    info->interface_class = interface_class;
+    info->kind = kind;
+    info->low_speed = low_speed ? 1u : 0u;
+}
+
+/* User-space driver took over the controller. */
+void usb_claim_external(void)
+{
+    g_sys_claimed = 1;
+    g_uhci_ready = 0;
+    g_kbd_attached = 0;
+    g_hub_count = 0;
+    g_device_count = 0;
+    g_sys_kbd_present = 0;
+    g_sys_reports = 0;
+    g_sys_keystrokes = 0;
+    g_next_addr = 1;
+    usb_keyboard_reset();
+}
+
+int usb_external_claimed(void)
+{
+    return g_sys_claimed;
+}
+
+int usb_external_add_device(unsigned addr, unsigned vendor, unsigned product,
+                            unsigned interface_class, unsigned kind,
+                            unsigned low_speed)
+{
+    struct usb_device_info *info;
+
+    if (g_device_count >= USB_MAX_DEVICES)
+        return 0;
+    info = &g_devices[g_device_count++];
+    info->addr = addr;
+    info->vendor = vendor;
+    info->product = product;
+    info->interface_class = interface_class;
+    info->kind = (kind == USB_DEVICE_KEYBOARD) ? USB_DEVICE_KEYBOARD :
+                 (kind == USB_DEVICE_HUB      ? USB_DEVICE_HUB      :
+                                                USB_DEVICE_UNKNOWN);
+    info->low_speed = low_speed ? 1u : 0u;
+    if (info->kind == USB_DEVICE_KEYBOARD)
+        g_sys_kbd_present = 1;
+    if (info->kind == USB_DEVICE_HUB && g_hub_count < USB_MAX_HUBS)
+        g_hub_count++;
+    return 1;
+}
+
+void usb_external_note_report(void)
+{
+    g_sys_reports++;
+}
+
+void usb_external_note_key(void)
+{
+    g_sys_keystrokes++;
 }
 
 static uint32_t td_status_active(int in)
@@ -497,6 +577,7 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
     unsigned cfg_len;
     unsigned total;
     unsigned iface = 0;
+    unsigned iface_class = 0;
     unsigned ep = 0;
     unsigned ep_maxp = 0;
     int kbd_iface = 0;
@@ -562,6 +643,7 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
             break;
         if (dtype == 4) { /* interface */
             iface = cfg[off + 2];
+            iface_class = cfg[off + 5];
             kbd_iface = (cfg[off + 5] == 3 && cfg[off + 6] == 1 &&
                          cfg[off + 7] == 1);
             hub_iface = (cfg[off + 5] == 9);
@@ -621,6 +703,8 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
         barrier();
 
         usb_keyboard_attach();
+        usb_record_device(addr, low_speed, dev, iface_class,
+                          USB_DEVICE_KEYBOARD);
         if (dev_maxp_out)
             *dev_maxp_out = maxp;
         return USB_DEV_KEYBOARD;
@@ -647,6 +731,7 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
             wait_ms = 500;
         usb_delay_ms(wait_ms);
 
+        usb_record_device(addr, low_speed, dev, iface_class, USB_DEVICE_HUB);
         if (dev_maxp_out)
             *dev_maxp_out = maxp;
         if (hub_nports_out)
@@ -745,6 +830,15 @@ void usb_init(void)
     g_kbd_attached = 0;
     g_kbd_addr = g_kbd_ep = g_kbd_maxp = 0;
     g_hub_count = 0;
+    g_device_count = 0;
+    for (unsigned i = 0; i < USB_MAX_DEVICES; i++) {
+        g_devices[i].addr = 0;
+        g_devices[i].vendor = 0;
+        g_devices[i].product = 0;
+        g_devices[i].interface_class = 0;
+        g_devices[i].kind = USB_DEVICE_UNKNOWN;
+        g_devices[i].low_speed = 0;
+    }
     g_next_addr = 1;
     g_next_hub_poll_tick = timer_get_ticks() + 250u;
 
@@ -825,7 +919,7 @@ void usb_poll(void)
     uint32_t status, actual;
     uint8_t report[8];
 
-    if (!g_uhci_ready)
+    if (g_sys_claimed || !g_uhci_ready)
         return;
     usb_hubs_poll_due();
     if (!g_kbd_attached)
@@ -872,11 +966,15 @@ int usb_controller_count(void)
 
 int usb_keyboard_present(void)
 {
+    if (g_sys_claimed)
+        return g_sys_kbd_present;
     return usb_keyboard_ready();
 }
 
 int usb_keyboard_poll_key(int *key, unsigned *mods)
 {
+    if (g_sys_claimed)
+        return 0;
     usb_poll();
     usb_keyboard_poll_repeat();
     return usb_keyboard_get_key(key, mods);
@@ -889,10 +987,27 @@ unsigned usb_hub_count(void)
 
 unsigned usb_keyboard_reports(void)
 {
+    if (g_sys_claimed)
+        return g_sys_reports;
     return usb_keyboard_report_count();
 }
 
 unsigned usb_keyboard_keystrokes(void)
 {
+    if (g_sys_claimed)
+        return g_sys_keystrokes;
     return usb_keyboard_keystroke_count();
+}
+
+int usb_device_count(void)
+{
+    return (int)g_device_count;
+}
+
+int usb_device_get(int index, usb_device_info_t *out)
+{
+    if (!out || index < 0 || (unsigned)index >= g_device_count)
+        return 0;
+    *out = g_devices[index];
+    return 1;
 }

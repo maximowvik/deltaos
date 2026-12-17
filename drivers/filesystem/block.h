@@ -30,7 +30,7 @@
  * only as a compatibility helper in the block layer. */
 
 #define BLOCK_SECTOR_SIZE 512u
-#define BLOCK_DRIVE_COUNT 16
+#define BLOCK_DRIVE_COUNT 17
 
 #define BLOCK_IDE_COUNT 4
 #define BLOCK_AHCI_BASE 4
@@ -39,6 +39,8 @@
 #define BLOCK_FLOPPY_COUNT 2
 #define BLOCK_RAID_BASE 14
 #define BLOCK_RAID_COUNT 2
+#define BLOCK_RAM_BASE 16      /* boot ISO RAM disk (Ventoy/firmware boot) */
+#define BLOCK_RAM_COUNT 1
 
 enum block_kind {
     BLOCK_KIND_NONE = 0,
@@ -58,6 +60,12 @@ enum block_kind {
 /* Enumerate all controllers/devices once and assign letters.
  * Idempotent; also called lazily with UNKNOWN boot info. */
 void block_init(unsigned boot_kind, unsigned boot_number);
+
+/* Register the boot ISO image loaded into RAM by the bootloader (BJOS
+ * INT13h / UEFI BlockIO). It is presented as a read-only CD/DVD-like
+ * ATAPI device (slot BLOCK_RAM_BASE) so ISO9660 mounts it without any
+ * hardware CD drive; needed when booting via Ventoy/GRUB. */
+int block_register_ramdisk(uint64_t base, uint64_t size);
 
 uint32_t block_sector_count(unsigned drive); /* 0 when absent */
 int block_present(unsigned drive);

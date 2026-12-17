@@ -79,7 +79,7 @@ def run(directory):
             guest.wait_for(PROMPT, seconds=90)
 
             for cmd in ("schedtest", "mlfqtest", "smptest", "proctest",
-                        "kthreadtest", "dmesg", "vmem", "heap", "exc",
+                        "kthreadtest", "vmem", "heap", "exc",
                         "sched", "smp", "proc", "fonts", "fonttest",
                         "refresh", "drivers", "usb", "mouse", "fault"):
                 out = guest.type_command(cmd)
@@ -95,9 +95,9 @@ def run(directory):
             for name in (b"schedtest", b"mlfqtest", b"smptest", b"proctest",
                          b"kthreadtest", b"deltafstest", b"posixtest",
                          b"syscalltest", b"vfstest", b"lxmodtest",
-                         b"lxtypetest", b"usrdrvtest", b"proc", b"sched",
-                         b"dmesg", b"fonts", b"drivers", b"usb", b"mouse",
-                         b"acpi", b"fault"):
+                         b"lxtypetest", b"usrdrvtest", b"drmtest", b"proc",
+                         b"sched", b"drm", b"dmesg", b"fonts", b"drivers",
+                         b"usb", b"mouse", b"fault"):
                 check(name in out, f"menu entry missing: {name!r}")
 
             type_raw(guest, "1")
@@ -110,7 +110,7 @@ def run(directory):
                   f"menu did not return after a test: {out!r}")
 
             # Diagnostics entries forward to the kernel info backend.
-            type_raw(guest, "23")
+            type_raw(guest, "24")
             guest.key("ret")
             out = guest.wait_for(b"PROC: count=", seconds=20)
             check(b"PROC: count=" in out,

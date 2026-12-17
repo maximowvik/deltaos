@@ -33,6 +33,8 @@ int  keyboard_is_caps_lock(void);
  * ps2.h. */
 int  keyboard_poll_key(void);
 unsigned keyboard_key_mods(void);
+/* Внешний USB-драйвер доставляет уже раскодированные события. */
+void keyboard_inject_key(int key, unsigned mods);
 int  keyboard_is_num_lock(void);
 void keyboard_set_num_lock(int on);
 void keyboard_toggle_num_lock(void);

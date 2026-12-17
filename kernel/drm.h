@@ -1,0 +1,30 @@
+#ifndef DELTA_DRM_H
+#define DELTA_DRM_H
+
+#include <stdint.h>
+
+#include "syscall.h"
+
+/* kernel/drm.h — ядро DRM/KMS-моста (TODO 4.1.1).
+ *
+ * Вся логика DRM/KMS (перечень режимов, modeset/page flip через Bochs VBE,
+ * пул VRAM-буферов) вынесена во внешний драйвер пакета
+ * /system/drivers/drm-kms/. Здесь остаётся только IPC-транспорт к нему и
+ * маппинг физического адреса буфера в адресное пространство клиента. */
+
+void drm_kms_init(void);
+int drm_kms_ready(void);
+
+int drm_kms_info(uint32_t card, struct sys_drm_info *out);
+int drm_kms_mode_get(uint32_t card, uint32_t index, struct sys_drm_mode *out);
+int drm_kms_set_mode(uint32_t card, const struct sys_drm_mode_req *req);
+
+int drm_kms_fb_create(uint32_t card, const struct sys_drm_fb_req *req,
+                      uint32_t *id_out);
+int drm_kms_fb_destroy(uint32_t card, uint32_t id);
+int drm_kms_fb_info(uint32_t card, uint32_t id, struct sys_drm_fb_info *out);
+int drm_kms_fb_map(uint32_t card, uint32_t id, uint32_t *virt_out);
+int drm_kms_fb_unmap(uint32_t card, uint32_t id, uint32_t virt);
+int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags);
+
+#endif /* DELTA_DRM_H */

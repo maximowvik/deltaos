@@ -17,6 +17,7 @@ static int g_host_current_pid = 1;
 #include "syscall.h"
 #include "usrdrv.h"
 #include "drivers/filesystem/fs.h"
+#include "printk.h"
 
 extern void user_resume_ctx(void);
 
@@ -309,6 +310,8 @@ int proc_exit(int pid, int status)
     }
 #ifndef PROC_HOST_TEST
     usrdrv_on_process_exit(pid, status);
+    klog_print(KLOG_INFO, "[prog] pid=%d exit name=%s status=%d\n",
+               p->pid, p->name, status);
 #endif
     return 0;
 }
@@ -780,6 +783,7 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
     p->page_dir = vm->pd_phys;
     p->state = PROC_STATE_READY;
     proc_irq_restore(flags);
+    klog_print(KLOG_INFO, "[prog] pid=%d start %s\n", pid, path);
     return pid;
 }
 
@@ -865,6 +869,7 @@ int proc_start_init_elf(const char *path)
     p->entry = 0;
     p->arg = 0;
     sched_current_set_space(vm, vm->pd_phys, ELF_INITIAL_FRAME_ESP);
+    klog_print(KLOG_INFO, "[prog] pid=1 start %s\n", path);
     elf_enter_user_frame(ELF_INITIAL_FRAME_ESP, vm->pd_phys, vm);
     return 0; /* not reached */
 }
@@ -991,6 +996,7 @@ int proc_user_exec_current(const char *path, unsigned drive,
     sched_current_set_space(nvm, nvm->pd_phys, ELF_INITIAL_FRAME_ESP);
     *cr3_out = nvm->pd_phys;
     *frame_out = ELF_INITIAL_FRAME_ESP;
+    klog_print(KLOG_INFO, "[prog] pid=%d exec %s\n", pid, path);
     return 0;
 }
 

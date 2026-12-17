@@ -9,6 +9,11 @@
 typedef int (*delta_driver_init_fn)(unsigned arg);
 typedef void (*delta_driver_exit_fn)(void);
 
+/* Необязательный сервисный callback: драйвер может определить
+ * delta_driver_service() (сильную функцию) для обработки входящих
+ * IPC-запросов между итерациями ожидания USRDRV_MSG_UNLOAD. */
+int delta_driver_service(void);
+
 typedef struct delta_driver_desc {
     const char *name;
     const char *version;

@@ -11,6 +11,11 @@
 extern int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
 extern void delta_yield(void);
 
+__attribute__((weak)) int delta_driver_service(void)
+{
+    return 0;
+}
+
 extern const delta_driver_desc_t delta_driver_descriptor;
 
 int delta_main(unsigned arg)
@@ -25,6 +30,7 @@ int delta_main(unsigned arg)
         return rc;
 
     for (;;) {
+        (void)delta_driver_service();
         if (delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0) >= 0)
             break;
         delta_yield();

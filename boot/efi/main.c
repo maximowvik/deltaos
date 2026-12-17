@@ -105,6 +105,155 @@ static efi_u32 gop_fb_format(const efi_graphics_output_protocol_t *gop)
     return FB_FORMAT_BGR;
 }
 
+static efi_block_io_protocol_t *block_io_for(efi_boot_services_t *bs,
+                                             efi_handle_t dev)
+{
+    efi_block_io_protocol_t *bio = 0;
+    if (!bs || !dev)
+        return 0;
+    if (EFI_ERROR(bs->handle_protocol(dev, &EFI_BLOCK_IO_PROTOCOL_GUID,
+                                      (void **)&bio)) || !bio ||
+        !bio->media || !bio->media->media_present ||
+        bio->media->block_size == 0 || !bio->read_blocks)
+        return 0;
+    return bio;
+}
+
+static int block_is_iso(efi_boot_services_t *bs, efi_block_io_protocol_t *bio)
+{
+    efi_block_io_media_t *m;
+    efi_physical_address_t buf_phys = 0;
+    unsigned char *buf;
+    efi_u64 off = 32768u;
+    efi_u32 lba;
+    efi_status_t st;
+    int ok = 0;
+
+    if (!bs || !bio || !bio->media || !bio->read_blocks)
+        return 0;
+    m = bio->media;
+    if (m->block_size == 0 || (off % m->block_size) != 0)
+        return 0;
+    lba = (efi_u32)(off / m->block_size);
+    if (EFI_ERROR(bs->allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA,
+                                     1, &buf_phys)) || !buf_phys)
+        return 0;
+    buf = (unsigned char *)(efi_u64)buf_phys;
+    st = bio->read_blocks(bio, m->media_id, lba, m->block_size, buf);
+    if (!EFI_ERROR(st) && (buf[0] == 1 || buf[0] == 2) &&
+        buf[1] == 'C' && buf[2] == 'D' && buf[3] == '0' &&
+        buf[4] == '0' && buf[5] == '1')
+        ok = 1;
+    (void)bs->free_pages(buf_phys, 1);
+    return ok;
+}
+
+static efi_block_io_protocol_t *find_iso_block_io(efi_boot_services_t *bs)
+{
+    efi_u64 count = 0;
+    efi_handle_t *handles = 0;
+    efi_block_io_protocol_t *found = 0;
+    unsigned i;
+
+    if (!bs || !bs->locate_handle_buffer)
+        return 0;
+    if (EFI_ERROR(bs->locate_handle_buffer(2 /* ByProtocol */,
+                                           &EFI_BLOCK_IO_PROTOCOL_GUID, 0,
+                                           &count, &handles)) ||
+        !handles)
+        return 0;
+    for (i = 0; i < count; i++) {
+        efi_block_io_protocol_t *bio = block_io_for(bs, handles[i]);
+        if (bio && block_is_iso(bs, bio)) {
+            found = bio;
+            break;
+        }
+    }
+    (void)bs->free_pool(handles);
+    return found;
+}
+
+static int load_iso_ramdisk(efi_boot_services_t *bs,
+                            efi_block_io_protocol_t *bio,
+                            boot_info_t *boot_info)
+{
+    efi_block_io_media_t *m;
+    efi_u64 total_size, pages, addr = 0xFFFFFFFFULL, got = 0;
+    efi_u32 block_size;
+    efi_status_t st;
+
+    if (!bs || !bio || !bio->media || !bio->read_blocks || !boot_info)
+        return 0;
+    m = bio->media;
+    block_size = m->block_size;
+    if (!block_size || !m->media_present)
+        return 0;
+    if (m->last_block >= 0xFFFFFFFFULL / block_size)
+        return 0; /* больше 4 ГиБ — не поместится в 32-битный адрес */
+    total_size = (m->last_block + 1u) * block_size;
+    if (total_size == 0 || total_size > 0xFFFFFFFFULL)
+        return 0;
+    pages = (total_size + 0xFFFu) / 0x1000u;
+    /* Ядро использует фиксированные области 0x400000..0x800000 (ELF) и
+     * 0x1000000..0x1200000 (scratch ELF_FILE_BUF); RAM-диск должен быть
+     * выше и не пересекать их. */
+    {
+        static const efi_u64 candidates[] = {
+            0x02000000ULL, 0x04000000ULL, 0x06000000ULL,
+            0x08000000ULL, 0x0C000000ULL, 0x10000000ULL
+        };
+        unsigned ci;
+        int placed = 0;
+        for (ci = 0; ci < sizeof(candidates) / sizeof(candidates[0]); ci++) {
+            addr = candidates[ci];
+            st = bs->allocate_pages(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA,
+                                    pages, &addr);
+            if (!EFI_ERROR(st) && addr == candidates[ci]) {
+                placed = 1;
+                break;
+            }
+        }
+        if (!placed) {
+            addr = 0xFFFFFFFFULL;
+            st = bs->allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA,
+                                    pages, &addr);
+            if (EFI_ERROR(st))
+                return 0;
+            if (addr >= 0x2000000ULL &&
+                addr + pages * 0x1000u <= 0x100000000ULL)
+                placed = 1;
+        }
+        if (!placed) {
+            if (addr && addr != 0xFFFFFFFFULL)
+                (void)bs->free_pages(addr, pages);
+            return 0;
+        }
+    }
+    if (addr == 0 || addr + pages * 0x1000u > 0x100000000ULL) {
+        (void)bs->free_pages(addr, pages);
+        return 0;
+    }
+    while (got < total_size) {
+        efi_u64 chunk = total_size - got;
+        efi_u64 max_chunk = 0x100000u;
+        if (chunk > max_chunk) {
+            chunk = max_chunk;
+            chunk -= chunk % block_size;
+        }
+        st = bio->read_blocks(bio, m->media_id, got / block_size, chunk,
+                              (void *)(efi_u64)(addr + got));
+        if (EFI_ERROR(st)) {
+            (void)bs->free_pages(addr, pages);
+            return 0;
+        }
+        got += chunk;
+    }
+    boot_info->ramdisk_addr_lo = (efi_u32)addr;
+    boot_info->ramdisk_addr_hi = (efi_u32)(addr >> 32);
+    boot_info->ramdisk_size = (efi_u32)total_size;
+    return 1;
+}
+
 static unsigned root_kind_from_handle(efi_boot_services_t *bs, efi_handle_t dev)
 {
     efi_device_path_t *dp = 0;
@@ -180,6 +329,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     efi_u64 total_memory = 0;
     boot_info_t *boot_info = (boot_info_t *)(efi_u64)BOOT_INFO_ADDR;
     unsigned root_kind = BOOT_ROOT_UNKNOWN;
+    efi_handle_t kernel_dev = 0;
     unsigned i;
 
     g_st = system_table;
@@ -202,7 +352,7 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
      * указывать на загрузочный USB, а ISO доступен как отдельный
      * SimpleFileSystem. Поэтому ищем на всех файловых системах UEFI. */
     {
-        efi_handle_t kernel_dev = loaded->device_handle;
+        kernel_dev = loaded->device_handle;
         efi_u64 handle_count = 0;
         efi_handle_t *handles = 0;
 
@@ -278,6 +428,20 @@ efi_u64 efi_main(efi_handle_t image_handle, efi_system_table_t *system_table)
     boot_info->firmware = BOOTINFO_FIRMWARE_UEFI;
     boot_info->root_dev = BOOT_ROOT_MAKE(root_kind, 0);
     boot_info->num_cpu = 1;
+    /* Загрузочный ISO в RAM: нужен при цепочке Ventoy/GRUB и для UEFI
+     * CD, когда ядро не видит виртуальный CD как ATAPI/AHCI. */
+    {
+        efi_block_io_protocol_t *bio = 0;
+        if (root_kind == BOOT_ROOT_CD)
+            bio = block_io_for(bs, kernel_dev);
+        if (!bio)
+            bio = find_iso_block_io(bs);
+        if (bio && load_iso_ramdisk(bs, bio, boot_info)) {
+            root_kind = BOOT_ROOT_CD;
+            boot_info->root_dev = BOOT_ROOT_MAKE(root_kind, 0);
+            dbg_char('R');
+        }
+    }
     if (gop && gop->mode && gop->mode->info &&
         gop->mode->frame_buffer_base != 0) {
         const efi_graphics_output_mode_information_t *gi = gop->mode->info;

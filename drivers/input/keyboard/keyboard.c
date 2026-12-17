@@ -7,11 +7,45 @@
 static unsigned g_event_mods;
 static volatile int g_num_lock = 0;
 
+#define KBD_EXT_QUEUE_SIZE 64
+static struct {
+    int key;
+    unsigned mods;
+} g_extq[KBD_EXT_QUEUE_SIZE];
+static volatile unsigned g_extq_head, g_extq_tail, g_extq_count;
+
+void keyboard_inject_key(int key, unsigned mods)
+{
+    if (key <= 0 || g_extq_count >= KBD_EXT_QUEUE_SIZE)
+        return;
+    g_extq[g_extq_tail].key = key;
+    g_extq[g_extq_tail].mods = mods;
+    g_extq_tail = (g_extq_tail + 1) % KBD_EXT_QUEUE_SIZE;
+    g_extq_count++;
+}
+
+static int keyboard_ext_pop(int *key, unsigned *mods)
+{
+    if (g_extq_count == 0)
+        return 0;
+    if (key)
+        *key = g_extq[g_extq_head].key;
+    if (mods)
+        *mods = g_extq[g_extq_head].mods;
+    g_extq_head = (g_extq_head + 1) % KBD_EXT_QUEUE_SIZE;
+    g_extq_count--;
+    return 1;
+}
+
 int keyboard_poll_key(void)
 {
     int key;
     unsigned mods;
 
+    if (keyboard_ext_pop(&key, &mods)) {
+        g_event_mods = mods;
+        return key;
+    }
     if (usb_keyboard_poll_key(&key, &mods)) {
         g_event_mods = mods;
         return key;

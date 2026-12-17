@@ -51,6 +51,9 @@ start:
   shl eax, 8
   or eax, 3
   mov [BOOTINFO_ADDR + 48], eax ; root_dev
+  ; Загрузить весь ISO в RAM: при загрузке через Ventoy/GRUB (memdisk)
+  ; ядро не видит виртуальный CD как ATAPI, но читает ISO9660 из RAM.
+  call load_iso_to_ram
   jmp mov_to_pm
 
 .disk_error:
@@ -93,6 +96,94 @@ load_kernel:
 %include "vbe.asm"
 %include "biosinfo.asm"
 
+; Читает весь образ ISO в RAM по адресу RAMDISK_ADDR и кладёт адрес/размер
+; в boot_info. Нужно при цепочке Ventoy/GRUB (memdisk): BIOS подменяет
+; загрузочный привод, ATAPI CD может отсутствовать, но ISO доступен через
+; INT13h как CD-сектора по 2048 байт.
+ISO_BOUNCE_SEG equ 0x0900          ; 0x9000: буфер одного CD-сектора
+RAMDISK_ADDR   equ 0x02000000      ; 32 МиБ (выше ELF_FILE_BUF 16 МиБ)
+load_iso_to_ram:
+  pushad
+  in al, 0x92                  ; A20: копирование в RAM выше 1 МиБ
+  or al, 2
+  out 0x92, al
+  mov eax, [iso_sectors]
+  test eax, eax
+  jz .out
+  lgdt [gdt_descriptor]
+  mov dword [iso_lba], 0
+  mov dword [ram_dest], RAMDISK_ADDR
+  mov dword [iso_left], eax
+  mov dword [iso_done], 0
+.loop:
+  cmp dword [iso_left], 0
+  je .done
+  mov ax, ISO_BOUNCE_SEG
+  mov es, ax
+  mov eax, [iso_lba]
+  xor bx, bx
+  mov cx, 1
+  call edd_read
+  jc .out                        ; неполный образ не публикуем
+  call copy_sector_pm
+  inc dword [iso_lba]
+  add dword [ram_dest], ISO_SECTOR_SIZE
+  add dword [iso_done], ISO_SECTOR_SIZE
+  dec dword [iso_left]
+  jmp .loop
+.done:
+  mov dword [BOOTINFO_ADDR + 100], RAMDISK_ADDR
+  mov dword [BOOTINFO_ADDR + 104], 0
+  mov eax, [iso_done]
+  mov [BOOTINFO_ADDR + 108], eax
+.out:
+  popad
+  ret
+
+; Копирует 2048 байт из физического 0x9000 в [ram_dest] через временный
+; protected mode (плоские сегменты 4 ГБ), затем возвращается в real mode.
+copy_sector_pm:
+  cli
+  mov eax, cr0
+  or al, 1
+  mov cr0, eax
+  jmp dword CODE_SEG:.pm
+BITS 32
+.pm:
+  mov ax, DATA_SEG
+  mov ds, ax
+  mov es, ax
+  mov fs, ax
+  mov gs, ax
+  mov ss, ax
+  mov esi, ISO_BOUNCE_SEG << 4
+  mov edi, dword [ram_dest]
+  mov ecx, ISO_SECTOR_SIZE / 4
+  rep movsd
+  ; Переходим на 16-битный сегмент кода перед сбросом PE, иначе после
+  ; сброса PE CS.D=1 и дальний переход декодируется как 32-битный.
+  jmp dword CODE16_SEG:.pm16
+BITS 16
+.pm16:
+  mov eax, cr0
+  and al, 0xFE
+  mov cr0, eax
+  db 0xEA
+  dw .rm
+  dw 0
+.rm:
+  xor ax, ax
+  mov ds, ax
+  mov es, ax
+  mov ss, ax
+  sti
+  ret
+
+iso_lba   dd 0
+iso_left  dd 0
+iso_done  dd 0
+ram_dest  dd 0
+
 mov_to_pm:
   ; DEBUG: entering protected mode
   mov al, 'P'
@@ -118,6 +209,7 @@ mov_to_pm:
 ; Значения должны оставаться уникальными 4-байтными сигнатурами в образе.
 kernel_lba:     dd 0xDEADBE01
 kernel_sectors: dd 0xDEADBE02
+iso_sectors:    dd 0xDEADBE03
 
 cur_lba      dd 0
 sectors_left dd 0

@@ -17,3 +17,6 @@
 - `drivers/gpu/vboxvideo/` — Oracle VirtualBox VBoxVideo (`80EE:BEEF`):
   VBE-режим 1024x768x32, framebuffer из BAR0 через `SYS_DRV_FB_SET`.
   Документация: `Documents/os/2.3.4-vbox-drivers.md`.
+- `drivers/gpu/drm-kms/` — внешний DRM/KMS-сервис `drm-kms` (Bochs VBE
+  modeset/page flip, пул VRAM-буферов, IPC-RPC с `kernel/drm_rpc.h`).
+  Документация: `Documents/os/4.1.1-drm-kms.md`.

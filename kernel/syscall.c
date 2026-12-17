@@ -35,11 +35,14 @@
 #include "lcompat.h"
 #include "driverpkg.h"
 #include "drivers/bus/pci.h"
+#include "drivers/usb/usb.h"
+#include "timer.h"
 #include "boot/bootinfo.h"
 #include "bsod.h"
 #include "shell.h"
 #include "selftest.h"
 #include "status.h"
+#include "drm.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -1709,6 +1712,89 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = 0;
         break;
     }
+    case SYS_DRV_USB_CLAIM:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        usb_claim_external();
+        ret = 0;
+        break;
+    case SYS_DRV_USB_DEVICE_ADD:
+        if (drv_id <= 0) {
+            ret = 0;
+            break;
+        }
+        ret = (uint32_t)usb_external_add_device(
+            (unsigned)a1,
+            (unsigned)((a2 >> 16) & 0xFFFFu),
+            (unsigned)(a2 & 0xFFFFu),
+            (unsigned)((a3 >> 16) & 0xFFu),
+            (unsigned)((a3 >> 8) & 0xFFu),
+            (unsigned)(a3 & 0xFFu));
+        break;
+    case SYS_DRV_USB_KEY_EVENT:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        keyboard_inject_key((int)a1, (unsigned)a2);
+        usb_external_note_key();
+        ret = 0;
+        break;
+    case SYS_DRV_USB_REPORT:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        usb_external_note_report();
+        ret = 0;
+        break;
+    case SYS_GET_UPTIME_MS:
+        ret = (uint64_t)timer_get_ticks();
+        break;
+    case SYS_DRM_INFO:
+        ret = (uint32_t)drm_kms_info((uint32_t)a1,
+                                     (struct sys_drm_info *)(uintptr_t)a2);
+        break;
+    case SYS_DRM_MODE_GET:
+        ret = (uint32_t)drm_kms_mode_get((uint32_t)a1, (uint32_t)a2,
+                                         (struct sys_drm_mode *)(uintptr_t)a3);
+        break;
+    case SYS_DRM_SET_MODE:
+        ret = drm_kms_set_mode((uint32_t)a1,
+                               (const struct sys_drm_mode_req *)(uintptr_t)a2)
+                  == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_FB_CREATE: {
+        uint32_t id = 0;
+        ret = drm_kms_fb_create((uint32_t)a1,
+                                (const struct sys_drm_fb_req *)(uintptr_t)a2,
+                                &id) == 0 ? id : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRM_FB_DESTROY:
+        ret = drm_kms_fb_destroy((uint32_t)a1, (uint32_t)a2) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_FB_INFO:
+        ret = (uint32_t)drm_kms_fb_info((uint32_t)a1, (uint32_t)a2,
+                                        (struct sys_drm_fb_info *)(uintptr_t)a3);
+        break;
+    case SYS_DRM_FB_MAP: {
+        uint32_t virt = 0;
+        ret = drm_kms_fb_map((uint32_t)a1, (uint32_t)a2, &virt) == 0
+                  ? virt : 0u;
+        break;
+    }
+    case SYS_DRM_FB_UNMAP:
+        ret = drm_kms_fb_unmap((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_FLIP:
+        ret = drm_kms_flip((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
     default:
         break;
     }

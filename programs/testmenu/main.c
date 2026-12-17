@@ -18,6 +18,7 @@ int test_msgchild_run(unsigned drive);
 int test_lxmod_run(unsigned drive);
 int test_lxtypes_run(unsigned drive);
 int test_usrdrv_run(unsigned drive);
+int test_drm_run(unsigned drive);
 
 enum {
     TEST_KIND_KERNEL = 0,
@@ -54,6 +55,7 @@ static const struct test_entry test_entries[] = {
     { "lxmodtest", "Linux driver compatibility modules", TEST_KIND_SUITE, 0, 0, test_lxmod_run },
     { "lxtypetest", "driver types input/DRM/ALSA/network", TEST_KIND_SUITE, 0, 0, test_lxtypes_run },
     { "usrdrvtest", "user-space drivers, sandbox, crash recovery", TEST_KIND_SUITE, 0, 0, test_usrdrv_run },
+    { "drmtest", "DRM/KMS modeset, page flip, VRAM buffers", TEST_KIND_SUITE, 0, 0, test_drm_run },
     { "bsod", "trigger BSOD (destructive)", TEST_KIND_SUITE, 0, 0, test_bsod_run },
 };
 
@@ -76,11 +78,11 @@ static const struct info_entry info_entries[] = {
     { "dmesg", "dmesg", "early kernel log" },
     { "fonts", "fonts", "font atlas statistics" },
     { "fonttest", "fonttest", "Latin/Cyrillic font sample" },
+    { "drm", "drm", "DRM/KMS card0 state and modes" },
     { "drivers", "drivers", "external driver packages" },
     { "usb", "usb", "USB controller and keyboard status" },
     { "mouse", "mouse", "PS/2 mouse state" },
     { "refresh", "refresh", "display refresh rate (optional Hz)" },
-    { "acpi", "acpi info", "ACPI details" },
     { "fault", "fault", "deliberate exception (CLI: div0|gp|pf)" },
 };
 
@@ -293,9 +295,9 @@ static void print_usage(void)
     say("tests: schedtest mlfqtest smptest proctest kthreadtest deltafstest\n");
     say("       deltaipctest deltatest devtest inputtest iptest posixtest\n");
     say("       syscalltest threads userfork vfstest lxmodtest lxtypetest\n");
-    say("       usrdrvtest bsod\n");
-    say("info:  sched smp proc vmem heap exc dmesg fonts fonttest drivers\n");
-    say("       usb mouse refresh [hz] acpi fault [div0|gp|pf]\n");
+    say("       usrdrvtest drmtest bsod\n");
+    say("info:  sched smp proc vmem heap exc dmesg fonts fonttest drm drivers\n");
+    say("       usb mouse refresh [hz] fault [div0|gp|pf]\n");
 }
 
 static int cli_mode(unsigned drive, const char *args, const char *orig_args)

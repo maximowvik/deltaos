@@ -110,7 +110,7 @@ int delta_scroll(int lines);
 
 /* Diagnostics/debug commands removed from the shell (SYS_SHELL_INFO):
  * "dmesg", "vmem", "heap", "exc", "sched", "smp", "proc", "fonts",
- * "fonttest", "refresh [hz]", "drivers", "usb", "mouse", "acpi info",
+ * "fonttest", "refresh [hz]", "drivers", "usb", "mouse",
  * "fault div0|gp|pf". Returns 1 when handled, 0 for unknown commands. */
 int delta_shell_info(const char *cmd);
 
@@ -302,6 +302,28 @@ void *delta_drv_mmio_map(uint64_t phys, unsigned length);
 void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out);
 int delta_drv_fb_get(struct sys_drv_fb_info *out);
 int delta_drv_fb_set(const struct sys_drv_fb_info *info);
+int delta_drv_usb_claim(void);
+int delta_drv_usb_add_device(unsigned addr, unsigned vendor, unsigned product,
+                             unsigned interface_class, unsigned kind,
+                             unsigned low_speed);
+int delta_drv_usb_key_event(int key, unsigned mods);
+int delta_drv_usb_report(void);
+uint32_t delta_uptime_ms(void);
+
+/* DRM/KMS (TODO 4.1.1). */
+int delta_drm_info(unsigned card, struct sys_drm_info *out);
+int delta_drm_mode_get(unsigned card, unsigned index,
+                       struct sys_drm_mode *out);
+int delta_drm_set_mode(unsigned card, unsigned width, unsigned height,
+                       unsigned bpp);
+int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
+                        unsigned bpp, unsigned format, unsigned *id_out);
+int delta_drm_fb_destroy(unsigned card, unsigned id);
+int delta_drm_fb_info(unsigned card, unsigned id,
+                      struct sys_drm_fb_info *out);
+void *delta_drm_fb_map(unsigned card, unsigned id);
+int delta_drm_fb_unmap(unsigned card, unsigned id, void *addr);
+int delta_drm_flip(unsigned card, unsigned id, unsigned flags);
 
 /* Linux Driver Compatibility Layer (TODO 2.2.1). */
 int delta_lxmod_register(const struct sys_lxmod_desc *desc);

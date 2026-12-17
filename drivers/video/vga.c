@@ -27,8 +27,8 @@ static volatile unsigned short *video = (volatile unsigned short *)VGA_ADDRESS;
 
 #define FB_CELL_W  FBFONT_CELL_W   /* 12 */
 #define FB_CELL_H  FBFONT_CELL_H   /* 24 */
-#define FB_MAX_COLS 96  /* максимум сетки: 1024/12 = 85 колонок */
-#define FB_MAX_ROWS 48
+#define FB_MAX_COLS 96  /* максимум сетки: 1280/12 = 106, ширина кадра 96 колонок */
+#define FB_MAX_ROWS 42  /* максимум по высоте режима 1024/24 = 42 строки */
 
 static inline void fb_outb(u16 port, u8 val) {
     __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));

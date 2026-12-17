@@ -151,6 +151,8 @@ static void drv_policy_defaults(void)
     drv_policy_add("qemu-vga", "pci:1234:1111", 1);
     drv_policy_add("vboxguest", "pci:80ee:cafe", 1);
     drv_policy_add("vboxvideo", "pci:80ee:beef", 1);
+    drv_policy_add("drm-kms", "any", 1);
+    drv_policy_add("usb-uhci", "pci-class:0c0300", 1);
 }
 
 static int drv_policy_index(const char *name)

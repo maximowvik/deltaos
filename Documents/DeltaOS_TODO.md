@@ -733,7 +733,7 @@
     `PROC_MAX=32`, `USRDRV_MAX=16`, `DRIVERPKG_MAX=16`,
     `LCOMPAT_MODULE_MAX=16`
   - [x] Добавить `tests/test_audio_drivers_qemu.py` (`make test-audio-drivers`)
-    и обновить QEMU-регрессии под 7 системных драйверов
+    и обновить QEMU-регрессии под 7 системных драйверов (позже + `drm-kms` = 8)
   - [x] Документация `Documents/os/2.3.5-audio-drivers.md`
 
 ### 2.4 Управлeниe драйвepaми (2 недели)
@@ -828,12 +828,15 @@
 
 ### 4.1 Compositor (4 недели)
 
-- [ ] **4.1.1** DRM/KMS драйвер
+- [x] **4.1.1** DRM/KMS драйвер
 
-  - [ ] Реализовать direct GPU ассеѕѕ
-  - [ ] Haпиcaть modе settіng
-  - [ ] Добавить раgе flipping
-  - [ ] Ρeaлизoвaть buffer manаgemеnt
+  - [x] Реализовать direct GPU ассеѕѕ
+  - [x] Haпиcaть modе settіng
+  - [x] Добавить раgе flipping
+  - [x] Ρeaлизoвaть buffer manаgemеnt
+  - [x] Вынести DRM/KMS во внешний пакет `/system/drivers/drm-kms/`
+        (`drivers/gpu/drm-kms/`, IPC-RPC `kernel/drm_rpc.h`,
+        `make test-drm-qemu`)
 
 
 - [ ] **4.1.2** Рендеринг

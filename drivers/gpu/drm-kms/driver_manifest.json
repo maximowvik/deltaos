@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "drm-kms",
+  "version": "1.0.0",
+  "binary": "drm-kms.drv",
+  "type": "drm_kms",
+  "max_restarts": 0,
+  "description": "DeltaOS DRM/KMS core (VBE modeset, flip, VRAM)"
+}

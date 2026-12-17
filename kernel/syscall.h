@@ -192,6 +192,34 @@
 #define SYS_PUT_CELL_CP              153 /* (x, y, unicode cp, fg, bg) */
 #define SYS_SHELL_INFO               154 /* (const char *cmd) -> 1 handled / 0 unknown */
 
+/* DRM/KMS (TODO 4.1.1). Numbers are append-only. */
+#define SYS_DRM_INFO                 155 /* (card, struct sys_drm_info *) -> 1/0 */
+#define SYS_DRM_MODE_GET             156 /* (card, index, struct sys_drm_mode *) -> 1/0 */
+#define SYS_DRM_SET_MODE             157 /* (card, const struct sys_drm_mode_req *) -> 0/-1 */
+#define SYS_DRM_FB_CREATE            158 /* (card, const struct sys_drm_fb_req *) -> id/-1 */
+#define SYS_DRM_FB_DESTROY           159 /* (card, id) -> 0/-1 */
+#define SYS_DRM_FB_INFO              160 /* (card, id, struct sys_drm_fb_info *) -> 1/0 */
+#define SYS_DRM_FB_MAP               161 /* (card, id) -> user virtual addr / 0 */
+#define SYS_DRM_FB_UNMAP             162 /* (card, id, addr) -> 0/-1 */
+#define SYS_DRM_FLIP                 163 /* (card, id, flags) -> 0/-1 */
+
+/* External USB host-controller bridge (TODO 2.3.6). The UHCI + HID
+ * driver moves out of the kernel into a user-space package; these calls
+ * let it claim the controller and feed devices/keys back. */
+#define SYS_DRV_USB_CLAIM            164 /* () -> 0/-1; stops built-in UHCI polling */
+#define SYS_DRV_USB_DEVICE_ADD       165 /* (addr, vend<<16|prod, iface<<16|kind<<8|lowspeed) -> 1/0 */
+#define SYS_DRV_USB_KEY_EVENT        166 /* (key, mods) -> 0/-1; queue decoded key event */
+#define SYS_DRV_USB_REPORT           167 /* () -> 0; note one HID report processed */
+#define SYS_GET_UPTIME_MS            168 /* () -> milliseconds since boot (1000 Hz tick) */
+
+#define DRM_MAX_FBS                  8u
+#define DRM_MODE_PREFERRED           1u
+#define DRM_CAP_MODESET              1u
+#define DRM_CAP_PAGE_FLIP            2u
+#define DRM_CAP_MAP_FB               4u
+#define DRM_FB_SCANOUT               1u
+#define DRM_FB_ACTIVE                2u
+
 #define LCOMPAT_MODULE_MAX           16u
 #define LCOMPAT_NAME_MAX             32u
 #define LCOMPAT_VERSION_MAX          16u
@@ -381,6 +409,66 @@ struct sys_lxmod_info {
     char name[LCOMPAT_NAME_MAX];
     char version[LCOMPAT_VERSION_MAX];
     char path[LCOMPAT_PATH_MAX];
+};
+
+struct sys_drm_info {
+    uint32_t card;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bpp;
+    uint32_t pitch;
+    uint32_t format;
+    uint32_t max_width;
+    uint32_t max_height;
+    uint32_t vram_size;
+    uint32_t vram_used;
+    uint32_t fb_count;
+    uint32_t current_fb;
+    uint32_t mode_count;
+    uint32_t mode_sets;
+    uint32_t page_flips;
+    uint32_t caps;
+    char name[16];
+    char driver[16];
+};
+
+struct sys_drm_mode {
+    uint32_t index;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bpp;
+    uint32_t pitch;
+    uint32_t refresh;
+    uint32_t flags;
+};
+
+struct sys_drm_mode_req {
+    uint32_t width;
+    uint32_t height;
+    uint32_t bpp;
+};
+
+struct sys_drm_fb_req {
+    uint32_t width;
+    uint32_t height;
+    uint32_t bpp;
+    uint32_t format;
+    uint32_t flags;
+};
+
+struct sys_drm_fb_info {
+    uint32_t id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bpp;
+    uint32_t pitch;
+    uint32_t format;
+    uint32_t size;
+    uint32_t offset;
+    uint32_t phys_lo;
+    uint32_t phys_hi;
+    uint32_t owner;
+    uint32_t flags;
 };
 
 /* Saved registers at the int 0x80 entry, in stack order (pushal).

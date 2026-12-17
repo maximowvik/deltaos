@@ -48,7 +48,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 
 - [Early printk / klog](1.1.4-printk.md) — `kernel/printk.{h,c}`:
   форматирование без libc, вывод в debugcon до VGA, кольцевой журнал
-  4 КиБ (shell `dmesg`), уровни `KLOG_*`; `panic()` и обработчик
+  (1536 Б до heap, далее 32 КиБ; shell `dmesg`), уровни `KLOG_*`; `panic()` и обработчик
   исключений IDT — через printk.
 
 ## Пункт 1.2.1 «Физическая память»
@@ -382,6 +382,18 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `SYS_PUT_CELL_CP` (153) / `vga_put_cell_cp`, boot-этап `fonts`, команды
   shell `fonts` и `fonttest`; QEMU-тест `make test-fonts-qemu`.
 
+## DRM/KMS (пункт 4.1.1)
+
+- [DRM/KMS: режимы, буферы и page flip](4.1.1-drm-kms.md) —
+  внешний пакет `drivers/gpu/drm-kms/` + `kernel/drm.{h,c}` (RPC-мост), syscalls
+  `SYS_DRM_INFO/MODE_GET/SET_MODE/FB_CREATE/FB_DESTROY/FB_INFO/FB_MAP/FB_UNMAP/FLIP`
+  (155–163), пул VRAM-буферов с выравниванием по странице и `pitch`,
+  прямой доступ к GPU-памяти из user-space через mapping, переключение
+  режимов `640x480/800x600/1024x768/1280x720/1280x1024` и аппаратный
+  page flip через VBE `Y_OFFSET`; автозагрузка внешнего пакета
+  `/system/drivers/drm-kms/` (`/etc/drivers.conf`, `delta-driver`),
+  команда `drm`, suite `drmtest` и QEMU-тест `make test-drm-qemu`.
+
 ## Пункт 2.3.1 «Структура директории /drivers/»
 
 - [Структура директории drivers](2.3.1-driver-dirs.md) — канонические
@@ -448,6 +460,16 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   IntelliMouse (4-байтные пакеты с колесом), колесо и PgUp/PgDn прокручивают
   историю консоли (`vga_scrollback`, `SYS_SCROLL`); тест
   `make test-scrollback-qemu`.
+  Команды shell (`kernel/shell.c`): `ls`, `lsblk`, `lsusb`, `pwd`, `cd`,
+  `mkdir`, `touch`, `cat`, `rm`, `rm -rf`, `cp SRC DST`, `mv SRC DST`,
+  `rename OLD NEW`, `mkfs`, `date`, `dmesg`, `power`, `clear`, `help` и
+  запуск ELF-программ. `cp`/`mv` работают с файлами (в т.ч. между томами;
+  `mv` при необходимости копирует и удаляет источник), `rename`/`mv`
+  поддерживают FAT-переименование; `lsusb` выводит перечисленные
+  UHCI-устройства (`drivers/usb/uhci.c`: адрес, VID:PID, класс, тип),
+  `lsblk` — диски/разделы/ФС; `dmesg` печатает полный журнал загрузки,
+  boot-самотеста и событий программ. Диагностическая команда `acpi info`
+  удалена. Тест `make test-shell-commands-qemu`.
 
 ## Пользовательские программы
 
@@ -505,6 +527,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-iso9660` | `tests/test_iso9660.c` | host: ISO9660/Joliet драйвер (mount/list/stat/read, multi-extent, чередование монтов) |
 | `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD `sr0` (`lsblk`, `ls sr0:/`, read-only), загрузка только с CD и CD+HDD |
 | `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
+| `make test-shell-commands-qemu` | `tests/test_shell_commands_qemu.py` | QEMU: help, `lsblk`/`lsusb`, `cp`/`mv`/`rename`, полный `dmesg` и удалённая `acpi info` |
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
 | `make test-mc-qemu` | `tests/test_mc_qemu.py` | QEMU: mc — две панели, выбор мышью, курсор, просмотр файла, F3/ESC/F10 |
@@ -541,6 +564,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-vbox-drivers` | `tests/test_vbox_drivers.py` | QEMU без устройств VirtualBox (`vboxguest`/`vboxvideo` → `device not present`) и реальная VirtualBox VM: маркеры `VBOXGUEST ready` и `VBOXVIDEO ready ... set=ok mode=1024x768 bpp=32` |
 | `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxmodtest` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
 | `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxtypetest` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
+| `make test-drm-qemu` | `tests/test_drm_qemu.py` | QEMU: DRM/KMS card0 — режимы и caps, пул VRAM-буферов, прямой map-доступ, modeset 800x600→1024x768 по screendump, page flip зелёного VRAM-буфера и возврат консоли |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
