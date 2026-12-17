@@ -114,14 +114,14 @@ CD/DVD (`sr0:`) доступен только для чтения. Раньше 
 
 ## Программа `bsod.elf`
 
-Исходник: `programs/bsod/main.c`; на диске:
-`/programs/debug/bsod.elf`.
+Исходник: `programs/testmenu/suites/bsod.c`; запуск `./testmenu.elf bsod [code]`
+(на диске `/programs/debug/testmenu.elf`).
 
 ```text
 cd /programs/debug
-./bsod.elf                 # код по умолчанию 0x00000003 (DEBUG_TRIGGER)
-./bsod.elf 0x00000050      # hex-код
-./bsod.elf 80              # десятичный код (0x50)
+./testmenu.elf bsod                 # код по умолчанию 0x00000003 (DEBUG_TRIGGER)
+./testmenu.elf bsod 0x00000050      # hex-код
+./testmenu.elf bsod 80              # десятичный код (0x50)
 ```
 
 Аргумент разбирается как hex (`0x...`) или десятичное число; при
@@ -131,7 +131,7 @@ cd /programs/debug
 ## Тесты
 
 - `make test-bsod-qemu` (`tests/test_bsod_qemu.py`) — запускает
-  `/programs/debug/bsod.elf 0x00000003` в QEMU и проверяет:
+  `/programs/debug/testmenu.elf bsod 0x00000003` в QEMU и проверяет:
   1) serial-маркеры `DELTAOS_BSOD`, `STOP CODE`, `WHAT FAILED`, синий фон
      и светлый текст на скриншоте;
   2) Ctrl+Alt+Del на BSOD (маркер `DELTAOS_BSOD: Ctrl+Alt+Del reboot` и

@@ -60,7 +60,7 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
 
-            out = guest.type_command("smp")
+            out = guest.type_command("/programs/debug/testmenu.elf smp")
             match = re.search(
                 rb"SMP: cpus=(\d+) present=(\d+) online=(\d+) hw=(\d+) "
                 rb"madt=(\d+) apic=0x([0-9a-f]+)", out)
@@ -75,7 +75,8 @@ def run(directory):
             check(madt == 1, f"ACPI MADT not detected: {out!r}")
             check(int(apic, 16) != 0, f"empty LAPIC base: {out!r}")
             check(b"cpu=0" in out and b"source=bsp" in out and
-                  b"cur=1" in out, f"BSP descriptor missing: {out!r}")
+                  re.search(rb"cur=\d+", out) is not None,
+                  f"BSP descriptor missing: {out!r}")
             check(b"cpu=1" in out and
                   (b"source=madt" in out or b"source=cpuid" in out),
                   f"second CPU descriptor missing: {out!r}")
@@ -93,8 +94,8 @@ def run(directory):
             check(ready0 == 0 and ready1 == 0,
                   f"worker queues not drained after smptest: {out!r}")
 
-            out = guest.type_command("sched")
-            check(re.search(rb"SCHED: current=1 .* cpus=\d+", out) is not None,
+            out = guest.type_command("/programs/debug/testmenu.elf sched")
+            check(re.search(rb"SCHED: current=\d+ .* cpus=\d+", out) is not None,
                   f"shell not healthy after smptest: {out!r}")
 
             out = guest.type_command("./testmenu.elf schedtest")

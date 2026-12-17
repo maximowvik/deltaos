@@ -1333,6 +1333,9 @@ void syscall_dispatch(struct syscall_regs *regs)
         shell_run_command((const char *)(uintptr_t)a1);
         ret = 0;
         break;
+    case SYS_SHELL_INFO:
+        ret = shell_info_execute((const char *)(uintptr_t)a1) ? 1u : 0u;
+        break;
     case SYS_UI_POLL:
         mouse_poll();
         status_poll();

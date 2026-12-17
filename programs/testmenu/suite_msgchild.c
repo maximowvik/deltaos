@@ -1,3 +1,3 @@
 #define delta_main test_msgchild_run
-#include "../msgchild/main.c"
+#include "suites/msgchild.c"
 #undef delta_main

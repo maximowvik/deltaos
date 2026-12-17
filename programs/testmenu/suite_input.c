@@ -1,3 +1,3 @@
 #define delta_main test_input_run
-#include "../inputtest/main.c"
+#include "suites/inputtest.c"
 #undef delta_main

@@ -25,7 +25,7 @@ if SCALE <= 0:
     raise SystemExit("TIMEOUT_SCALE must be positive")
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 PROMPT = rb"deltaos> "
-MENU_PROMPT = rb"Select test \[1-17, 0/q to exit\]: "
+MENU_PROMPT = rb"Select test \[1-\d+, 0/q to exit\]: "
 SPECIAL = {" ": ("spc", False), "+": ("equal", True),
            "%": ("5", True), ".": ("dot", False), "/": ("slash", False),
            ":": ("semicolon", True), "-": ("minus", False),
@@ -79,7 +79,9 @@ def run(directory):
             guest.wait_for(PROMPT, seconds=90)
 
             for cmd in ("schedtest", "mlfqtest", "smptest", "proctest",
-                        "kthreadtest"):
+                        "kthreadtest", "dmesg", "vmem", "heap", "exc",
+                        "sched", "smp", "proc", "fonts", "fonttest",
+                        "refresh", "drivers", "usb", "mouse", "fault"):
                 out = guest.type_command(cmd)
                 check(f"Unknown command: {cmd}".encode() in out,
                       f"old shell command {cmd} still accepted: {out!r}")
@@ -92,7 +94,10 @@ def run(directory):
                   f"test menu did not show its list: {out!r}")
             for name in (b"schedtest", b"mlfqtest", b"smptest", b"proctest",
                          b"kthreadtest", b"deltafstest", b"posixtest",
-                         b"syscalltest", b"vfstest"):
+                         b"syscalltest", b"vfstest", b"lxmodtest",
+                         b"lxtypetest", b"usrdrvtest", b"proc", b"sched",
+                         b"dmesg", b"fonts", b"drivers", b"usb", b"mouse",
+                         b"acpi", b"fault"):
                 check(name in out, f"menu entry missing: {name!r}")
 
             type_raw(guest, "1")
@@ -103,6 +108,16 @@ def run(directory):
             out = guest.wait_for(MENU_PROMPT, seconds=20)
             check(b"DeltaOS test menu" in out,
                   f"menu did not return after a test: {out!r}")
+
+            # Diagnostics entries forward to the kernel info backend.
+            type_raw(guest, "23")
+            guest.key("ret")
+            out = guest.wait_for(b"PROC: count=", seconds=20)
+            check(b"PROC: count=" in out,
+                  f"menu proc info failed: {out!r}")
+            out = guest.wait_for(MENU_PROMPT, seconds=20)
+            check(b"DeltaOS test menu" in out,
+                  f"menu did not return after info entry: {out!r}")
 
             type_raw(guest, "0")
             guest.key("ret")

@@ -190,6 +190,7 @@
 #define SYS_DRV_PKG_UNLOAD           151 /* (name) -> 0/-1 */
 #define SYS_HW_MATCH                 152 /* (spec) -> 1 present / 0 absent / -1 bad spec */
 #define SYS_PUT_CELL_CP              153 /* (x, y, unicode cp, fg, bg) */
+#define SYS_SHELL_INFO               154 /* (const char *cmd) -> 1 handled / 0 unknown */
 
 #define LCOMPAT_MODULE_MAX           16u
 #define LCOMPAT_NAME_MAX             32u

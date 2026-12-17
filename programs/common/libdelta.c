@@ -191,6 +191,11 @@ int delta_scroll(int lines)
     return sys_call1(SYS_SCROLL, (uint32_t)lines);
 }
 
+int delta_shell_info(const char *cmd)
+{
+    return sys_call1(SYS_SHELL_INFO, (uint32_t)cmd);
+}
+
 /* --- block layer (declared in drivers/filesystem/block.h) --- */
 
 void block_init(unsigned boot_kind, unsigned boot_number)

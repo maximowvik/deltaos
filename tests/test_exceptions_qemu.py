@@ -155,7 +155,7 @@ class Guest:
 
     def type_fault_command(self, text):
         """Ввести текст с эхо-подтверждением по serial, без ожидания prompt."""
-        special = {" ": "spc"}
+        special = {" ": "spc", "/": "slash", ".": "dot"}
         for ch in text:
             name = special.get(ch, ch.lower() if ch.isalpha() else ch)
             self.qmp.key(name)
@@ -182,7 +182,7 @@ def boot_once(label, directory, build, kind, patterns):
         qmp = QMP(qmp_path, process)
         guest = Guest(qmp, serial, debug, process)
         guest.wait_boot()
-        guest.type_fault_command(f"fault {kind}")
+        guest.type_fault_command(f"/programs/debug/testmenu.elf fault {kind}")
         guest.wait_debug(patterns, seconds=40)
         check(process.poll() is None, f"{label}: QEMU died after exception dump")
         print(f"PASS: {label}: fault {kind} dumped in debugcon", flush=True)

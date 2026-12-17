@@ -42,7 +42,7 @@
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
 - 🧪 **Тесты:** единая программа `/programs/debug/testmenu.elf` (меню и CLI всех тестов); до графического режима и запуска shell ядро выполняет монохромный boot-самотест подсистем с Linux-подобными строками `[done] load ...` и итогом `BOOT SELF-TEST: PASS/FAIL` в VGA и COM1, а shell очищает экран перед стартом; также загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор
 - 🧩 **POSIX-совместимый слой:** `open/close/read/write/lseek`, `fork/exec/wait/exit`, `mmap/munmap`, `ioctl` (`programs/common/posix.h`, syscall 115–117)
-- ⚙️ **DeltaOS-вызовы:** `delta_spawn/yield`, `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`, `delta_driver_load/unload` (syscall 118–126, `programs/deltatest/`)
+- ⚙️ **DeltaOS-вызовы:** `delta_spawn/yield`, `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`, `delta_driver_load/unload` (syscall 118–126, `programs/testmenu/suites/deltatest.c`)
 
 ---
 
@@ -208,8 +208,8 @@ make clean
 | `test-video-audio-qemu` | QEMU-тест внешних драйверов QEMU: `qemu-vga` (Bochs VBE 1024x768x32, MMIO write test) и `qemu-ac97` (DMA PCM Out, ненулевой WAV), а также сценарий без AC'97 |
 | `test-audio-drivers` | QEMU-тест `intel-hda`, `es1371` (ES1370) и `sb16`: маркеры инициализации и ненулевой WAV |
 | `test-vbox-drivers` | QEMU-тест отсутствия устройств VirtualBox (`device not present`) и реальный запуск временной VM VirtualBox: `VBOXGUEST ready` + `VBOXVIDEO ready set=ok mode=1024x768 bpp=32` |
-| `test-lxcompat-qemu` | QEMU-тест 2.2.1: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` через `lxdrv.elf`, проверяет порядок, импорты, выгрузку/перезагрузку, `proc` и `schedtest` |
-| `test-lxtypes-qemu` | QEMU-тест 2.2.2: `/programs/lxtypetest.elf` регистрирует и загружает модули типов `input/drm_kms/alsa/net`, проверяет `driver_type`, очистку `proc` и `schedtest` |
+| `test-lxcompat-qemu` | QEMU-тест 2.2.1: `/programs/debug/testmenu.elf lxmodtest` загружает `lxbase → lxmid → lxtop` через `lxdrv.elf`, проверяет порядок, импорты, выгрузку/перезагрузку, `proc` и `schedtest` |
+| `test-lxtypes-qemu` | QEMU-тест 2.2.2: `/programs/debug/testmenu.elf lxtypetest` регистрирует и загружает модули типов `input/drm_kms/alsa/net`, проверяет `driver_type`, очистку `proc` и `schedtest` |
 | `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |
 | `test-deltatest-qemu` | QEMU-тест DeltaOS-вызовов (1.8.2): `delta_spawn`, `delta_ipc_send`, `delta_create_*`, `delta_driver_load/unload` |
 | `test-bsod-qemu` | QEMU-тест BSOD, `/programs/debug/testmenu.elf bsod`, перезагрузки по Ctrl+Alt+Del и ACPI-выключения (обычный режим и BSOD) |
@@ -281,8 +281,8 @@ deltaos/
 │   ├── common/         # Общие crt0.S, program.ld (0x400000), libdelta.*
 │   ├── hello/          # hello — минимальная программа-пример
 │   ├── cfdisk/         # cfdisk — редактор разделов (+ extra_sources.txt)
-│   ├── bsod/           # bsod — debug-программа вызова экрана смерти
-│   └── *.elf           # Собранные ELF; тесты на диске лежат в /programs/debug
+│   ├── testmenu/       # testmenu — единая программа тестов и диагностики
+│   └── *.elf           # Собранные ELF; testmenu на диске в /programs/debug
 ├── tools/                # Вспомогательные инструменты
 │   ├── make_iso.py     # Сборка ISO без xorriso
 │   └── test_rtc.c

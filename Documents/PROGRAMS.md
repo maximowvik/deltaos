@@ -28,48 +28,21 @@
   Commander: список каталогов (`SYS_READ_DIR`), навигация, просмотр файлов,
   `mkdir`/удаление, мышь через `SYS_MOUSE_STATE`; запускается как
   `./mc.elf` или `/programs/mc.elf`;
-- `programs/syscalltest/` — самопроверка стандартных сисколлов
-  (время, память, дескрипторы файлов, каталоги); запускается из shell
-  как `./syscalltest.elf` и печатает `SYSCALL TEST: PASS`/`FAIL`.
-  В QEMU её прогоняет `make test-syscall-qemu`;
-- `programs/posixtest/` — тест POSIX-слоя (1.8.1): `open/close/read/write/
-  lseek`, `fork/execv/waitpid/exit`, `mmap/munmap` и `ioctl`; печатает
-  `POSIX TEST: PASS`, прогоняется `make test-posix-qemu`;
-- `programs/deltatest/` — тест DeltaOS-вызовов (1.8.2): `delta_spawn`,
-  `delta_yield`, `delta_ipc_send/recv`, `delta_create_file/directory/
-  device/blockdev`, `delta_driver_load/unload`; использует
-  `programs/msgchild/`, печатает `DELTA TEST: PASS`, прогоняется
-  `make test-deltatest-qemu`;
-- `programs/inputtest/` — проверка ввода из программ через
-  `SYS_READ(0)` и `SYS_WAIT_KEY`; прогоняется `make test-input-qemu`;
-- `programs/threads/` — тест pthreads: три потока с общим мутексом,
-  TLS-ключом, join-статусами и семафором; прогоняется
-  `make test-threads-qemu`;
-- `programs/iptest/` — тест IPC: pipes, signals, shared memory и message
-  queues; печатает `IPC TEST: PASS`, прогоняется `make test-ipc-qemu`;
-- `programs/deltaipctest/` — тест DeltaIPC: бинарный протокол,
-  сериализация, D-Bus адаптер, MQ/SHM и fork-сценарий; печатает
-  `DELTAIPC TEST: PASS`, прогоняется `make test-deltaipc-qemu`;
-- `programs/vfstest/` — тест VFS: `delta_stat`/`delta_get_type` для файлов,
-  каталогов, томов и отсутствующих объектов; печатает `VFS TEST: PASS`,
-  прогоняется `make test-vfs-qemu`;
-- `programs/deltafstest/` — тест DeltaFS: суперблок, inode table, CoW,
-  journal replay, файловые операции, ACL, xattr и шифрование AES-256-XTS
-  (1.7.3), а также операции с директориями, cwd и рекурсивные create/delete/walk
-  (1.7.4); печатает `DELTAFS TEST: PASS`, прогоняется
-  `make test-deltafs-qemu`;
-- `programs/devtest/` — тест устройств/блочных устройств (1.7.5):
-  `/disks`, `/dev`, `blockdev_info_t` и `delta_device_*`/`delta_blockdev_*`;
-  печатает `DEVICE TEST: PASS`, прогоняется `make test-devfs-qemu`;
-- `programs/testmenu/` — единая программа-меню для всех тестов:
-  `./testmenu.elf` запускает бесконечный цикл выбора (`schedtest`, `mlfqtest`,
+- `programs/testmenu/` — единая программа для всех тестов и диагностики:
+  `./testmenu.elf` запускает цикл выбора (тесты `schedtest`, `mlfqtest`,
   `smptest`, `proctest`, `kthreadtest`, `deltafstest`, `deltaipctest`,
   `deltatest`, `devtest`, `inputtest`, `iptest`, `posixtest`, `syscalltest`,
-  `threads`, `userfork`, `vfstest`, `bsod`; `0`/`q` — выход), а
-  `./testmenu.elf <test>` выполняет один тест и возвращает управление shell.
-  Исходники наборов подключаются из `programs/<name>/main.c`; helper-режимы
-  `--execchild`/`--msgchild` и аргументы запуска передаются через
-  `delta_set_prog_args()`. Печатаются прежние строки `* TEST: PASS/FAIL`.
+  `threads`, `userfork`, `vfstest`, `lxmodtest`, `lxtypetest`, `usrdrvtest`,
+  `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`, `heap`,
+  `exc`, `dmesg`, `fonts`, `fonttest`, `drivers`, `usb`, `mouse`,
+  `refresh [hz]`, `acpi`, `fault [div0|gp|pf]`; `0`/`q` — выход), а
+  `./testmenu.elf <test|диагностика>` выполняет один пункт и возвращает
+  управление shell. Исходники наборов лежат в `programs/testmenu/suites/*.c`
+  (включаются через `suite_*.c`); helper-режимы `--execchild`/`--msgchild`
+  и аргументы запуска передаются через `delta_set_prog_args()`. Диагностика
+  делегируется ядру через `SYS_SHELL_INFO`; из интерактивного shell эти
+  команды убраны и отвечают `Unknown command`. Печатаются прежние строки
+  `* TEST: PASS/FAIL`.
   При загрузке ядро до перехода в графический режим выполняет монохромный
   boot-самотест подсистем (`[done] load ...`, `[skip] ...`, `[fail] ...`,
   итог `BOOT SELF-TEST: PASS/FAIL`) в VGA/COM1; shell очищает экран перед
@@ -316,6 +289,9 @@ deltaos> ./nano.elf /notes.txt
 | 127 | `SYS_BSOD` | `(uint32_t code) → не возвращается` | Показать информативный BSOD с кодом и остановить CPU; из программы — `delta_bsod(code)` |
 | 128 | `SYS_SELFTEST` | `(selftest id) → 0/1/2/-1` | Запустить kernel self-test (`programs/testmenu`): 0 PASS, 1 FAIL, 2 SKIP; из программы — `delta_selftest(id)` |
 | 129 | `SYS_SET_PROG_ARGS` | `(const char *args) → 0/-1` | Задать аргументы для следующего self-spawn/exec (`delta_set_prog_args`) |
+| 130–133 | `SYS_USERDRV_*` | — | user-space драйверы: регистрация, загрузка, выгрузка, информация |
+| 134–137 | `SYS_LXMOD_*` | — | Linux-совместимые модули (lcompat) |
+| 154 | `SYS_SHELL_INFO` | `(const char *cmd) → 1/0` | Диагностика/отладка для `testmenu.elf`: `sched`, `smp`, `proc`, `vmem`, `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drivers`, `usb`, `mouse`, `refresh [hz]`, `acpi info`, `fault div0|gp|pf` |
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
@@ -326,7 +302,9 @@ deltaos> ./nano.elf /notes.txt
 Программа решает prompt, редактирование строки, историю (10 записей),
 разбор и запуск команд, а привилегированные команды выполняет kernel-бэкенд
 `kernel/shell.c` (`shell_boot`/`shell_run_command`) через `SYS_SHELL_INIT` и
-`SYS_SHELL_CMD`. Если ELF недоступен (например, медиа без
+`SYS_SHELL_CMD`. Диагностические/тестовые команды из shell убраны и вынесены
+в `programs/testmenu.elf`; ядро отдаёт их вывод через `SYS_SHELL_INFO`
+(`shell_info_execute`). Если ELF недоступен (например, медиа без
 `/system/shell.elf`), ядро откатывается на компактный встроенный цикл shell
 (`shell_main`). Колесико PS/2-мыши (IntelliMouse, 4-байтные пакеты)
 прокручивает историю консоли: `SYS_UI_POLL` отдаёт накопленную дельту, а

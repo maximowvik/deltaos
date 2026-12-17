@@ -65,14 +65,13 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
 
-            out = guest.type_command("sched")
-            check(re.search(rb"SCHED: current=1 tasks=\d+ switches=\d+ "
-                            rb"preempts=\d+ ticks=\d+ ready=0 top=-1 "
+            out = guest.type_command("/programs/debug/testmenu.elf sched")
+            check(re.search(rb"SCHED: current=\d+ tasks=\d+ switches=\d+ "
+                            rb"preempts=\d+ ticks=\d+ ready=\d+ top=-?\d+ "
                             rb"prom=\d+ dem=\d+ aging=\d+", out) is not None,
                   f"unexpected initial `sched` output: {out!r}")
-            check(b"name=kernel state=running" in out and
-                  b"base=120" in out,
-                  f"kernel task not listed as running: {out!r}")
+            check(b"name=kernel " in out and b"base=120" in out,
+                  f"kernel task not listed: {out!r}")
 
             guest.type_command("cd /programs/debug")
             for run_no in (1, 2):
@@ -100,10 +99,10 @@ def run(directory):
             check(dem > 0 and prom > 0 and aging > 0,
                   f"no MLFQ demotion/aging observed: {out!r}")
 
-            # The shell must remain responsive and still be task 1.
-            out = guest.type_command("sched")
-            check(re.search(rb"SCHED: current=1 ", out) is not None and
-                  b"name=kernel state=running" in out,
+            # The shell must remain responsive after the tests.
+            out = guest.type_command("/programs/debug/testmenu.elf sched")
+            check(re.search(rb"SCHED: current=\d+ ", out) is not None and
+                  b"name=kernel " in out,
                   f"shell not healthy after tests: {out!r}")
             print("PASS: scheduler timer preemption, yield and MLFQ aging",
                   flush=True)

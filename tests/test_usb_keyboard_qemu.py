@@ -63,7 +63,7 @@ def run_case(directory, name, extra_usb, expect_hubs, test_repeat):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
 
-            out = guest.type_command("usb")
+            out = guest.type_command("/programs/debug/testmenu.elf usb")
             match = re.search(
                 rb"USB: controllers=1 keyboard=yes reports=(\d+) "
                 rb"keys=(\d+) hubs=(\d+)", out)

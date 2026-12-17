@@ -134,7 +134,7 @@ def run(directory):
         check(b"BOOT SELF-TEST: PASS" in boot,
               f"boot self-test failed: {boot[-1500:]!r}")
 
-        out = guest.type_command("fonts")
+        out = guest.type_command("/programs/debug/testmenu.elf fonts")
         check(b"FONTS: builtin=95 loaded=293 files=2 cell=12x24" in out,
               f"unexpected fonts stats: {out!r}")
 
@@ -143,7 +143,7 @@ def run(directory):
         check(b"latin.dfnt" in low and b"cyrillic.dfnt" in low,
               f"/system/fonts listing incomplete: {out!r}")
 
-        out = guest.type_command("fonttest")
+        out = guest.type_command("/programs/debug/testmenu.elf fonttest")
         check(SAMPLE.encode("utf-8") in out,
               f"fonttest UTF-8 output missing: {out!r}")
 

@@ -1,3 +1,3 @@
 #define delta_main test_bsod_run
-#include "../bsod/main.c"
+#include "suites/bsod.c"
 #undef delta_main

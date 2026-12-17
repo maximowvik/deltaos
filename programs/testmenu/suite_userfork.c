@@ -1,3 +1,3 @@
 #define delta_main test_userfork_run
-#include "../userfork/main.c"
+#include "suites/userfork.c"
 #undef delta_main

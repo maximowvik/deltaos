@@ -123,7 +123,7 @@ def scenario_empty(directory, base):
     process, qmp, guest, log, _serial = start_vm(directory, disk, "empty")
     try:
         guest.wait_for(PROMPT, seconds=90)
-        out = guest.type_command("drivers")
+        out = guest.type_command("/programs/debug/testmenu.elf drivers")
         check(b"DRIVERS: count=0" in out,
               f"empty /system/drivers should report count=0: {out!r}")
         check(b"only built-in kernel drivers active" in out,
@@ -151,7 +151,7 @@ def scenario_valid(directory, base, pkgs):
     try:
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
-        out = guest.type_command("drivers")
+        out = guest.type_command("/programs/debug/testmenu.elf drivers")
         check(b"DRIVERS: count=8" in out,
               f"system+test packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
@@ -235,7 +235,7 @@ def scenario_legacy(directory, base, pkgs):
     try:
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
-        out = guest.type_command("drivers")
+        out = guest.type_command("/programs/debug/testmenu.elf drivers")
         check(b"DRIVERS: count=8" in out,
               f"legacy manifest package not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,

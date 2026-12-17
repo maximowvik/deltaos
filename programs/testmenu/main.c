@@ -15,10 +15,14 @@ int test_vfs_run(unsigned drive);
 int test_bsod_run(unsigned drive);
 int test_execchild_run(unsigned drive);
 int test_msgchild_run(unsigned drive);
+int test_lxmod_run(unsigned drive);
+int test_lxtypes_run(unsigned drive);
+int test_usrdrv_run(unsigned drive);
 
 enum {
     TEST_KIND_KERNEL = 0,
-    TEST_KIND_SUITE = 1
+    TEST_KIND_SUITE = 1,
+    TEST_KIND_INFO = 2
 };
 
 struct test_entry {
@@ -47,10 +51,41 @@ static const struct test_entry test_entries[] = {
     { "threads", "pthreads, TLS, mutex and semaphore", TEST_KIND_SUITE, 0, 1, test_threads_run },
     { "userfork", "ELF isolation and user fork/exec/wait", TEST_KIND_SUITE, 0, 1, test_userfork_run },
     { "vfstest", "VFS and typed objects", TEST_KIND_SUITE, 0, 1, test_vfs_run },
+    { "lxmodtest", "Linux driver compatibility modules", TEST_KIND_SUITE, 0, 0, test_lxmod_run },
+    { "lxtypetest", "driver types input/DRM/ALSA/network", TEST_KIND_SUITE, 0, 0, test_lxtypes_run },
+    { "usrdrvtest", "user-space drivers, sandbox, crash recovery", TEST_KIND_SUITE, 0, 0, test_usrdrv_run },
     { "bsod", "trigger BSOD (destructive)", TEST_KIND_SUITE, 0, 0, test_bsod_run },
 };
 
+/* Info/diagnostic commands formerly built into the shell. Each entry
+ * forwards to the kernel backend through SYS_SHELL_INFO and prints the
+ * same output the shell used to produce. */
+struct info_entry {
+    const char *name;
+    const char *cmd;
+    const char *description;
+};
+
+static const struct info_entry info_entries[] = {
+    { "sched", "sched", "scheduler state" },
+    { "smp", "smp", "CPU topology and per-CPU queues" },
+    { "proc", "proc", "process table" },
+    { "vmem", "vmem", "paging and mapped pages" },
+    { "heap", "heap", "kernel slab allocator statistics" },
+    { "exc", "exc", "exception statistics and stack guard" },
+    { "dmesg", "dmesg", "early kernel log" },
+    { "fonts", "fonts", "font atlas statistics" },
+    { "fonttest", "fonttest", "Latin/Cyrillic font sample" },
+    { "drivers", "drivers", "external driver packages" },
+    { "usb", "usb", "USB controller and keyboard status" },
+    { "mouse", "mouse", "PS/2 mouse state" },
+    { "refresh", "refresh", "display refresh rate (optional Hz)" },
+    { "acpi", "acpi info", "ACPI details" },
+    { "fault", "fault", "deliberate exception (CLI: div0|gp|pf)" },
+};
+
 #define TEST_COUNT (sizeof(test_entries) / sizeof(test_entries[0]))
+#define INFO_COUNT (sizeof(info_entries) / sizeof(info_entries[0]))
 
 static void say(const char *s)
 {
@@ -126,23 +161,28 @@ static int parse_uint(const char *token, unsigned len, unsigned *out)
     return 1;
 }
 
+/* Resolve a menu token to a flat entry index: 0..TEST_COUNT-1 are tests,
+ * TEST_COUNT..TEST_COUNT+INFO_COUNT-1 are info commands. Returns -2 for
+ * "0" when allow_zero, -1 when not found. */
 static int find_test(const char *token, unsigned len, int allow_zero)
 {
     unsigned number;
     unsigned i;
-    const char *name;
 
     if (parse_uint(token, len, &number)) {
         if (number == 0 && allow_zero)
             return -2;
-        if (number >= 1 && number <= TEST_COUNT)
+        if (number >= 1 && number <= TEST_COUNT + INFO_COUNT)
             return (int)(number - 1);
         return -1;
     }
     for (i = 0; i < TEST_COUNT; ++i) {
-        name = test_entries[i].name;
-        if (token_eq(token, len, name))
+        if (token_eq(token, len, test_entries[i].name))
             return (int)i;
+    }
+    for (i = 0; i < INFO_COUNT; ++i) {
+        if (token_eq(token, len, info_entries[i].name))
+            return (int)(TEST_COUNT + i);
     }
     return -1;
 }
@@ -161,6 +201,26 @@ static int run_test(unsigned index, unsigned drive, const char *args,
         delta_set_prog_args(restore_args ? restore_args : "");
     }
     return ret;
+}
+
+static int run_info(unsigned index, const char *tail)
+{
+    char cmd[128];
+    unsigned n = 0;
+    const char *src = info_entries[index].cmd;
+
+    while (src[n] && n + 1 < sizeof(cmd)) {
+        cmd[n] = src[n];
+        ++n;
+    }
+    tail = skip_spaces(tail ? tail : "");
+    if (*tail && n + 1 < sizeof(cmd)) {
+        cmd[n++] = ' ';
+        while (*tail && n + 1 < sizeof(cmd))
+            cmd[n++] = *tail++;
+    }
+    cmd[n] = '\0';
+    return delta_shell_info(cmd) ? 0 : 1;
 }
 
 static void print_result(const char *name, int ret)
@@ -185,6 +245,16 @@ static void print_menu(void)
         say(test_entries[i].name);
         say(" - ");
         say(test_entries[i].description);
+        say("\n");
+    }
+    say("Diagnostics:\n");
+    for (unsigned i = 0; i < INFO_COUNT; ++i) {
+        say("  ");
+        say_uint(TEST_COUNT + i + 1);
+        say(") ");
+        say(info_entries[i].name);
+        say(" - ");
+        say(info_entries[i].description);
         say("\n");
     }
     say("  0) exit\n");
@@ -217,10 +287,15 @@ static int read_menu_line(char *buf, unsigned cap)
 
 static void print_usage(void)
 {
-    say("usage: testmenu.elf [test|1-17] [args]\n");
+    say("usage: testmenu.elf [test|1-");
+    say_uint(TEST_COUNT + INFO_COUNT);
+    say("] [args]\n");
     say("tests: schedtest mlfqtest smptest proctest kthreadtest deltafstest\n");
     say("       deltaipctest deltatest devtest inputtest iptest posixtest\n");
-    say("       syscalltest threads userfork vfstest bsod\n");
+    say("       syscalltest threads userfork vfstest lxmodtest lxtypetest\n");
+    say("       usrdrvtest bsod\n");
+    say("info:  sched smp proc vmem heap exc dmesg fonts fonttest drivers\n");
+    say("       usb mouse refresh [hz] acpi fault [div0|gp|pf]\n");
 }
 
 static int cli_mode(unsigned drive, const char *args, const char *orig_args)
@@ -244,6 +319,8 @@ static int cli_mode(unsigned drive, const char *args, const char *orig_args)
         return 1;
     }
     tail = skip_spaces(p + len);
+    if (index >= (int)TEST_COUNT)
+        return run_info((unsigned)(index - (int)TEST_COUNT), tail);
     return run_test((unsigned)index, drive, tail, orig_args);
 }
 
@@ -277,7 +354,7 @@ int delta_main(unsigned drive)
         const char *name;
 
         say("\nSelect test [1-");
-        say_uint(TEST_COUNT);
+        say_uint(TEST_COUNT + INFO_COUNT);
         say(", 0/q to exit]: ");
         read_menu_line(line, sizeof(line));
         p = skip_spaces(line);
@@ -292,8 +369,15 @@ int delta_main(unsigned drive)
             return 0;
         if (index < 0) {
             say("Unknown test. Enter 1-");
-            say_uint(TEST_COUNT);
+            say_uint(TEST_COUNT + INFO_COUNT);
             say(", 0/q to exit.\n");
+            continue;
+        }
+        if (index >= (int)TEST_COUNT) {
+            ret = run_info((unsigned)(index - (int)TEST_COUNT), "");
+            if (ret)
+                say("[FAIL] info command\n");
+            print_menu();
             continue;
         }
         name = test_entries[index].name;

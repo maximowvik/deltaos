@@ -192,7 +192,7 @@ def scenario_normal_powerdown(directory, disk):
                                                            "normal-power")
     try:
         guest.wait_for(re.escape(PROMPT), seconds=90)
-        dmesg = guest.type_command("dmesg")
+        dmesg = guest.type_command("/programs/debug/testmenu.elf dmesg")
         check(b"[acpi] FADT:" in dmesg, "ACPI FADT fields are not logged")
         check(b"[acpi] S5 SLP_TYP=" in dmesg, "ACPI _S5 SLP_TYP was not parsed")
         check(b"[acpi] ACPI mode" in dmesg,

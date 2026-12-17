@@ -108,6 +108,12 @@ int delta_shell_cmd(const char *line);
 int delta_ui_poll(void);
 int delta_scroll(int lines);
 
+/* Diagnostics/debug commands removed from the shell (SYS_SHELL_INFO):
+ * "dmesg", "vmem", "heap", "exc", "sched", "smp", "proc", "fonts",
+ * "fonttest", "refresh [hz]", "drivers", "usb", "mouse", "acpi info",
+ * "fault div0|gp|pf". Returns 1 when handled, 0 for unknown commands. */
+int delta_shell_info(const char *cmd);
+
 /* Block devices and FS cache control are declared in block.h / fs.h;
  * the implementations here forward to syscalls, so binaries do not
  * link the kernel drivers. fs_invalidate_drive() is declared in

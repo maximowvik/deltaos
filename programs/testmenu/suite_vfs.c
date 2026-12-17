@@ -1,3 +1,3 @@
 #define delta_main test_vfs_run
-#include "../vfstest/main.c"
+#include "suites/vfstest.c"
 #undef delta_main

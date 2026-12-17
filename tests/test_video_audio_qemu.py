@@ -132,7 +132,7 @@ def scenario_audio_video(directory, base):
             check(f"DELTA-DRIVER: skip {pkg} (device not present)".encode() in data,
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
 
-        out = guest.type_command("drivers")
+        out = guest.type_command("/programs/debug/testmenu.elf drivers")
         check(b"DRIVERS: count=7" in out,
               f"expected seven system drivers: {out!r}")
         check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
@@ -202,7 +202,7 @@ def scenario_no_audio(directory, base):
         for pkg in ("vboxguest", "vboxvideo", "intel-hda", "es1371", "sb16"):
             check(f"DELTA-DRIVER: skip {pkg} (device not present)".encode() in data,
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
-        out = guest.type_command("drivers")
+        out = guest.type_command("/programs/debug/testmenu.elf drivers")
         check(b"DRIVERS: count=7" in out,
               f"expected seven system drivers without AC97: {out!r}")
         check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,

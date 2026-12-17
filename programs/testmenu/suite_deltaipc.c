@@ -1,3 +1,3 @@
 #define delta_main test_deltaipc_run
-#include "../deltaipctest/main.c"
+#include "suites/deltaipctest.c"
 #undef delta_main

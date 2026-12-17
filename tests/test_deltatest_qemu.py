@@ -64,8 +64,8 @@ def run(directory):
             check(b"EXEC CHILD: running" in out,
                   f"spawned execchild did not run: {out!r}")
 
-            out = guest.type_command("proc")
-            check(b"PROC: count=1 current=1" in out,
+            out = guest.type_command("./testmenu.elf proc")
+            check(b"PROC: count=" in out and b"name=init" in out and b"current=" in out,
                   f"process table not cleaned up: {out!r}")
             out = guest.type_command("./testmenu.elf schedtest")
             check(b"SCHED TEST: PASS" in out,

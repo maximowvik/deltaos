@@ -267,20 +267,8 @@ static void shell_help(void) {
     dbg_print("  pwd          - Show current directory\n");
     dbg_print("  date [+FORMAT] - Show formatted RTC date and time\n");
     dbg_print("    e.g. date '+%d %B %Y %T'\n");
-    dbg_print("  dmesg        - Show the early kernel log (printk ring)\n");
-    dbg_print("  vmem         - Show virtual memory / paging status (1.2.2)\n");
-    dbg_print("  heap         - Show kernel slab allocator statistics (1.2.3)\n");
-    dbg_print("  exc          - Show CPU exception statistics (1.3.2)\n");
-    dbg_print("  sched        - Show MLFQ tasks, priorities, queues and timer preemptions\n");
-    dbg_print("  smp          - Show CPU topology, per-CPU queues and affinity status\n");
-    dbg_print("  proc         - Show process table (pid/ppid/pgid/state/exit)\n");
-    dbg_print("  drivers      - Show external driver packages loaded from /system/drivers\n");
-    dbg_print("  fonts        - Show loaded font atlas statistics\n");
-    dbg_print("  fonttest     - Print Latin/Cyrillic sample (font system check)\n");
-    dbg_print("  refresh [hz] - Show/set display refresh rate (default 60 Hz)\n");
     dbg_print("  /system/delta-driver.elf [list|info|load|unload|autoload] - manage drivers\n");
-    dbg_print("  usb          - Show UHCI controller and USB keyboard status\n");
-    dbg_print("  fault KIND   - Deliberately raise an exception (debug): div0|gp|pf\n");
+    dbg_print("  /programs/debug/testmenu.elf [test] - tests, diagnostics and info tools\n");
 
     print_string("  power off    ", VGA_YELLOW, COLOR_DEFAULT);
     vga_print("- Shut down the system\n");
@@ -780,6 +768,181 @@ static void shell_proc(void)
     }
 }
 
+/* Diagnostics and debug/test commands were removed from the interactive
+ * shell and now live in testmenu.elf. This backend keeps their kernel-side
+ * implementations reachable through SYS_SHELL_INFO; the interactive shell
+ * itself rejects them as unknown commands. Returns 1 when handled. */
+int shell_info_execute(const char *cmd) {
+    if (!cmd) return 0;
+    if (str_eq(cmd, "dmesg")) {
+        shell_dmesg();
+        return 1;
+    }
+    if (str_eq(cmd, "vmem")) {
+        shell_vmem();
+        return 1;
+    }
+    if (str_eq(cmd, "heap")) {
+        shell_heap();
+        return 1;
+    }
+    if (str_eq(cmd, "exc")) {
+        shell_exc();
+        return 1;
+    }
+    if (str_eq(cmd, "sched")) {
+        shell_sched();
+        return 1;
+    }
+    if (str_eq(cmd, "smp")) {
+        shell_smp();
+        return 1;
+    }
+    if (str_eq(cmd, "proc")) {
+        shell_proc();
+        return 1;
+    }
+    if (str_eq(cmd, "fonts")) {
+        char line[160];
+        ksnprintf(line, sizeof(line),
+                  "FONTS: builtin=%u loaded=%u files=%u cell=%ux%u\n",
+                  font_builtin_count(), font_glyph_count(),
+                  font_file_count(), font_cell_w(), font_cell_h());
+        out(line, VGA_LIGHTCYAN);
+        return 1;
+    }
+    if (str_eq(cmd, "fonttest")) {
+        static const char sample[] =
+            "FONT TEST: Привет, мир! Ёжик №1\n";
+        vga_clear_screen();
+        vga_update_cursor(0, 2);
+        print_string(sample, VGA_LIGHTCYAN, COLOR_DEFAULT);
+        serial_print(sample);
+        vga_update_cursor(0, 6);
+        return 1;
+    }
+    if (str_eq(cmd, "refresh") ||
+        (cmd[0] == 'r' && cmd[1] == 'e' && cmd[2] == 'f' &&
+         cmd[3] == 'r' && cmd[4] == 'e' && cmd[5] == 's' &&
+         cmd[6] == 'h' && cmd[7] == ' ')) {
+        char line[96];
+        if (cmd[7] == ' ') {
+            unsigned hz = 0;
+            const char *p = cmd + 8;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            while (*p >= '0' && *p <= '9') {
+                if (hz < 1000u)
+                    hz = hz * 10u + (unsigned)(*p - '0');
+                p++;
+            }
+            if (hz == 0u) {
+                out("Usage: refresh [hz]\n", VGA_YELLOW);
+            } else {
+                (void)status_set_refresh_hz(hz);
+                ksnprintf(line, sizeof(line), "REFRESH: rate=%u Hz\n",
+                          status_refresh_hz());
+                out(line, VGA_LIGHTCYAN);
+            }
+        } else {
+            ksnprintf(line, sizeof(line),
+                      "REFRESH: rate=%u Hz frames=%u\n",
+                      status_refresh_hz(), (unsigned)status_frame_count());
+            out(line, VGA_LIGHTCYAN);
+        }
+        return 1;
+    }
+    if (str_eq(cmd, "drivers")) {
+        int count = driverpkg_count();
+        char line[160];
+        unsigned i;
+
+        ksnprintf(line, sizeof(line), "DRIVERS: count=%d\n", count);
+        out(line, count ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
+        if (count == 0)
+            out("DRIVERS: only built-in kernel drivers active\n",
+                VGA_LIGHTGRAY);
+        for (i = 0; i < (unsigned)count; i++) {
+            driverpkg_info_t info;
+            const char *state = "unknown";
+            if (!driverpkg_info_at(i, &info))
+                continue;
+            if (info.state == USRDRV_STATE_RUNNING)
+                state = "RUNNING";
+            else if (info.state == USRDRV_STATE_STOPPED)
+                state = "STOPPED";
+            else if (info.state == USRDRV_STATE_CRASHED)
+                state = "CRASHED";
+            else if (info.state == USRDRV_STATE_FAILED)
+                state = "FAILED";
+            ksnprintf(line, sizeof(line),
+                      "DRIVERS: [%u] %s %s type=%u state=%s pid=%d path=%s%s%s\n",
+                      i, info.name, info.version, info.driver_type, state,
+                      info.pid, info.path,
+                      info.has_conf ? " conf=" : "",
+                      info.has_conf ? info.conf : "");
+            out(line, VGA_LIGHTGRAY);
+        }
+        return 1;
+    }
+    if (str_eq(cmd, "usb")) {
+        char buf[112];
+        int present = usb_keyboard_present();
+        ksnprintf(buf, sizeof(buf),
+                  "USB: controllers=%u keyboard=%s reports=%u keys=%u hubs=%u\n",
+                  (unsigned)usb_controller_count(), present ? "yes" : "no",
+                  usb_keyboard_reports(), usb_keyboard_keystrokes(),
+                  usb_hub_count());
+        out(buf, present ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
+        return 1;
+    }
+    if (str_eq(cmd, "mouse")) {
+        char buf[128];
+        int mx = 0, my = 0;
+        unsigned buttons = 0;
+        mouse_get_state(&mx, &my, &buttons);
+        ksnprintf(buf, sizeof(buf),
+                  "Mouse: present=%s graphics=%s x=%d y=%d buttons=%u packets=%u\n",
+                  mouse_present() ? "yes" : "no",
+                  vga_mouse_supported() ? "yes" : "no",
+                  mx, my, buttons, mouse_packet_count());
+        out(buf, mouse_present() ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
+        return 1;
+    }
+    if (str_eq(cmd, "fault")) {
+        shell_fault("");
+        return 1;
+    }
+    if (cmd[0] == 'f' && cmd[1] == 'a' && cmd[2] == 'u' && cmd[3] == 'l' &&
+        cmd[4] == 't' && (cmd[5] == ' ' || cmd[5] == '\t')) {
+        shell_fault(cmd + 6);
+        return 1;
+    }
+    if (str_eq(cmd, "acpi info")) {
+        vga_print("ACPI: ");
+        serial_print("ACPI: ");
+        if (acpi_available()) {
+            out("available", VGA_LIGHTGREEN);
+            vga_print(" (PM1a_CNT at 0x");
+            serial_print(" (PM1a_CNT at 0x");
+            dbg_print_hex16(acpi_pm1a_cnt_port());
+            vga_print(")");
+            serial_print(")");
+            if (acpi_xsdt_addr() != 0) {
+                vga_print(", XSDT present\n");
+                serial_print(", XSDT present\n");
+            } else {
+                vga_print(", RSDT only\n");
+                serial_print(", RSDT only\n");
+            }
+        } else {
+            out("not available\n", VGA_LIGHTRED);
+        }
+        return 1;
+    }
+    return 0;
+}
+
 /* True when the first token of cmd looks like an ELF program name:
  * "./foo", "foo.elf" or "/path/foo.elf". */
 static int is_elf_command(const char *cmd)
@@ -835,120 +998,6 @@ static void shell_execute(const char* cmd) {
     } else if (cmd[0] == 'd' && cmd[1] == 'a' && cmd[2] == 't' && cmd[3] == 'e' &&
                (cmd[4] == ' ' || cmd[4] == '\t')) {
         shell_date(cmd + 5);
-    } else if (str_eq(cmd, "dmesg")) {
-        shell_dmesg();
-    } else if (str_eq(cmd, "vmem")) {
-        shell_vmem();
-    } else if (str_eq(cmd, "heap")) {
-        shell_heap();
-    } else if (str_eq(cmd, "exc")) {
-        shell_exc();
-    } else if (str_eq(cmd, "sched")) {
-        shell_sched();
-    } else if (str_eq(cmd, "smp")) {
-        shell_smp();
-    } else if (str_eq(cmd, "proc")) {
-        shell_proc();
-    } else if (str_eq(cmd, "fonts")) {
-        char line[160];
-        ksnprintf(line, sizeof(line),
-                  "FONTS: builtin=%u loaded=%u files=%u cell=%ux%u\n",
-                  font_builtin_count(), font_glyph_count(),
-                  font_file_count(), font_cell_w(), font_cell_h());
-        out(line, VGA_LIGHTCYAN);
-    } else if (str_eq(cmd, "fonttest")) {
-        static const char sample[] =
-            "FONT TEST: Привет, мир! Ёжик №1\n";
-        vga_clear_screen();
-        vga_update_cursor(0, 2);
-        print_string(sample, VGA_LIGHTCYAN, COLOR_DEFAULT);
-        serial_print(sample);
-        vga_update_cursor(0, 6);
-    } else if (str_eq(cmd, "refresh") ||
-               (cmd[0] == 'r' && cmd[1] == 'e' && cmd[2] == 'f' &&
-                cmd[3] == 'r' && cmd[4] == 'e' && cmd[5] == 's' &&
-                cmd[6] == 'h' && cmd[7] == ' ')) {
-        char line[96];
-        if (cmd[7] == ' ') {
-            unsigned hz = 0;
-            const char *p = cmd + 8;
-            while (*p == ' ' || *p == '\t')
-                p++;
-            while (*p >= '0' && *p <= '9') {
-                if (hz < 1000u)
-                    hz = hz * 10u + (unsigned)(*p - '0');
-                p++;
-            }
-            if (hz == 0u) {
-                out("Usage: refresh [hz]\n", VGA_YELLOW);
-            } else {
-                (void)status_set_refresh_hz(hz);
-                ksnprintf(line, sizeof(line), "REFRESH: rate=%u Hz\n",
-                          status_refresh_hz());
-                out(line, VGA_LIGHTCYAN);
-            }
-        } else {
-            ksnprintf(line, sizeof(line),
-                      "REFRESH: rate=%u Hz frames=%u\n",
-                      status_refresh_hz(), (unsigned)status_frame_count());
-            out(line, VGA_LIGHTCYAN);
-        }
-    } else if (str_eq(cmd, "drivers")) {
-        int count = driverpkg_count();
-        char line[160];
-        unsigned i;
-
-        ksnprintf(line, sizeof(line), "DRIVERS: count=%d\n", count);
-        out(line, count ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
-        if (count == 0)
-            out("DRIVERS: only built-in kernel drivers active\n",
-                VGA_LIGHTGRAY);
-        for (i = 0; i < (unsigned)count; i++) {
-            driverpkg_info_t info;
-            const char *state = "unknown";
-            if (!driverpkg_info_at(i, &info))
-                continue;
-            if (info.state == USRDRV_STATE_RUNNING)
-                state = "RUNNING";
-            else if (info.state == USRDRV_STATE_STOPPED)
-                state = "STOPPED";
-            else if (info.state == USRDRV_STATE_CRASHED)
-                state = "CRASHED";
-            else if (info.state == USRDRV_STATE_FAILED)
-                state = "FAILED";
-            ksnprintf(line, sizeof(line),
-                      "DRIVERS: [%u] %s %s type=%u state=%s pid=%d path=%s%s%s\n",
-                      i, info.name, info.version, info.driver_type, state,
-                      info.pid, info.path,
-                      info.has_conf ? " conf=" : "",
-                      info.has_conf ? info.conf : "");
-            out(line, VGA_LIGHTGRAY);
-        }
-    } else if (str_eq(cmd, "usb")) {
-        char buf[112];
-        int present = usb_keyboard_present();
-        ksnprintf(buf, sizeof(buf),
-                  "USB: controllers=%u keyboard=%s reports=%u keys=%u hubs=%u\n",
-                  (unsigned)usb_controller_count(), present ? "yes" : "no",
-                  usb_keyboard_reports(), usb_keyboard_keystrokes(),
-                  usb_hub_count());
-        out(buf, present ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
-    } else if (str_eq(cmd, "mouse")) {
-        char buf[128];
-        int mx = 0, my = 0;
-        unsigned buttons = 0;
-        mouse_get_state(&mx, &my, &buttons);
-        ksnprintf(buf, sizeof(buf),
-                  "Mouse: present=%s graphics=%s x=%d y=%d buttons=%u packets=%u\n",
-                  mouse_present() ? "yes" : "no",
-                  vga_mouse_supported() ? "yes" : "no",
-                  mx, my, buttons, mouse_packet_count());
-        out(buf, mouse_present() ? VGA_LIGHTGREEN : VGA_LIGHTGRAY);
-    } else if (str_eq(cmd, "fault")) {
-        shell_fault("");
-    } else if (cmd[0] == 'f' && cmd[1] == 'a' && cmd[2] == 'u' && cmd[3] == 'l' &&
-               cmd[4] == 't' && (cmd[5] == ' ' || cmd[5] == '\t')) {
-        shell_fault(cmd + 6);
     } else if (str_eq(cmd, "power off")) {
         out("Powering off...\n", VGA_YELLOW);
         acpi_poweroff();
@@ -958,26 +1007,6 @@ static void shell_execute(const char* cmd) {
         acpi_reboot();
     } else if (str_eq(cmd, "power sleep")) {
         out("Sleep (S3) is not supported yet. System stays on.\n", VGA_YELLOW);
-    } else if (str_eq(cmd, "acpi info")) {
-        vga_print("ACPI: ");
-        serial_print("ACPI: ");
-        if (acpi_available()) {
-            out("available", VGA_LIGHTGREEN);
-            vga_print(" (PM1a_CNT at 0x");
-            serial_print(" (PM1a_CNT at 0x");
-            dbg_print_hex16(acpi_pm1a_cnt_port());
-            vga_print(")");
-            serial_print(")");
-            if (acpi_xsdt_addr() != 0) {
-                vga_print(", XSDT present\n");
-                serial_print(", XSDT present\n");
-            } else {
-                vga_print(", RSDT only\n");
-                serial_print(", RSDT only\n");
-            }
-        } else {
-            out("not available\n", VGA_LIGHTRED);
-        }
     } else if (str_eq(cmd, "clear")) {
         shell_clear();
     } else if (str_eq(cmd, "help")) {

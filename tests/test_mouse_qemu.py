@@ -111,7 +111,7 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(re.escape(PROMPT), seconds=90)
 
-            initial = guest.type_command("mouse")
+            initial = guest.type_command("/programs/debug/testmenu.elf mouse")
             x0, y0, buttons0, packets0 = parse_mouse_output(initial)
             check((x0, y0) == (T.SCREEN_W // 2, T.SCREEN_H // 2),
                   f"cursor not centered at boot: ({x0},{y0})")
@@ -129,7 +129,7 @@ def run(directory):
                 {"type": "rel", "data": {"axis": "y", "value": 30}},
             ]})
             time.sleep(0.25 * SCALE)
-            moved = guest.type_command("mouse")
+            moved = guest.type_command("/programs/debug/testmenu.elf mouse")
             x1, y1, buttons1, packets1 = parse_mouse_output(moved)
             check((x1, y1) == (x0 + 50, y0 + 30),
                   f"mouse did not move by (+50,+30): got ({x1},{y1})")
@@ -147,13 +147,13 @@ def run(directory):
                 {"type": "btn", "data": {"down": True, "button": "left"}},
             ]})
             time.sleep(0.2 * SCALE)
-            down = parse_mouse_output(guest.type_command("mouse"))
+            down = parse_mouse_output(guest.type_command("/programs/debug/testmenu.elf mouse"))
             check(down[2] == 1, f"left button press not reported: {down!r}")
             qmp.command("input-send-event", {"events": [
                 {"type": "btn", "data": {"down": False, "button": "left"}},
             ]})
             time.sleep(0.2 * SCALE)
-            up = parse_mouse_output(guest.type_command("mouse"))
+            up = parse_mouse_output(guest.type_command("/programs/debug/testmenu.elf mouse"))
             check(up[2] == 0, f"left button release not reported: {up!r}")
             print("Mouse button state decoded", flush=True)
 

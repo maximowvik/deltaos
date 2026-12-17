@@ -1,3 +1,3 @@
 #define delta_main test_deltafs_run
-#include "../deltafstest/main.c"
+#include "suites/deltafstest.c"
 #undef delta_main

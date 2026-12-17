@@ -57,8 +57,9 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
 
-            out = guest.type_command("proc")
-            check(rb"PROC: count=1 current=1 last_exit=0" in out,
+            out = guest.type_command("/programs/debug/testmenu.elf proc")
+            check(re.search(rb"PROC: count=\d+ current=\d+ last_exit=0", out)
+                  is not None,
                   f"unexpected initial `proc` output: {out!r}")
             check(b"pid=1 ppid=0 pgid=1 state=running task=1" in out and
                   b"name=init" in out, f"init process missing: {out!r}")
@@ -74,9 +75,10 @@ def run(directory):
                 pgid = int(match.group(1))
                 check(pgid >= 2, f"run {run_no}: suspicious pgid: {out!r}")
 
-            out = guest.type_command("proc")
-            check(re.search(rb"PROC: count=1 current=1 ", out) is not None and
-                  b"state=running" in out,
+            out = guest.type_command("/programs/debug/testmenu.elf proc")
+            check(re.search(rb"PROC: count=\d+ current=\d+ ", out) is not None and
+                  b"name=init" in out and b"name=testmenu.elf" in out and
+                  b"name=proctest" not in out,
                   f"process table not cleaned up: {out!r}")
 
             out = guest.type_command("./testmenu.elf schedtest")

@@ -1,3 +1,3 @@
 #define delta_main test_threads_run
-#include "../threads/main.c"
+#include "suites/threads.c"
 #undef delta_main

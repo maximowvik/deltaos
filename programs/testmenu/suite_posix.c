@@ -1,3 +1,3 @@
 #define delta_main test_posix_run
-#include "../posixtest/main.c"
+#include "suites/posixtest.c"
 #undef delta_main

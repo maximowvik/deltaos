@@ -88,31 +88,31 @@ def run(directory):
     try:
         guest.wait_for(re.escape(PROMPT), seconds=90)
 
-        out = guest.type_command("refresh")
+        out = guest.type_command("/programs/debug/testmenu.elf refresh")
         rate, f1 = parse_refresh(out)
         check(rate == 60, f"default refresh rate should be 60 Hz: {out!r}")
         check(f1 is not None and f1 > 0, f"frame counter not running: {out!r}")
 
         time.sleep(0.8 * SCALE)
-        out = guest.type_command("refresh")
+        out = guest.type_command("/programs/debug/testmenu.elf refresh")
         rate, f2 = parse_refresh(out)
         check(rate == 60, f"refresh rate changed unexpectedly: {out!r}")
         check(f2 > f1 + 10,
               f"frame counter did not advance (~60 Hz): f1={f1}, f2={f2}")
 
-        out = guest.type_command("refresh 75")
+        out = guest.type_command("/programs/debug/testmenu.elf refresh 75")
         rate, _ = parse_refresh(out)
         check(rate == 75, f"refresh 75 Hz not applied: {out!r}")
-        out = guest.type_command("refresh")
+        out = guest.type_command("/programs/debug/testmenu.elf refresh")
         rate, f3 = parse_refresh(out)
         check(rate == 75 and f3 > f2,
               f"frame counter not running at 75 Hz: {out!r}")
 
-        out = guest.type_command("refresh 60")
+        out = guest.type_command("/programs/debug/testmenu.elf refresh 60")
         rate, _ = parse_refresh(out)
         check(rate == 60, f"refresh 60 Hz not restored: {out!r}")
 
-        out = guest.type_command("refresh 999")
+        out = guest.type_command("/programs/debug/testmenu.elf refresh 999")
         rate, _ = parse_refresh(out)
         check(rate == 144, f"refresh rate upper clamp failed: {out!r}")
 

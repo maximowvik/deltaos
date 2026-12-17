@@ -153,7 +153,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `proc_user_thread_create()` и главный поток ELF-процесса;
   `programs/common/pthread.h`, `semaphore.h`, `crt0.S`
   (`__delta_thread_start`), `libdelta`-обёртки; syscall 65–81;
-  `./testmenu.elf kthreadtest`; программа `programs/threads/threads.elf`;
+  `./testmenu.elf kthreadtest`; тест `./testmenu.elf threads` (`programs/testmenu/suites/threads.c`);
   тесты `test-threads` и `test-threads-qemu`.
 
 ## Пункт 1.6.1 «Базовые механизмы IPC»
@@ -166,7 +166,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `kernel/process.c` — map/unmap shared-страниц в PDE1 и очистка
   `ipc_process_exit()` при reap; `kernel/vmem.c` — сохранение
   `NO_REF`-страниц при fork; syscall 82–92; `libdelta` API;
-  программа `programs/iptest/iptest.elf`; тесты `test-ipc` и
+  тест `./testmenu.elf iptest` (`programs/testmenu/suites/iptest.c`); тесты `test-ipc` и
   `test-ipc-qemu`.
 
 ## Пункт 1.6.2 «DeltaIPC»
@@ -177,7 +177,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `dip_writer_t`/`dip_reader_t` (u8/u16/u32/i32/bool/str/bytes),
   `dip_dbus_message_t` (CALL/RETURN/SIGNAL/ERROR, path/interface/member,
   args), реестр имён; транспорт `dip_send`/`dip_recv` поверх MQ и SHM
-  1.6.1 без новых syscall; программа `programs/deltaipctest/`; тесты
+  1.6.1 без новых syscall; тест `./testmenu.elf deltaipctest` (`programs/testmenu/suites/deltaipctest.c`); тесты
   `test-deltaipc` и `test-deltaipc-qemu`.
 
 ## Пункт 1.7.1 «VFS»
@@ -188,7 +188,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   таблица монтирований и `vfs_ops_t` (`stat`/`list`), root-бэкенд
   `deltafs`; `fs_stat_detailed()`/`fs_volume_stat()` в `fs.c`;
   syscall 98–99; `delta_stat()`/`delta_get_type()`/`delta_is_*`;
-  программа `programs/vfstest/`; тесты `test-vfs` и `test-vfs-qemu`.
+  тест `./testmenu.elf vfstest` (`programs/testmenu/suites/vfstest.c`); тесты `test-vfs` и `test-vfs-qemu`.
 
 ## Пункт 1.7.2 «DeltaFS»
 
@@ -197,7 +197,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   inode-таблица (128 байт/inode), bitmap-аллокация с CoW и отложенным
   освобождением, redo-журнал `DFSJRNL1`/`DFSREC01` с PREPARE/DEFER/FULL,
   replay и checkpoint; `deltafs_vfs.{h,c}` — VFS `stat`/`list`;
-  программа `programs/deltafstest/`; тесты `test-deltafs` и
+  тест `./testmenu.elf deltafstest` (`programs/testmenu/suites/deltafstest.c`); тесты `test-deltafs` и
   `test-deltafs-qemu`.
 
 ## Пункт 1.7.3 «Файловые операции»
@@ -233,7 +233,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 - [Устройства, блочные устройства, /disks и самодостаточный ISO](1.7.5-devices.md) —
   `drivers/filesystem/devfs.{h,c}` (VFS `/disks` и `/dev`), `blockdev_info_t`
   и API `delta_device_*`/`delta_blockdev_*` (syscall 100–110, обёртки
-  `libdelta`), программа `programs/devtest/`, тесты `test-devfs`,
+  `libdelta`), тест `./testmenu.elf devtest` (`programs/testmenu/suites/devtest.c`), тесты `test-devfs`,
   `test-devfs-qemu`; `tools/make_iso.py` — Joliet SVD и `/programs/*.elf`,
   самодостаточная загрузка с CD с доступом к файлам и запуском программ;
   `test-iso` проверяет структуру ISO и запуск `deltafstest.elf` с CD.
@@ -245,7 +245,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `ioctl`), `libdelta`-обёртки `delta_posix_*`/`delta_mmap`/`delta_munmap`/
   `delta_ioctl`, syscall 115–117 (`SYS_MMAP`, `SYS_MUNMAP`, `SYS_IOCTL`);
   mmap-регионы в `process_t`, `vm_user_alloc_page()` в `vmem`, резерв
-  fd 0–2 в devfs; программа `programs/posixtest/`; тест
+  fd 0–2 в devfs; тест `./testmenu.elf posixtest` (`programs/testmenu/suites/posixtest.c`); тест
   `make test-posix-qemu`.
 
 ## Пункт 1.8.2 «DeltaOS-специфичные вызовы»
@@ -255,7 +255,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`,
   динамические узлы devfs и RAM-блочные устройства, реестр встроенных
   драйверов `delta_driver_load/unload`; syscall 118–126; программа
-  `programs/deltatest/` + `programs/msgchild/`; тест
+  `./testmenu.elf deltatest` (`programs/testmenu/suites/deltatest.c` + `msgchild.c`); тест
   `make test-deltatest-qemu`.
 
 ## Пункт 2.1.1 «Базовый HAL»
@@ -278,7 +278,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `USRDRV_MSG_UNLOAD`, отложенный crash recovery через
   `usrdrv_on_process_exit()`/`usrdrv_poll()` (без постоянного kthread) и
   `proc_reap_pid()`; syscall 130–133 и `delta_userdrv_*`; демо-драйвер
-  `programs/udrv/`, тест `programs/usrdrvtest/`, QEMU-тест
+  `programs/udrv/`, тест `./testmenu.elf usrdrvtest`, QEMU-тест
   `make test-usrdrv-qemu`.
 
 ## Пункт 2.2.1 «Транслятор API»
@@ -291,7 +291,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   проверкой импортов до запуска ELF и отказом выгрузки используемой
   зависимости; фактическая загрузка идёт через `usrdrv`, syscall 134–137
   и `delta_lxmod_*`; демо-модуль `programs/lxdrv/`, тест
-  `programs/lxmodtest/`, host-тест `make test-lcompat`, QEMU-тест
+  `./testmenu.elf lxmodtest`, host-тест `make test-lcompat`, QEMU-тест
   `make test-lxcompat-qemu`.
 
 ## Пункт 2.2.2 «Типы драйверов»
@@ -303,7 +303,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   и network netdev (`linuxk_netdev_*`, MAC/MTU/TX/RX, статистика,
   встроенный loopback `lo`); поле `driver_type` в метаданных модулей
   `lcompat`; `lcompat_types_init()` и проверка в boot-этапе `drivers`;
-  демо-проверка `programs/lxtypetest/`, host-тест `make test-lcompat-types`,
+  демо-проверка `./testmenu.elf lxtypetest`, host-тест `make test-lcompat-types`,
   QEMU-тест `make test-lxtypes-qemu`. Scrollback-буферы VGA перенесены в
   кучу (`vga_scrollback_init()`), чтобы освободить `.bss` под реестры.
 
@@ -402,7 +402,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   полноэкранный BSOD с STOP-кодом, деталями, регистрами и serial-маркером,
   вызываемый из `panic()`, фатальных исключений и `SYS_BSOD=127`; на BSOD
   работают Ctrl+Alt+Del (перезагрузка) и ACPI-сигнал выключения; программа
-  `programs/bsod/` (`/programs/debug/bsod.elf [code]`); тест
+  `./testmenu.elf bsod [code]`; тест
   `make test-bsod-qemu`. ACPI-драйвер `drivers/acpi/acpi.c` входит в
   ACPI-режим через `FADT.SMI_CMD/ACPI_ENABLE` с ожиданием `SCI_EN`,
   разбирает XSDT/RSDT, DSDT/SSDT `_S5`, настраивает level-trigger SCI в
@@ -529,7 +529,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-devfs` | `tests/devfs_host_test.c` | host: `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API, read-only ATAPI, границы и 16 слотов, динамические узлы (126 checks) |
 | `make test-devfs-qemu` | `tests/test_devfs_qemu.py` | QEMU: `./testmenu.elf devtest` (sda/sr1, `/dev`, blockdev/device API), `proc` и `./testmenu.elf schedtest` |
 | `make test-hal` | `tests/hal_host_test.c` | host: реестр устройств HAL, встроенные `/dev/null` и `/dev/zero`, devfs-мост и fallback, `open/read/write/ioctl/close`, лимиты таблиц, регистрация кастомного устройства (72 checks) |
-| `make test-usrdrv-qemu` | `tests/test_usrdrv_qemu.py` | QEMU: `/programs/usrdrvtest.elf` — версии/ABI, load/unload `udrv.elf`, sandbox-отказы, crash recovery (`max_restarts=2`, `crashes=3`, `restarts=2`, `last_status=42`), `proc` и `schedtest` |
+| `make test-usrdrv-qemu` | `tests/test_usrdrv_qemu.py` | QEMU: `/programs/debug/testmenu.elf usrdrvtest` — версии/ABI, load/unload `udrv.elf`, sandbox-отказы, crash recovery (`max_restarts=2`, `crashes=3`, `restarts=2`, `last_status=42`), `proc` и `schedtest` |
 | `make test-lcompat` | `tests/lcompat_host_test.c`, `tests/run_lcompat_test.sh` | host: транслятор Linux API → HAL, адаптер ops → `hal_device_ops_t`, таблица символов, зависимости/циклы/импорты, load/unload/poll (87 checks) |
 | `make test-lcompat-types` | `tests/lcompat_types_host_test.c`, `tests/run_lcompat_types_test.sh` | host: input-события, DRM/KMS режимы и page flip/DPMS, ALSA PCM и `sndnull`, netdev и loopback `lo` (107 checks) |
 | `make test-driver-dirs` | `tests/test_driver_dirs.py` | host: канонические каталоги `drivers/{input,block,net,gpu,audio,usb,virt}`, README, существующие драйверы и legacy-пути (60 checks) |
@@ -539,8 +539,8 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-video-audio-qemu` | `tests/test_video_audio_qemu.py` | QEMU: `qemu-vga` Bochs VBE 1024x768x32 + MMIO write test, `qemu-ac97` DMA PCM Out 48 кГц и ненулевой WAV; сценарий без AC'97 |
 | `make test-audio-drivers` | `tests/test_audio_drivers_qemu.py` | QEMU: `intel-hda` (`hda-output`, 48 кГц, WAV), `ES1370` (ветка `es1371`, 44.1 кГц, WAV) и `sb16` (8-bit DMA, WAV) |
 | `make test-vbox-drivers` | `tests/test_vbox_drivers.py` | QEMU без устройств VirtualBox (`vboxguest`/`vboxvideo` → `device not present`) и реальная VirtualBox VM: маркеры `VBOXGUEST ready` и `VBOXVIDEO ready ... set=ok mode=1024x768 bpp=32` |
-| `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/lxmodtest.elf` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
-| `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/lxtypetest.elf` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
+| `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxmodtest` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
+| `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxtypetest` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`

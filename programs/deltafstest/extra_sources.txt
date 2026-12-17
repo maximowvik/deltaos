@@ -1,2 +1,0 @@
-drivers/filesystem/deltafs.c
-drivers/filesystem/deltafs_crypt.c

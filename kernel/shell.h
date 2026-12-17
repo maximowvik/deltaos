@@ -16,6 +16,11 @@ void shell_boot(void);
  * SYS_SHELL_CMD. Returns 0. */
 int shell_run_command(const char *cmd);
 
+/* Diagnostics/debug commands moved out of the interactive shell into
+ * testmenu.elf. Called via SYS_SHELL_INFO (cmd = "sched", "proc", ...).
+ * Returns 1 when the command was handled, 0 for an unknown one. */
+int shell_info_execute(const char *cmd);
+
 /* Fallback in-kernel interactive shell, used only when the user-space
  * shell program cannot be loaded (e.g. CD-only boot without programs). */
 void shell_main(void);

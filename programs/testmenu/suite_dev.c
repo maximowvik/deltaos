@@ -1,3 +1,3 @@
 #define delta_main test_dev_run
-#include "../devtest/main.c"
+#include "suites/devtest.c"
 #undef delta_main

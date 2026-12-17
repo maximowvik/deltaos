@@ -45,15 +45,10 @@ program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_D
 # Общие объекты: crt0 + libdelta + deltaipc + string.c (memcpy/memset/strlen/...),
 # если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
 program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
-TEST_SUITE_DIRS := bsod deltafstest deltaipctest deltatest devtest execchild \
-                   inputtest iptest msgchild posixtest syscalltest threads \
-                   userfork vfstest
-TEST_SUITE_DIR_PATHS := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix /,$(TEST_SUITE_DIRS)))
-PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/ $(TEST_SUITE_DIR_PATHS),$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
+PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
 PROGRAM_NAMES    := $(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d))))))
 BUILT_PROGRAM_ELFS    := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(PROGRAM_NAMES)))
-REMOVED_TEST_ELFS     := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST_SUITE_DIRS)))
-PREBUILT_PROGRAM_ELFS := $(filter-out $(REMOVED_TEST_ELFS) $(PROGRAMS_DIR)/testmenu.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
+PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/testmenu.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 # Все тесты и отладочные режимы собраны в одной программе /programs/debug/testmenu.elf.
 TEST_PROGRAM_NAMES := testmenu
@@ -1116,8 +1111,8 @@ endef
 
 $(foreach p,$(PROGRAM_NAMES),$(eval $(call PROGRAM_TEMPLATE,$(p))))
 
-# testmenu includes suite sources from programs/<name>/main.c; track them.
-$(call program_objs,testmenu): $(wildcard $(PROGRAMS_DIR)/*/main.c) $(SRC_DIR)/kernel/selftest.h
+# testmenu includes suite sources from programs/testmenu/suites/*.c; track them.
+$(call program_objs,testmenu): $(wildcard $(PROGRAMS_DIR)/testmenu/suites/*.c) $(SRC_DIR)/kernel/selftest.h
 
 # Цель-агрегат: собрать все программы (собранные из исходников включаются
 # по $(BUILT_PROGRAM_ELFS), готовые programs/*.elf — как есть).
