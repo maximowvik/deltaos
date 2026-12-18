@@ -151,10 +151,15 @@ def run(directory):
             for _ in range(3):
                 output = guest.type_command("help")
                 check(b"Available commands:\n" in output, f"help failed: {output!r}")
+            # Identical help blocks are periodic modulo the console height;
+            # run a short different command so the final screen must differ.
+            output = guest.type_command("pwd")
+            check(output.endswith(b"/\n"), f"pwd failed: {output!r}")
+            time.sleep(0.09 * SCALE)
             rows = physical_vga(qmp, directory)
             check(assert_status(rows[0], "scroll")[0] == left, "scroll damaged status row")
             check(not re.match(r"^\[sda:/\] deltaos> h", text(rows[1])),
-                  "console did not scroll")
+                  f"console did not scroll: row1={text(rows[1])!r}")
             check(any("deltaos>" in text(row) for row in rows[1:]), "prompt missing after scroll")
             check(qmp.command("query-status")["status"] == "running", "QEMU died after scroll")
             print("Clear, prompt/keyboard cursor position and scrolling preserve row 0", flush=True)

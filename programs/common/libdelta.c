@@ -1129,6 +1129,41 @@ uint32_t delta_uptime_ms(void)
     return (uint32_t)sys_call1(SYS_GET_UPTIME_MS, 0);
 }
 
+int delta_input_dev_count(void)
+{
+    return sys_call1(SYS_INPUT_DEV_COUNT, 0);
+}
+
+int delta_input_dev_info(unsigned index, struct sys_input_dev_info *out)
+{
+    return sys_call2(SYS_INPUT_DEV_INFO, index, (uint32_t)(uintptr_t)out);
+}
+
+int delta_input_read(unsigned index, struct sys_input_event *buf,
+                     unsigned max_events)
+{
+    return sys_call3(SYS_INPUT_READ, index, (uint32_t)(uintptr_t)buf,
+                     max_events);
+}
+
+int delta_input_inject(unsigned index, unsigned type, unsigned code,
+                       int value)
+{
+    return sys_call4(SYS_INPUT_INJECT, index, type, code,
+                     (uint32_t)value) == 0 ? 0 : -1;
+}
+
+int delta_input_dev_create(const char *name, unsigned type, unsigned seat)
+{
+    return sys_call3(SYS_INPUT_DEV_CREATE, (uint32_t)(uintptr_t)name,
+                     type, seat);
+}
+
+int delta_input_dev_destroy(unsigned index)
+{
+    return sys_call1(SYS_INPUT_DEV_DESTROY, index) == 0 ? 0 : -1;
+}
+
 int delta_drm_info(unsigned card, struct sys_drm_info *out)
 {
     return sys_call2(SYS_DRM_INFO, card, (uint32_t)(uintptr_t)out);
@@ -1200,6 +1235,75 @@ int delta_drm_fb_unmap(unsigned card, unsigned id, void *addr)
 int delta_drm_flip(unsigned card, unsigned id, unsigned flags)
 {
     return sys_call3(SYS_DRM_FLIP, card, id, flags) == 0 ? 0 : -1;
+}
+
+void delta_drm_win_req_default(struct sys_drm_win_req *req, unsigned fb_id)
+{
+    unsigned char *p = (unsigned char *)req;
+
+    if (!req)
+        return;
+    for (unsigned i = 0; i < sizeof(*req); i++)
+        p[i] = 0;
+    req->fb_id = fb_id;
+    req->alpha = 255u;
+    req->blend = DRM_WIN_BLEND_NONE;
+    req->scale_mode = DRM_WIN_SCALE_STRETCH;
+    req->shader = DRM_WIN_SHADER_NONE;
+    req->shader_frames = 1u;
+    req->decor_color = 0x00FFFFFFu;
+}
+
+int delta_drm_win_create(const struct sys_drm_win_req *req)
+{
+    return sys_call2(SYS_DRM_WIN_CREATE, 0u, (uint32_t)(uintptr_t)req);
+}
+
+int delta_drm_win_destroy(unsigned win_id)
+{
+    return sys_call1(SYS_DRM_WIN_DESTROY, win_id) == 0 ? 0 : -1;
+}
+
+int delta_drm_win_set_attr(unsigned win_id,
+                           const struct sys_drm_win_req *req)
+{
+    return sys_call2(SYS_DRM_WIN_SET_ATTR, win_id,
+                     (uint32_t)(uintptr_t)req) == 0 ? 0 : -1;
+}
+
+int delta_drm_win_zorder(unsigned win_id, unsigned op, unsigned ref_win_id)
+{
+    return sys_call3(SYS_DRM_WIN_ZORDER, win_id, op, ref_win_id) == 0
+               ? 0 : -1;
+}
+
+int delta_drm_win_compose(unsigned frame)
+{
+    return sys_call3(SYS_DRM_WIN_COMPOSE, 0u, frame, 0u) == 0 ? 0 : -1;
+}
+
+int delta_drm_win_compose_rect(unsigned frame, int x, int y,
+                               unsigned w, unsigned h)
+{
+    struct sys_drm_rect rect;
+
+    rect.x = x;
+    rect.y = y;
+    rect.w = w;
+    rect.h = h;
+    return sys_call3(SYS_DRM_WIN_COMPOSE_RECT, 0u, frame,
+                     (uint32_t)(uintptr_t)&rect) == 0 ? 0 : -1;
+}
+
+int delta_drm_win_list(struct sys_drm_win_info *out, unsigned max)
+{
+    int n = sys_call3(SYS_DRM_WIN_LIST, 0u, (uint32_t)(uintptr_t)out, max);
+    return n < 0 ? -1 : n;
+}
+
+unsigned delta_get_refresh_hz(void)
+{
+    return (unsigned)sys_call1(SYS_GET_REFRESH_HZ, 0);
 }
 
 /* Devices and block devices (TODO 1.7.5). */

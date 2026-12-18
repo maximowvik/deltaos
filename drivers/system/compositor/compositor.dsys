@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "name": "compositor",
+  "version": "1.0.0",
+  "binary": "compositor.drv",
+  "elf": "compositor.elf",
+  "type": "input",
+  "max_restarts": 0,
+  "ring": 2,
+  "abi": 1,
+  "deps": ["drm-kms"],
+  "description": "DeltaOS Wayland compositor, input routing, seats and IME"
+}

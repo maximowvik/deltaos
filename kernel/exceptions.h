@@ -99,12 +99,12 @@ void exc_init(void);
  * guard_high) (guard может быть 0/0, если не настроена) и записать
  * canary-слово по адресу low. На железе зовётся из
  * exc_init_kernel_stack(); хост-тесты зовут напрямую с фейковыми границами. */
-void exc_set_stack_bounds(uint32_t low, uint32_t high,
-                          uint32_t guard_low, uint32_t guard_high);
+void exc_set_stack_bounds(uint64_t low, uint64_t high,
+                          uint64_t guard_low, uint64_t guard_high);
 /* То же, но не сбрасывает g_guard_active (используется планировщиком при
  * переключении задач, чтобы сохранить состояние guard-страниц). */
-void exc_set_task_stack_bounds(uint32_t low, uint32_t high,
-                               uint32_t guard_low, uint32_t guard_high);
+void exc_set_task_stack_bounds(uint64_t low, uint64_t high,
+                               uint64_t guard_low, uint64_t guard_high);
 
 /* --- Чистые классификаторы (хост-тестируемо) ----------------------------- */
 
@@ -115,20 +115,20 @@ const char *exception_name(uint32_t vector);
 void exc_decode_page_fault(uint32_t err_code, exc_pf_info_t *out);
 void exc_decode_segment_error(uint32_t err_code, exc_segment_error_t *out);
 
-/* ESP вне [low, high) (граница не задана — false). */
-bool exc_stack_pointer_overflowed(uint32_t esp);
-/* ESP ниже low + EXC_STACK_CRITICAL_MARGIN (граница не задана — false). */
-bool exc_stack_pointer_critical(uint32_t esp);
+/* RSP вне [low, high) (граница не задана — false). */
+bool exc_stack_pointer_overflowed(uint64_t esp);
+/* RSP ниже low + EXC_STACK_CRITICAL_MARGIN (граница не задана — false). */
+bool exc_stack_pointer_critical(uint64_t esp);
 /* CR2 попал в guard-область стека (или, без явной guard-области, в страницу
  * непосредственно ниже низа стека): page fault от переполнения стека. */
-bool exc_is_stack_overflow_pf(uint32_t cr2);
+bool exc_is_stack_overflow_pf(uint64_t cr2);
 /* Canary-слово по низу стека цело. Граница не задана — true (проверять нечего). */
 bool exc_stack_canary_intact(void);
 /* Guard-страница реально снята с карты (только железная ветка). */
 bool exc_guard_page_active(void);
-uint32_t exc_stack_guard_address(void); /* guard_low или 0 */
-uint32_t exc_stack_low(void);           /* 0, если границы не заданы */
-uint32_t exc_stack_high(void);
+uint64_t exc_stack_guard_address(void); /* guard_low или 0 */
+uint64_t exc_stack_low(void);           /* 0, если границы не заданы */
+uint64_t exc_stack_high(void);
 
 /* --- Диспетчеризация ----------------------------------------------------- */
 
@@ -167,7 +167,7 @@ bool exc_stack_check_now(void);
  * и canary главного kernel-стека), а при возврате к task 0 включает. */
 void exc_set_stack_check_enabled(int enabled);
 
-/* Текущий ESP (для shell `exc` и отладки). Только __i386__. */
-uint32_t exc_current_esp(void);
+/* Текущий RSP (для shell `exc` и отладки). Только железная ветка. */
+uint64_t exc_current_esp(void);
 
 #endif /* KERNEL_EXCEPTIONS_H */

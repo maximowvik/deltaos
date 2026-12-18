@@ -1131,27 +1131,25 @@ static void proc_fill_thread_frame(uint64_t *frame, uint32_t trampoline,
 static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
                                 uint32_t *base_out)
 {
-    uint32_t block_size = pages * VM_PAGE_SIZE;
-    uint32_t top = ELF_LOAD_LIMIT;
+    uint32_t va;
+    uint32_t run = 0;
 
-    if (!vm || pages == 0)
+    if (!vm || !base_out || pages == 0)
         return -1;
-    while (top >= ELF_PROG_BASE + block_size) {
-        uint32_t base = top - block_size;
-        int free_run = 1;
-        uint32_t va;
-
-        for (va = base; va < top; va += VM_PAGE_SIZE) {
-            if (vm_translate(vm, va, 0, 0)) {
-                free_run = 0;
-                break;
+    if (pages > (ELF_LOAD_LIMIT - ELF_PROG_BASE) / VM_PAGE_SIZE)
+        return -1;
+    va = ELF_LOAD_LIMIT;
+    while (va > ELF_PROG_BASE) {
+        va -= VM_PAGE_SIZE;
+        if (vm_translate(vm, va, 0, 0)) {
+            run = 0;
+        } else {
+            run++;
+            if (run >= pages) {
+                *base_out = va;
+                return 0;
             }
         }
-        if (free_run) {
-            *base_out = base;
-            return 0;
-        }
-        top = base;
     }
     return -1;
 }

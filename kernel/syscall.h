@@ -216,7 +216,152 @@
 #define SYS_DRV_USB_REPORT           167 /* () -> 0; note one HID report processed */
 #define SYS_GET_UPTIME_MS            168 /* () -> milliseconds since boot (1000 Hz tick) */
 
+/* DRM/KMS compositor and window manager (TODO 4.1.2/4.1.3).
+ * Numbers append-only; pointers are user-virtual (<4 GiB). */
+#define SYS_DRM_WIN_CREATE           169 /* (card, const sys_drm_win_req *) -> win_id/-1 */
+#define SYS_DRM_WIN_DESTROY          170 /* (win_id) -> 0/-1 */
+#define SYS_DRM_WIN_SET_ATTR         171 /* (win_id, const sys_drm_win_req *) -> 0/-1 */
+#define SYS_DRM_WIN_ZORDER           172 /* (win_id, op, ref_win_id) -> 0/-1 */
+#define SYS_DRM_WIN_COMPOSE          173 /* (card, frame, flags) -> 0/-1 */
+#define SYS_DRM_WIN_LIST             174 /* (card, sys_drm_win_info *, max) -> count/-1 */
+#define SYS_DRM_WIN_COMPOSE_RECT     175 /* (card, frame, const sys_drm_rect *) -> 0/-1 */
+#define SYS_GET_REFRESH_HZ           176 /* () -> display refresh rate, Hz */
+
+/* Input / evdev (TODO 4.3.1). Numbers are append-only.
+ * Devices are queried as an index table (event0..eventN), events are
+ * struct sys_input_event records. Virtual devices (touch, test seats)
+ * accept injected events; hardware devices are polled on read. */
+#define SYS_INPUT_DEV_COUNT          177 /* () -> number of input devices */
+#define SYS_INPUT_DEV_INFO           178 /* (index, struct sys_input_dev_info *) -> 1/0 */
+#define SYS_INPUT_READ               179 /* (index, struct sys_input_event *, max) -> count/-1 */
+#define SYS_INPUT_INJECT             180 /* (index, type, code, value) -> 0/-1 (virtual only) */
+#define SYS_INPUT_DEV_CREATE         181 /* (const char *name, type, seat) -> index/-1 */
+#define SYS_INPUT_DEV_DESTROY        182 /* (index) -> 0/-1 (virtual only) */
+
+#define INPUT_DEV_KEYBOARD           1u
+#define INPUT_DEV_POINTER            2u
+#define INPUT_DEV_TOUCH              3u
+
+#define INPUT_CAP_KEY                1u
+#define INPUT_CAP_REL                2u
+#define INPUT_CAP_ABS                4u
+
+/* Linux evdev event types. */
+#define INPUT_EV_SYN                 0u
+#define INPUT_EV_KEY                 1u
+#define INPUT_EV_REL                 2u
+#define INPUT_EV_ABS                 3u
+
+#define INPUT_SYN_REPORT             0u
+
+/* Linux evdev key/button codes implemented by DeltaOS. */
+#define INPUT_KEY_ESC                1u
+#define INPUT_KEY_1                  2u
+#define INPUT_KEY_0                  11u
+#define INPUT_KEY_MINUS              12u
+#define INPUT_KEY_EQUAL              13u
+#define INPUT_KEY_BACKSPACE          14u
+#define INPUT_KEY_TAB                15u
+#define INPUT_KEY_Q                  16u
+#define INPUT_KEY_W                  17u
+#define INPUT_KEY_E                  18u
+#define INPUT_KEY_R                  19u
+#define INPUT_KEY_T                  20u
+#define INPUT_KEY_Y                  21u
+#define INPUT_KEY_U                  22u
+#define INPUT_KEY_I                  23u
+#define INPUT_KEY_O                  24u
+#define INPUT_KEY_P                  25u
+#define INPUT_KEY_LEFTBRACE          26u
+#define INPUT_KEY_RIGHTBRACE         27u
+#define INPUT_KEY_ENTER              28u
+#define INPUT_KEY_LEFTCTRL           29u
+#define INPUT_KEY_A                  30u
+#define INPUT_KEY_S                  31u
+#define INPUT_KEY_D                  32u
+#define INPUT_KEY_F                  33u
+#define INPUT_KEY_G                  34u
+#define INPUT_KEY_H                  35u
+#define INPUT_KEY_J                  36u
+#define INPUT_KEY_K                  37u
+#define INPUT_KEY_L                  38u
+#define INPUT_KEY_SEMICOLON          39u
+#define INPUT_KEY_APOSTROPHE         40u
+#define INPUT_KEY_GRAVE              41u
+#define INPUT_KEY_LEFTSHIFT          42u
+#define INPUT_KEY_BACKSLASH          43u
+#define INPUT_KEY_Z                  44u
+#define INPUT_KEY_X                  45u
+#define INPUT_KEY_C                  46u
+#define INPUT_KEY_V                  47u
+#define INPUT_KEY_B                  48u
+#define INPUT_KEY_N                  49u
+#define INPUT_KEY_M                  50u
+#define INPUT_KEY_COMMA              51u
+#define INPUT_KEY_DOT                52u
+#define INPUT_KEY_SLASH              53u
+#define INPUT_KEY_RIGHTSHIFT         54u
+#define INPUT_KEY_KPASTERISK         55u
+#define INPUT_KEY_LEFTALT            56u
+#define INPUT_KEY_SPACE              57u
+#define INPUT_KEY_CAPSLOCK           58u
+#define INPUT_KEY_F1                 59u
+#define INPUT_KEY_F10                68u
+#define INPUT_KEY_NUMLOCK            69u
+#define INPUT_KEY_SCROLLLOCK         70u
+#define INPUT_KEY_F11                87u
+#define INPUT_KEY_F12                88u
+#define INPUT_KEY_RIGHTCTRL          97u
+#define INPUT_KEY_RIGHTALT           100u
+#define INPUT_KEY_HOME               102u
+#define INPUT_KEY_UP                 103u
+#define INPUT_KEY_PGUP               104u
+#define INPUT_KEY_LEFT               105u
+#define INPUT_KEY_RIGHT              106u
+#define INPUT_KEY_END                107u
+#define INPUT_KEY_DOWN               108u
+#define INPUT_KEY_PGDN               109u
+#define INPUT_KEY_INSERT             110u
+#define INPUT_KEY_DELETE             111u
+#define INPUT_KEY_COMPOSE            127u
+
+#define INPUT_BTN_LEFT               0x110u
+#define INPUT_BTN_RIGHT              0x111u
+#define INPUT_BTN_MIDDLE             0x112u
+#define INPUT_BTN_TOUCH              0x14Au
+
+#define INPUT_REL_X                  0u
+#define INPUT_REL_Y                  1u
+#define INPUT_REL_WHEEL              8u
+
+#define INPUT_ABS_X                  0u
+#define INPUT_ABS_Y                  1u
+
+#define INPUT_DEV_NAME_MAX           24u
+#define INPUT_DEV_PATH_MAX           28u
+
 #define DRM_MAX_FBS                  8u
+#define DRM_WIN_MAX                  (DRM_MAX_FBS - 1u)
+#define DRM_WIN_TITLE_MAX            32u
+#define DRM_WIN_F_DECORATED          1u
+#define DRM_WIN_F_FULLSCREEN         2u
+#define DRM_WIN_DECOR_BORDER         2u
+#define DRM_WIN_DECOR_TITLE_H        16u
+#define DRM_WIN_BLEND_NONE           0u /* opaque overwrite */
+#define DRM_WIN_BLEND_ALPHA          1u /* src-over with alpha 0..255 */
+#define DRM_WIN_BLEND_ADD            2u /* saturating additive with alpha */
+#define DRM_WIN_SCALE_STRETCH        0u /* nearest-neighbour to dst rect */
+#define DRM_WIN_SCALE_FIT            1u /* nearest, preserve source aspect */
+#define DRM_WIN_SHADER_NONE          0u
+#define DRM_WIN_SHADER_FADE          1u /* alpha *= frame/frames */
+#define DRM_WIN_SHADER_SLIDE         2u /* slide-in from the right */
+#define DRM_WIN_SHADER_WIPE          3u /* left-to-right reveal */
+#define DRM_ZOP_RAISE                1u /* toward front by one */
+#define DRM_ZOP_LOWER                2u /* toward back by one */
+#define DRM_ZOP_TOP                  3u
+#define DRM_ZOP_BOTTOM               4u
+#define DRM_ZOP_ABOVE                5u /* immediately in front of ref */
+#define DRM_ZOP_BELOW                6u /* immediately behind ref */
 #define DRM_MODE_PREFERRED           1u
 #define DRM_CAP_MODESET              1u
 #define DRM_CAP_PAGE_FLIP            2u
@@ -342,6 +487,27 @@ struct sys_mouse_info {
     int32_t y;
     uint32_t buttons;
     uint32_t packets;
+};
+
+/* Evdev event record shared by kernel input core, /dev/input/eventN and
+ * user-space input libraries (TODO 4.3.1). Fixed-width fields only: the
+ * layout is identical in ring0 and ring3 (16 bytes). */
+struct sys_input_event {
+    uint32_t time_ms;
+    uint32_t type;
+    uint32_t code;
+    int32_t value;
+};
+
+struct sys_input_dev_info {
+    uint32_t index;
+    uint32_t type;        /* INPUT_DEV_* */
+    uint32_t seat;        /* seat number (0 = seat0, ...) */
+    uint32_t capabilities; /* INPUT_CAP_* bitmask */
+    uint32_t event_count; /* pending events in the device queue */
+    uint32_t reserved;
+    char name[INPUT_DEV_NAME_MAX];
+    char path[INPUT_DEV_PATH_MAX];
 };
 
 struct sys_userdrv_info {
@@ -477,9 +643,63 @@ struct sys_drm_fb_info {
     uint32_t flags;
 };
 
+/* Window/compositor request: content source is a sub-rect of fb_id
+ * (src_x/src_y/src_w/src_h; src_w==0 || src_h==0 means whole fb).
+ * Destination rect is (x, y, w, h) in screen pixels; w/h==0 means
+ * source w/h. alpha is 0..255, decor_color is 0x00RRGGBB. */
+struct sys_drm_win_req {
+    uint32_t fb_id;
+    int32_t x;
+    int32_t y;
+    uint32_t w;
+    uint32_t h;
+    uint32_t src_x;
+    uint32_t src_y;
+    uint32_t src_w;
+    uint32_t src_h;
+    uint32_t alpha;
+    uint32_t blend;
+    uint32_t scale_mode;
+    uint32_t shader;
+    uint32_t shader_frames;
+    uint32_t flags;
+    uint32_t decor_color;
+    char title[DRM_WIN_TITLE_MAX];
+};
+
+struct sys_drm_win_info {
+    uint32_t id;
+    uint32_t fb_id;
+    int32_t x;
+    int32_t y;
+    uint32_t w;
+    uint32_t h;
+    uint32_t src_x;
+    uint32_t src_y;
+    uint32_t src_w;
+    uint32_t src_h;
+    uint32_t alpha;
+    uint32_t blend;
+    uint32_t scale_mode;
+    uint32_t shader;
+    uint32_t shader_frames;
+    uint32_t flags;
+    uint32_t decor_color;
+    uint32_t z_index; /* 0 = back, count-1 = front */
+    uint32_t reserved;
+    char title[DRM_WIN_TITLE_MAX];
+};
+
 /* Saved registers at the int 0x80 entry, in stack order (pushal).
  * syscall_dispatch() reads arguments from arg1..arg5 and writes the
  * result into eax. */
+struct sys_drm_rect {
+    int32_t x;
+    int32_t y;
+    uint32_t w;
+    uint32_t h;
+};
+
 struct syscall_regs {
     uint64_t edi;
     uint64_t esi;

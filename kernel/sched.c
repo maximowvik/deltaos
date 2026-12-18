@@ -151,9 +151,9 @@ static void sched_apply_task_stack(int cpu, int idx)
      * прерывания/syscall приходят на их kernel-стек (TSS.RSP0), поэтому
      * границы стека задаём для любой задачи с выделенным kernel-стеком. */
     if (t->stack_base && top) {
-        uint32_t low = (uint32_t)t->stack_base;
-        uint32_t guard = (uint32_t)t->stack_guard;
-        exc_set_task_stack_bounds(low, (uint32_t)top, guard,
+        uint64_t low = (uint64_t)t->stack_base;
+        uint64_t guard = (uint64_t)t->stack_guard;
+        exc_set_task_stack_bounds(low, (uint64_t)top, guard,
                                   guard ? guard + 4096u : 0u);
         exc_set_stack_check_enabled(1);
     } else {
@@ -169,7 +169,7 @@ static int sched_prepare_task_stack(int slot)
 #ifndef SCHED_HOST_TEST
     {
         void *base = kstack_stack_base((unsigned)(slot - 1));
-        uint32_t guard = kstack_slot_guard((unsigned)(slot - 1));
+        uint64_t guard = kstack_slot_guard((unsigned)(slot - 1));
         if (base && guard) {
             t->stack_base = (uintptr_t)base;
             t->stack_size = KSTACK_STACK_SIZE;
@@ -749,7 +749,7 @@ int sched_create_user_task(const char *name, const uint64_t *user_frame,
 #ifndef SCHED_HOST_TEST
     {
         void *kbase = kstack_stack_base((unsigned)(slot - 1));
-        uint32_t kguard = kstack_slot_guard((unsigned)(slot - 1));
+        uint64_t kguard = kstack_slot_guard((unsigned)(slot - 1));
         if (kbase && kguard) {
             g_tasks[slot].stack_base = (uintptr_t)kbase;
             g_tasks[slot].stack_size = KSTACK_STACK_SIZE;

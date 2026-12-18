@@ -347,7 +347,7 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               debug_programs=None, system_shell=None, system_driver=None,
               drivers_conf=None, system_fonts=None, driver_packages=None,
-              system_boot_files=None):
+              system_boot_files=None, compositor_files=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -589,6 +589,49 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         drv_joliet_lba = next_sector
         next_sector += drv_joliet_size // SECTOR
 
+    # Файлы композитора: /system/compositor/<files> (*.elf, *.dsys, *.drv).
+    comp_entries = []
+    comp_plain_lba = comp_plain_size = 0
+    comp_joliet_lba = comp_joliet_size = 0
+    if compositor_files:
+        used_comp_plain = set()
+        seen_comp_files = set()
+        for fname, data in sorted(compositor_files, key=lambda item: item[0]):
+            if not fname or "/" in fname or "\\" in fname or \
+               fname in (".", ".."):
+                raise ValueError(f"недопустимое имя файла композитора: {fname!r}")
+            if fname in seen_comp_files:
+                raise ValueError(f"дубликат файла композитора: {fname}")
+            seen_comp_files.add(fname)
+            try:
+                fname.encode("ascii")
+            except UnicodeEncodeError:
+                raise ValueError(f"имя файла композитора не ASCII: {fname!r}")
+            pname = plain_iso_name(fname, used_comp_plain)
+            extent = next_sector
+            next_sector += (len(data) + SECTOR - 1) // SECTOR
+            comp_entries.append((fname, pname, data, extent))
+        dummy_comp_plain = [
+            directory_record(0, SECTOR, 2, b"\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x01", date7),
+        ] + [
+            directory_record(ext, len(data), 0, pname, date7)
+            for _, pname, data, ext in comp_entries
+        ]
+        dummy_comp_joliet = [
+            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+        ] + [
+            directory_record(ext, len(data), 0, ucs2be(fname), date7)
+            for fname, _, data, ext in comp_entries
+        ]
+        comp_plain_size = len(pack_directory(dummy_comp_plain))
+        comp_plain_lba = next_sector
+        next_sector += comp_plain_size // SECTOR
+        comp_joliet_size = len(pack_directory(dummy_comp_joliet))
+        comp_joliet_lba = next_sector
+        next_sector += comp_joliet_size // SECTOR
+
     efi_lba = None
     if efi_image is not None:
         efi_lba = next_sector
@@ -658,6 +701,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
 
     has_fonts = bool(font_entries)
     has_drv = bool(drv_entries)
+    has_comp = bool(comp_entries)
     dummy_system_plain = [
         directory_record(0, SECTOR, 2, b"\x00", date7),
         directory_record(0, SECTOR, 2, b"\x01", date7),
@@ -692,6 +736,13 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         )
         dummy_system_joliet.append(
             directory_record(0, SECTOR, 2, ucs2be("drivers"), date7)
+        )
+    if has_comp:
+        dummy_system_plain.append(
+            directory_record(0, SECTOR, 2, b"COMPOSITOR", date7)
+        )
+        dummy_system_joliet.append(
+            directory_record(0, SECTOR, 2, ucs2be("compositor"), date7)
         )
     system_plain_lba = next_sector
     system_plain_size = len(pack_directory(dummy_system_plain))
@@ -882,6 +933,15 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             directory_record(drv_joliet_lba, drv_joliet_size, 2,
                              ucs2be("drivers"), date7)
         )
+    if has_comp:
+        system_plain_records.append(
+            directory_record(comp_plain_lba, comp_plain_size, 2,
+                             b"COMPOSITOR", date7)
+        )
+        system_joliet_records.append(
+            directory_record(comp_joliet_lba, comp_joliet_size, 2,
+                             ucs2be("compositor"), date7)
+        )
     if has_boot:
         system_plain_records.append(
             directory_record(boot_plain_lba, boot_plain_size, 2,
@@ -975,6 +1035,32 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             if len(pb) != e["plain_size"] or len(jb) != e["joliet_size"]:
                 raise ValueError("размер каталога пакета драйвера изменился при сборке")
             drv_pkg_bytes.append((e, pb, jb))
+
+    comp_plain_bytes = b""
+    comp_joliet_bytes = b""
+    if has_comp:
+        comp_plain_records = [
+            directory_record(comp_plain_lba, comp_plain_size, 2, b"\x00", date7),
+            directory_record(system_plain_lba, system_plain_size, 2,
+                             b"\x01", date7),
+        ] + [
+            directory_record(ext, len(data), 0, pname, date7)
+            for _, pname, data, ext in comp_entries
+        ]
+        comp_joliet_records = [
+            directory_record(comp_joliet_lba, comp_joliet_size, 2,
+                             b"\x00\x00", date7),
+            directory_record(system_joliet_lba, system_joliet_size, 2,
+                             b"\x00\x01", date7),
+        ] + [
+            directory_record(ext, len(data), 0, ucs2be(fname), date7)
+            for fname, _, data, ext in comp_entries
+        ]
+        comp_plain_bytes = pack_directory(comp_plain_records)
+        comp_joliet_bytes = pack_directory(comp_joliet_records)
+        if len(comp_plain_bytes) != comp_plain_size or \
+           len(comp_joliet_bytes) != comp_joliet_size:
+            raise ValueError("размер каталога /system/compositor изменился при сборке")
 
     fonts_plain_bytes = b""
     fonts_joliet_bytes = b""
@@ -1096,6 +1182,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             put_sector(e["joliet_lba"], jb)
             for _, _, data, ext in e["files"]:
                 put_sector(ext, data)
+    if has_comp:
+        put_sector(comp_plain_lba, comp_plain_bytes)
+        put_sector(comp_joliet_lba, comp_joliet_bytes)
+        for _, _, data, ext in comp_entries:
+            put_sector(ext, data)
     if has_programs:
         put_sector(plain_dir_lba, plain_prog_bytes)
         put_sector(joliet_dir_lba, joliet_prog_bytes)
@@ -1150,6 +1241,11 @@ def main(argv=None):
         "--drivers-dir",
         default=None,
         help="каталог пакетов драйверов (подкаталоги с файлами) для /system/drivers",
+    )
+    parser.add_argument(
+        "--compositor-dir",
+        default=None,
+        help="каталог файлов композитора (*.elf, *.dsys, *.drv) для /system/compositor",
     )
     parser.add_argument(
         "--system-boot-file",
@@ -1226,6 +1322,15 @@ def main(argv=None):
                         continue
                     files.append((f.name, f.read_bytes()))
                 driver_packages.append((pkg_dir.name, files))
+        compositor_files = []
+        if args.compositor_dir:
+            comp_root = Path(args.compositor_dir)
+            if not comp_root.is_dir():
+                return fail(f"--compositor-dir: нет каталога {comp_root}")
+            for f in sorted(comp_root.iterdir()):
+                if not f.is_file() or f.name == "package.stamp":
+                    continue
+                compositor_files.append((f.name, f.read_bytes()))
         programs = []
         for program_path in args.program:
             path = Path(program_path)
@@ -1241,7 +1346,7 @@ def main(argv=None):
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
                         debug_programs, system_shell, system_driver,
                         drivers_conf, system_fonts, driver_packages,
-                        system_boot_files)
+                        system_boot_files, compositor_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

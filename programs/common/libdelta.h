@@ -325,6 +325,30 @@ void *delta_drm_fb_map(unsigned card, unsigned id);
 int delta_drm_fb_unmap(unsigned card, unsigned id, void *addr);
 int delta_drm_flip(unsigned card, unsigned id, unsigned flags);
 
+/* Input / evdev (TODO 4.3.1): device table, event stream and virtual
+ * devices. Events use struct sys_input_event from kernel/syscall.h. */
+int delta_input_dev_count(void);
+int delta_input_dev_info(unsigned index, struct sys_input_dev_info *out);
+int delta_input_read(unsigned index, struct sys_input_event *buf,
+                     unsigned max_events);
+int delta_input_inject(unsigned index, unsigned type, unsigned code,
+                       int value);
+int delta_input_dev_create(const char *name, unsigned type, unsigned seat);
+int delta_input_dev_destroy(unsigned index);
+
+/* Window compositor / window manager (TODO 4.1.2/4.1.3). */
+void delta_drm_win_req_default(struct sys_drm_win_req *req, unsigned fb_id);
+int delta_drm_win_create(const struct sys_drm_win_req *req);
+int delta_drm_win_destroy(unsigned win_id);
+int delta_drm_win_set_attr(unsigned win_id,
+                           const struct sys_drm_win_req *req);
+int delta_drm_win_zorder(unsigned win_id, unsigned op, unsigned ref_win_id);
+int delta_drm_win_compose(unsigned frame);
+int delta_drm_win_compose_rect(unsigned frame, int x, int y,
+                               unsigned w, unsigned h);
+int delta_drm_win_list(struct sys_drm_win_info *out, unsigned max);
+unsigned delta_get_refresh_hz(void);
+
 /* Linux Driver Compatibility Layer (TODO 2.2.1). */
 int delta_lxmod_register(const struct sys_lxmod_desc *desc);
 int delta_lxmod_load(const char *name);

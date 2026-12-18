@@ -19,6 +19,8 @@ int test_lxmod_run(unsigned drive);
 int test_lxtypes_run(unsigned drive);
 int test_usrdrv_run(unsigned drive);
 int test_drm_run(unsigned drive);
+int test_wayland_run(unsigned drive);
+int test_evdev_run(unsigned drive);
 
 enum {
     TEST_KIND_KERNEL = 0,
@@ -56,6 +58,8 @@ static const struct test_entry test_entries[] = {
     { "lxtypetest", "driver types input/DRM/ALSA/network", TEST_KIND_SUITE, 0, 0, test_lxtypes_run },
     { "usrdrvtest", "user-space drivers, sandbox, crash recovery", TEST_KIND_SUITE, 0, 0, test_usrdrv_run },
     { "drmtest", "DRM/KMS modeset, page flip, VRAM buffers", TEST_KIND_SUITE, 0, 0, test_drm_run },
+    { "waylandtest", "Wayland protocol: registry, surface, shm/drm, xdg_shell, seat", TEST_KIND_SUITE, 0, 0, test_wayland_run },
+    { "evdevtest", "evdev input devices, touch injection, seats and keymap", TEST_KIND_SUITE, 0, 0, test_evdev_run },
     { "bsod", "trigger BSOD (destructive)", TEST_KIND_SUITE, 0, 0, test_bsod_run },
 };
 
@@ -295,7 +299,7 @@ static void print_usage(void)
     say("tests: schedtest mlfqtest smptest proctest kthreadtest deltafstest\n");
     say("       deltaipctest deltatest devtest inputtest iptest posixtest\n");
     say("       syscalltest threads userfork vfstest lxmodtest lxtypetest\n");
-    say("       usrdrvtest drmtest bsod\n");
+    say("       usrdrvtest drmtest waylandtest evdevtest bsod\n");
     say("info:  sched smp proc vmem heap exc dmesg fonts fonttest drm drivers\n");
     say("       usb mouse refresh [hz] fault [div0|gp|pf]\n");
 }

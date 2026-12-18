@@ -17,6 +17,11 @@ ISO_SECTOR_SIZE equ 2048
 
 start:
   cli
+  ; Ventoy (в отличие от SeaBIOS) может передать управление с CS=0x07C0,
+  ; IP=0. Нормализуем CS:IP в 0:0x7C00, иначе near call/ret после
+  ; возврата из protected mode (CS=0) укажут не на ту линейную область.
+  jmp 0x0000:start_cs0
+start_cs0:
   xor ax, ax
   mov ds, ax
   mov es, ax
@@ -100,7 +105,8 @@ load_kernel:
 ; в boot_info. Нужно при цепочке Ventoy/GRUB (memdisk): BIOS подменяет
 ; загрузочный привод, ATAPI CD может отсутствовать, но ISO доступен через
 ; INT13h как CD-сектора по 2048 байт.
-ISO_BOUNCE_SEG equ 0x0900          ; 0x9000: буфер одного CD-сектора
+ISO_BOUNCE_SEG equ 0x0900          ; 0x9000: буфер 16 КиБ (не задевает ядро 0x10000)
+ISO_CHUNK_SECTORS equ 8            ; 8 CD-секторов = 16 КиБ за вызов INT13
 RAMDISK_ADDR   equ 0x02000000      ; 32 МиБ (выше ELF_FILE_BUF 16 МиБ)
 load_iso_to_ram:
   pushad
@@ -110,26 +116,55 @@ load_iso_to_ram:
   mov eax, [iso_sectors]
   test eax, eax
   jz .out
+  cmp eax, 16
+  jbe .out
   lgdt [gdt_descriptor]
-  mov dword [iso_lba], 0
+  ; Первые 16 блоков ISO (32 КиБ system area) у DeltaOS нулевые.
+  ; Виртуальный INT13 Ventoy зависает на чтении LBA 0, поэтому
+  ; заполняем эту область нулями сами, а образ читаем с LBA 16.
+  mov ax, ISO_BOUNCE_SEG
+  mov es, ax
+  xor di, di
+  xor ax, ax
+  mov cx, 8192                  ; 16 КиБ / 2
+  cld
+  rep stosw
+  xor ax, ax
+  mov es, ax
+  mov word [chunk_sectors], ISO_CHUNK_SECTORS
   mov dword [ram_dest], RAMDISK_ADDR
+  call copy_chunk_pm
+  mov dword [ram_dest], RAMDISK_ADDR + 16384
+  call copy_chunk_pm
+  mov dword [iso_lba], 16
+  mov dword [ram_dest], RAMDISK_ADDR + 32768
+  mov dword [iso_done], 32768
+  mov eax, [iso_sectors]
+  sub eax, 16
   mov dword [iso_left], eax
-  mov dword [iso_done], 0
 .loop:
   cmp dword [iso_left], 0
   je .done
+  mov ecx, [iso_left]
+  cmp ecx, ISO_CHUNK_SECTORS
+  jbe .count_ok
+  mov ecx, ISO_CHUNK_SECTORS
+.count_ok:
+  mov [chunk_sectors], cx
   mov ax, ISO_BOUNCE_SEG
   mov es, ax
   mov eax, [iso_lba]
   xor bx, bx
-  mov cx, 1
   call edd_read
   jc .out                        ; неполный образ не публикуем
-  call copy_sector_pm
-  inc dword [iso_lba]
-  add dword [ram_dest], ISO_SECTOR_SIZE
-  add dword [iso_done], ISO_SECTOR_SIZE
-  dec dword [iso_left]
+  call copy_chunk_pm
+  movzx eax, word [chunk_sectors]
+  add [iso_lba], eax
+  shl eax, 11                    ; * 2048 байт
+  add [ram_dest], eax
+  add [iso_done], eax
+  movzx eax, word [chunk_sectors]
+  sub [iso_left], eax
   jmp .loop
 .done:
   mov dword [BOOTINFO_ADDR + 100], RAMDISK_ADDR
@@ -140,10 +175,14 @@ load_iso_to_ram:
   popad
   ret
 
-; Копирует 2048 байт из физического 0x9000 в [ram_dest] через временный
-; protected mode (плоские сегменты 4 ГБ), затем возвращается в real mode.
-copy_sector_pm:
+; Копирует chunk_sectors * 2048 байт из буфера 0x9000 в [ram_dest]
+; через временный protected mode (плоские сегменты 4 ГБ).
+copy_chunk_pm:
   cli
+  mov ax, ss
+  mov [saved_ss], ax
+  mov ax, sp
+  mov [saved_sp], ax
   mov eax, cr0
   or al, 1
   mov cr0, eax
@@ -158,7 +197,8 @@ BITS 32
   mov ss, ax
   mov esi, ISO_BOUNCE_SEG << 4
   mov edi, dword [ram_dest]
-  mov ecx, ISO_SECTOR_SIZE / 4
+  movzx ecx, word [chunk_sectors]
+  shl ecx, 9                     ; 2048 байт / 4 = 512 dword на сектор
   rep movsd
   ; Переходим на 16-битный сегмент кода перед сбросом PE, иначе после
   ; сброса PE CS.D=1 и дальний переход декодируется как 32-битный.
@@ -175,7 +215,9 @@ BITS 16
   xor ax, ax
   mov ds, ax
   mov es, ax
+  mov ax, [saved_ss]
   mov ss, ax
+  mov sp, [saved_sp]
   sti
   ret
 
@@ -183,6 +225,9 @@ iso_lba   dd 0
 iso_left  dd 0
 iso_done  dd 0
 ram_dest  dd 0
+chunk_sectors dw 0
+saved_ss  dw 0
+saved_sp  dw 0
 
 mov_to_pm:
   ; DEBUG: entering protected mode

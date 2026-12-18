@@ -207,7 +207,7 @@ static int test_vfs_nodes(void)
     object_info_t info;
     list_state_t ls;
 
-    CHECK(vfs_mount_count() == 3, "root + /disks + /dev mounted");
+    CHECK(vfs_mount_count() == 4, "root + /disks + /dev + /dev/input mounted");
     CHECK(vfs_stat("/disks", &info) == 1 &&
           info.type == OBJ_TYPE_DIRECTORY &&
           (info.flags & VFS_OBJ_FLAG_DIRECTORY) != 0, "stat /disks dir");
@@ -242,9 +242,10 @@ static int test_vfs_nodes(void)
           (VFS_PERM_READ | VFS_PERM_WRITE), "stat /dev/null");
     CHECK(vfs_is_device("/dev/zero") == 1, "is_device /dev/zero");
     memset(&ls, 0, sizeof(ls));
-    CHECK(vfs_list_dir("/dev", list_cb, &ls) == 1 && ls.count == 2 &&
+    CHECK(vfs_list_dir("/dev", list_cb, &ls) == 1 && ls.count == 3 &&
           list_has(&ls, "null", OBJ_TYPE_DEVICE) &&
-          list_has(&ls, "zero", OBJ_TYPE_DEVICE), "list /dev");
+          list_has(&ls, "zero", OBJ_TYPE_DEVICE) &&
+          list_has(&ls, "input", OBJ_TYPE_DIRECTORY), "list /dev");
     return 0;
 }
 

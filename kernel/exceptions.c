@@ -25,10 +25,10 @@ extern void bsod_fatal(uint32_t code, const char *detail,
 #define EXC_PAGE_SIZE    4096u
 
 static exc_stats_t g_stats;
-static uint32_t g_stack_low;
-static uint32_t g_stack_high;
-static uint32_t g_guard_low;
-static uint32_t g_guard_high;
+static uint64_t g_stack_low;
+static uint64_t g_stack_high;
+static uint64_t g_guard_low;
+static uint64_t g_guard_high;
 static bool g_guard_active;
 static bool g_stack_check_enabled = true;
 
@@ -69,8 +69,8 @@ void exc_set_stack_check_enabled(int enabled)
     g_stack_check_enabled = enabled ? true : false;
 }
 
-static void exc_write_stack_bounds(uint32_t low, uint32_t high,
-                                   uint32_t guard_low, uint32_t guard_high)
+static void exc_write_stack_bounds(uint64_t low, uint64_t high,
+                                   uint64_t guard_low, uint64_t guard_high)
 {
     g_stack_low = low;
     g_stack_high = high;
@@ -82,15 +82,15 @@ static void exc_write_stack_bounds(uint32_t low, uint32_t high,
     }
 }
 
-void exc_set_stack_bounds(uint32_t low, uint32_t high,
-                          uint32_t guard_low, uint32_t guard_high)
+void exc_set_stack_bounds(uint64_t low, uint64_t high,
+                          uint64_t guard_low, uint64_t guard_high)
 {
     exc_write_stack_bounds(low, high, guard_low, guard_high);
     g_guard_active = false;
 }
 
-void exc_set_task_stack_bounds(uint32_t low, uint32_t high,
-                               uint32_t guard_low, uint32_t guard_high)
+void exc_set_task_stack_bounds(uint64_t low, uint64_t high,
+                               uint64_t guard_low, uint64_t guard_high)
 {
     exc_write_stack_bounds(low, high, guard_low, guard_high);
 }
@@ -151,21 +151,21 @@ void exc_decode_segment_error(uint32_t err_code, exc_segment_error_t *out)
     out->idt = (err_code & 0x02u) != 0;
 }
 
-bool exc_stack_pointer_overflowed(uint32_t esp)
+bool exc_stack_pointer_overflowed(uint64_t esp)
 {
     if (g_stack_low == 0 || g_stack_high <= g_stack_low)
         return false;
     return esp < g_stack_low || esp >= g_stack_high;
 }
 
-bool exc_stack_pointer_critical(uint32_t esp)
+bool exc_stack_pointer_critical(uint64_t esp)
 {
     if (g_stack_low == 0 || g_stack_high <= g_stack_low)
         return false;
     return esp < g_stack_low + EXC_STACK_CRITICAL_MARGIN;
 }
 
-bool exc_is_stack_overflow_pf(uint32_t cr2)
+bool exc_is_stack_overflow_pf(uint64_t cr2)
 {
     if (g_guard_high > g_guard_low)
         return cr2 >= g_guard_low && cr2 < g_guard_high;
@@ -186,17 +186,17 @@ bool exc_guard_page_active(void)
     return g_guard_active;
 }
 
-uint32_t exc_stack_guard_address(void)
+uint64_t exc_stack_guard_address(void)
 {
     return g_guard_low;
 }
 
-uint32_t exc_stack_low(void)
+uint64_t exc_stack_low(void)
 {
     return g_stack_low;
 }
 
-uint32_t exc_stack_high(void)
+uint64_t exc_stack_high(void)
 {
     return g_stack_high;
 }
@@ -277,12 +277,14 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
      * умещается. Для ring3 RSP пользовательский — границы kernel-стека к
      * нему неприменимы (проверка идёт по CR2 guard-страницы ниже). */
     if (frame && !from_user && esp != 0 &&
-        exc_stack_pointer_overflowed((uint32_t)esp)) {
+        exc_stack_pointer_overflowed(esp)) {
         g_stats.stack_faults++;
         stack_counted = true;
         klog_print(KLOG_EMERG,
-                   "![exc] stack-overflow: esp=0x%llx outside stack [0x%x,0x%x)\n",
-                   (unsigned long long)esp, g_stack_low, g_stack_high);
+                   "![exc] stack-overflow: esp=0x%llx outside stack [0x%llx,0x%llx)\n",
+                   (unsigned long long)esp,
+                   (unsigned long long)g_stack_low,
+                   (unsigned long long)g_stack_high);
     }
     if (!exc_stack_canary_intact()) {
         if (!stack_counted) {
@@ -290,8 +292,8 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
             stack_counted = true;
         }
         klog_print(KLOG_EMERG,
-                   "![exc] stack-overflow: stack canary smashed at 0x%x\n",
-                   g_stack_low);
+                   "![exc] stack-overflow: stack canary smashed at 0x%llx\n",
+                   (unsigned long long)g_stack_low);
     }
 
     if (vector == EXC_VEC_PAGE_FAULT) {
@@ -300,15 +302,15 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
          * (штатная проба vmem при загрузке) не должен шуметь в EMERG. */
         if (exc_is_stack_overflow_pf(cr2) && !from_user) {
             klog_print(KLOG_EMERG,
-                       "![exc] page-fault vector=14 err=0x%x cr2=0x%x present=%d write=%d user=%d instr=%d reserved=%d\n",
-                       err_code, cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
+                       "![exc] page-fault vector=14 err=0x%x cr2=0x%llx present=%d write=%d user=%d instr=%d reserved=%d\n",
+                       err_code, (unsigned long long)cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
                        pf.user ? 1 : 0, pf.instruction_fetch ? 1 : 0,
                        pf.reserved ? 1 : 0);
             if (!stack_counted)
                 g_stats.stack_faults++;
             klog_print(KLOG_EMERG,
-                       "![exc] stack-overflow: cr2=0x%x in kernel stack guard page\n",
-                       cr2);
+                       "![exc] stack-overflow: cr2=0x%llx in kernel stack guard page\n",
+                       (unsigned long long)cr2);
             return exc_fatal(frame);
         }
         /* CoW (1.2.2): запись в общую read-only страницу разрешается
@@ -331,8 +333,8 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
             return EXC_USER_FAULT;
         }
         klog_print(KLOG_EMERG,
-                   "![exc] page-fault vector=14 err=0x%x cr2=0x%x present=%d write=%d user=%d instr=%d reserved=%d\n",
-                   err_code, cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
+                   "![exc] page-fault vector=14 err=0x%x cr2=0x%llx present=%d write=%d user=%d instr=%d reserved=%d\n",
+                   err_code, (unsigned long long)cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
                    pf.user ? 1 : 0, pf.instruction_fetch ? 1 : 0,
                    pf.reserved ? 1 : 0);
         klog_print(KLOG_EMERG, "![exc] page-fault reason=%s\n",
@@ -392,21 +394,21 @@ extern char _stack_start;
 extern char _stack_end;
 extern char _stack_guard_start;
 
-uint32_t exc_current_esp(void)
+uint64_t exc_current_esp(void)
 {
-    uint32_t esp;
+    uint64_t esp;
 
-    __asm__ volatile("mov %%esp, %0" : "=r"(esp));
+    __asm__ volatile("mov %%rsp, %0" : "=r"(esp));
     return esp;
 }
 
 void exc_init_kernel_stack(void)
 {
-    uint32_t low = (uint32_t)(uintptr_t)&_stack_start;
-    uint32_t high = (uint32_t)(uintptr_t)&_stack_end;
-    uint32_t guard_low = (uint32_t)(uintptr_t)&_stack_guard_start;
+    uint64_t low = (uint64_t)(uintptr_t)&_stack_start;
+    uint64_t high = (uint64_t)(uintptr_t)&_stack_end;
+    uint64_t guard_low = (uint64_t)(uintptr_t)&_stack_guard_start;
     vm_space_t *space;
-    uint32_t addr;
+    uint64_t addr;
     bool guard_off = true;
 
     exc_set_stack_bounds(low, high, guard_low, low);
@@ -428,13 +430,15 @@ void exc_init_kernel_stack(void)
     }
 
     klog_print(KLOG_INFO,
-               "[exc] stack 0x%x-0x%x guard=0x%x(%s) canary=ok\n",
-               low, high, guard_low, g_guard_active ? "on" : "off");
+               "[exc] stack 0x%llx-0x%llx guard=0x%llx(%s) canary=ok\n",
+               (unsigned long long)low, (unsigned long long)high,
+               (unsigned long long)guard_low,
+               g_guard_active ? "on" : "off");
 }
 
 bool exc_stack_check_now(void)
 {
-    uint32_t esp;
+    uint64_t esp;
 
     if (!g_stack_check_enabled || g_stack_low == 0)
         return true;
@@ -444,8 +448,9 @@ bool exc_stack_check_now(void)
         g_stats.last_vector = EXC_VEC_STACK_FAULT;
         g_stats.last_eip = 0;
         klog_print(KLOG_EMERG,
-                   "![exc] stack-overflow: esp=0x%x low=0x%x canary=%s (timer check)\n",
-                   esp, g_stack_low,
+                   "![exc] stack-overflow: esp=0x%llx low=0x%llx canary=%s (timer check)\n",
+                   (unsigned long long)esp,
+                   (unsigned long long)g_stack_low,
                    exc_stack_canary_intact() ? "intact" : "smashed");
         exc_halt();
         return false; /* на железе недостижимо */

@@ -15,6 +15,7 @@
 static unsigned refresh_hz = STATUS_REFRESH_HZ;
 static uint32_t last_tick;
 static uint32_t frame_accum;
+static uint32_t second_accum;
 static uint32_t frame_count;
 static int frame_clock_ready;
 
@@ -46,6 +47,7 @@ void status_init(void)
     refresh_hz = STATUS_REFRESH_HZ;
     last_tick = timer_get_ticks();
     frame_accum = 0;
+    second_accum = 0;
     frame_count = 0;
     frame_clock_ready = 1;
     status_refresh();
@@ -72,11 +74,15 @@ void status_poll(void)
     if (delta > 200u)
         delta = 200u;
     frame_accum += delta * refresh_hz;
+    second_accum += delta;
+    if (second_accum >= 1000u) {
+        second_accum %= 1000u;
+        status_refresh();
+    }
     if (frame_accum < 1000u)
         return;
     frame_accum %= 1000u;
     frame_count++;
-    status_refresh();
 }
 
 unsigned status_refresh_hz(void)
@@ -88,6 +94,7 @@ unsigned status_set_refresh_hz(unsigned hz)
 {
     refresh_hz = status_clamp_hz(hz);
     frame_accum = 0;
+    second_accum = 0;
     last_tick = timer_get_ticks();
     return refresh_hz;
 }

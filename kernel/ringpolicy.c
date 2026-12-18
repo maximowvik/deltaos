@@ -154,15 +154,7 @@ static int rp_is_admin_syscall(uint32_t nr)
     case SYS_LXMOD_LOAD:
     case SYS_LXMOD_UNLOAD:
     case SYS_LXMOD_INFO:
-    case SYS_DRM_INFO:
-    case SYS_DRM_MODE_GET:
     case SYS_DRM_SET_MODE:
-    case SYS_DRM_FB_CREATE:
-    case SYS_DRM_FB_DESTROY:
-    case SYS_DRM_FB_INFO:
-    case SYS_DRM_FB_MAP:
-    case SYS_DRM_FB_UNMAP:
-    case SYS_DRM_FLIP:
         return 1;
     default:
         return 0;

@@ -398,6 +398,64 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `/system/drivers/drm-kms/` (`/etc/drivers.conf`, `delta-driver`),
   команда `drm`, suite `drmtest` и QEMU-тест `make test-drm-qemu`.
 
+## Рендеринг и управление окнами (пункты 4.1.2 и 4.1.3)
+
+- [Рендеринг](4.1.2-rendering.md) — программный композитор
+  `kernel/drm_wm.{h,c}`: syscalls `SYS_DRM_WIN_CREATE/DESTROY/SET_ATTR/
+  ZORDER/COMPOSE/LIST` (169–174), частичная damage-перерисовка
+  `SYS_DRM_WIN_COMPOSE_RECT` (175) без полноэкранной очистки, частота
+  обновления экрана `SYS_GET_REFRESH_HZ` (176), прямое чтение/запись VRAM
+  через identity-карту ядра, alpha blending (`NONE/ALPHA/ADD`),
+  nearest-neighbour scaling (`STRETCH/FIT`), детерминированные
+  shader-анимации (`FADE/SLIDE/WIPE`), обёртки `delta_drm_win_*`, suite
+  `drmtest wm`, QEMU-тест `make test-drm-qemu`.
+- [Управление окнами](4.1.3-window-management.md) — stacking и
+  z-order (`RAISE/LOWER/TOP/BOTTOM/ABOVE/BELOW`), декорации (рамка и
+  title bar), fullscreen через page flip на FB окна и возврат на
+  консольный FB; ёмкость 7 окон, проверки `drmtest wm/wmfull/wmrestore`.
+  damage-обновление через `SYS_DRM_WIN_COMPOSE_RECT` без мерцания,
+  привязка к `SYS_GET_REFRESH_HZ`, исправления ringpolicy (DRM для
+  ring3), курсора и статусной строки.
+
+## Wayland (пункты 4.2.1 и 4.2.2)
+
+- [Wayland: базовые протоколы](4.2.1-wayland-core.md) — `deltaway.{h,c}`:
+  wire-кодек Wayland, серверное и клиентское состояние, `wl_display`,
+  `wl_registry`, `wl_compositor`, `wl_surface`, `wl_buffer`, `wl_seat`
+  (`wl_keyboard`, `wl_pointer`, `wl_touch`), `xdg_shell` (`xdg_wm_base`,
+  `xdg_surface`, `xdg_toplevel`), loopback-транспорт и интеграция с
+  `drm_wm`; host-тест `make test-wayland` и QEMU-suite `waylandtest`.
+- [Wayland: расширения](4.2.2-wayland-extensions.md) — `wl_shm`
+  (inline `shmid`, пулы/буферы), `wl_drm` (DRM FB как GPU-буфер),
+  `xdg-decoration` (server/client-side режимы), `gtk_shell1`/
+  `gtk_surface1` (минимальный GNOME-совместимый набор), backend
+  `deltaway_drm.c` (SHM→DRM FB, ввод клавиатуры/мыши) и исправление
+  `proc_find_free_block` для маппинга крупных буферов; QEMU-тест
+  `make test-wayland-qemu`.
+
+## Input (пункт 4.3) и пакет композитора `/system/compositor`
+
+- [Устройства ввода](4.3.1-input-devices.md) — `kernel/input.{h,c}`:
+  evdev-события `struct sys_input_event`, устройства
+  `/dev/input/event0..2` (клавиатура PS/2+USB, PS/2 мышь, виртуальный
+  touch), виртуальные устройства до 6 слотов, syscalls
+  `SYS_INPUT_DEV_COUNT/DEV_INFO/READ/INJECT/DEV_CREATE/DEV_DESTROY`
+  (177–182), обёртки `delta_input_*`, VFS-каталог `/dev/input` в
+  `devfs.c`; QEMU-suite `evdevtest`, тест `make test-input-evdev-qemu`.
+- [Обработка ввода](4.3.2-input-processing.md) — `programs/common/dinput.{h,c}`:
+  key mapping EN/RU (`Shift XOR Caps`, переключение `Ctrl+Shift`), простой
+  IME на dead-key compose, UTF-8, маршрутизация `key → text → pointer →
+  touch` с независимыми раскладками/IME по seat-ам (до 4), focus-клиент
+  на seat; host-тест `make test-dinput` (91 проверка).
+- [Композитор и `/system/compositor`](4.3-compositor.md) —
+  `/system/compositor/compositor.elf`, `compositor.dsys` (JSON-манифест
+  `dsys_parse`: format/abi/name/version/binary/elf/type/ring/deps) и
+  `compositor.drv` (user-space драйвер через `driver_entry`, загрузка
+  через usrdrv); `programs/compositor/main.c`, `drivers/system/compositor/`,
+  `programs/common/dsys.{h,c}`, `tools/install_compositor.sh` и
+  `tools/make_iso.py --compositor-dir`; host-тест `make test-dsys` и
+  QEMU-тест `make test-input-evdev-qemu`.
+
 ## Пункт 2.3.1 «Структура директории /drivers/»
 
 - [Структура директории drivers](2.3.1-driver-dirs.md) — канонические
@@ -549,6 +607,11 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-ipc-qemu` | `tests/test_ipc_qemu.py` | QEMU: `./testmenu.elf iptest` (pipes/signals/shm/mq), очистка `proc` и `./testmenu.elf schedtest` |
 | `make test-deltaipc` | `tests/test_deltaipc.c` | host: протокол DeltaIPC, сериализация, D-Bus адаптер и реестр имён |
 | `make test-deltaipc-qemu` | `tests/test_deltaipc_qemu.py` | QEMU: `./testmenu.elf deltaipctest` (inline, SHM, D-Bus, fork-сценарий), `proc` и `./testmenu.elf schedtest` |
+| `make test-wayland` | `tests/test_wayland.c` | host: Wayland wire-кодек, registry/globals, surface/shm/xdg, `wl_drm`, seat/input, decoration и gtk_shell на мок-backend |
+| `make test-wayland-qemu` | `tests/test_wayland_qemu.py` | QEMU: `./testmenu.elf waylandtest` ×2 (SHM/DRM, xdg_shell, decorations, input, gtk_shell) и `drmtest wmrestore` |
+| `make test-dinput` | `tests/test_dinput.c` | host: keymap EN/RU, Shift/Caps, Ctrl+Shift, IME dead keys, UTF-8, маршрутизация и два seat-а (91 checks) |
+| `make test-dsys` | `tests/test_dsys.c` | host: разбор `.dsys` (валидный/ошибочные поля, реальный `compositor.dsys`) (26 checks) |
+| `make test-input-evdev-qemu` | `tests/test_input_evdev_qemu.py` | QEMU: `/system/compositor` (`.elf/.dsys/.drv`), `compositor.elf`/`driver`, `testmenu.elf evdevtest` (evdev/touch/devfs/seat1/клавиатура) |
 | `make test-vfs` | `tests/vfs_host_test.c` | host (FAT16/FAT32): VFS stat/list, типы объектов, `object_info_t`, тома, монтирования, `/dev`-фикстура |
 | `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `/programs/debug/testmenu.elf vfstest` (`delta_stat`/`delta_get_type`), `proc` и `./testmenu.elf schedtest` |
 | `make test-deltafs` | `tests/deltafs_host_test.c` | host: superblock, inode table, CoW on/off, журнал/replay, VFS-адаптер DeltaFS, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями/cwd/рекурсия (279 checks) |

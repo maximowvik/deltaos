@@ -42,6 +42,7 @@
 #include "input/keyboard/keyboard.h"
 #include "input/keyboard/ps2.h"
 #include "input/mouse/mouse.h"
+#include "input.h"
 #include "drivers/usb/usb.h"
 #include "drivers/acpi/acpi.h"
 #include "drivers/rtc/rtc.h"
@@ -934,6 +935,7 @@ int main(void)
         klog_print(KLOG_WARNING, "[mouse] PS/2 mouse not detected\n");
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'u'), "Nd"((uint16_t)0xE9));
     usb_init(); /* UHCI + HID boot keyboard, если контроллер есть */
+    input_init(); /* 4.3.1: evdev-устройства /dev/input/event* */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'U'), "Nd"((uint16_t)0xE9));
 
     syscall_init(); /* int 0x80 для пользовательских ELF-программ */

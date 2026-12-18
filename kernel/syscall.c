@@ -43,6 +43,8 @@
 #include "selftest.h"
 #include "status.h"
 #include "drm.h"
+#include "drm_wm.h"
+#include "input.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -2355,6 +2357,68 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_GET_UPTIME_MS:
         ret = (uint64_t)timer_get_ticks();
         break;
+    case SYS_GET_REFRESH_HZ:
+        ret = (uint32_t)status_refresh_hz();
+        break;
+    case SYS_INPUT_DEV_COUNT:
+        ret = (uint32_t)input_device_count();
+        break;
+    case SYS_INPUT_DEV_INFO: {
+        struct sys_input_dev_info *out =
+            (struct sys_input_dev_info *)(uintptr_t)a2;
+        if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)input_device_info((unsigned)a1, out);
+        break;
+    }
+    case SYS_INPUT_READ: {
+        struct sys_input_event *buf =
+            (struct sys_input_event *)(uintptr_t)a2;
+        uint32_t max = (uint32_t)a3;
+        uint64_t bytes;
+        if (!buf || max == 0 || max > 256u) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        bytes = (uint64_t)max * sizeof(*buf);
+        if (bytes > 0xFFFFFFFFu ||
+            !is_user_ptr_writable(buf, (uint32_t)bytes)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)input_read((unsigned)a1, buf, max);
+        break;
+    }
+    case SYS_INPUT_INJECT: {
+        if ((uint64_t)a1 >= INPUT_MAX_DEVICES || a2 > 0xFFFFu ||
+            a3 > 0xFFFFu) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = input_inject((unsigned)a1, (uint32_t)a2, (uint32_t)a3,
+                           (int32_t)(uint32_t)a4) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_INPUT_DEV_CREATE: {
+        char name[INPUT_DEV_NAME_MAX];
+        if (a1 && copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (!a1)
+            name[0] = '\0';
+        {
+            int idx = input_device_create(name, (uint32_t)a2, (uint32_t)a3);
+            ret = idx >= 0 ? (uint32_t)idx : (uint32_t)-1;
+        }
+        break;
+    }
+    case SYS_INPUT_DEV_DESTROY:
+        ret = input_device_destroy((unsigned)a1) == 0 ? 0u : (uint32_t)-1;
+        break;
     case SYS_DRM_INFO: {
         struct sys_drm_info *out = (struct sys_drm_info *)(uintptr_t)a2;
         if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
@@ -2424,6 +2488,66 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = drm_kms_flip((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
                   ? 0u : (uint32_t)-1;
         break;
+    case SYS_DRM_WIN_CREATE: {
+        const struct sys_drm_win_req *req =
+            (const struct sys_drm_win_req *)(uintptr_t)a2;
+        int id;
+        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        id = drm_wm_create((uint32_t)a1, req);
+        ret = id > 0 ? (uint32_t)id : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRM_WIN_DESTROY:
+        ret = drm_wm_destroy((uint32_t)a1) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_WIN_SET_ATTR: {
+        const struct sys_drm_win_req *req =
+            (const struct sys_drm_win_req *)(uintptr_t)a2;
+        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = drm_wm_set_attr((uint32_t)a1, req) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRM_WIN_ZORDER:
+        ret = drm_wm_zorder((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_WIN_COMPOSE:
+        ret = drm_wm_compose((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_WIN_COMPOSE_RECT: {
+        const struct sys_drm_rect *rect =
+            (const struct sys_drm_rect *)(uintptr_t)a3;
+        if (!rect || !is_user_ptr_valid(rect, sizeof(*rect))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = drm_wm_compose_rect((uint32_t)a1, (uint32_t)a2,
+                                  rect->x, rect->y, rect->w, rect->h) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRM_WIN_LIST: {
+        struct sys_drm_win_info *out =
+            (struct sys_drm_win_info *)(uintptr_t)a2;
+        uint32_t max = (uint32_t)a3;
+        int n;
+        if (!out || max == 0 || max > DRM_WIN_MAX ||
+            !is_user_ptr_writable(out, max * sizeof(*out))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        n = drm_wm_list((uint32_t)a1, out, max);
+        ret = n >= 0 ? (uint32_t)n : (uint32_t)-1;
+        break;
+    }
     default:
         break;
     }

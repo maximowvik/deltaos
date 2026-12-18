@@ -411,9 +411,9 @@ static void shell_heap(void) {
 static void shell_exc(void) {
     char buf[192];
     exc_stats_t st;
-    uint32_t low = exc_stack_low();
-    uint32_t high = exc_stack_high();
-    uint32_t esp = exc_current_esp();
+    uint64_t low = exc_stack_low();
+    uint64_t high = exc_stack_high();
+    uint64_t esp = exc_current_esp();
 
     exc_get_stats(&st);
     ksnprintf(buf, sizeof(buf),
@@ -426,18 +426,21 @@ static void shell_exc(void) {
               st.last_err, st.last_eip, st.last_cr2);
     dbg_print(buf);
     if (low && high > low) {
-        uint32_t used = (esp < high && esp >= low) ? (high - esp) : 0;
+        uint64_t used = (esp < high && esp >= low) ? (high - esp) : 0;
 
         ksnprintf(buf, sizeof(buf),
-                  "exc: stack 0x%x-0x%x (%u KiB) esp=0x%x used=%u B "
-                  "canary=%s guard=0x%x(%s)\n",
-                  low, high, (high - low) >> 10, esp, used,
+                  "exc: stack 0x%llx-0x%llx (%u KiB) esp=0x%llx used=%u B "
+                  "canary=%s guard=0x%llx(%s)\n",
+                  (unsigned long long)low, (unsigned long long)high,
+                  (unsigned)((high - low) >> 10),
+                  (unsigned long long)esp, (unsigned)used,
                   exc_stack_canary_intact() ? "intact" : "SMASHED",
-                  exc_stack_guard_address(),
+                  (unsigned long long)exc_stack_guard_address(),
                   exc_guard_page_active() ? "on" : "off");
     } else {
         ksnprintf(buf, sizeof(buf),
-                  "exc: stack bounds not configured (esp=0x%x)\n", esp);
+                  "exc: stack bounds not configured (esp=0x%llx)\n",
+                  (unsigned long long)esp);
     }
     dbg_print(buf);
 }

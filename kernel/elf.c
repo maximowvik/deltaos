@@ -13,7 +13,6 @@
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/fatfs/string.h"
 #include "physmem.h"
-#include "kstack.h"
 #include "process.h"
 #include "sched.h"
 #include <stddef.h>
@@ -59,10 +58,6 @@ void elf_reserve_memory(void)
      * boot/efi/pm32.S) на 0x100000..0x107FFF используются до переключения
      * CR3 в vmem_init() — не отдаём их аллокатору заранее. */
     physmem_reserve(0x100000u, 0x108000u);
-    /* Окно kernel-стеков не имеет 2-МиБ identity-маппинга; физические
-     * страницы в том же диапазоне не должны попадать в аллокатор. */
-    physmem_reserve((uint64_t)KSTACK_VA_BASE,
-                    (uint64_t)KSTACK_VA_BASE + KSTACK_WINDOW_SIZE);
 }
 
 typedef struct {

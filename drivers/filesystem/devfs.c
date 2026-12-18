@@ -13,6 +13,7 @@
 #include "devfs.h"
 #include "block.h"
 #include "vfs.h"
+#include "kernel/input.h"
 
 #define DEVFS_FD_MAX        19u
 #define DEVFS_FD_FIRST      3u
@@ -21,6 +22,7 @@
 #define DEVFS_SPEC_NONE     0u
 #define DEVFS_SPEC_NULL     1u
 #define DEVFS_SPEC_ZERO     2u
+#define DEVFS_SPEC_INPUT    3u
 #define DEVFS_NODE_MAX      16u
 #define DEVFS_RAM_MAX       4u
 #define DEVFS_RAM_BYTES     (DELTA_BLOCKDEV_RAM_MAX_SECTORS * BLOCK_SECTOR_SIZE)
@@ -34,6 +36,7 @@ typedef struct devfs_fd {
     int drive;
     int ram_id;
     int node_idx;
+    int input_idx;
     uint32_t pos;
 } devfs_fd_t;
 
@@ -64,6 +67,25 @@ static void devfs_zero(void *dst, uint32_t n)
     uint8_t *p = (uint8_t *)dst;
     while (n--)
         *p++ = 0;
+}
+
+/* Weak hooks for host builds (devfs_host_test links devfs.c without the
+ * kernel input core; the real kernel provides strong input_* symbols). */
+__attribute__((weak)) int input_device_count(void) { return 0; }
+__attribute__((weak)) int input_device_info(unsigned index,
+                                            struct sys_input_dev_info *out)
+{
+    (void)index;
+    if (out)
+        devfs_zero(out, (uint32_t)sizeof(*out));
+    return 0;
+}
+__attribute__((weak)) int input_read(unsigned index,
+                                     struct sys_input_event *buf,
+                                     unsigned max_events)
+{
+    (void)index; (void)buf; (void)max_events;
+    return -1;
 }
 
 static void devfs_copy_bytes(void *dst, const void *src, uint32_t n)
@@ -343,6 +365,137 @@ static int devfs_disks_list(void *ctx, const char *path, vfs_list_cb cb,
     return 1;
 }
 
+static int devfs_input_event_index(const char *name)
+{
+    unsigned i = 0;
+    uint32_t value = 0;
+    unsigned digits = 0;
+
+    if (!name)
+        return -1;
+    while (i < 5 && name[i])
+        i++;
+    if (i != 5)
+        return -1;
+    if (!(name[0] == 'e' && name[1] == 'v' && name[2] == 'e' &&
+          name[3] == 'n' && name[4] == 't'))
+        return -1;
+    for (i = 5; name[i]; i++) {
+        char c = name[i];
+        if (c < '0' || c > '9')
+            return -1;
+        if (value > 100000u)
+            return -1;
+        value = value * 10u + (uint32_t)(c - '0');
+        digits++;
+    }
+    if (!digits || digits > 6)
+        return -1;
+    return (int)value;
+}
+
+static void devfs_input_basename(const char *path, char *out, uint32_t cap)
+{
+    const char *base = path;
+    uint32_t i = 0;
+
+    if (!path || !out || cap == 0)
+        return;
+    for (i = 0; path[i]; i++) {
+        if (path[i] == '/')
+            base = path + i + 1;
+    }
+    devfs_copy_text(out, cap, base);
+}
+
+static int devfs_input_stat(void *ctx, const char *path, object_info_t *out)
+{
+    const char *child;
+    char name[VFS_NAME_MAX];
+    int idx;
+
+    (void)ctx;
+    if (!path || !out)
+        return 0;
+    if (!devfs_split(path, "/dev/input", &child))
+        return 0;
+    vfs_object_info_init(out);
+    if (devfs_is_dir_child(child)) {
+        out->type = OBJ_TYPE_DIRECTORY;
+        out->flags = VFS_OBJ_FLAG_DIRECTORY;
+        out->permissions = VFS_PERM_READ | VFS_PERM_EXEC;
+        devfs_copy_text(out->name, sizeof(out->name), "input");
+        out->reserved = 0;
+        return 1;
+    }
+    if (!devfs_child_name(child, name, sizeof(name)))
+        return 0;
+    idx = devfs_input_event_index(name);
+    if (idx < 0 || idx >= input_device_count())
+        return 0;
+    {
+        struct sys_input_dev_info di;
+        if (!input_device_info((unsigned)idx, &di))
+            return 0;
+    }
+    out->type = OBJ_TYPE_DEVICE;
+    out->permissions = VFS_PERM_READ;
+    out->size = 0;
+    devfs_copy_text(out->name, sizeof(out->name), name);
+    out->reserved = 0;
+    return 1;
+}
+
+static int devfs_input_list(void *ctx, const char *path, vfs_list_cb cb,
+                            void *cb_ctx)
+{
+    const char *child;
+    int n, i;
+
+    (void)ctx;
+    if (!path || !cb)
+        return 0;
+    if (!devfs_split(path, "/dev/input", &child))
+        return 0;
+    if (!devfs_is_dir_child(child))
+        return 0;
+    n = input_device_count();
+    for (i = 0; i < n; i++) {
+        object_info_t info;
+        struct sys_input_dev_info di;
+        if (!input_device_info((unsigned)i, &di))
+            continue;
+        vfs_object_info_init(&info);
+        info.type = OBJ_TYPE_DEVICE;
+        info.permissions = VFS_PERM_READ;
+        devfs_input_basename(di.path, info.name, sizeof(info.name));
+        if (!info.name[0]) {
+            static const char prefix[] = "event";
+            uint32_t k = 0, j = 0;
+            while (prefix[k] && k + 1 < sizeof(info.name))
+                info.name[k] = prefix[k], k++;
+            if (i == 0)
+                info.name[k++] = '0';
+            else {
+                char digits[10];
+                unsigned dn = 0;
+                uint32_t v = (uint32_t)i;
+                while (v && dn < sizeof(digits)) {
+                    digits[dn++] = (char)('0' + (v % 10u));
+                    v /= 10u;
+                }
+                while (dn > 0 && k + 1 < sizeof(info.name))
+                    info.name[k++] = digits[--dn];
+            }
+            info.name[k] = '\0';
+            (void)j;
+        }
+        info.reserved = 0;
+        cb(&info, cb_ctx);
+    }
+    return 1;
+}
+
 static int devfs_dev_stat(void *ctx, const char *path, object_info_t *out)
 {
     const char *child;
@@ -365,6 +518,14 @@ static int devfs_dev_stat(void *ctx, const char *path, object_info_t *out)
     }
     if (!devfs_child_name(child, name, sizeof(name)))
         return 0;
+    if (devfs_streq(name, "input")) {
+        out->type = OBJ_TYPE_DIRECTORY;
+        out->flags = VFS_OBJ_FLAG_DIRECTORY;
+        out->permissions = VFS_PERM_READ | VFS_PERM_EXEC;
+        devfs_copy_text(out->name, sizeof(out->name), "input");
+        out->reserved = 0;
+        return 1;
+    }
     if (!devfs_streq(name, "null") && !devfs_streq(name, "zero")) {
         node = devfs_find_node(OBJ_TYPE_DEVICE, name);
         if (node < 0)
@@ -401,6 +562,16 @@ static int devfs_dev_list(void *ctx, const char *path, vfs_list_cb cb,
         info.type = OBJ_TYPE_DEVICE;
         info.permissions = VFS_PERM_READ | VFS_PERM_WRITE;
         devfs_copy_text(info.name, sizeof(info.name), names[i]);
+        info.reserved = 0;
+        cb(&info, cb_ctx);
+    }
+    {
+        object_info_t info;
+        vfs_object_info_init(&info);
+        info.type = OBJ_TYPE_DIRECTORY;
+        info.flags = VFS_OBJ_FLAG_DIRECTORY;
+        info.permissions = VFS_PERM_READ | VFS_PERM_EXEC;
+        devfs_copy_text(info.name, sizeof(info.name), "input");
         info.reserved = 0;
         cb(&info, cb_ctx);
     }
@@ -459,6 +630,7 @@ static devfs_fd_t *devfs_new_handle(void)
     h->drive = -1;
     h->ram_id = -1;
     h->node_idx = -1;
+    h->input_idx = -1;
     return h;
 }
 
@@ -684,6 +856,25 @@ int devfs_device_open(const char *path, int flags)
             return (int)(h - devfs_fds);
         }
     }
+    if (devfs_split(path, "/dev/input", &child)) {
+        int idx;
+        if (!devfs_child_name(child, name, sizeof(name)))
+            return -1;
+        idx = devfs_input_event_index(name);
+        if (idx < 0 || idx >= input_device_count())
+            return -1;
+        if (access == 1)
+            return -1;
+        h = devfs_new_handle();
+        if (!h)
+            return -1;
+        h->kind = DEVFS_KIND_DEVICE;
+        h->special = DEVFS_SPEC_INPUT;
+        h->can_read = (uint8_t)(access != 1);
+        h->can_write = 0;
+        h->input_idx = idx;
+        return (int)(h - devfs_fds);
+    }
     if (devfs_split(path, "/dev", &child)) {
         int is_null = 0;
         if (!devfs_child_name(child, name, sizeof(name)))
@@ -740,6 +931,18 @@ int devfs_device_read(int fd, void *buf, uint32_t count)
         return -1;
     if (h->special == DEVFS_SPEC_NULL)
         return 0;
+    if (h->special == DEVFS_SPEC_INPUT) {
+        uint32_t esz = (uint32_t)sizeof(struct sys_input_event);
+        unsigned max = count / esz;
+        int n;
+        if (max == 0)
+            return -1;
+        n = input_read((unsigned)h->input_idx,
+                       (struct sys_input_event *)buf, max);
+        if (n < 0)
+            return -1;
+        return (int)((uint32_t)n * esz);
+    }
     if (count > 0x7FFFFFFFu)
         count = 0x7FFFFFFFu;
     if (h->special == DEVFS_SPEC_ZERO) {
@@ -779,6 +982,8 @@ int devfs_device_write(int fd, const void *buf, uint32_t count)
     if (!h || h->kind != DEVFS_KIND_DEVICE || !h->can_write)
         return -1;
     if (!buf && count)
+        return -1;
+    if (h->special == DEVFS_SPEC_INPUT)
         return -1;
     if (h->special == DEVFS_SPEC_NULL || h->special == DEVFS_SPEC_ZERO) {
         if (count > 0x7FFFFFFFu)
@@ -984,6 +1189,12 @@ static const vfs_ops_t devfs_dev_ops = {
     devfs_dev_list
 };
 
+static const vfs_ops_t devfs_input_ops = {
+    "devfs-input",
+    devfs_input_stat,
+    devfs_input_list
+};
+
 void devfs_init(void)
 {
     uint32_t i;
@@ -995,4 +1206,5 @@ void devfs_init(void)
         devfs_zero(&devfs_rams[i], sizeof(devfs_rams[i]));
     (void)vfs_mount("/disks", &devfs_disks_ops, 0);
     (void)vfs_mount("/dev", &devfs_dev_ops, 0);
+    (void)vfs_mount("/dev/input", &devfs_input_ops, 0);
 }

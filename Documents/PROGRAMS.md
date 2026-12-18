@@ -33,7 +33,7 @@
   `smptest`, `proctest`, `kthreadtest`, `deltafstest`, `deltaipctest`,
   `deltatest`, `devtest`, `inputtest`, `iptest`, `posixtest`, `syscalltest`,
   `threads`, `userfork`, `vfstest`, `lxmodtest`, `lxtypetest`, `usrdrvtest`,
-  `drmtest`, `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`,
+  `drmtest`, `waylandtest`, `evdevtest`, `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`,
   `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drm`, `drivers`, `usb`,
   `mouse`, `refresh [hz]`, `fault [div0|gp|pf]`; `0`/`q` — выход), а
   `./testmenu.elf <test|диагностика>` выполняет один пункт и возвращает
@@ -306,6 +306,13 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 161 | `SYS_DRM_FB_MAP` | `(card, id) → user virt / 0` | Отобразить VRAM-буфер в процесс — direct GPU access (`delta_drm_fb_map`) |
 | 162 | `SYS_DRM_FB_UNMAP` | `(card, id, addr) → 0/-1` | Снять отображение буфера (`delta_drm_fb_unmap`) |
 | 163 | `SYS_DRM_FLIP` | `(card, id, flags) → 0/-1` | Page flip через VBE `Y_OFFSET` (`delta_drm_flip`) |
+| 168 | `SYS_GET_UPTIME_MS` | `() → ms` | Миллисекунды с загрузки (`delta_uptime_ms`) |
+| 177 | `SYS_INPUT_DEV_COUNT` | `() → count` | Число evdev-устройств (`delta_input_dev_count`) |
+| 178 | `SYS_INPUT_DEV_INFO` | `(index, struct sys_input_dev_info *) → 1/0` | Тип/seat/caps/имя/путь устройства (`delta_input_dev_info`) |
+| 179 | `SYS_INPUT_READ` | `(index, struct sys_input_event *, max) → count/-1` | Чтение evdev-событий (`delta_input_read`) |
+| 180 | `SYS_INPUT_INJECT` | `(index, type, code, value) → 0/-1` | Инъекция события в виртуальное устройство (`delta_input_inject`) |
+| 181 | `SYS_INPUT_DEV_CREATE` | `(name, type, seat) → index/-1` | Создать виртуальное устройство ввода (`delta_input_dev_create`) |
+| 182 | `SYS_INPUT_DEV_DESTROY` | `(index) → 0/-1` | Удалить виртуальное устройство (`delta_input_dev_destroy`) |
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
@@ -350,6 +357,20 @@ IPC: `programs/common/libdelta.h` (`delta_pipe`, `delta_signal`, `delta_kill`,
 DeltaIPC: `programs/common/deltaipc.h` (протокол `DIPC`, `dip_writer_t`/
 `dip_reader_t`, `dip_dbus_*`, `dip_send`/`dip_recv`) — см.
 `Documents/os/1.6.2-deltaipc.md`.
+Wayland: `programs/common/deltaway.h` (wire-кодек, `wl_server_t`/
+`wl_client_state_t`, backend ops), `deltaway.c` (протокол) и
+`deltaway_drm.c` (интеграция DRM WM, SHM→FB и ввод) — см.
+`Documents/os/4.2.1-wayland-core.md` и
+`Documents/os/4.2.2-wayland-extensions.md`.
+Input: `kernel/input.h` (`input_device_*`, `input_read`, `input_inject`),
+`programs/common/dinput.h` (keymap EN/RU, IME, `dinput_router_t` и
+multi-seat), `programs/common/libdelta.h` (`delta_input_*`), syscall
+177–182, `/dev/input/eventN` — см. `Documents/os/4.3.1-input-devices.md` и
+`Documents/os/4.3.2-input-processing.md`.
+Композитор: `/system/compositor/compositor.elf` (`programs/compositor/main.c`),
+`compositor.drv` (`drivers/system/compositor/main.c`) и его манифест
+`compositor.dsys` (парсер `programs/common/dsys.{h,c}`) — см.
+`Documents/os/4.3-compositor.md`.
 VFS: `programs/common/libdelta.h` и `drivers/filesystem/vfs.h`
 (`object_type_t`, `object_info_t`, `delta_stat`, `delta_get_type`,
 `delta_is_*`) — см. `Documents/os/1.7.1-vfs.md`.
@@ -656,6 +677,10 @@ programs/
 │   ├── program.ld          # 64-битный линкер-скрипт (addr 0x400000, text/data)
 │   ├── libdelta.h/.c       # обёртки над int 0x80 (§5)
 │   ├── deltaipc.h/.c       # DeltaIPC: протокол, сериализация, D-Bus (§5)
+│   ├── deltaway.h/.c       # Wayland-протокол: wire, wl_display/registry/surface/shm/xdg_shell
+│   ├── deltaway_drm.c      # Wayland backend: DRM WM, SHM→FB, клавиатура/мышь
+│   ├── dinput.h/.c         # input: keymap EN/RU, IME, routing, multi-seat
+│   ├── dsys.h/.c           # разбор системного манифеста *.dsys
 │   ├── testfs.h            # helper для тестов: поиск writable-тома и пути
 │   └── (string.c берётся из drivers/filesystem/fatfs/string.c)
 ├── hello/
@@ -664,6 +689,8 @@ programs/
 │   ├── cfdisk.c
 │   └── extra_sources.txt   # ← доп. исходники (см. ниже)
 ├── bsod/                   # исходник suite'а BSOD (входит в testmenu)
+├── compositor/
+│   └── main.c              # /system/compositor/compositor.elf (Wayland/DRM/input)
 ├── testmenu/               # единая программа всех тестов и debug-меню
 │   ├── main.c              # меню, CLI и helper-режимы
 │   ├── suite_*.c           # обёртки над programs/<name>/main.c

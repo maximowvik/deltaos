@@ -233,9 +233,25 @@ static int load_iso_ramdisk(efi_boot_services_t *bs,
         (void)bs->free_pages(addr, pages);
         return 0;
     }
+    /* Первые 16 блоков ISO (32 КиБ system area) у DeltaOS нулевые.
+     * Виртуальный BlockIO Ventoy UEFI не заполняет буфер при чтении
+     * с LBA 0 (возвращает EFI_SUCCESS), поэтому зону 0..32 КиБ
+     * заполняем нулями сами, а образ читаем начиная с LBA 16. */
+    {
+        unsigned char *zeros = (unsigned char *)(efi_u64)addr;
+        efi_u64 n = total_size < 32768u ? total_size : 32768u;
+        efi_u64 i;
+        for (i = 0; i < n; i++)
+            zeros[i] = 0;
+        got = n;
+    }
     while (got < total_size) {
         efi_u64 chunk = total_size - got;
-        efi_u64 max_chunk = 0x100000u;
+        /* Виртуальный BlockIO Ventoy UEFI не заполняет буфер при больших
+         * запросах (1 МиБ), хотя возвращает EFI_SUCCESS; 64 КиБ работают. */
+        efi_u64 max_chunk = 0x10000u;
+        if (max_chunk < block_size)
+            max_chunk = block_size;
         if (chunk > max_chunk) {
             chunk = max_chunk;
             chunk -= chunk % block_size;

@@ -93,10 +93,11 @@ int kstack_init(void)
     if (g_kstack_ready) {
         klog_print(KLOG_INFO,
                    "[kstack] %u slots x %u KiB, guard pages unmapped "
-                   "at 0x%x..0x%x\n",
+                   "at 0x%llx..0x%llx\n",
                    g_kstack_slots, KSTACK_STACK_SIZE >> 10,
-                   KSTACK_VA_BASE,
-                   KSTACK_VA_BASE + g_kstack_slots * KSTACK_SLOT_SIZE);
+                   (unsigned long long)KSTACK_VA_BASE,
+                   (unsigned long long)(KSTACK_VA_BASE +
+                                        g_kstack_slots * KSTACK_SLOT_SIZE));
     } else {
         klog_print(KLOG_WARNING,
                    "[kstack] no fixed kernel stacks allocated (paging=%d)\n",
@@ -104,10 +105,10 @@ int kstack_init(void)
     }
     if (g_ist_ready) {
         klog_print(KLOG_INFO,
-                   "[kstack] IST stacks: %u x %u KiB at 0x%x (guard pages "
+                   "[kstack] IST stacks: %u x %u KiB at 0x%llx (guard pages "
                    "unmapped)\n",
                    g_ist_stacks, KSTACK_IST_STACK_SIZE >> 10,
-                   KSTACK_IST_BASE);
+                   (unsigned long long)KSTACK_IST_BASE);
     } else {
         klog_print(KLOG_WARNING,
                    "[kstack] IST stacks unavailable (%u/%u)\n",
@@ -121,11 +122,11 @@ int kstack_ist_ready(void)
     return g_ist_ready;
 }
 
-uint32_t kstack_ist_top(unsigned idx)
+uint64_t kstack_ist_top(unsigned idx)
 {
     if (idx >= g_ist_stacks)
         return 0;
-    return (uint32_t)(KSTACK_IST_BASE + (idx + 1u) * KSTACK_IST_SLOT_SIZE);
+    return KSTACK_IST_BASE + (uint64_t)(idx + 1u) * KSTACK_IST_SLOT_SIZE;
 }
 
 int kstack_ready(void)
@@ -151,16 +152,16 @@ uint32_t kstack_stack_size(void)
     return KSTACK_STACK_SIZE;
 }
 
-uint32_t kstack_slot_guard(unsigned slot)
+uint64_t kstack_slot_guard(unsigned slot)
 {
     if (slot >= g_kstack_slots)
         return 0;
-    return (uint32_t)(KSTACK_VA_BASE + slot * KSTACK_SLOT_SIZE);
+    return KSTACK_VA_BASE + (uint64_t)slot * KSTACK_SLOT_SIZE;
 }
 
-uint32_t kstack_slot_top(unsigned slot)
+uint64_t kstack_slot_top(unsigned slot)
 {
     if (slot >= g_kstack_slots)
         return 0;
-    return (uint32_t)(KSTACK_VA_BASE + (slot + 1u) * KSTACK_SLOT_SIZE);
+    return KSTACK_VA_BASE + (uint64_t)(slot + 1u) * KSTACK_SLOT_SIZE;
 }

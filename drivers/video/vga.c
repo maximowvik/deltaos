@@ -716,6 +716,14 @@ void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
                  FB_CELL_H, FB_STATUS_BG);
 }
 
+void vga_status_invalidate(void)
+{
+    u32 cols = g_gfx ? g_cols : VGA_WIDTH;
+
+    for (u32 x = 0; x < cols && x < FB_MAX_COLS; x++)
+        g_chars[x] = 0xFFFFu;
+}
+
 void vga_set_status_line(const char *left, const char *right)
 {
     u32 cols = g_gfx ? g_cols : VGA_WIDTH;
@@ -1060,6 +1068,18 @@ void vga_mouse_get_pos(int *x, int *y)
 {
     if (x) *x = g_gfx ? fb_mouse_x : 0;
     if (y) *y = g_gfx ? fb_mouse_y : 0;
+}
+
+void vga_mouse_overlay_hide(void)
+{
+    if (g_gfx)
+        fb_mouse_hide();
+}
+
+void vga_mouse_overlay_show(void)
+{
+    if (g_gfx)
+        fb_mouse_show();
 }
 
 // Установка курсора в заданные координаты (для корректного вывода)

@@ -652,7 +652,6 @@ bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code)
 
 #include "physmem.h"
 #include "printk.h"
-#include "kstack.h"
 
 static vm_space_t g_kernel_space;
 vm_space_t *volatile vmem_current_ptr;
@@ -864,9 +863,6 @@ bool vmem_init(void)
     for (addr = 0x200000ULL; addr < 0x100000000ULL; addr += 0x200000ULL) {
         uint64_t flags = VM_PAGE_WRITABLE | VM_PAGE_NO_REF;
         if (addr >= 0x400000ULL && addr < 0x800000ULL)
-            continue;
-        if (addr >= (uint64_t)KSTACK_VA_BASE &&
-            addr < (uint64_t)KSTACK_VA_BASE + KSTACK_WINDOW_SIZE)
             continue;
         if (addr >= ram_end)
             flags |= VM_PAGE_PCD;

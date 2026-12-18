@@ -45,6 +45,9 @@ void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
 
 /* Draw the fixed top row without moving the console cursor. */
 void vga_set_status_line(const char *left, const char *right);
+/* Forget cached status-row cells so the next vga_set_status_line redraws
+ * them (used after direct framebuffer compositing overwrote the row). */
+void vga_status_invalidate(void);
 
 /* Basic output */
 void print_char(char c, unsigned short fg_color, unsigned short bg_color);
@@ -90,6 +93,8 @@ void vga_mouse_set_pos(int x, int y);
 void vga_mouse_move(int dx, int dy);
 void vga_mouse_center(void);
 void vga_mouse_get_pos(int *x, int *y);
+void vga_mouse_overlay_hide(void);
+void vga_mouse_overlay_show(void);
 
 /* Save/restore the visible console before/after full-screen TUI programs. */
 void vga_screen_save(void);

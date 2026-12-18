@@ -44,7 +44,7 @@ program_objs = $(foreach s,$(call program_srcs,$(1)),$(PROG_BUILD_DIR)/$(1)/$(ba
 program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_DIR)/$(1)/program.ld,$(PROG_COMMON_DIR)/program.ld)
 # Общие объекты: crt0 + libdelta + deltaipc + string.c (memcpy/memset/strlen/...),
 # если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
-program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
+program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
 PROGRAM_NAMES    := $(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d))))))
 BUILT_PROGRAM_ELFS    := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(PROGRAM_NAMES)))
@@ -56,10 +56,16 @@ TEST_PROGRAM_ELFS := $(sort $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST
 APP_PROGRAM_ELFS  := $(filter-out $(TEST_PROGRAM_ELFS),$(ALL_PROGRAM_ELFS))
 SYSTEM_SHELL_ELF := $(PROGRAMS_DIR)/shell.elf
 SYSTEM_DRIVER_ELF := $(PROGRAMS_DIR)/delta-driver.elf
+SYSTEM_COMPOSITOR_ELF := $(PROGRAMS_DIR)/compositor.elf
+SYSTEM_COMPOSITOR_SRC_DIR := $(SRC_DIR)/drivers/system/compositor
+SYSTEM_COMPOSITOR_BUILD_DIR := $(BUILD_DIR)/system/compositor
+SYSTEM_COMPOSITOR_DRV := $(SYSTEM_COMPOSITOR_BUILD_DIR)/compositor.drv
+SYSTEM_COMPOSITOR_DSYS := $(SYSTEM_COMPOSITOR_BUILD_DIR)/compositor.dsys
+SYSTEM_COMPOSITOR_STAMP := $(SYSTEM_COMPOSITOR_BUILD_DIR)/package.stamp
 ETC_DRIVERS_CONF := $(SRC_DIR)/etc/drivers.conf
 SYSTEM_FONTS_DIR := $(SRC_DIR)/assets/fonts
 SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt
-USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF),$(APP_PROGRAM_ELFS))
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF),$(APP_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -215,6 +221,8 @@ USRDRV_O       := $(KERNEL_DIR)/usrdrv.o
 LCOMPAT_O      := $(KERNEL_DIR)/lcompat.o
 LCOMPAT_TYPES_O := $(KERNEL_DIR)/lcompat_types.o
 DRM_O          := $(KERNEL_DIR)/drm.o
+DRM_WM_O       := $(KERNEL_DIR)/drm_wm.o
+INPUT_O        := $(KERNEL_DIR)/input.o
 DRIVERPKG_PARSE_O := $(KERNEL_DIR)/driverpkg_parse.o
 DRIVERPKG_O     := $(KERNEL_DIR)/driverpkg.o
 VFS_O          := $(KERNEL_DIR)/vfs.o
@@ -273,7 +281,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
-                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
+                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
@@ -311,7 +319,7 @@ $(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h
 $(VFS_O): $(VFS_C) $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(DEVFS_O): $(SRC_DIR)/drivers/filesystem/devfs.c $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/vfs.h | $(KERNEL_DIR)
+$(DEVFS_O): $(SRC_DIR)/drivers/filesystem/devfs.c $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/kernel/input.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
@@ -425,8 +433,15 @@ $(LCOMPAT_TYPES_O): $(SRC_DIR)/kernel/lcompat_types.c $(SRC_DIR)/kernel/lcompat_
 	@echo "🔨 Compiling lcompat_types.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(DRM_O): $(SRC_DIR)/kernel/drm.c $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
+$(DRM_O): $(SRC_DIR)/kernel/drm.c $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/drm_wm.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling drm.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(INPUT_O): $(SRC_DIR)/kernel/input.c $(SRC_DIR)/kernel/input.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/drivers/input/keyboard/keyboard.h $(SRC_DIR)/drivers/input/keyboard/ps2.h $(SRC_DIR)/drivers/input/mouse/mouse.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DRM_WM_O): $(SRC_DIR)/kernel/drm_wm.c $(SRC_DIR)/kernel/drm_wm.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling drm_wm.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(DRIVERPKG_PARSE_O): $(SRC_DIR)/kernel/driverpkg_parse.c $(SRC_DIR)/kernel/driverpkg_parse.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)
@@ -482,7 +497,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -647,6 +662,30 @@ $(BUILD_DIR)/deltaipc-test: $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/
 
 test-deltaipc-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_deltaipc_qemu.py
+
+test-wayland: $(BUILD_DIR)/wayland-test
+	$<
+
+$(BUILD_DIR)/wayland-test: $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c $(PROG_COMMON_DIR)/deltaway.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAWAY_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c -o $@
+
+test-wayland-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_wayland_qemu.py
+
+test-dinput: $(BUILD_DIR)/dinput-test
+	$<
+
+$(BUILD_DIR)/dinput-test: $(SRC_DIR)/tests/test_dinput.c $(PROG_COMMON_DIR)/dinput.c $(PROG_COMMON_DIR)/dinput.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dinput.c $(PROG_COMMON_DIR)/dinput.c -o $@
+
+test-dsys: $(BUILD_DIR)/dsys-test
+	$<
+
+$(BUILD_DIR)/dsys-test: $(SRC_DIR)/tests/test_dsys.c $(PROG_COMMON_DIR)/dsys.c $(PROG_COMMON_DIR)/dsys.h $(SRC_DIR)/drivers/system/compositor/compositor.dsys | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(PROG_COMMON_DIR) -DDSYS_TEST_FILE='"$(SRC_DIR)/drivers/system/compositor/compositor.dsys"' $(SRC_DIR)/tests/test_dsys.c $(PROG_COMMON_DIR)/dsys.c -o $@
+
+test-input-evdev-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_input_evdev_qemu.py
 
 test-scrollback-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_scrollback_qemu.py
@@ -867,7 +906,7 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/gdt.h $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/input.h $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/gdt.h $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -937,7 +976,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating FAT32 disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -978,16 +1017,17 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYST
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$volume" "$(BUILD_DIR)/system/drivers"; \
+	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$volume" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
 	    mv "$$img" "$@"
 	@echo "Образ диска создан: $@"
 
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1009,7 +1049,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -1044,13 +1084,14 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DR
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img@@1048576" "$(BUILD_DIR)/system/drivers"; \
+	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$img@@1048576" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
 	    mv "$$img" "$@"
 	@echo "UEFI GPT/ESP-образ создан: $@"
 
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
@@ -1083,6 +1124,7 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img" "$(BUILD_DIR)/system/drivers"; \
+	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$img" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
 	    mv "$$img" "$@"
 	@echo "EFI-образ для ISO создан: $@"
 
@@ -1127,6 +1169,31 @@ $(eval $(call DRIVER_PACKAGE_TEMPLATE,$(notdir $(patsubst %/,%,$(dir $(1)))),$(p
 endef
 $(foreach m,$(SYSTEM_DRIVER_MANIFESTS),$(eval $(call SYSTEM_DRIVER_INST,$(m))))
 $(foreach m,$(TEST_DRIVER_MANIFESTS),$(eval $(call TEST_DRIVER_INST,$(m))))
+
+COMPOSITOR_DRV_OBJ := $(DRIVER_BUILD_DIR)/compositor/main.o
+$(COMPOSITOR_DRV_OBJ): $(SYSTEM_COMPOSITOR_SRC_DIR)/main.c $(DRIVER_SDK_DIR)/driver_entry.h $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile | $(DRIVER_BUILD_DIR)/compositor
+	$(CC) -I$(DRIVER_SDK_DIR) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $< -o $@
+
+$(DRIVER_BUILD_DIR)/compositor:
+	@mkdir -p $@
+
+$(SYSTEM_COMPOSITOR_DRV): $(COMPOSITOR_DRV_OBJ) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o $(PROG_COMMON_DIR)/program.ld $(MAKEFILE_DIR)/Makefile
+	@mkdir -p $(SYSTEM_COMPOSITOR_BUILD_DIR)
+	@echo "🔗 Linking compositor driver compositor.drv..."
+	$(LD) -m elf_x86_64 -T $(PROG_COMMON_DIR)/program.ld --gc-sections $(COMPOSITOR_DRV_OBJ) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o `$(CC) -m64 -print-libgcc-file-name` -o $@
+
+$(SYSTEM_COMPOSITOR_DSYS): $(SYSTEM_COMPOSITOR_SRC_DIR)/compositor.dsys $(MAKEFILE_DIR)/Makefile
+	@mkdir -p $(SYSTEM_COMPOSITOR_BUILD_DIR)
+	@cp $< $@
+
+$(SYSTEM_COMPOSITOR_STAMP): $(SYSTEM_COMPOSITOR_DRV) $(SYSTEM_COMPOSITOR_DSYS) $(SYSTEM_COMPOSITOR_ELF) $(MAKEFILE_DIR)/Makefile
+	@mkdir -p $(SYSTEM_COMPOSITOR_BUILD_DIR)
+	@cp $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_COMPOSITOR_BUILD_DIR)/compositor.elf
+	@touch $@
+
+.PHONY: compositor-driver
+compositor-driver: $(SYSTEM_COMPOSITOR_STAMP)
+	@echo "📦 Композитор собран: $(SYSTEM_COMPOSITOR_BUILD_DIR)"
 
 .PHONY: drivers test-driver-packages
 drivers: $(SYSTEM_DRIVER_TARGETS)
@@ -1189,6 +1256,18 @@ $(PROG_BUILD_DIR)/common/libdelta.o: $(PROG_COMMON_DIR)/libdelta.c $(PROG_COMMON
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
 $(PROG_BUILD_DIR)/common/deltaipc.o: $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/ipc.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/deltaway.o: $(PROG_COMMON_DIR)/deltaway.c $(PROG_COMMON_DIR)/deltaway.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/deltaway_drm.o: $(PROG_COMMON_DIR)/deltaway_drm.c $(PROG_COMMON_DIR)/deltaway.h $(PROG_COMMON_DIR)/libdelta.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/dinput.o: $(PROG_COMMON_DIR)/dinput.c $(PROG_COMMON_DIR)/dinput.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/dsys.o: $(PROG_COMMON_DIR)/dsys.c $(PROG_COMMON_DIR)/dsys.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
 $(PROG_BUILD_DIR)/common/crt0.o: $(PROG_COMMON_DIR)/crt0.S $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
@@ -1297,6 +1376,8 @@ help:
 	@echo "  test-ipc-qemu     - Проверка IPC и /programs/debug/testmenu.elf iptest в QEMU"
 	@echo "  test-deltaipc     - Host-тест DeltaIPC: протокол, сериализация, D-Bus адаптер"
 	@echo "  test-deltaipc-qemu - Проверка DeltaIPC и /programs/debug/testmenu.elf deltaipctest в QEMU"
+	@echo "  test-wayland      - Host-тест Wayland-протокола (4.2.1/4.2.2): wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell"
+	@echo "  test-wayland-qemu - Проверка Wayland-слоя и /programs/debug/testmenu.elf waylandtest в QEMU"
 	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
 	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"

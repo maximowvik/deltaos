@@ -387,6 +387,9 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_USB_KEY_EVENT:
     case SYS_DRV_USB_REPORT:
     case SYS_GET_UPTIME_MS:
+    case SYS_INPUT_DEV_COUNT:
+    case SYS_INPUT_DEV_INFO:
+    case SYS_INPUT_READ:
         return 1;
     default:
         return 0;

@@ -111,6 +111,20 @@ def green_ratio(pixels):
     return green / total
 
 
+def pixel_at(pixels, width, x, y):
+    idx = (y * width + x) * 3
+    return tuple(pixels[idx:idx + 3])
+
+
+def color_ratio(pixels, rgb):
+    total = len(pixels) // 3
+    match = 0
+    for i in range(0, len(pixels), 3):
+        if tuple(pixels[i:i + 3]) == rgb:
+            match += 1
+    return match / total
+
+
 def run(directory):
     build = directory / "build"
     subprocess.run(["make", f"BUILD_DIR={build}", "all"], cwd=ROOT,
@@ -186,6 +200,45 @@ def run(directory):
         ratio = green_ratio(pixels)
         check(ratio < 0.5, f"console not restored after page flip: {ratio:.4f}")
         T.verify_bar(pixels, "after page flip restore")
+
+        # 4.1.2 rendering + 4.1.3 window manager: drmtest wm runs all
+        # internal pixel assertions and leaves a showcase composite on
+        # screen at 640x480 for an external screendump check.
+        out = guest.type_command("/programs/debug/testmenu.elf drmtest wm")
+        check(b"DRM WM TEST: PASS" in out and b"FAIL:" not in out,
+              f"drmtest wm failed: {out!r}")
+        width, height, pixels = screenshot_any(guest)
+        check((width, height) == (640, 480),
+              f"wm screen is {width}x{height}, expected 640x480")
+        check(pixel_at(pixels, width, 500, 400) == (0, 0, 0),
+              "wm showcase background not black")
+        check(pixel_at(pixels, width, 60, 200) == (0, 0, 255),
+              "wm showcase blue window missing")
+        check(pixel_at(pixels, width, 150, 260) == (128, 0, 127),
+              "wm showcase alpha blend pixel wrong")
+        check(pixel_at(pixels, width, 38, 240) == (255, 255, 255),
+              "wm showcase decorated border wrong")
+        check(pixel_at(pixels, width, 80, 170) == (255, 255, 255),
+              "wm showcase title bar wrong")
+
+        out = guest.type_command("/programs/debug/testmenu.elf drmtest wmfull")
+        check(b"DRM WM FULL: active=1 id=" in out and b"FAIL:" not in out,
+              f"drmtest wmfull failed: {out!r}")
+        width, height, pixels = screenshot_any(guest)
+        check((width, height) == (640, 480),
+              f"fullscreen screen is {width}x{height}, expected 640x480")
+        ratio = color_ratio(pixels, (255, 128, 0))
+        check(ratio > 0.995,
+              f"fullscreen window does not cover screen: ratio={ratio:.4f}")
+
+        out = guest.type_command("/programs/debug/testmenu.elf drmtest wmrestore")
+        check(b"DRM WM RESTORE: ok mode=1024x768" in out and
+              b"FAIL:" not in out,
+              f"drmtest wmrestore failed: {out!r}")
+        width, height, pixels = screenshot_any(guest)
+        check((width, height) == (1024, 768),
+              f"wmrestore screen is {width}x{height}, expected 1024x768")
+        T.verify_bar(pixels, "after wmrestore")
 
         out = guest.type_command("/programs/debug/testmenu.elf drm")
         check(b"DRM: card0 driver=bochs-vbe" in out and

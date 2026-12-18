@@ -42,6 +42,18 @@ static void test_matrix(void)
     assert(ringpolicy_allows_syscall(3, 0, SYS_THREAD_CREATE) == 1);
     assert(ringpolicy_allows_syscall(3, 0, SYS_DELTA_SPAWN) == 1);
     assert(ringpolicy_allows_syscall(3, 0, SYS_DELTA_IPC_SEND) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_INFO) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_MODE_GET) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_FB_CREATE) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_FB_DESTROY) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_FB_INFO) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_FB_MAP) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_FB_UNMAP) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_FLIP) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_WIN_CREATE) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_WIN_COMPOSE) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRM_WIN_COMPOSE_RECT) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_GET_REFRESH_HZ) == 1);
 
     /* ordinary user programs: privileged operations denied */
     assert(ringpolicy_allows_syscall(3, 0, SYS_SHELL_CMD) == 0);

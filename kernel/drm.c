@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "drm_rpc.h"
+#include "drm_wm.h"
 #include "ipc.h"
 #include "printk.h"
 #include "process.h"
@@ -114,6 +115,7 @@ void drm_kms_init(void)
     int32_t status = -1;
 
     g_drm_ready = 0;
+    drm_wm_init();
     if (!usrdrv_info(DRM_RPC_DRIVER_NAME, &ui) ||
         ui.state != USRDRV_STATE_RUNNING || ui.pid <= 0) {
         klog_print(KLOG_INFO,
@@ -195,7 +197,8 @@ int drm_kms_set_mode(uint32_t card, const struct sys_drm_mode_req *req)
         status != 0)
         return -1;
     /* Драйвер сам вызвал SYS_DRV_FB_SET и перенастроил framebuffer-консоль
-     * через ядро; осталось обновить статусную строку для нового размера. */
+     * через ядро; modeset сбрасывает пул FB, поэтому окна тоже сбрасываем. */
+    drm_wm_reset();
     status_refresh();
     return 0;
 }
@@ -233,6 +236,7 @@ int drm_kms_fb_destroy(uint32_t card, uint32_t id)
     if (drm_call_once(DRM_RPC_OP_FB_DESTROY, args, &status, 0, 0, 0) != 0 ||
         status != 0)
         return -1;
+    drm_wm_forget_fb(id);
     return 0;
 }
 
@@ -296,5 +300,6 @@ int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
     if (drm_call_once(DRM_RPC_OP_FLIP, args, &status, 0, 0, 0) != 0 ||
         status != 0)
         return -1;
+    drm_wm_invalidate_card();
     return 0;
 }

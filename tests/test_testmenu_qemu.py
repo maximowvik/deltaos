@@ -95,7 +95,7 @@ def run(directory):
             for name in (b"schedtest", b"mlfqtest", b"smptest", b"proctest",
                          b"kthreadtest", b"deltafstest", b"posixtest",
                          b"syscalltest", b"vfstest", b"lxmodtest",
-                         b"lxtypetest", b"usrdrvtest", b"drmtest", b"proc",
+                         b"lxtypetest", b"usrdrvtest", b"drmtest", b"waylandtest", b"proc",
                          b"sched", b"drm", b"dmesg", b"fonts", b"drivers",
                          b"usb", b"mouse", b"fault"):
                 check(name in out, f"menu entry missing: {name!r}")
@@ -110,7 +110,7 @@ def run(directory):
                   f"menu did not return after a test: {out!r}")
 
             # Diagnostics entries forward to the kernel info backend.
-            type_raw(guest, "24")
+            type_raw(guest, "proc")
             guest.key("ret")
             out = guest.wait_for(b"PROC: count=", seconds=20)
             check(b"PROC: count=" in out,
