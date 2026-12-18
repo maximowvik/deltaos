@@ -204,6 +204,7 @@ KSTACK_O       := $(KERNEL_DIR)/kstack.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 SCHED_O        := $(KERNEL_DIR)/sched.o
 SCHED_ASM_O    := $(KERNEL_DIR)/sched_asm.o
+RINGPOLICY_O   := $(KERNEL_DIR)/ringpolicy.o
 SMP_O          := $(KERNEL_DIR)/smp.o
 PROCESS_O      := $(KERNEL_DIR)/process.o
 THREAD_O       := $(KERNEL_DIR)/thread.o
@@ -275,7 +276,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
+                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -304,7 +305,7 @@ $(KERNEL_DIR)/fshelp.o: $(SRC_DIR)/drivers/filesystem/ntfs/fshelp.c $(NTFS_SHIM_
 $(KERNEL_DIR)/grub_shim.o: $(SRC_DIR)/drivers/filesystem/ntfs/shim/grub_shim.c $(SRC_DIR)/drivers/filesystem/block.h $(NTFS_SHIM_H) | $(KERNEL_DIR)
 	$(CC) $(NTFS_CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(VFS_O): $(VFS_C) $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
@@ -319,7 +320,7 @@ $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
 $(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/gdt.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/idt_asm.o: $(SRC_DIR)/kernel/idt_asm.S | $(KERNEL_DIR)
@@ -389,10 +390,14 @@ $(SCHED_O): $(SCHED_C) $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/heap.h $(SRC_
 $(SCHED_ASM_O): $(SCHED_ASM) | $(KERNEL_DIR)
 	$(CC) -m64 -c $< -o $@
 
+$(RINGPOLICY_O): $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling ringpolicy.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(SMP_O): $(SMP_C) $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/usrdrv.h | $(KERNEL_DIR)
+$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(THREAD_O): $(THREAD_C) $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
@@ -408,7 +413,7 @@ $(HAL_O): $(SRC_DIR)/kernel/hal.c $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/sysc
 	@echo "🔨 Compiling hal.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(USRDRV_O): $(SRC_DIR)/kernel/usrdrv.c $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/bsod.h | $(KERNEL_DIR)
+$(USRDRV_O): $(SRC_DIR)/kernel/usrdrv.c $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/bsod.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling usrdrv.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -565,6 +570,23 @@ test-mouse-qemu:
 
 test-shell-commands-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_shell_commands_qemu.py
+
+.PHONY: test-ringpolicy test-kernel-stack-qemu test-ring3-qemu test-ring12-qemu
+
+test-ringpolicy: $(BUILD_DIR)/ringpolicy-test
+	$<
+
+$(BUILD_DIR)/ringpolicy-test: $(SRC_DIR)/tests/ringpolicy_test.c $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/ringpolicy_test.c $(SRC_DIR)/kernel/ringpolicy.c -o $@
+
+test-kernel-stack-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_kernel_stack_qemu.py
+
+test-ring3-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_ring3_qemu.py
+
+test-ring12-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_ring12_qemu.py
 
 test-sched: $(BUILD_DIR)/sched-test
 	$<

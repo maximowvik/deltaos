@@ -23,6 +23,7 @@ typedef struct driverpkg_record {
     char conf[DRIVERPKG_FILE_MAX];
     uint32_t driver_type;
     uint32_t max_restarts;
+    uint32_t ring;
     uint32_t has_conf;
     uint32_t dep_count;
     char deps[DRIVERPKG_DEPS_MAX][DRIVERPKG_NAME_MAX];
@@ -243,6 +244,7 @@ static int driverpkg_load_one(const char *name, unsigned index)
     dp_copy(rec->conf, sizeof(rec->conf), manifest.conf);
     rec->driver_type = manifest.driver_type;
     rec->max_restarts = manifest.max_restarts;
+    rec->ring = manifest.ring;
     rec->has_conf = manifest.has_conf;
     rec->dep_count = manifest.dep_count;
     {
@@ -251,8 +253,10 @@ static int driverpkg_load_one(const char *name, unsigned index)
             dp_copy(rec->deps[di], sizeof(rec->deps[di]), manifest.deps[di]);
     }
     g_driverpkg_count = index + 1u;
-    klog_print(KLOG_INFO, "[driverpkg] found %s %s type=%u path=%s\n",
-               rec->name, rec->version, rec->driver_type, rec->path);
+    klog_print(KLOG_INFO,
+               "[driverpkg] found %s %s type=%u ring=%u path=%s\n",
+               rec->name, rec->version, rec->driver_type, rec->ring,
+               rec->path);
     return 0;
 }
 
@@ -374,6 +378,11 @@ static int driverpkg_ensure_registered(driverpkg_record_t *rec, int fatal)
     if (usrdrv_set_critical(rec->name, 1) != 0) {
         if (fatal)
             driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "critical flag");
+        return -1;
+    }
+    if (usrdrv_set_ring(rec->name, rec->ring) != 0) {
+        if (fatal)
+            driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "ring class");
         return -1;
     }
     return 0;

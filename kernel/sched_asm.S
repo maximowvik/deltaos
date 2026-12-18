@@ -15,12 +15,13 @@ sched_task_trampoline:
 	/* Resume forked user context: RDI points to user_fork_ctx_t. */
 	.globl	user_resume_ctx
 user_resume_ctx:
+	/* RDI = user_fork_ctx_t*, R13 = kernel stack top (patched by sched.c). */
 	movq	%rdi, %r11
-	movq	136(%r11), %rsp		/* ctx->rsp */
-	pushq	$0x10			/* ss */
+	movq	%r13, %rsp
+	pushq	$0x43			/* ss: ring3 data */
 	pushq	136(%r11)		/* rsp */
 	pushq	128(%r11)		/* rflags */
-	pushq	$0x08			/* cs */
+	pushq	$0x3B			/* cs: ring3 code */
 	pushq	120(%r11)		/* rip */
 	movq	0(%r11), %rdi
 	movq	8(%r11), %rsi

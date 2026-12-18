@@ -92,21 +92,28 @@ static uint64_t alloc_frame_zeroed(vm_space_t *space)
     return phys;
 }
 
-/* Create next-level table if missing; returns 0 on error/PS conflict. */
-static uint64_t ensure_next_table(vm_space_t *space, uint64_t *entry_ptr)
+/* Create next-level table if missing; returns 0 on error/PS conflict.
+ * Для ring3 бит U/S обязан стоять на ВСЕХ уровнях обхода (PML4/PDPT/PD/PTE):
+ * иначе обращение из CPL3 даёт #PF present=1/user=1 даже при U/S в PTE. */
+static uint64_t ensure_next_table(vm_space_t *space, uint64_t *entry_ptr,
+                                  uint32_t flags)
 {
     uint64_t entry = *entry_ptr;
     uint64_t phys;
     if (entry & VM_PAGE_PRESENT) {
         if (entry & VM_PAGE_PS)
             return 0; /* cannot descend into large page */
+        if (flags & VM_PAGE_USER) {
+            entry |= VM_PAGE_USER;
+            *entry_ptr = entry;
+        }
         return entry & VM_PAGE_MASK;
     }
     phys = alloc_frame_zeroed(space);
     if (phys == 0)
         return 0;
     *entry_ptr = phys | VM_PAGE_PRESENT | VM_PAGE_WRITABLE |
-                 (entry & VM_PAGE_USER);
+                 (entry & VM_PAGE_USER) | (flags & VM_PAGE_USER);
     return phys;
 }
 
@@ -231,15 +238,15 @@ int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
     pml4 = table_of(space, space->pd_phys);
     if (!pml4) return VM_ERR_INVAL;
     ep = &pml4->entries[idx_pml4(virt)];
-    tphys = ensure_next_table(space, ep);
+    tphys = ensure_next_table(space, ep, flags);
     if (!tphys) return VM_ERR_NOMEM;
     pdpt = table_of(space, tphys);
     ep = &pdpt->entries[idx_pdpt(virt)];
-    tphys = ensure_next_table(space, ep);
+    tphys = ensure_next_table(space, ep, flags);
     if (!tphys) return VM_ERR_NOMEM;
     pd = table_of(space, tphys);
     ep = &pd->entries[idx_pd(virt)];
-    tphys = ensure_next_table(space, ep);
+    tphys = ensure_next_table(space, ep, flags);
     if (!tphys) return VM_ERR_NOMEM;
     pt = table_of(space, tphys);
     if (!pt) return VM_ERR_INVAL;
@@ -702,9 +709,10 @@ int vm_user_alloc_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
                                phys_out);
 }
 
-static uint64_t kernel_ensure_2m_table(vm_space_t *space, uint64_t *entry)
+static uint64_t kernel_ensure_2m_table(vm_space_t *space, uint64_t *entry,
+                                       uint32_t flags)
 {
-    return ensure_next_table(space, entry);
+    return ensure_next_table(space, entry, flags);
 }
 
 static bool kernel_map_2m(vm_space_t *space, uint64_t virt, uint64_t phys,
@@ -713,16 +721,17 @@ static bool kernel_map_2m(vm_space_t *space, uint64_t virt, uint64_t phys,
     vm_page_table_t *pml4 = table_of(space, space->pd_phys);
     vm_page_table_t *pdpt, *pd;
     uint64_t e, t;
+    uint32_t uflags = (uint32_t)(flags & VM_PAGE_USER);
     if (!pml4) return false;
     e = pml4->entries[idx_pml4(virt)];
-    t = kernel_ensure_2m_table(space, &e);
+    t = kernel_ensure_2m_table(space, &e, uflags);
     if (!t) return false;
     pml4->entries[idx_pml4(virt)] = t | VM_PAGE_PRESENT | VM_PAGE_WRITABLE |
                                     (e & VM_PAGE_USER);
     pdpt = table_of(space, t);
     if (!pdpt) return false;
     e = pdpt->entries[idx_pdpt(virt)];
-    t = kernel_ensure_2m_table(space, &e);
+    t = kernel_ensure_2m_table(space, &e, uflags);
     if (!t) return false;
     pdpt->entries[idx_pdpt(virt)] = t | VM_PAGE_PRESENT | VM_PAGE_WRITABLE |
                                     (e & VM_PAGE_USER);

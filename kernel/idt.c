@@ -17,6 +17,11 @@
 #include "exceptions.h"
 #include "irq.h"
 #include "sched.h"
+#include "process.h"
+#include "gdt.h"
+
+#define IDT_GATE_INT  0x8Eu /* present, DPL0, 64-bit interrupt gate */
+#define IDT_GATE_USER 0xEEu /* present, DPL3, 64-bit interrupt gate */
 
 extern void syscall_entry(void);
 
@@ -554,13 +559,13 @@ static struct {
     uint64_t base;
 } __attribute__((packed)) idtr;
 
-static void idt_set_gate(unsigned i, void *handler)
+static void idt_set_gate_type(unsigned i, void *handler, uint8_t type)
 {
     uint64_t h = (uint64_t)(uintptr_t)handler;
     idt[i].off_lo = (uint16_t)(h & 0xFFFF);
-    idt[i].sel = 0x08;
+    idt[i].sel = GDT_SEL_RING0_CODE;
     idt[i].ist = 0;
-    idt[i].type = 0x8E;
+    idt[i].type = type;
     idt[i].off_mid = (uint16_t)((h >> 16) & 0xFFFF);
     idt[i].off_hi = (uint32_t)((h >> 32) & 0xFFFFFFFFu);
     idt[i].zero = 0;
@@ -570,11 +575,20 @@ void idt_init(void)
 {
     unsigned i;
     for (i = 0; i < 256; i++)
-        idt_set_gate(i, (void *)idt_stubs[i]);
-    idt_set_gate(0x80, (void *)syscall_entry); /* int 0x80: системные вызовы */
+        idt_set_gate_type(i, (void *)idt_stubs[i], IDT_GATE_INT);
+    /* int 0x80: системные вызовы из ring3 требуют DPL3. */
+    idt_set_gate_type(0x80, (void *)syscall_entry, IDT_GATE_USER);
     idtr.limit = (uint16_t)(sizeof(idt) - 1);
     idtr.base = (uint64_t)(uintptr_t)idt;
     __asm__ volatile("lidt %0" : : "m"(idtr));
+}
+
+void idt_configure_ist(void)
+{
+    /* TSS.ist[0..2] -> IST1..IST3 (см. этап 5). */
+    idt[2].ist = 2;  /* NMI */
+    idt[8].ist = 1;  /* double fault */
+    idt[18].ist = 3; /* machine check */
 }
 
 void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs)
@@ -600,12 +614,18 @@ void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs)
         return;
     }
     /* Исключения 0..31 — в kernel/exceptions.c (TODO 1.3.2): #PF там же
-     * разрешает CoW-записи (1.2.2) возвратом EXC_RESUMED; всё остальное —
-     * дамп регистров в klog и остановка. CR2 нужен только для #PF. */
+     * разрешает CoW-записи (1.2.2) возвратом EXC_RESUMED; исключения из
+     * ring3 завершают процесс (EXC_USER_FAULT) без kernel panic;
+     * остальное — дамп регистров в klog и остановка. CR2 нужен для #PF. */
     if (vector == EXC_VEC_PAGE_FAULT)
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-    if (exc_dispatch(vector, err_code, regs, cr2) == EXC_RESUMED)
-        return;
+    {
+        exc_result_t res = exc_dispatch(vector, err_code, regs, cr2);
+        if (res == EXC_RESUMED)
+            return;
+        if (res == EXC_USER_FAULT)
+            proc_user_fault_current(vector, err_code, cr2);
+    }
     /* exc_dispatch уже остановил CPU; цикл — страховка на случай возврата. */
     for (;;) {
         __asm__ volatile("cli; hlt");

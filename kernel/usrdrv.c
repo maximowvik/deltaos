@@ -8,6 +8,7 @@
 #include "ipc.h"
 #include "sched.h"
 #include "bsod.h"
+#include "ringpolicy.h"
 
 typedef struct usrdrv_entry {
     int used;
@@ -28,6 +29,7 @@ typedef struct usrdrv_entry {
     unsigned arg;
     int unload_requested;
     int critical;
+    unsigned ring;
 } usrdrv_entry_t;
 
 static usrdrv_entry_t g_usrdrv[USRDRV_MAX];
@@ -79,6 +81,7 @@ static void usrdrv_clear_entry(usrdrv_entry_t *e)
     e->arg = 0;
     e->unload_requested = 0;
     e->critical = 0;
+    e->ring = RING_CLASS_SERVICE;
 }
 
 static uint64_t usrdrv_irq_save(void)
@@ -229,6 +232,7 @@ int usrdrv_register(const char *name, const char *version, const char *path,
         e->last_status = 0;
         e->unload_requested = 0;
         e->critical = 0;
+        e->ring = RING_CLASS_SERVICE;
         e->state = USRDRV_STATE_STOPPED;
         return idx + 1;
     }
@@ -252,6 +256,16 @@ int usrdrv_register(const char *name, const char *version, const char *path,
     return -1;
 }
 
+int usrdrv_set_ring(const char *name, unsigned ring)
+{
+    usrdrv_entry_t *e = usrdrv_find(name, NULL);
+
+    if (!e || !ringpolicy_manifest_ring_valid(ring))
+        return -1;
+    e->ring = ring;
+    return 0;
+}
+
 int usrdrv_load(const char *name, unsigned arg)
 {
     usrdrv_entry_t *e;
@@ -272,7 +286,8 @@ int usrdrv_load(const char *name, unsigned arg)
     {
         uint64_t flags = usrdrv_irq_save();
 
-        pid = proc_spawn_elf_driver(PROC_PID_INIT, e->path, arg, idx + 1);
+        pid = proc_spawn_elf_driver_ring(PROC_PID_INIT, e->path, arg,
+                                         idx + 1, (int)e->ring);
         if (pid <= 0) {
             e->state = USRDRV_STATE_FAILED;
             e->pid = 0;
@@ -444,8 +459,9 @@ void usrdrv_poll(void)
             uint64_t flags = usrdrv_irq_save();
 
             e->restarts++;
-            newpid = proc_spawn_elf_driver(PROC_PID_INIT, e->path, e->arg,
-                                           (int)i + 1);
+            newpid = proc_spawn_elf_driver_ring(PROC_PID_INIT, e->path,
+                                                e->arg, (int)i + 1,
+                                                (int)e->ring);
             if (newpid > 0) {
                 e->state = USRDRV_STATE_RUNNING;
                 e->pid = newpid;

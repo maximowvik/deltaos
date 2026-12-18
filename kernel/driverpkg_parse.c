@@ -249,7 +249,8 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
         SEEN_CONF = 1u << 4,
         SEEN_TYPE = 1u << 5,
         SEEN_RESTARTS = 1u << 6,
-        SEEN_DEPS = 1u << 7
+        SEEN_DEPS = 1u << 7,
+        SEEN_RING = 1u << 8
     };
 
     if (!json || !out || len == 0)
@@ -257,6 +258,7 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
     dp_zero(out, sizeof(*out));
     out->format = DRIVERPKG_FORMAT_VERSION;
     out->driver_type = LCOMPAT_DRV_GENERIC;
+    out->ring = 2u; /* по умолчанию service-ring */
     p.s = json;
     p.len = len;
     p.pos = 0;
@@ -400,6 +402,13 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
                     return -1;
                 max_restarts = num;
                 seen |= SEEN_RESTARTS;
+            } else if (dp_streq(key, "ring")) {
+                if (seen & SEEN_RING)
+                    return -1;
+                if (num != 1u && num != 2u)
+                    return -1;
+                out->ring = num;
+                seen |= SEEN_RING;
             } else {
                 return -1;
             }

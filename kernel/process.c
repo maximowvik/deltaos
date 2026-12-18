@@ -4,6 +4,8 @@
 
 #include <stddef.h>
 
+#include "ringpolicy.h"
+
 #ifdef PROC_HOST_TEST
 static int g_host_current_pid = 1;
 #else
@@ -16,6 +18,9 @@ static int g_host_current_pid = 1;
 #include "ipc.h"
 #include "syscall.h"
 #include "usrdrv.h"
+#include "gdt.h"
+#include "ringpolicy.h"
+#include "exceptions.h"
 #include "drivers/filesystem/fs.h"
 #include "printk.h"
 
@@ -68,6 +73,7 @@ static void proc_clear_slot(process_t *p)
     p->arg = 0;
     p->is_user = 0;
     p->driver_id = 0;
+    p->ring = RING_CLASS_USER;
     p->vm = 0;
     p->vm_old = 0;
     p->page_dir = 0;
@@ -128,6 +134,15 @@ static process_t *proc_find_mut(int pid)
     return 0;
 }
 
+int proc_ring(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return RING_CLASS_USER;
+    return p->ring;
+}
+
 static int proc_alloc_slot(void)
 {
     for (int i = 0; i < PROC_MAX; i++) {
@@ -169,6 +184,7 @@ void proc_init(void)
     g_procs[0].exit_code = 0;
     g_procs[0].task_id = 1;
     g_procs[0].priority = 120;
+    g_procs[0].ring = RING_CLASS_KERNEL;
     proc_copy_name(g_procs[0].name, "init");
 }
 
@@ -273,6 +289,7 @@ int proc_fork(int parent_pid)
     child->arg = parent->arg;
     child->is_user = 0;
     child->driver_id = 0;
+    child->ring = parent->ring;
     child->mmap_count = parent->mmap_count;
     for (int i = 0; i < PROC_MMAP_MAX; i++)
         child->mmaps[i] = parent->mmaps[i];
@@ -467,6 +484,17 @@ int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
     return -1;
 }
 
+int proc_spawn_elf_driver_ring(int parent_pid, const char *path,
+                               unsigned drive, int driver_id, int ring)
+{
+    (void)parent_pid;
+    (void)path;
+    (void)drive;
+    (void)driver_id;
+    (void)ring;
+    return -1;
+}
+
 int proc_spawn_elf_driver(int parent_pid, const char *path, unsigned drive,
                           int driver_id)
 {
@@ -592,6 +620,13 @@ void proc_set_host_current(int pid)
 {
     g_host_current_pid = pid;
 }
+
+void proc_user_fault_current(uint32_t vector, uint32_t err_code, uint64_t cr2)
+{
+    (void)vector;
+    (void)err_code;
+    (void)cr2;
+}
 #else
 
 /* Layout must match user_resume_ctx in kernel/sched_asm.S. */
@@ -626,33 +661,24 @@ static void proc_set_name_from_path(process_t *p, const char *path)
     proc_copy_name(p->name, base);
 }
 
-static int proc_write_user_frame(vm_space_t *vm, uint64_t entry, uint64_t arg)
+static void proc_fill_user_frame(uint64_t *frame, uint64_t entry, uint64_t arg)
 {
-    uintptr_t frame_virt = ELF_INITIAL_FRAME_ESP;
-    uint64_t phys = 0;
-    uint64_t *frame;
     unsigned i;
 
-    if (!vm_translate(vm, frame_virt, &phys, 0))
-        return -1;
-    frame = (uint64_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
-                                    (frame_virt & (VM_PAGE_SIZE - 1u)));
     for (i = 0; i < 23; i++)
         frame[i] = 0;
     frame[0] = arg;                    /* RDI: drive argument for delta_main */
     frame[18] = entry;                 /* RIP */
-    frame[19] = 0x08u;                 /* CS */
+    frame[19] = GDT_SEL_USER_CS;       /* CS: ring3 */
     frame[20] = 0x202u;                /* RFLAGS: IF=1 */
     frame[21] = ELF_STACK_TOP;         /* RSP */
-    frame[22] = 0x10u;                 /* SS */
-    return 0;
+    frame[22] = GDT_SEL_USER_SS;       /* SS: ring3 */
 }
 
 /* Copy the private user PDE (ELF image, stack, context page) into a fresh
- * address space without marking the parent's pages read-only. Ring-0
- * programs execute kernel code on their user stack, so a CoW write on a
- * stack page would need an alternate exception stack; eager copying keeps
- * both spaces immediately writable while preserving isolation. */
+ * address space without marking the parent's pages read-only. Eager copy
+ * keeps both address spaces independent and immediately writable (user
+ * addresses never alias kernel frames). */
 static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
 {
     uint32_t va;
@@ -682,15 +708,17 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
 }
 
 static int proc_prepare_fork_space(vm_space_t *space,
-                                   const struct syscall_regs *regs)
+                                   const struct syscall_regs *regs,
+                                   uint64_t *frame_out)
 {
     const uint64_t *raw = (const uint64_t *)(const void *)regs;
     uint64_t phys = 0; uint32_t flags = 0;
     uint8_t *page;
-    uint64_t *frame;
     user_fork_ctx_t *ctx;
     unsigned i;
 
+    if (!space || !regs || !frame_out)
+        return -1;
     if (!vm_translate(space, ELF_CTX_PAGE, &phys, &flags) ||
         !(flags & VM_PAGE_WRITABLE))
         return -1;
@@ -698,14 +726,16 @@ static int proc_prepare_fork_space(vm_space_t *space,
     for (i = 0; i < VM_PAGE_SIZE; i++)
         page[i] = 0;
 
-    /* Long-mode frame: enter user_resume_ctx with RDI = fork context. */
-    frame = (uint64_t *)(void *)page;
-    frame[0] = ELF_CTX_PAGE + 0x100u;
-    frame[18] = (uint64_t)(uintptr_t)user_resume_ctx;
-    frame[19] = 0x08u;
-    frame[20] = 0x002u; /* IF=0 while restoring; user RFLAGS has IF=1 */
-    frame[21] = ELF_CTX_PAGE + 0x1000u;
-    frame[22] = 0x10u;
+    /* Initial scheduler frame: enter user_resume_ctx in ring0 with RDI =
+     * fork context. R13 (kernel stack top) is patched by sched.c; the
+     * frame itself is copied into supervisor-only scheduler storage. */
+    for (i = 0; i < 23; i++)
+        frame_out[i] = 0;
+    frame_out[0] = ELF_CTX_PAGE + 0x100u;
+    frame_out[18] = (uint64_t)(uintptr_t)user_resume_ctx;
+    frame_out[19] = GDT_SEL_RING0_CODE;
+    frame_out[20] = 0x002u; /* IF=0 until user_resume_ctx irets to ring3 */
+    frame_out[22] = GDT_SEL_RING0_DATA;
 
     ctx = (user_fork_ctx_t *)(void *)(page + 0x100u);
     ctx->rdi = regs->edi;
@@ -730,21 +760,38 @@ static int proc_prepare_fork_space(vm_space_t *space,
 }
 
 static int proc_spawn_elf_common(int parent_pid, const char *path,
-                                 unsigned drive, int driver_id)
+                                 unsigned drive, int driver_id, int ring_override)
 {
     int pid;
     process_t *p;
     vm_space_t *vm;
     uint64_t entry = 0;
+    uint64_t user_frame[23];
     uint32_t flags;
     int tid;
     int main_tid;
+    int child_ring;
+    int parent_ring;
 
     if (!path || !*path || !vmem_paging_enabled() || parent_pid <= 0 ||
         driver_id < 0)
         return -1;
     if (!proc_find_mut(parent_pid))
         return -1;
+    child_ring = ring_override >= 0 ? ring_override
+                                    : ringpolicy_classify_path(path);
+    if (child_ring < RING_CLASS_KERNEL || child_ring > RING_CLASS_MAX)
+        child_ring = RING_CLASS_USER;
+    parent_ring = RING_CLASS_KERNEL;
+    {
+        const process_t *parent = proc_find(parent_pid);
+        if (parent && parent->is_user)
+            parent_ring = parent->ring;
+    }
+    /* Процесс не может повысить класс относительно родителя: exec/spawn
+     * из ring3 в системный образ остаётся ring3. */
+    if (child_ring < parent_ring)
+        child_ring = parent_ring;
     {
         uint32_t fsize = 0;
         int is_dir = 0;
@@ -775,12 +822,7 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
         proc_clear_slot(p);
         return -1;
     }
-    if (proc_write_user_frame(vm, entry, drive) != 0) {
-        vm_space_destroy(vm);
-        kfree(vm);
-        proc_clear_slot(p);
-        return -1;
-    }
+    proc_fill_user_frame(user_frame, entry, drive);
     proc_set_name_from_path(p, path);
     p->entry = 0;
     p->arg = 0;
@@ -792,7 +834,7 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
         return -1;
     }
     flags = proc_irq_save();
-    tid = sched_create_user_task(p->name, ELF_INITIAL_FRAME_ESP, vm,
+    tid = sched_create_user_task(p->name, user_frame, vm,
                                  vm->pd_phys, p->priority);
     if (tid < 0) {
         proc_irq_restore(flags);
@@ -806,25 +848,33 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
     p->task_id = tid;
     p->is_user = 1;
     p->driver_id = driver_id;
+    p->ring = child_ring;
     p->vm = vm;
     p->page_dir = vm->pd_phys;
     p->state = PROC_STATE_READY;
     proc_irq_restore(flags);
-    klog_print(KLOG_INFO, "[prog] pid=%d start %s\n", pid, path);
+    klog_print(KLOG_INFO, "[prog] pid=%d start %s ring=%d (%s)\n",
+               pid, path, p->ring, ringpolicy_name(p->ring));
     return pid;
 }
 
 int proc_spawn_elf_from(int parent_pid, const char *path, unsigned drive)
 {
-    return proc_spawn_elf_common(parent_pid, path, drive, 0);
+    return proc_spawn_elf_common(parent_pid, path, drive, 0, -1);
+}
+
+int proc_spawn_elf_driver_ring(int parent_pid, const char *path,
+                               unsigned drive, int driver_id, int ring)
+{
+    if (driver_id <= 0)
+        return -1;
+    return proc_spawn_elf_common(parent_pid, path, drive, driver_id, ring);
 }
 
 int proc_spawn_elf_driver(int parent_pid, const char *path, unsigned drive,
                           int driver_id)
 {
-    if (driver_id <= 0)
-        return -1;
-    return proc_spawn_elf_common(parent_pid, path, drive, driver_id);
+    return proc_spawn_elf_driver_ring(parent_pid, path, drive, driver_id, -1);
 }
 
 int proc_spawn_elf(const char *path, unsigned drive)
@@ -861,6 +911,8 @@ int proc_start_init_elf(const char *path)
     process_t *p = proc_find_mut(PROC_PID_INIT);
     vm_space_t *vm;
     uint64_t entry = 0;
+    uint64_t user_frame[23];
+    uintptr_t frame_addr;
     int main_tid;
 
     if (!p || !path || !*path || !vmem_paging_enabled())
@@ -877,11 +929,7 @@ int proc_start_init_elf(const char *path)
         kfree(vm);
         return -1;
     }
-    if (proc_write_user_frame(vm, entry, 0) != 0) {
-        vm_space_destroy(vm);
-        kfree(vm);
-        return -1;
-    }
+    proc_fill_user_frame(user_frame, entry, 0);
     main_tid = thread_alloc_user(PROC_PID_INIT, p->name, 1, 1);
     if (main_tid < 0) {
         vm_space_destroy(vm);
@@ -889,15 +937,23 @@ int proc_start_init_elf(const char *path)
         return -1;
     }
     (void)thread_set_task_stack(main_tid, 1, 0, 0);
+    frame_addr = sched_current_install_frame(user_frame);
+    if (!frame_addr) {
+        vm_space_destroy(vm);
+        kfree(vm);
+        return -1;
+    }
     p->is_user = 1;
     p->vm = vm;
     p->page_dir = vm->pd_phys;
     p->state = PROC_STATE_RUNNING;
     p->entry = 0;
     p->arg = 0;
-    sched_current_set_space(vm, vm->pd_phys, ELF_INITIAL_FRAME_ESP);
-    klog_print(KLOG_INFO, "[prog] pid=1 start %s\n", path);
-    elf_enter_user_frame(ELF_INITIAL_FRAME_ESP, vm->pd_phys, vm);
+    sched_current_set_space(vm, vm->pd_phys, frame_addr);
+    p->ring = ringpolicy_classify_path(path);
+    klog_print(KLOG_INFO, "[prog] pid=1 start %s ring=%d (%s)\n",
+               path, p->ring, ringpolicy_name(p->ring));
+    elf_enter_user_frame(frame_addr, vm->pd_phys, vm);
     return 0; /* not reached */
 }
 
@@ -908,12 +964,27 @@ int proc_current_is_user(void)
     return p && p->is_user ? 1 : 0;
 }
 
+void proc_user_fault_current(uint32_t vector, uint32_t err_code, uint64_t cr2)
+{
+    int pid = proc_current_pid();
+    int status = 128 + (int)vector;
+
+    klog_print(KLOG_WARNING,
+               "[userfault] pid=%d vector=%u (%s) err=0x%x cr2=0x%llx status=%d\n",
+               pid, vector, exception_name(vector), err_code,
+               (unsigned long long)cr2, status);
+    thread_mark_current_exit(status);
+    proc_exit_current(status);
+    sched_exit_current(); /* never returns */
+}
+
 int proc_user_fork_current(void *syscall_regs)
 {
     int ppid = proc_current_pid();
     process_t *parent = proc_find_mut(ppid);
     process_t *child;
     vm_space_t *cvm;
+    uint64_t user_frame[23];
     int cpid, tid;
     int main_tid;
     uint32_t flags;
@@ -939,7 +1010,8 @@ int proc_user_fork_current(void *syscall_regs)
         return -1;
     }
     if (proc_prepare_fork_space(cvm,
-                                (const struct syscall_regs *)syscall_regs) != 0) {
+                                (const struct syscall_regs *)syscall_regs,
+                                user_frame) != 0) {
         vm_space_destroy(cvm);
         kfree(cvm);
         proc_clear_slot(child);
@@ -953,7 +1025,7 @@ int proc_user_fork_current(void *syscall_regs)
         return -1;
     }
     flags = proc_irq_save();
-    tid = sched_create_user_task(child->name, ELF_CTX_PAGE, cvm,
+    tid = sched_create_user_task(child->name, user_frame, cvm,
                                  cvm->pd_phys, parent->priority);
     if (tid < 0) {
         proc_irq_restore(flags);
@@ -983,6 +1055,8 @@ int proc_user_exec_current(const char *path, unsigned drive,
     vm_space_t *nvm;
     vm_space_t *old;
     uint64_t entry = 0;
+    uint64_t user_frame[23];
+    uintptr_t frame_addr;
 
     if (!p || !p->is_user || !p->vm || !path || !*path ||
         !cr3_out || !frame_out)
@@ -1006,7 +1080,9 @@ int proc_user_exec_current(const char *path, unsigned drive,
         kfree(nvm);
         return -1;
     }
-    if (proc_write_user_frame(nvm, entry, drive) != 0) {
+    proc_fill_user_frame(user_frame, entry, drive);
+    frame_addr = sched_current_install_frame(user_frame);
+    if (!frame_addr) {
         vm_space_destroy(nvm);
         kfree(nvm);
         return -1;
@@ -1021,35 +1097,35 @@ int proc_user_exec_current(const char *path, unsigned drive,
     p->mmap_count = 0;
     p->heap_count = 0;
     proc_set_name_from_path(p, path);
-    sched_current_set_space(nvm, nvm->pd_phys, ELF_INITIAL_FRAME_ESP);
+    {
+        int new_ring = ringpolicy_classify_path(path);
+        if (new_ring < p->ring)
+            new_ring = p->ring;
+        p->ring = new_ring;
+    }
+    sched_current_set_space(nvm, nvm->pd_phys, frame_addr);
     *cr3_out = nvm->pd_phys;
-    *frame_out = ELF_INITIAL_FRAME_ESP;
-    klog_print(KLOG_INFO, "[prog] pid=%d exec %s\n", pid, path);
+    *frame_out = frame_addr;
+    klog_print(KLOG_INFO, "[prog] pid=%d exec %s ring=%d (%s)\n",
+               pid, path, p->ring, ringpolicy_name(p->ring));
     return 0;
 }
 
-static int proc_write_thread_frame(vm_space_t *vm, uint32_t frame_virt,
-                                   uint32_t trampoline, uint32_t start,
-                                   uint32_t arg)
+static void proc_fill_thread_frame(uint64_t *frame, uint32_t trampoline,
+                                   uint32_t start, uint32_t arg,
+                                   uint32_t stack_top)
 {
-    uint64_t phys = 0;
-    uint64_t *frame;
     unsigned i;
 
-    if (!vm_translate(vm, frame_virt, &phys, 0))
-        return -1;
-    frame = (uint64_t *)(uintptr_t)((phys & VM_PAGE_MASK) +
-                                    (frame_virt & (VM_PAGE_SIZE - 1u)));
     for (i = 0; i < 23; i++)
         frame[i] = 0;
     frame[0] = arg;                    /* RDI */
     frame[12] = start;                 /* R12 */
     frame[18] = trampoline;            /* RIP */
-    frame[19] = 0x08u;                 /* CS */
+    frame[19] = GDT_SEL_USER_CS;       /* CS: ring3 */
     frame[20] = 0x202u;                /* RFLAGS: IF=1 */
-    frame[21] = frame_virt + 23u * 8u; /* RSP: top of thread stack */
-    frame[22] = 0x10u;                 /* SS */
-    return 0;
+    frame[21] = stack_top;             /* RSP: top of thread stack */
+    frame[22] = GDT_SEL_USER_SS;       /* SS: ring3 */
 }
 
 static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
@@ -1518,7 +1594,7 @@ int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
     vm_space_t *vm;
     uint32_t stack_base = 0;
     uint32_t stack_size = THREAD_STACK_PAGES * VM_PAGE_SIZE;
-    uint32_t frame_virt;
+    uint64_t user_frame[23];
     uint32_t flags;
     int tid;
     int task_id;
@@ -1534,19 +1610,15 @@ int proc_user_thread_create(int pid, uint32_t start, uint32_t arg,
         thread_free(tid);
         return -1;
     }
-    frame_virt = stack_base + stack_size - 23u * 8u;
-    if (proc_write_thread_frame(vm, frame_virt, trampoline, start, arg) != 0) {
-        (void)vm_unmap_range(vm, stack_base, THREAD_STACK_PAGES);
-        thread_free(tid);
-        return -1;
-    }
+    proc_fill_thread_frame(user_frame, trampoline, start, arg,
+                           stack_base + stack_size);
     t = thread_find(tid);
     if (t) {
         t->user_start = start;
         t->user_arg = arg;
     }
     flags = proc_irq_save();
-    task_id = sched_create_user_task(t ? t->name : "worker", frame_virt,
+    task_id = sched_create_user_task(t ? t->name : "worker", user_frame,
                                      p->vm, p->page_dir, p->priority);
     if (task_id < 0) {
         proc_irq_restore(flags);

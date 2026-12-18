@@ -34,9 +34,9 @@
 
 #define EXC_VECTOR_COUNT 32u
 
-/* Кадр из idt_common_stub: pushal (EDI первым) + CPU-рамка
- * (vector, errcode уже сняты диспетчером — здесь они для полноты макета:
- * regs[8]=vector, regs[9]=errcode, regs[10]=eip, regs[11]=cs, regs[12]=eflags). */
+/* 64-битный кадр idt_common_stub (23 qword из ring3 / 21 из ring0):
+ * [0..15] GP-регистры (rdi первым), [16]=vector, [17]=errcode,
+ * [18]=rip, [19]=cs, [20]=rflags, [21]=rsp, [22]=ss. */
 typedef struct exc_regs {
     uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax;
     uint32_t vector, err_code, eip, cs, eflags;
@@ -44,8 +44,9 @@ typedef struct exc_regs {
 
 /* Результат диспетчеризации исключения. */
 typedef enum exc_result {
-    EXC_RESUMED = 0, /* разрешимо: iret повторит инструкцию (только CoW-#PF) */
-    EXC_FATAL   = 1  /* фатально: exc_halt() уже вызван (на железе не возвращается) */
+    EXC_RESUMED = 0,    /* разрешимо: iret повторит инструкцию (только CoW-#PF) */
+    EXC_FATAL   = 1,    /* фатально: exc_halt() уже вызван (на железе не возвращается) */
+    EXC_USER_FAULT = 2  /* исключение из ring3: завершить процесс, не BSOD */
 } exc_result_t;
 
 /* Декодированный код ошибки #PF (вектора 14). */
@@ -135,8 +136,9 @@ uint32_t exc_stack_high(void);
  * frame — кадр pushal из idt_common_stub (может быть NULL: тогда дамп
  * регистров пропускается, eip=0). cr2 читает вызывающий для #PF
  * (для прочих векторов игнорируется). Возврат EXC_RESUMED — только
- * разрешённый CoW-#PF; во всех остальных случаях после дампа вызывается
- * exc_halt() и возвращается EXC_FATAL (на железе halt не возвращается). */
+ * разрешённый CoW-#PF; EXC_USER_FAULT — исключение из ring3 (CS.RPL=3),
+ * вызывающий завершает процесс; в остальных случаях после дампа
+ * вызывается exc_halt() и возвращается EXC_FATAL. */
 exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
                           const uint64_t *frame, uint64_t cr2);
 

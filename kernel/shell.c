@@ -762,10 +762,10 @@ static void shell_proc(void)
             continue;
         ksnprintf(buf, sizeof(buf),
                   "  slot=%d pid=%d ppid=%d pgid=%d state=%s task=%d "
-                  "prio=%d exit=%d name=%s\n",
+                  "prio=%d exit=%d name=%s ring=%d\n",
                   slot, p->pid, p->ppid, p->pgid,
                   proc_state_name(p->state), p->task_id, p->priority,
-                  p->exit_code, p->name);
+                  p->exit_code, p->name, p->ring);
         out(buf, VGA_LIGHTGRAY);
     }
 }

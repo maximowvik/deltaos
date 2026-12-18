@@ -18,6 +18,10 @@
 #define GDT_SEL_RING3_CODE   0x38u
 #define GDT_SEL_RING3_DATA   0x40u
 
+/* Пользовательские селекторы ring3 с RPL=3 (CS/SS в iret-кадрах). */
+#define GDT_SEL_USER_CS      0x3Bu
+#define GDT_SEL_USER_SS      0x43u
+
 #define GDT_TSSABLE_INDEX    9u
 #define GDT_SEL_TSS_BASE     0x48u
 #define GDT_TSS_MAX          8u

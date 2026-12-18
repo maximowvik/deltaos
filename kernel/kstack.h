@@ -21,6 +21,18 @@
 #define KSTACK_STACK_SIZE   (KSTACK_STACK_PAGES * 4096u)
 #define KSTACK_SLOT_SIZE    (KSTACK_SLOT_PAGES * 4096u)
 
+/* Отдельные IST-стеки (#DF/NMI/#MC) в свободной части окна kstack. */
+#define KSTACK_IST_BASE         0xE00C0000u
+#define KSTACK_IST_COUNT        3u
+#define KSTACK_IST_DF           0u
+#define KSTACK_IST_NMI          1u
+#define KSTACK_IST_MC           2u
+#define KSTACK_IST_GUARD_PAGES  1u
+#define KSTACK_IST_STACK_PAGES  2u
+#define KSTACK_IST_SLOT_PAGES   (KSTACK_IST_GUARD_PAGES + KSTACK_IST_STACK_PAGES)
+#define KSTACK_IST_STACK_SIZE   (KSTACK_IST_STACK_PAGES * 4096u)
+#define KSTACK_IST_SLOT_SIZE    (KSTACK_IST_SLOT_PAGES * 4096u)
+
 int kstack_init(void);
 int kstack_ready(void);
 unsigned kstack_slot_count(void);
@@ -28,5 +40,8 @@ void *kstack_stack_base(unsigned slot);
 uint32_t kstack_stack_size(void);
 uint32_t kstack_slot_guard(unsigned slot);
 uint32_t kstack_slot_top(unsigned slot);
+
+int kstack_ist_ready(void);
+uint32_t kstack_ist_top(unsigned idx);
 
 #endif /* KERNEL_KSTACK_H */

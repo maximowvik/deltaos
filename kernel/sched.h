@@ -9,8 +9,10 @@
  * корректировка приоритета (demotion при исчерпании кванта), aging и
  * SMP-модель: до SCHED_MAX_CPUS логических CPU с собственными очередями,
  * текущей задачей и статистикой, масками affinity у задач и балансировкой
- * READY-задач между CPU. Задачи — kernel threads ring 0 с собственным
- * стеком; контекст сохраняется как кадр pushal + CPU iret-рамка.
+ * READY-задач между CPU. Kernel-задачи работают в ring0; пользовательские
+ * ELF — в ring3 на своём адресном пространстве, но каждая задача имеет
+ * собственный kernel-стек (TSS.RSP0) для syscall/исключений. Контекст
+ * сохраняется как 64-битный кадр idt_common_stub.
  */
 
 #define SCHED_MAX_TASKS       32
@@ -83,12 +85,18 @@ int sched_create_task(const char *name, void (*entry)(void *), void *arg);
 int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
                            int priority);
 
-/* Create a READY user task whose first trap/iret frame is already built at
- * user_frame_esp in the process address space identified by vm_space and
- * page_dir. A fixed kernel stack is reserved for the task; until ring3
- * transition (stage 3) user code still runs ring0 on its user stack. */
-int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
+/* Create a READY user task. user_frame points to a 23-qword initial
+ * idt_common_stub frame in KERNEL memory (16 GP regs, 2 dummy slots,
+ * RIP/CS/RFLAGS/RSP/SS); it is copied into scheduler-owned supervisor
+ * storage so ring3 code can never tamper with it. For ring0 trampoline
+ * frames (CS RPL=0) R13 is filled with the task's kernel stack top. */
+int sched_create_user_task(const char *name, const uint64_t *user_frame,
                            void *vm_space, uint64_t page_dir, int priority);
+
+/* Copy a 23-qword frame into the current task's kernel-owned frame storage,
+ * set its saved ESP and return the frame address (0 on error). Used for
+ * init entry and SYS_EXEC redirect. */
+uintptr_t sched_current_install_frame(const uint64_t *frame_src);
 
 /* Update the current task's address space and saved user frame pointer
  * (used by SYS_EXEC before syscall_entry redirects to the new image). */

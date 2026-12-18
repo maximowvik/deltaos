@@ -56,6 +56,21 @@ uint64_t tss_get_rsp0(unsigned cpu)
     return g_tss[cpu].rsp0;
 }
 
+int tss_set_ist(unsigned cpu, unsigned ist, uint64_t top)
+{
+    if (cpu >= TSS_MAX_CPUS || ist < 1u || ist > 7u)
+        return -1;
+    g_tss[cpu].ist[ist - 1u] = top;
+    return 0;
+}
+
+uint64_t tss_get_ist(unsigned cpu, unsigned ist)
+{
+    if (cpu >= TSS_MAX_CPUS || ist < 1u || ist > 7u)
+        return 0;
+    return g_tss[cpu].ist[ist - 1u];
+}
+
 uint16_t tss_selector(unsigned cpu)
 {
     return gdt_tss_selector(cpu);

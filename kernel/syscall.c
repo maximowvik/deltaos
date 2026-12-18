@@ -1,16 +1,15 @@
 /* kernel/syscall.c — int 0x80 system calls for user ELF programs.
  *
- * The kernel is still a single flat ring-0 image without paging, so user
- * programs (the ELF programs in programs/, loaded by kernel/elf.c at 0x400000) run at
- * ring 0 on their own stack and pass raw pointers in registers. The
- * vector works while interrupts are disabled: a software `int` always
- * vectors through the IDT. Only gate 0x80 is installed; every other
- * entry stays empty, so a stray hardware IRQ (IF=0 anyway) cannot end
- * up in uninitialized memory.
+ * Пользовательские ELF работают в ring3 (CS=0x3B/SS=0x43) со своим
+ * адресным пространством (PDE index 1); int 0x80 имеет DPL3 и приходит
+ * на kernel-стек текущей задачи через TSS.RSP0. Указатели проверяются
+ * copy_from_user/copy_to_user и is_user_ptr_* в пределах пользовательской
+ * области. Перед диспетчеризацией проверяются usrdrv-allowlist для
+ * процессов-драйверов и логическая матрица ringpolicy по классу процесса.
  *
- * SYS_EXIT is special: the dispatcher raises syscall_exit_requested and
- * the asm stub (kernel/syscall_asm.S) abandons the interrupt frame and
- * the program stack, resuming the kernel in the ELF loader trampoline.
+ * SYS_EXIT завершает процесс и переключает задачу прочь; SYS_EXEC
+ * подменяет адресное пространство и начальный кадр и перенаправляет
+ * возврат syscall_entry на новый кадр.
  */
 #include "syscall.h"
 #include "drivers/video/vga.h"
@@ -27,6 +26,7 @@
 #include "keyinput.h"
 #include "sched.h"
 #include "process.h"
+#include "ringpolicy.h"
 #include "vmem.h"
 #include "thread.h"
 #include "ipc.h"
@@ -978,13 +978,28 @@ void syscall_dispatch(struct syscall_regs *regs)
     usrdrv_poll();
     lcompat_poll();
     drv_id = proc_driver_id(cur_pid);
-    if (drv_id > 0 && !usrdrv_syscall_allowed((int)regs->eax)) {
-        usrdrv_sandbox_deny(drv_id);
-        if (!syscall_redirect_esp) {
-            regs->eax = (uint64_t)-1;
-            ipc_signal_deliver(cur_pid);
+    {
+        const uint64_t *raw = (const uint64_t *)(const void *)regs;
+        int cpl = regs ? (int)(raw[17] & 3u) : 0;
+        int caller_ring = cpl == 0
+            ? RING_CLASS_KERNEL
+            : (proc_current_is_user() ? proc_ring(cur_pid) : RING_CLASS_USER);
+        int denied = 0;
+
+        if (drv_id > 0 && !usrdrv_syscall_allowed((int)regs->eax)) {
+            usrdrv_sandbox_deny(drv_id);
+            denied = 1;
+        } else if (!ringpolicy_allows_syscall(caller_ring, drv_id,
+                                              (uint32_t)regs->eax)) {
+            denied = 1;
         }
-        return;
+        if (denied) {
+            if (!syscall_redirect_esp) {
+                regs->eax = (uint64_t)-1;
+                ipc_signal_deliver(cur_pid);
+            }
+            return;
+        }
     }
 
     switch ((uint32_t)regs->eax) {

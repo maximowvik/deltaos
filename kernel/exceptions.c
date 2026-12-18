@@ -209,17 +209,21 @@ void exc_get_stats(exc_stats_t *out)
 
 static void exc_dump_regs(const uint64_t *frame)
 {
-    uint64_t v[21];
+    uint64_t v[23];
     uint32_t i;
 
-    for (i = 0; i < 21u; i++)
+    for (i = 0; i < 23u; i++)
         v[i] = frame ? frame[i] : 0;
 
-    klog_print(KLOG_EMERG,
-               "![exc] regs rip=0x%llx cs=0x%llx rflags=0x%llx rsp=0x%llx rbp=0x%llx\n",
-               (unsigned long long)v[18], (unsigned long long)v[19],
-               (unsigned long long)v[20], (unsigned long long)v[3],
-               (unsigned long long)v[2]);
+    {
+        uint32_t cs = (uint32_t)v[19];
+        uint64_t rsp = ((cs & 3u) == 3u) ? v[21] : v[3];
+        klog_print(KLOG_EMERG,
+                   "![exc] regs rip=0x%llx cs=0x%llx rflags=0x%llx rsp=0x%llx rbp=0x%llx\n",
+                   (unsigned long long)v[18], (unsigned long long)v[19],
+                   (unsigned long long)v[20], (unsigned long long)rsp,
+                   (unsigned long long)v[2]);
+    }
     klog_print(KLOG_EMERG,
                "![exc] rax=0x%llx rbx=0x%llx rcx=0x%llx rdx=0x%llx rsi=0x%llx rdi=0x%llx\n",
                (unsigned long long)v[7], (unsigned long long)v[4],
@@ -257,7 +261,8 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
                           const uint64_t *frame, uint64_t cr2)
 {
     exc_pf_info_t pf;
-    uint64_t esp = frame ? frame[3] : 0;
+    bool from_user = frame && ((frame[19] & 3u) == 3u);
+    uint64_t esp = frame ? (from_user ? frame[21] : frame[3]) : 0;
     bool stack_counted = false;
 
     g_stats.total++;
@@ -268,8 +273,11 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
     g_stats.last_cr2 = (uint32_t)cr2;
     g_stats.last_eip = frame ? (uint32_t)frame[18] : 0;
 
-    /* Переполнение стека видно и до разбора вектора: кадр уже не умещается. */
-    if (frame && exc_stack_pointer_overflowed(esp)) {
+    /* Переполнение kernel-стека видно и до разбора вектора: кадр уже не
+     * умещается. Для ring3 RSP пользовательский — границы kernel-стека к
+     * нему неприменимы (проверка идёт по CR2 guard-страницы ниже). */
+    if (frame && !from_user && esp != 0 &&
+        exc_stack_pointer_overflowed((uint32_t)esp)) {
         g_stats.stack_faults++;
         stack_counted = true;
         klog_print(KLOG_EMERG,
@@ -290,7 +298,7 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
         exc_decode_page_fault(err_code, &pf);
         /* Детали PF печатаем только на фатальном пути: разрешённый CoW
          * (штатная проба vmem при загрузке) не должен шуметь в EMERG. */
-        if (exc_is_stack_overflow_pf(cr2)) {
+        if (exc_is_stack_overflow_pf(cr2) && !from_user) {
             klog_print(KLOG_EMERG,
                        "![exc] page-fault vector=14 err=0x%x cr2=0x%x present=%d write=%d user=%d instr=%d reserved=%d\n",
                        err_code, cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
@@ -313,6 +321,15 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
                 return EXC_RESUMED;
             }
         }
+        if (from_user) {
+            klog_print(KLOG_WARNING,
+                       "![exc] user-fault vector=%u (%s) err=0x%x cr2=0x%llx rip=0x%llx cs=0x%llx\n",
+                       vector, exception_name(vector), err_code,
+                       (unsigned long long)cr2,
+                       (unsigned long long)frame[18],
+                       (unsigned long long)frame[19]);
+            return EXC_USER_FAULT;
+        }
         klog_print(KLOG_EMERG,
                    "![exc] page-fault vector=14 err=0x%x cr2=0x%x present=%d write=%d user=%d instr=%d reserved=%d\n",
                    err_code, cr2, pf.present ? 1 : 0, pf.write ? 1 : 0,
@@ -324,6 +341,15 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
                    pf.instruction_fetch ? "instruction-fetch-protection" :
                    "protection-violation");
         return exc_fatal(frame);
+    }
+
+    if (from_user) {
+        klog_print(KLOG_WARNING,
+                   "![exc] user-fault vector=%u (%s) err=0x%x rip=0x%llx cs=0x%llx\n",
+                   vector, exception_name(vector), err_code,
+                   (unsigned long long)frame[18],
+                   (unsigned long long)frame[19]);
+        return EXC_USER_FAULT;
     }
 
     switch (vector) {

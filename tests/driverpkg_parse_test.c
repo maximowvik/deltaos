@@ -29,8 +29,28 @@ int main(void)
           "minimal manifest accepted");
     check(strcmp(m.name, "okdrv") == 0 && strcmp(m.binary, "okdrv.drv") == 0 &&
           strcmp(m.version, "1.0.0") == 0 && m.driver_type == LCOMPAT_DRV_GENERIC &&
-          m.max_restarts == 0 && !m.has_conf && m.dep_count == 0,
+          m.max_restarts == 0 && !m.has_conf && m.dep_count == 0 &&
+          m.ring == 2u,
           "minimal defaults");
+
+    check(parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                   "\"ring\":1}", &m) && m.ring == 1u,
+          "explicit ring=1 accepted");
+    check(parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                   "\"ring\":2}", &m) && m.ring == 2u,
+          "explicit ring=2 accepted");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"ring\":0}", &m),
+          "ring=0 rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"ring\":3}", &m),
+          "ring=3 rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"ring\":1,\"ring\":2}", &m),
+          "duplicate ring rejected");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"ring\":\"1\"}", &m),
+          "string ring rejected");
 
     check(parse_ok("{\"format\":1,\"name\":\"net_drv\",\"version\":\"2.5\","
                    "\"binary\":\"net.drv\",\"conf\":\"net.conf\","

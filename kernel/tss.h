@@ -32,6 +32,9 @@ void tss_init_cpu(unsigned cpu, uint64_t rsp0);
 /* Обновить TSS.RSP0 (верх kernel-стека текущей задачи). */
 int tss_set_rsp0(unsigned cpu, uint64_t rsp0);
 uint64_t tss_get_rsp0(unsigned cpu);
+/* IST1..IST7 (ist=1..7) — верх стека для IDT-гейта с тем же IST-индексом. */
+int tss_set_ist(unsigned cpu, unsigned ist, uint64_t top);
+uint64_t tss_get_ist(unsigned cpu, unsigned ist);
 uint16_t tss_selector(unsigned cpu);
 const tss64_t *tss_at(unsigned cpu);
 

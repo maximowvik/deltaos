@@ -16,8 +16,7 @@ _start:
 	movl	%eax, %ebx		/* exit status -> SYS_EXIT arg1 */
 	movl	$1, %eax		/* SYS_EXIT (kernel/syscall.h) */
 	int	$0x80
-1:	hlt
-	jmp	1b
+1:	jmp	1b			/* ring3: hlt запрещён (GP) */
 
 	/* User-thread entry: kernel builds frame[0]=arg -> RDI,
 	 * frame[12]=start_routine -> R12, RIP=__delta_thread_start. */
@@ -28,5 +27,4 @@ __delta_thread_start:
 	movl	%eax, %ebx		/* retval -> SYS_THREAD_EXIT arg1 */
 	movl	$66, %eax		/* SYS_THREAD_EXIT (kernel/syscall.h) */
 	int	$0x80
-1:	hlt
-	jmp	1b
+1:	jmp	1b			/* ring3: hlt запрещён (GP) */

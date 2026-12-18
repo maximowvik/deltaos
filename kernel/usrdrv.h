@@ -28,6 +28,8 @@ int usrdrv_register(const char *name, const char *version, const char *path,
                     unsigned api_version, unsigned max_restarts);
 int usrdrv_load(const char *name, unsigned arg);
 int usrdrv_unload(const char *name);
+/* Логический ring-класс драйвера (1 system или 2 service). */
+int usrdrv_set_ring(const char *name, unsigned ring);
 int usrdrv_info(const char *name, struct sys_userdrv_info *out);
 /* Помечает драйвер критическим для загрузочной системы: sandbox-нарушение
  * или аварийное завершение такого драйвера приводят к BSOD. */

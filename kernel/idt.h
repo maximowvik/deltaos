@@ -9,6 +9,10 @@
  * до включения прерываний где-либо. */
 void idt_init(void);
 
+/* Включить IST-стеки для #DF (IST1), NMI (IST2), #MC (IST3) после того,
+ * как TSS.IST настроены (kstack_ist_top). */
+void idt_configure_ist(void);
+
 /* Вызывается из 64-битного idt_common_stub: regs — 21-qword кадр:
  * rdi..rax, r8..r15, vector, errcode, rip, cs, rflags. */
 void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs);

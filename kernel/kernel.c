@@ -783,6 +783,16 @@ int main(void)
                        vmem_kernel_pd_phys(),
                        vm_mapped_pages(vmem_current_space()));
             (void)kstack_init();
+            if (kstack_ready() && kstack_ist_ready()) {
+                (void)tss_set_ist(0, 1, kstack_ist_top(KSTACK_IST_DF));
+                (void)tss_set_ist(0, 2, kstack_ist_top(KSTACK_IST_NMI));
+                (void)tss_set_ist(0, 3, kstack_ist_top(KSTACK_IST_MC));
+                idt_configure_ist();
+                klog_print(KLOG_INFO,
+                           "[ist] configured IST1=#DF IST2=#NMI IST3=#MC "
+                           "(%u KiB each)\n",
+                           KSTACK_IST_STACK_SIZE >> 10);
+            }
             if (fb_deferred) {
                 vga_init_framebuffer((unsigned long long)fb_addr, info->fb.pitch,
                                      info->fb.width, info->fb.height,

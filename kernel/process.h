@@ -5,14 +5,13 @@
 
 /* kernel/process.h — управление процессами (TODO 1.5.1).
  *
- * Модель процессов ядра: таблица PCB (pid, ppid, pgid, состояние,
- * exit code, привязка к задаче планировщика). Поддерживаются fork()
- * (клонирование PCB и образа), exec() (замена образа процесса),
- * wait() (ожидание/пожинание потомка), exit() (зомби с кодом возврата)
- * и группы процессов (pgid). Пользовательские ELF-программы пока
- * исполняются синхронно в контексте init/shell (pid 1) без изоляции
- * адресного пространства; kernel-процессы получают собственные задачи
- * планировщика через proc_start().
+ * Модель процессов ядра: PCB (pid, ppid, pgid, состояние, exit code,
+ * привязка к задаче планировщика, логический ring-класс). Поддерживаются
+ * fork()/exec()/wait()/exit() и группы процессов. Изолированные ELF
+ * исполняются в ring3 с отдельным адресным пространством и per-task
+ * kernel-стеком; логические классы ring (0 ядро, 1 система, 2 сервисы/
+ * драйверы, 3 пользователь) ограничивают syscall матрицей ringpolicy.
+ * kernel-процессы получают задачи через proc_start().
  */
 
 #define PROC_MAX        32
@@ -55,6 +54,7 @@ typedef struct process {
     void *arg;
     int is_user;                 /* isolated ELF process */
     int driver_id;               /* 1-based usrdrv id, 0 for ordinary process */
+    int ring;                    /* logical ring class 0..3 (see ringpolicy.h) */
     void *vm;                    /* vm_space_t* of current user image */
     void *vm_old;                /* previous image after exec, freed safely */
     uint64_t page_dir;           /* physical PML4 for CR3 */
@@ -126,11 +126,20 @@ int proc_spawn_elf_driver(int parent_pid, const char *path, unsigned drive,
 int proc_reap_pid(int pid, int *status_out);
 /* 1-based usrdrv id of the process, or 0 for an ordinary process. */
 int proc_driver_id(int pid);
+/* Logical ring class of the process (0 kernel, 1 system, 2 service, 3 user). */
+int proc_ring(int pid);
+/* Spawn a user-space driver ELF with an explicit logical ring class
+ * (1 or 2; 0 means classify by path). */
+int proc_spawn_elf_driver_ring(int parent_pid, const char *path,
+                               unsigned drive, int driver_id, int ring);
 /* Boot-time helper: load `path` as the image of process pid 1 (init) and
  * enter it directly on the boot task. Does not return on success; returns
  * -1 on load error. Used to start the user-space shell at boot. */
 int proc_start_init_elf(const char *path);
 int proc_current_is_user(void);
+/* Исключение из ring3: завершить текущий процесс с кодом 128+vector и
+ * переключиться прочь (не возвращается на железе). */
+void proc_user_fault_current(uint32_t vector, uint32_t err_code, uint64_t cr2);
 int proc_user_fork_current(void *syscall_regs);
 int proc_user_exec_current(const char *path, unsigned drive,
                            uint64_t *cr3_out, uint64_t *frame_out);

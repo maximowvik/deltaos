@@ -142,8 +142,12 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `SYS_FORK`/`SYS_EXEC`/`SYS_WAIT` и код возврата `SYS_EXIT`; тесты
   `test-process`, `test-process-qemu`, `test-userfork-qemu`. Каждый ELF
   запускается в отдельном адресном пространстве (собственный PDE index 1
-  и CR3), поддерживаются user-space `fork`/`exec`/`wait`; привилегии
-  остаются ring 0.
+  и CR3) и исполняется в ring3 с per-task kernel-стеком (`TSS.RSP0`),
+  поддерживаются user-space `fork`/`exec`/`wait`; логические классы
+  ring1/2 ограничиваются матрицей syscall (`kernel/ringpolicy.c`), а
+  исключения из ring3 завершают процесс без BSOD. Тесты:
+  `test-kernel-stack-qemu`, `test-ring3-qemu`, `test-ring12-qemu`,
+  `test-ringpolicy`.
 
 ## Пункт 1.5.2 «Потоки, TLS и синхронизация»
 

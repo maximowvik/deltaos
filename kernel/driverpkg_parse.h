@@ -23,6 +23,7 @@ typedef struct driverpkg_manifest {
     uint32_t has_conf;
     uint32_t driver_type;
     uint32_t max_restarts;
+    uint32_t ring; /* логический ring-класс: 1 system или 2 service (default 2) */
     uint32_t dep_count;
     char deps[DRIVERPKG_DEPS_MAX][DRIVERPKG_NAME_MAX];
 } driverpkg_manifest_t;

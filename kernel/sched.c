@@ -56,6 +56,10 @@ typedef struct {
 } sched_cpu_t;
 
 static sched_task_t g_tasks[SCHED_MAX_TASKS];
+/* Initial iret frames of user tasks live in supervisor-only kernel memory:
+ * if they stayed in user-writable stacks, another thread of the same process
+ * could rewrite CS/RIP before iretq and enter ring0. */
+static uint64_t g_initial_frames[SCHED_MAX_TASKS][23];
 static sched_cpu_t g_cpus[SCHED_MAX_CPUS];
 static int g_queue_next[SCHED_MAX_TASKS];
 static uint8_t g_in_queue[SCHED_MAX_TASKS];
@@ -143,19 +147,16 @@ static void sched_apply_task_stack(int cpu, int idx)
     top = sched_stack_top(t);
     if (top && cpu >= 0 && (unsigned)cpu < TSS_MAX_CPUS)
         (void)tss_set_rsp0((unsigned)cpu, (uint64_t)top);
-    if (idx == 0 || (t->vm_space == 0 && t->stack_base != 0 && top)) {
-        if (t->stack_base && top) {
-            uint32_t low = (uint32_t)t->stack_base;
-            uint32_t guard = (uint32_t)t->stack_guard;
-            exc_set_task_stack_bounds(low, (uint32_t)top, guard,
-                                      guard ? guard + 4096u : 0u);
-            exc_set_stack_check_enabled(1);
-        } else {
-            exc_set_stack_check_enabled(0);
-        }
+    /* С этапа 3a пользовательские задачи работают в ring3, а все
+     * прерывания/syscall приходят на их kernel-стек (TSS.RSP0), поэтому
+     * границы стека задаём для любой задачи с выделенным kernel-стеком. */
+    if (t->stack_base && top) {
+        uint32_t low = (uint32_t)t->stack_base;
+        uint32_t guard = (uint32_t)t->stack_guard;
+        exc_set_task_stack_bounds(low, (uint32_t)top, guard,
+                                  guard ? guard + 4096u : 0u);
+        exc_set_stack_check_enabled(1);
     } else {
-        /* Пользовательские задачи до ring3-этапа работают на user-стеке:
-         * их границы не совпадают с kernel-стеком. */
         exc_set_stack_check_enabled(0);
     }
 }
@@ -709,7 +710,7 @@ int sched_create_task(const char *name, void (*entry)(void *), void *arg)
     return sched_create_task_prio(name, entry, arg, SCHED_PRIO_DEFAULT);
 }
 
-int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
+int sched_create_user_task(const char *name, const uint64_t *user_frame,
                            void *vm_space, uint64_t page_dir, int priority)
 {
     uint32_t flags;
@@ -718,7 +719,7 @@ int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
     uint32_t mask;
     int cpu;
 
-    if (!g_initialized || !user_frame_esp || !vm_space || !page_dir)
+    if (!g_initialized || !user_frame || !vm_space || !page_dir)
         return -1;
     flags = irq_save();
     for (int i = 1; i < SCHED_MAX_TASKS; i++) {
@@ -745,7 +746,6 @@ int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
     g_tasks[slot].id = slot + 1;
     g_tasks[slot].name = name ? name : "user";
     g_tasks[slot].state = SCHED_STATE_READY;
-    g_tasks[slot].esp = user_frame_esp;
 #ifndef SCHED_HOST_TEST
     {
         void *kbase = kstack_stack_base((unsigned)(slot - 1));
@@ -761,6 +761,19 @@ int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
         }
     }
 #endif
+    for (int i = 0; i < 23; i++)
+        g_initial_frames[slot][i] = user_frame[i];
+#ifndef SCHED_HOST_TEST
+    /* ring0-трамплин (fork: user_resume_ctx) получает верх kernel-стека
+     * задачи в R13, чтобы строить ring3-кадр уже на kernel-стеке. */
+    if ((g_initial_frames[slot][19] & 3u) == 0) {
+        uintptr_t top = (g_tasks[slot].stack_base && g_tasks[slot].stack_size)
+            ? ((g_tasks[slot].stack_base + g_tasks[slot].stack_size) & ~(uintptr_t)0xFu)
+            : 0;
+        g_initial_frames[slot][13] = (uint64_t)top;
+    }
+#endif
+    g_tasks[slot].esp = (uintptr_t)&g_initial_frames[slot][0];
     g_tasks[slot].quantum_left = 0;
     g_tasks[slot].base_priority = prio;
     g_tasks[slot].priority = prio;
@@ -780,6 +793,21 @@ int sched_create_user_task(const char *name, uintptr_t user_frame_esp,
 
     irq_restore(flags);
     return g_tasks[slot].id;
+}
+
+uintptr_t sched_current_install_frame(const uint64_t *frame_src)
+{
+    int slot;
+
+    if (!g_initialized || !frame_src)
+        return 0;
+    slot = g_cpus[0].current;
+    if (slot < 0 || slot >= SCHED_MAX_TASKS)
+        return 0;
+    for (int i = 0; i < 23; i++)
+        g_initial_frames[slot][i] = frame_src[i];
+    g_tasks[slot].esp = (uintptr_t)&g_initial_frames[slot][0];
+    return g_tasks[slot].esp;
 }
 
 void sched_current_set_space(void *vm_space, uint64_t page_dir,
