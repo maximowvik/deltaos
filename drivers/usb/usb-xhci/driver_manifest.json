@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "usb-xhci",
+  "version": "1.0.0",
+  "binary": "usb-xhci.drv",
+  "type": "input",
+  "max_restarts": 0,
+  "description": "External USB 3.0-3.2 xHCI host driver"
+}

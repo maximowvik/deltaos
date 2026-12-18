@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "usb-ehci",
+  "version": "1.0.0",
+  "binary": "usb-ehci.drv",
+  "type": "input",
+  "max_restarts": 0,
+  "description": "External USB 2.0 EHCI host driver"
+}

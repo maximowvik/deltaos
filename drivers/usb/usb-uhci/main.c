@@ -183,6 +183,7 @@ struct usb_arena {
 static struct usb_arena *g_arena;
 static uint32_t g_dma_phys;
 static int g_uhci_ready;
+static unsigned g_hcd_id;
 
 /* DMA memory is mapped into the driver's address space at g_arena while
  * the physical page block (contiguous) starts at g_dma_phys; UHCI
@@ -862,6 +863,7 @@ static void usb_publish_interface(const struct usb_iface_info *iface,
     info.intr_in_maxp = iface->intr_in_maxp;
     info.ep_iso_out = iface->ep_iso_out;
     info.iso_out_maxp = iface->iso_out_maxp;
+    info.reserved[0] = g_hcd_id;
     (void)delta_drv_usb_add_device2(&info);
 }
 
@@ -1236,7 +1238,8 @@ static int usb_uhci_init(unsigned arg)
     }
 
     /* Stop the kernel's built-in polled UHCI and take ownership. */
-    if (delta_drv_usb_claim() != 0) {
+    g_hcd_id = (unsigned)delta_drv_usb_claim();
+    if (!g_hcd_id || (int)g_hcd_id < 0) {
         delta_serial_print("USB-UHCI: claim failed\n");
         return 0;
     }

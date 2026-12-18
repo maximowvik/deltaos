@@ -10,7 +10,7 @@
 | `drivers/net/` | Сетевые устройства: Ethernet, Wi-Fi, Bluetooth | Каталог класса; встроенный loopback `lo` пока находится в `kernel/lcompat_types.c` |
 | `drivers/gpu/` | Графика: DRM/KMS-драйверы GPU | `qemu-vga/` — внешний драйвер QEMU std VGA (Bochs VBE); `drm-kms/` — внешний DRM/KMS-сервис (режимы, page flip, VRAM-буферы); VGA/framebuffer-бэкенд ядра пока в `drivers/video/` |
 | `drivers/audio/` | Звук: HDA, USB Audio | `qemu-ac97/`, `intel-hda/` (универсальный HDA), `es1371/` (ES1370/1371/1373), `sb16/`; встроенный `sndnull` в `kernel/lcompat_types.c` |
-| `drivers/usb/` | USB-контроллеры и устройства | Встроенный UHCI-хост и HID boot-клавиатура (fallback); внешний пакет `usb-uhci/` (`usb-uhci.drv`, тип `input`) |
+| `drivers/usb/` | USB-контроллеры и устройства | Встроенный UHCI-хост и HID boot-клавиатура (fallback); внешние HCD-пакеты `usb-uhci/`, `usb-ohci/`, `usb-ehci/`, `usb-xhci/` (общий `usb_core.c` для OHCI/EHCI/xHCI) и class-пакеты `usb-hub/` |
 | `drivers/virt/` | Виртуальные устройства гипервизоров | `vboxguest/` — внешний драйвер Oracle VirtualBox VMMDev (`80EE:CAFE`) |
 
 Вспомогательные подсистемы и существующие пути:
@@ -41,8 +41,10 @@ sandbox-нарушения и падения драйверов приводят
 `qemu-ac97` (`drivers/audio/qemu-ac97/`), `vboxguest`
 (`drivers/virt/vboxguest/`), `vboxvideo` (`drivers/gpu/vboxvideo/`),
 `intel-hda` (`drivers/audio/intel-hda/`), `es1371`
-(`drivers/audio/es1371/`), `sb16` (`drivers/audio/sb16/`) и `usb-uhci`
-(`drivers/usb/usb-uhci/`).
+(`drivers/audio/es1371/`), `sb16` (`drivers/audio/sb16/`) и HCD-пакеты
+`usb-uhci` (`drivers/usb/usb-uhci/`), `usb-ohci`
+(`drivers/usb/usb-ohci/`), `usb-ehci` (`drivers/usb/usb-ehci/`),
+`usb-xhci` (`drivers/usb/usb-xhci/`).
 Подробности: `Documents/os/2.3.2-driver-packages.md`,
 `Documents/os/2.3.3-qemu-drivers.md`,
 `Documents/os/2.3.4-vbox-drivers.md`,

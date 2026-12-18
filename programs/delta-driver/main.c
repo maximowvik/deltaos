@@ -10,7 +10,7 @@
 #define DRV_NAME_CAP   20u
 #define DRV_MATCH_CAP  64u
 #define DRV_OUT_CAP    320u
-#define DRV_PKG_MAX    16u
+#define DRV_PKG_MAX    24u
 #define DRV_HOTPLUG_YIELD_ITERS 20000u
 
 typedef struct drv_policy {
@@ -44,6 +44,12 @@ static int drv_streq(const char *a, const char *b)
         b++;
     }
     return *a == '\0' && *b == '\0';
+}
+
+static int drv_is_usb_hcd(const char *name)
+{
+    return drv_streq(name, "usb-uhci") || drv_streq(name, "usb-ohci") ||
+           drv_streq(name, "usb-ehci") || drv_streq(name, "usb-xhci");
 }
 
 static void drv_copy(char *dst, unsigned cap, const char *src)
@@ -146,6 +152,9 @@ static void drv_policy_defaults(void)
     drv_policy_add("vboxvideo", "pci:80ee:beef", 1);
     drv_policy_add("drm-kms", "any", 1);
     drv_policy_add("usb-uhci", "pci-class:0c0300", 1);
+    drv_policy_add("usb-ohci", "pci-class:0c0310", 1);
+    drv_policy_add("usb-ehci", "pci-class:0c0320", 1);
+    drv_policy_add("usb-xhci", "pci-class:0c0330", 1);
     drv_policy_add("cd-dvd", "cdrom", 1);
     drv_policy_add("usb-hub", "usb-class:09", 1);
     drv_policy_add("usb-storage", "usb-class:08", 1);
@@ -411,6 +420,20 @@ static unsigned drv_auto_order_build(void)
             g_auto_state[i] = 2;
             g_auto_order[out++] = i;
         }
+    }
+    {
+        unsigned tmp[DRV_PKG_MAX];
+        unsigned k, n = 0;
+        for (k = 0; k < out; k++) {
+            if (drv_is_usb_hcd(g_auto_infos[g_auto_order[k]].name))
+                tmp[n++] = g_auto_order[k];
+        }
+        for (k = 0; k < out; k++) {
+            if (!drv_is_usb_hcd(g_auto_infos[g_auto_order[k]].name))
+                tmp[n++] = g_auto_order[k];
+        }
+        for (k = 0; k < out; k++)
+            g_auto_order[k] = tmp[k];
     }
     return out;
 }
@@ -685,7 +708,7 @@ static int drv_cmd_autoload(int to_vga, int to_serial)
         drv_append(line, sizeof(line), &pos, info.name);
         drv_append_char(line, sizeof(line), &pos, '\n');
         drv_out(line, to_vga, to_serial);
-        if (drv_streq(info.name, "usb-uhci"))
+        if (drv_is_usb_hcd(info.name))
             delta_sleep(250);
         loaded++;
     }

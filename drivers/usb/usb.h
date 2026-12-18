@@ -44,6 +44,7 @@ typedef struct usb_device_info {
     unsigned intr_in_maxp;
     unsigned ep_iso_out;
     unsigned iso_out_maxp;
+    unsigned hcd;         /* external host-controller id (0 = built-in) */
 } usb_device_info_t;
 
 int usb_device_count(void);
@@ -53,6 +54,7 @@ int usb_device_get(int index, usb_device_info_t *out);
  * controller (stopping the built-in polled UHCI) and feeds devices,
  * reports and key events back through syscalls. */
 void usb_claim_external(void);
+int usb_external_claim_hcd(void);
 int usb_external_claimed(void);
 int usb_external_add_device(unsigned addr, unsigned vendor, unsigned product,
                             unsigned interface_class, unsigned kind,

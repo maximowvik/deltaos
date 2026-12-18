@@ -64,6 +64,7 @@ static int bulk_xfer(unsigned ep, unsigned maxp, unsigned off, unsigned len,
     x.data_phys = g_phys + off;
     x.data_len = len;
     x.data_in = data_in;
+    x.reserved = g_dev.reserved[0];
     x.timeout_ms = timeout ? timeout : 2000u;
     r = delta_drv_usb_xfer(&x);
     (void)p;

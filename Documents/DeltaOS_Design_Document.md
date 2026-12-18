@@ -400,8 +400,10 @@ void hal_device_close(hal_device_t* dev);
 │   ├── hda.drv
 │   └── usb_audio.drv
 └── usb/
-    ├── xhci.drv
-    └── ehci.drv
+    ├── usb-xhci.drv
+    ├── usb-ehci.drv
+    ├── usb-ohci.drv
+    └── usb-uhci.drv
 ```
 
 **Формат драйвера:**

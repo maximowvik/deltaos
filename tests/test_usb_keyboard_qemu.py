@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""USB UHCI, hub and HID boot keyboard integration test.
+"""USB UHCI/OHCI/EHCI/xHCI, hub and HID boot keyboard integration test.
 
-Builds one disk image, then boots it twice under QEMU:
+Builds one disk image, then boots it under QEMU:
   * with a keyboard on a root UHCI port;
-  * with a USB hub on port 1 and the keyboard on hub port 1.1.
+  * with a USB hub on port 1 and the keyboard on hub port 1.1;
+  * with an OHCI controller and a keyboard on its root port;
+  * with an EHCI controller and a keyboard on its root port;
+  * with an xHCI controller and a keyboard on its root port.
 
-In both cases the shell `usb` command must confirm that the keyboard was
+In every case the shell `usb` command must confirm that the keyboard was
 enumerated and that key events arrived through the USB interrupt endpoint.
 In the hub case the test also holds 'a' for 850 ms and checks that the
 keyboard auto-repeat generated several additional characters.
@@ -42,7 +45,8 @@ def check(condition, message):
         raise AssertionError(message)
 
 
-def run_case(directory, name, extra_usb, expect_hubs, test_repeat):
+def run_case(directory, name, extra_usb, expect_hubs, test_repeat,
+             legacy_usb=True):
     serial = directory / f"{name}.serial.log"
     qmp_path = directory / f"{name}.qmp.sock"
     qemu_log = directory / f"{name}.qemu.log"
@@ -50,7 +54,7 @@ def run_case(directory, name, extra_usb, expect_hubs, test_repeat):
     command = [QEMU, "-machine", "pc,accel=tcg", "-m", "256", "-vga", "std",
                "-display", "none", "-monitor", "none", "-no-reboot",
                "-drive", f"file={disk},format=raw,if=ide,index=0",
-               "-boot", "order=c", "-usb"] + extra_usb + [
+               "-boot", "order=c"] + (["-usb"] if legacy_usb else []) + extra_usb + [
                "-rtc", "base=2026-12-15T10:00:00,clock=vm",
                "-serial", f"file:{serial}",
                "-qmp", f"unix:{qmp_path},server=on,wait=off"]
@@ -114,6 +118,15 @@ def run(directory):
              ["-device", "usb-hub,bus=usb-bus.0,port=1",
               "-device", "usb-kbd,bus=usb-bus.0,port=1.1"],
              1, True)
+    run_case(directory, "ohci",
+             ["-device", "pci-ohci,id=ohci",
+              "-device", "usb-kbd,bus=ohci.0"], 0, False, legacy_usb=False)
+    run_case(directory, "ehci",
+             ["-device", "usb-ehci,id=ehci",
+              "-device", "usb-kbd,bus=ehci.0"], 0, False, legacy_usb=False)
+    run_case(directory, "xhci",
+             ["-device", "qemu-xhci,id=xhci",
+              "-device", "usb-kbd,bus=xhci.0"], 0, False, legacy_usb=False)
 
 
 def main():

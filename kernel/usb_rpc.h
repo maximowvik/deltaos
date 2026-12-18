@@ -3,16 +3,18 @@
 
 #include <stdint.h>
 
-/* kernel/usb_rpc.h — RPC между ядром и внешним USB HCD (usb-uhci).
- * Классовые драйверы (usb-mouse, usb-storage, usb-audio, usb-hub)
- * выполняют control/bulk/interrupt-передачи через SYS_DRV_USB_XFER;
- * ядро пересылает запрос HCD, который программирует UHCI TD на
- * физический DMA-буфер вызывающего драйвера. */
+/* kernel/usb_rpc.h — RPC между ядром и внешними USB HCD (usb-uhci,
+ * usb-ohci, usb-ehci, usb-xhci). Классовые драйверы (usb-mouse,
+ * usb-storage, usb-audio, usb-hub) выполняют control/bulk/interrupt/
+ * isochronous-передачи через SYS_DRV_USB_XFER; ядро пересылает запрос
+ * тому HCD, которому принадлежит устройство (sys_usb_xfer.reserved и
+ * sys_usb_dev_info.reserved[0] — id контроллера). */
 
 #define USB_RPC_REQ_TYPE        0x55534201u
 #define USB_RPC_RESP_TYPE       0x55534202u
 
-#define USB_RPC_DRIVER_NAME     "usb-uhci"
+#define USB_RPC_DRIVER_NAME     "usb-uhci" /* legacy fallback */
+#define USB_RPC_MAX_HCD         8u
 
 #define USB_RPC_XFER_CONTROL    0u
 #define USB_RPC_XFER_BULK       1u

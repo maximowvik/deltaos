@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "usb-ohci",
+  "version": "1.0.0",
+  "binary": "usb-ohci.drv",
+  "type": "input",
+  "max_restarts": 0,
+  "description": "External USB 1.0/1.1 OHCI host driver"
+}

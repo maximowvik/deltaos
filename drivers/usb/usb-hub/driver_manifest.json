@@ -5,6 +5,5 @@
   "binary": "usb-hub.drv",
   "type": "generic",
   "max_restarts": 0,
-  "deps": ["usb-uhci"],
   "description": "USB hub class driver"
 }

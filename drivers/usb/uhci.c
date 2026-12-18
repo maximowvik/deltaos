@@ -220,6 +220,10 @@ static unsigned g_hub_count;
 static unsigned g_next_addr = 1;
 static uint32_t g_next_hub_poll_tick;
 
+/* External host controllers: id -> driver pid. Id 0 is built-in UHCI. */
+static int g_hcd_pid[USB_RPC_MAX_HCD + 1];
+static unsigned g_hcd_count;
+
 static unsigned usb_alloc_addr(void)
 {
     unsigned addr = g_next_addr++;
@@ -245,7 +249,9 @@ static void usb_record_device(unsigned addr, int low_speed,
     info->low_speed = low_speed ? 1u : 0u;
 }
 
-/* User-space driver took over the controller. */
+/* User-space driver took over a host controller. The first claim stops
+ * the built-in polled UHCI and clears its devices; further claims (OHCI,
+ * EHCI, xHCI) only register another controller id. */
 void usb_claim_external(void)
 {
     g_sys_claimed = 1;
@@ -256,8 +262,42 @@ void usb_claim_external(void)
     g_sys_kbd_present = 0;
     g_sys_reports = 0;
     g_sys_keystrokes = 0;
+    g_controller_count = 0;
+    g_hcd_count = 0;
+    for (unsigned i = 0; i <= USB_RPC_MAX_HCD; i++)
+        g_hcd_pid[i] = 0;
     g_next_addr = 1;
     usb_keyboard_reset();
+}
+
+static int usb_hcd_for_pid(int pid)
+{
+    for (unsigned i = 1; i <= g_hcd_count && i <= USB_RPC_MAX_HCD; i++)
+        if (g_hcd_pid[i] == pid)
+            return (int)i;
+    return 0;
+}
+
+int usb_external_claim_hcd(void)
+{
+    int pid = proc_current_pid();
+    int id;
+
+    if (pid <= 0)
+        return -1;
+    if (!g_sys_claimed) {
+        usb_claim_external();
+        g_sys_claimed = 1;
+    }
+    id = usb_hcd_for_pid(pid);
+    if (id > 0)
+        return id;
+    if (g_hcd_count >= USB_RPC_MAX_HCD)
+        return -1;
+    id = (int)++g_hcd_count;
+    g_hcd_pid[id] = pid;
+    g_controller_count++;
+    return id;
 }
 
 int usb_external_claimed(void)
@@ -300,6 +340,7 @@ int usb_external_add_device(unsigned addr, unsigned vendor, unsigned product,
     info->interface_class = interface_class;
     info->kind = (kind <= USB_DEVICE_AUDIO) ? kind : USB_DEVICE_UNKNOWN;
     info->low_speed = low_speed ? 1u : 0u;
+    info->hcd = (unsigned)usb_hcd_for_pid(proc_current_pid());
     usb_note_external_device(info);
     return 1;
 }
@@ -333,6 +374,8 @@ int usb_external_add_device2(const void *desc_raw)
     info->intr_in_maxp = desc->intr_in_maxp;
     info->ep_iso_out = desc->ep_iso_out;
     info->iso_out_maxp = desc->iso_out_maxp;
+    info->hcd = desc->reserved[0] ? desc->reserved[0] :
+                (unsigned)usb_hcd_for_pid(proc_current_pid());
     (void)i;
     usb_note_external_device(info);
     return 1;
@@ -358,13 +401,20 @@ int usb_bridge_xfer(const void *xfer_raw, uint32_t *actual_out)
     usb_rpc_xfer_resp_t resp;
     ipc_msg_t msg;
     uint32_t seq, start;
+    int target_pid;
     unsigned i;
 
     if (!x || !actual_out)
         return -1;
-    if (!usrdrv_info(USB_RPC_DRIVER_NAME, &ui) ||
-        ui.state != USRDRV_STATE_RUNNING || ui.pid <= 0)
-        return -1;
+    target_pid = 0;
+    if (x->reserved > 0 && x->reserved <= g_hcd_count)
+        target_pid = g_hcd_pid[x->reserved];
+    if (target_pid <= 0) {
+        if (!usrdrv_info(USB_RPC_DRIVER_NAME, &ui) ||
+            ui.state != USRDRV_STATE_RUNNING || ui.pid <= 0)
+            return -1;
+        target_pid = ui.pid;
+    }
     for (i = 0; i < sizeof(req); i++)
         ((uint8_t *)&req)[i] = 0;
     seq = g_usb_rpc_seq++;
@@ -383,7 +433,7 @@ int usb_bridge_xfer(const void *xfer_raw, uint32_t *actual_out)
     for (i = 0; i < 8; i++)
         req.setup[i] = x->setup[i];
     req.timeout_ms = x->timeout_ms ? x->timeout_ms : 1000u;
-    if (ipc_mail_send(ui.pid, USB_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
+    if (ipc_mail_send(target_pid, USB_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
         return -1;
     start = timer_get_ticks();
     for (;;) {

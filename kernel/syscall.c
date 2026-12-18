@@ -2375,8 +2375,7 @@ void syscall_dispatch(struct syscall_regs *regs)
             ret = (uint32_t)-1;
             break;
         }
-        usb_claim_external();
-        ret = 0;
+        ret = (uint32_t)usb_external_claim_hcd();
         break;
     case SYS_DRV_USB_DEVICE_ADD:
         if (drv_id <= 0) {
@@ -2467,6 +2466,8 @@ void syscall_dispatch(struct syscall_regs *regs)
         out.intr_in_maxp = dev.intr_in_maxp;
         out.ep_iso_out = dev.ep_iso_out;
         out.iso_out_maxp = dev.iso_out_maxp;
+        out.reserved[0] = dev.hcd;
+        out.reserved[1] = 0;
         ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
         break;
     }

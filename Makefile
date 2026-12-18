@@ -1366,7 +1366,7 @@ help:
 	@echo "  test-shell-qemu   - Проверка стрелок, Backspace и истории команд shell (10 записей)"
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
-	@echo "  test-usb-qemu     - Проверка UHCI, USB-хаба, HID boot-клавиатуры и автоповтора в QEMU"
+	@echo "  test-usb-qemu     - Проверка UHCI/OHCI/EHCI/xHCI, USB-хаба, HID boot-клавиатуры и автоповтора в QEMU"
 	@echo "  test-sched        - Host-тест PCB, кадров, MLFQ и планировщика (пункты 1.4.1–1.4.3)"
 	@echo "  test-sched-qemu   - Проверка таймерной преемпции, yield и MLFQ в QEMU"
 	@echo "  test-testmenu-qemu - Проверка меню тестов testmenu.elf и удаления команд из shell"

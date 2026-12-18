@@ -30,6 +30,7 @@ static int ctrl_out(const uint8_t setup[8], unsigned data_len)
     x.data_phys = g_phys;
     x.data_len = data_len;
     x.data_in = 0;
+    x.reserved = g_dev.reserved[0];
     x.timeout_ms = 1000;
     return delta_drv_usb_xfer(&x);
 }
@@ -112,6 +113,7 @@ int delta_driver_service(void)
         x.data_phys = g_phys + 64u;
         x.data_len = len;
         x.data_in = 0;
+        x.reserved = g_dev.reserved[0];
         x.timeout_ms = 10;
         if (delta_drv_usb_xfer(&x) >= 0)
             g_packets++;

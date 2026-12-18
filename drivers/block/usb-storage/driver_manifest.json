@@ -5,6 +5,5 @@
   "binary": "usb-storage.drv",
   "type": "generic",
   "max_restarts": 0,
-  "deps": ["usb-uhci"],
   "description": "USB Mass Storage Bulk-Only Transport driver"
 }

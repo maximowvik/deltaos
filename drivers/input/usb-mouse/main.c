@@ -56,6 +56,7 @@ static int mouse_init(unsigned arg)
         x.low_speed = g_mouse.low_speed;
         x.setup[0] = 0x21; x.setup[1] = 0x0A; x.setup[2] = 0;
         x.setup[3] = 0; x.setup[4] = (uint8_t)g_mouse.interface_num;
+        x.reserved = g_mouse.reserved[0];
         x.timeout_ms = 500;
         (void)delta_drv_usb_xfer(&x);
     }
@@ -84,6 +85,7 @@ static void mouse_poll(void)
     x.data_phys = g_phys;
     x.data_len = 8;
     x.data_in = 1;
+    x.reserved = g_mouse.reserved[0];
     x.timeout_ms = 8;
     actual = delta_drv_usb_xfer(&x);
     if (actual < 3)

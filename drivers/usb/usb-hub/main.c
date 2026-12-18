@@ -33,6 +33,7 @@ static int hub_init(unsigned arg)
             x.data_phys = phys;
             x.data_len = 7;
             x.data_in = 1;
+            x.reserved = dev.reserved[0];
             x.timeout_ms = 500;
             if (delta_drv_usb_xfer(&x) >= 4 && buf[2] <= 8u)
                 ports += buf[2];
