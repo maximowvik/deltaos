@@ -146,6 +146,14 @@ static void drv_policy_defaults(void)
     drv_policy_add("vboxvideo", "pci:80ee:beef", 1);
     drv_policy_add("drm-kms", "any", 1);
     drv_policy_add("usb-uhci", "pci-class:0c0300", 1);
+    drv_policy_add("cd-dvd", "cdrom", 1);
+    drv_policy_add("usb-hub", "usb-class:09", 1);
+    drv_policy_add("usb-storage", "usb-class:08", 1);
+    drv_policy_add("usb-audio", "usb-class:01", 1);
+    drv_policy_add("usb-mouse", "usb-class:03", 1);
+    drv_policy_add("exfat", "fs:exfat", 1);
+    drv_policy_add("ntfs", "fs:ntfs", 1);
+    drv_policy_add("ext", "fs:ext", 1);
 }
 
 static int drv_policy_index(const char *name)
@@ -677,6 +685,8 @@ static int drv_cmd_autoload(int to_vga, int to_serial)
         drv_append(line, sizeof(line), &pos, info.name);
         drv_append_char(line, sizeof(line), &pos, '\n');
         drv_out(line, to_vga, to_serial);
+        if (drv_streq(info.name, "usb-uhci"))
+            delta_sleep(250);
         loaded++;
     }
     {

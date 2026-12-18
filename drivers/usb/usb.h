@@ -21,6 +21,9 @@ unsigned usb_keyboard_keystrokes(void);
 #define USB_DEVICE_UNKNOWN  0
 #define USB_DEVICE_KEYBOARD 1
 #define USB_DEVICE_HUB      2
+#define USB_DEVICE_MOUSE    3
+#define USB_DEVICE_STORAGE  4
+#define USB_DEVICE_AUDIO    5
 
 typedef struct usb_device_info {
     unsigned addr;
@@ -29,6 +32,18 @@ typedef struct usb_device_info {
     unsigned interface_class;
     unsigned kind;       /* USB_DEVICE_* */
     unsigned low_speed;
+    unsigned interface_subclass;
+    unsigned interface_protocol;
+    unsigned interface_num;
+    unsigned maxp0;
+    unsigned ep_bulk_in;
+    unsigned ep_bulk_out;
+    unsigned bulk_in_maxp;
+    unsigned bulk_out_maxp;
+    unsigned ep_intr_in;
+    unsigned intr_in_maxp;
+    unsigned ep_iso_out;
+    unsigned iso_out_maxp;
 } usb_device_info_t;
 
 int usb_device_count(void);
@@ -42,6 +57,9 @@ int usb_external_claimed(void);
 int usb_external_add_device(unsigned addr, unsigned vendor, unsigned product,
                             unsigned interface_class, unsigned kind,
                             unsigned low_speed);
+int usb_external_add_device2(const void *desc);
+int usb_external_has_class(unsigned class_code);
+int usb_bridge_xfer(const void *xfer, uint32_t *actual_out);
 void usb_external_note_report(void);
 void usb_external_note_key(void);
 

@@ -49,11 +49,11 @@ SECTIONS
         _stack_guard_start = .;
         . = . + 0x1000; /* 4 KiB guard-страница */
 
-        /* Ядерный стек: 64 KiB. entry.asm ставит ESP = _stack_end
+        /* Ядерный стек: 52 KiB. entry.asm ставит ESP = _stack_end
          * (верх стека; стек растёт вниз от этой точки к _stack_start).
-         * 64 KiB оставляют запас под снимок экрана TUI и рост .bss. */
+         * 52 KiB оставляют запас под снимок экрана TUI и рост .bss. */
         _stack_start = .;
-        . = . + 0x10000; /* 64 KiB стека */
+        . = . + 0xD000; /* 52 KiB стека */
         _stack_end = .;
     } :data
 

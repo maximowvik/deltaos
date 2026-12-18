@@ -47,3 +47,10 @@ sandbox-нарушения и падения драйверов приводят
 `Documents/os/2.3.3-qemu-drivers.md`,
 `Documents/os/2.3.4-vbox-drivers.md`,
 `Documents/os/2.3.5-audio-drivers.md`.
+
+Дополнительно (2.3.6): `cd-dvd` (`drivers/block/cd-dvd/`), `usb-hub`
+(`drivers/usb/usb-hub/`), `usb-storage` (`drivers/block/usb-storage/`),
+`usb-audio` (`drivers/audio/usb-audio/`), `usb-mouse`
+(`drivers/input/usb-mouse/`).
+
+Файловые системы: `drivers/fs/exfat/`, `drivers/fs/ntfs/`, `drivers/fs/ext/` (2.3.7).

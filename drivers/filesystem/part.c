@@ -97,12 +97,29 @@ static int probe_iso9660(unsigned drive, uint32_t start_sector)
     return FSK_ISO9660;
 }
 
+static int probe_ext(unsigned drive, uint32_t start_sector)
+{
+    unsigned char sec[512];
+    uint32_t incompat, compat, ro_compat;
+    if (!block_read(drive, start_sector + 2u, sec)) return FSK_NONE;
+    if (rd16(sec + 56) != 0xEF53u) return FSK_NONE;
+    compat = rd32(sec + 92);
+    incompat = rd32(sec + 96);
+    ro_compat = rd32(sec + 100);
+    if (incompat & (0x40u | 0x80u | 0x200u | 0x400u) ||
+        (ro_compat & 0x400u))
+        return FSK_EXT4;
+    if (compat & 0x4u) return FSK_EXT3;
+    return FSK_EXT2;
+}
+
 int part_probe_fs(unsigned drive, uint32_t start_sector)
 {
     unsigned char sec[512];
     int kind;
     if (!block_read(drive, start_sector, sec)) return FSK_NONE;
     kind = classify_boot_sector(sec);
+    if (kind == FSK_NONE) kind = probe_ext(drive, start_sector);
     if (kind == FSK_NONE) kind = probe_iso9660(drive, start_sector);
     return kind;
 }
@@ -117,6 +134,9 @@ const char *part_fs_name(int kind)
     case FSK_NTFS: return "NTFS";
     case FSK_ISO9660: return "ISO9660";
     case FSK_DELTAFS: return "DeltaFS";
+    case FSK_EXT2: return "ext2";
+    case FSK_EXT3: return "ext3";
+    case FSK_EXT4: return "ext4";
     case FSK_UNKNOWN: return "unknown";
     default: return "none";
     }
@@ -245,7 +265,8 @@ int part_read_table(unsigned drive, part_table_t *table)
 
     if (sec[510] != 0x55 || sec[511] != 0xaa) {
         /* A filesystem boot sector at sector 0 means an unpartitioned disk. */
-        if (classify_boot_sector(sec) != FSK_NONE) table->whole_disk_fs = 1;
+        if (classify_boot_sector(sec) != FSK_NONE ||
+            probe_ext(drive, 0) != FSK_NONE) table->whole_disk_fs = 1;
         return 1;
     }
 
@@ -270,7 +291,8 @@ int part_read_table(unsigned drive, part_table_t *table)
             any = 1;
         }
         if (!any || !sane) {
-            if (classify_boot_sector(sec) != FSK_NONE) {
+            if (classify_boot_sector(sec) != FSK_NONE ||
+                probe_ext(drive, 0) != FSK_NONE) {
                 table->whole_disk_fs = 1;
                 return 1;
             }

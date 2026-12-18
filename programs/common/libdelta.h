@@ -308,6 +308,16 @@ int delta_drv_usb_add_device(unsigned addr, unsigned vendor, unsigned product,
                              unsigned low_speed);
 int delta_drv_usb_key_event(int key, unsigned mods);
 int delta_drv_usb_report(void);
+int delta_drv_block_register(int kind, uint32_t sectors, const char *model,
+                             int writable);
+int delta_drv_block_unregister(int slot);
+int delta_drv_usb_dev_count(void);
+int delta_drv_usb_dev_info(unsigned index, struct sys_usb_dev_info *out);
+int delta_drv_usb_add_device2(const struct sys_usb_dev_info *info);
+int delta_drv_usb_xfer(const struct sys_usb_xfer *req);
+int delta_drv_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel);
+int delta_drv_block_read(unsigned drive, uint32_t lba, void *buffer);
+int delta_drv_block_write(unsigned drive, uint32_t lba, const void *buffer);
 uint32_t delta_uptime_ms(void);
 
 /* DRM/KMS (TODO 4.1.1). */

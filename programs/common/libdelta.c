@@ -1124,6 +1124,57 @@ int delta_drv_usb_report(void)
     return sys_call1(SYS_DRV_USB_REPORT, 0);
 }
 
+int delta_drv_block_register(int kind, uint32_t sectors, const char *model,
+                             int writable)
+{
+    return sys_call4(SYS_DRV_BLOCK_REGISTER, (uint32_t)kind, sectors,
+                     (uint32_t)(uintptr_t)model, (uint32_t)writable);
+}
+
+int delta_drv_block_unregister(int slot)
+{
+    return sys_call1(SYS_DRV_BLOCK_UNREGISTER, (uint32_t)slot) == 0 ? 0 : -1;
+}
+
+int delta_drv_usb_dev_count(void)
+{
+    return sys_call1(SYS_DRV_USB_DEV_COUNT, 0);
+}
+
+int delta_drv_usb_dev_info(unsigned index, struct sys_usb_dev_info *out)
+{
+    return sys_call2(SYS_DRV_USB_DEV_INFO, index,
+                     (uint32_t)(uintptr_t)out);
+}
+
+int delta_drv_usb_add_device2(const struct sys_usb_dev_info *info)
+{
+    return sys_call1(SYS_DRV_USB_DEVICE_ADD2, (uint32_t)(uintptr_t)info);
+}
+
+int delta_drv_usb_xfer(const struct sys_usb_xfer *req)
+{
+    return sys_call1(SYS_DRV_USB_XFER, (uint32_t)(uintptr_t)req);
+}
+
+int delta_drv_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel)
+{
+    return sys_call4(SYS_DRV_USB_MOUSE_EVENT, (uint32_t)(int32_t)dx,
+                     (uint32_t)(int32_t)dy, buttons, (uint32_t)(int32_t)wheel);
+}
+
+int delta_drv_block_read(unsigned drive, uint32_t lba, void *buffer)
+{
+    return sys_call3(SYS_DRV_BLOCK_READ, drive, lba,
+                     (uint32_t)(uintptr_t)buffer) == 1 ? 1 : 0;
+}
+
+int delta_drv_block_write(unsigned drive, uint32_t lba, const void *buffer)
+{
+    return sys_call3(SYS_DRV_BLOCK_WRITE, drive, lba,
+                     (uint32_t)(uintptr_t)buffer) == 1 ? 1 : 0;
+}
+
 uint32_t delta_uptime_ms(void)
 {
     return (uint32_t)sys_call1(SYS_GET_UPTIME_MS, 0);

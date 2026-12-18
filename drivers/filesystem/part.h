@@ -18,6 +18,9 @@ enum fs_kind {
     FSK_NTFS,
     FSK_ISO9660,     /* CD/DVD volume descriptor (ATAPI whole-disc) */
     FSK_DELTAFS,     /* DeltaFS superblock (magic "DFS1") */
+    FSK_EXT2,
+    FSK_EXT3,
+    FSK_EXT4,
     FSK_UNKNOWN
 };
 

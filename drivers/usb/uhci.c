@@ -19,6 +19,12 @@
 #include "kernel/timer.h"
 #include "kernel/printk.h"
 #include "kernel/physmem.h"
+#include "kernel/syscall.h"
+#include "kernel/usb_rpc.h"
+#include "kernel/ipc.h"
+#include "kernel/sched.h"
+#include "kernel/usrdrv.h"
+#include "kernel/process.h"
 
 /* ------------------------------------------------------------------ */
 /* UHCI register definitions (Intel UHCI 1.1 / BSD uhcireg.h)         */
@@ -259,6 +265,25 @@ int usb_external_claimed(void)
     return g_sys_claimed;
 }
 
+static void usb_clear_device_info(struct usb_device_info *info)
+{
+    unsigned char *p = (unsigned char *)info;
+    unsigned i;
+
+    for (i = 0; i < sizeof(*info); i++)
+        p[i] = 0;
+}
+
+static void usb_note_external_device(const struct usb_device_info *info)
+{
+    if (!info)
+        return;
+    if (info->kind == USB_DEVICE_KEYBOARD)
+        g_sys_kbd_present = 1;
+    if (info->kind == USB_DEVICE_HUB && g_hub_count < USB_MAX_HUBS)
+        g_hub_count++;
+}
+
 int usb_external_add_device(unsigned addr, unsigned vendor, unsigned product,
                             unsigned interface_class, unsigned kind,
                             unsigned low_speed)
@@ -268,19 +293,117 @@ int usb_external_add_device(unsigned addr, unsigned vendor, unsigned product,
     if (g_device_count >= USB_MAX_DEVICES)
         return 0;
     info = &g_devices[g_device_count++];
+    usb_clear_device_info(info);
     info->addr = addr;
     info->vendor = vendor;
     info->product = product;
     info->interface_class = interface_class;
-    info->kind = (kind == USB_DEVICE_KEYBOARD) ? USB_DEVICE_KEYBOARD :
-                 (kind == USB_DEVICE_HUB      ? USB_DEVICE_HUB      :
-                                                USB_DEVICE_UNKNOWN);
+    info->kind = (kind <= USB_DEVICE_AUDIO) ? kind : USB_DEVICE_UNKNOWN;
     info->low_speed = low_speed ? 1u : 0u;
-    if (info->kind == USB_DEVICE_KEYBOARD)
-        g_sys_kbd_present = 1;
-    if (info->kind == USB_DEVICE_HUB && g_hub_count < USB_MAX_HUBS)
-        g_hub_count++;
+    usb_note_external_device(info);
     return 1;
+}
+
+int usb_external_add_device2(const void *desc_raw)
+{
+    const struct sys_usb_dev_info *desc =
+        (const struct sys_usb_dev_info *)desc_raw;
+    struct usb_device_info *info;
+    unsigned i;
+
+    if (!desc || g_device_count >= USB_MAX_DEVICES)
+        return 0;
+    info = &g_devices[g_device_count++];
+    usb_clear_device_info(info);
+    info->addr = desc->addr;
+    info->vendor = desc->vendor;
+    info->product = desc->product;
+    info->interface_class = desc->interface_class;
+    info->interface_subclass = desc->interface_subclass;
+    info->interface_protocol = desc->interface_protocol;
+    info->kind = desc->kind <= USB_DEVICE_AUDIO ? desc->kind : USB_DEVICE_UNKNOWN;
+    info->low_speed = desc->low_speed ? 1u : 0u;
+    info->maxp0 = desc->maxp0;
+    info->interface_num = desc->interface_num;
+    info->ep_bulk_in = desc->ep_bulk_in;
+    info->ep_bulk_out = desc->ep_bulk_out;
+    info->bulk_in_maxp = desc->bulk_in_maxp;
+    info->bulk_out_maxp = desc->bulk_out_maxp;
+    info->ep_intr_in = desc->ep_intr_in;
+    info->intr_in_maxp = desc->intr_in_maxp;
+    info->ep_iso_out = desc->ep_iso_out;
+    info->iso_out_maxp = desc->iso_out_maxp;
+    (void)i;
+    usb_note_external_device(info);
+    return 1;
+}
+
+int usb_external_has_class(unsigned class_code)
+{
+    unsigned i;
+
+    for (i = 0; i < g_device_count; i++)
+        if (g_devices[i].interface_class == class_code)
+            return 1;
+    return 0;
+}
+
+static uint32_t g_usb_rpc_seq = 1u;
+
+int usb_bridge_xfer(const void *xfer_raw, uint32_t *actual_out)
+{
+    const struct sys_usb_xfer *x = (const struct sys_usb_xfer *)xfer_raw;
+    struct sys_userdrv_info ui;
+    usb_rpc_xfer_req_t req;
+    usb_rpc_xfer_resp_t resp;
+    ipc_msg_t msg;
+    uint32_t seq, start;
+    unsigned i;
+
+    if (!x || !actual_out)
+        return -1;
+    if (!usrdrv_info(USB_RPC_DRIVER_NAME, &ui) ||
+        ui.state != USRDRV_STATE_RUNNING || ui.pid <= 0)
+        return -1;
+    for (i = 0; i < sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0;
+    seq = g_usb_rpc_seq++;
+    if (seq == 0)
+        seq = g_usb_rpc_seq++;
+    req.seq = seq;
+    req.pid = (uint32_t)proc_current_pid();
+    req.addr = x->addr;
+    req.ep = x->ep;
+    req.type = x->type;
+    req.maxp = x->maxp;
+    req.low_speed = x->low_speed;
+    req.data_phys = x->data_phys;
+    req.data_len = x->data_len;
+    req.data_in = x->data_in;
+    for (i = 0; i < 8; i++)
+        req.setup[i] = x->setup[i];
+    req.timeout_ms = x->timeout_ms ? x->timeout_ms : 1000u;
+    if (ipc_mail_send(ui.pid, USB_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
+        return -1;
+    start = timer_get_ticks();
+    for (;;) {
+        if (ipc_mail_recv(proc_current_pid(), USB_RPC_RESP_TYPE, &msg) == 1 &&
+            msg.len >= sizeof(resp)) {
+            const usb_rpc_xfer_resp_t *r =
+                (const usb_rpc_xfer_resp_t *)msg.data;
+            if (r->seq == seq) {
+                resp = *r;
+                break;
+            }
+        }
+        if ((uint32_t)(timer_get_ticks() - start) > 3000u)
+            return -1;
+        sched_yield();
+    }
+    if (resp.status < 0)
+        return -1;
+    *actual_out = resp.actual;
+    return 0;
 }
 
 void usb_external_note_report(void)

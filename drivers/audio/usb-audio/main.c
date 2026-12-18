@@ -1,0 +1,122 @@
+#include "driver_entry.h"
+#include "libdelta.h"
+#include "kernel/syscall.h"
+
+static struct sys_usb_dev_info g_dev;
+static uint8_t *g_dma;
+static uint32_t g_phys;
+static int g_ready;
+static int g_stream;
+static uint32_t g_next_tick;
+static unsigned g_packets;
+
+static void zero_bytes(void *p, unsigned n)
+{
+    uint8_t *b = (uint8_t *)p;
+    while (n--) *b++ = 0;
+}
+
+static int ctrl_out(const uint8_t setup[8], unsigned data_len)
+{
+    struct sys_usb_xfer x;
+    zero_bytes(&x, sizeof(x));
+    x.addr = g_dev.addr;
+    x.ep = 0;
+    x.type = SYS_USB_XFER_CONTROL;
+    x.maxp = g_dev.maxp0 ? g_dev.maxp0 : 8u;
+    x.low_speed = g_dev.low_speed;
+    for (unsigned i = 0; i < 8; i++)
+        x.setup[i] = setup[i];
+    x.data_phys = g_phys;
+    x.data_len = data_len;
+    x.data_in = 0;
+    x.timeout_ms = 1000;
+    return delta_drv_usb_xfer(&x);
+}
+
+static int audio_init(unsigned arg)
+{
+    int count = delta_drv_usb_dev_count();
+    int found = 0;
+    (void)arg;
+
+    zero_bytes(&g_dev, sizeof(g_dev));
+    g_ready = 0; g_stream = 0; g_packets = 0;
+    for (int i = 0; i < count; i++) {
+        struct sys_usb_dev_info d;
+        if (!delta_drv_usb_dev_info((unsigned)i, &d))
+            continue;
+        if (d.kind != SYS_USB_KIND_AUDIO && d.interface_class != 1u)
+            continue;
+        if (!found || (d.ep_iso_out && !g_dev.ep_iso_out)) {
+            g_dev = d;
+            found = 1;
+        }
+    }
+    if (!found) {
+        delta_serial_print("USB-AUDIO: device not present\n");
+        return 0;
+    }
+    g_dma = (uint8_t *)delta_drv_dma_alloc(4096u, &g_phys);
+    if (!g_dma) {
+        delta_serial_print("USB-AUDIO: dma alloc failed\n");
+        return 0;
+    }
+    zero_bytes(g_dma, 4096u);
+    g_ready = 1;
+    if (g_dev.ep_iso_out) {
+        uint8_t setup[8] = { 0x01, 0x0B, 0x01, 0x00,
+                             (uint8_t)g_dev.interface_num, 0, 0, 0 };
+        (void)ctrl_out(setup, 0);
+        g_dma[0] = 0x80; g_dma[1] = 0xBB; g_dma[2] = 0x00;
+        setup[0] = 0x22; setup[1] = 0x01;
+        setup[2] = 0x00; setup[3] = 0x01;
+        setup[4] = (uint8_t)g_dev.ep_iso_out;
+        setup[5] = (uint8_t)g_dev.interface_num;
+        setup[6] = 3; setup[7] = 0;
+        (void)ctrl_out(setup, 3);
+        /* Pre-fill a square-wave stereo S16 buffer. */
+        for (unsigned i = 0; i < 2048u; i += 4u) {
+            int16_t s = ((i / 4u) & 32u) ? 8000 : -8000;
+            g_dma[64u + i] = (uint8_t)(uint16_t)s;
+            g_dma[64u + i + 1u] = (uint8_t)((uint16_t)s >> 8);
+            g_dma[64u + i + 2u] = (uint8_t)(uint16_t)s;
+            g_dma[64u + i + 3u] = (uint8_t)((uint16_t)s >> 8);
+        }
+        g_stream = 1;
+        g_next_tick = delta_uptime_ms() + 5u;
+    }
+    delta_serial_print("USB-AUDIO ready\n");
+    return 0;
+}
+
+int delta_driver_service(void)
+{
+    if (!g_ready || !g_stream)
+        return 0;
+    {
+        uint32_t now = delta_uptime_ms();
+        struct sys_usb_xfer x;
+        unsigned len = g_dev.iso_out_maxp ? g_dev.iso_out_maxp : 192u;
+        if ((int32_t)(now - g_next_tick) < 0)
+            return 0;
+        g_next_tick = now + 10u;
+        if (len > 1024u) len = 1024u;
+        if (len < 64u) len = 64u;
+        zero_bytes(&x, sizeof(x));
+        x.addr = g_dev.addr;
+        x.ep = g_dev.ep_iso_out;
+        x.type = SYS_USB_XFER_ISO;
+        x.maxp = len;
+        x.low_speed = g_dev.low_speed;
+        x.data_phys = g_phys + 64u;
+        x.data_len = len;
+        x.data_in = 0;
+        x.timeout_ms = 10;
+        if (delta_drv_usb_xfer(&x) >= 0)
+            g_packets++;
+    }
+    return 0;
+}
+
+DELTA_DRIVER_REGISTER("usb-audio", "1.0.0", "alsa", audio_init, 0);

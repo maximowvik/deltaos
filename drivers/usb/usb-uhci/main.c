@@ -11,6 +11,8 @@
  */
 #include "driver_entry.h"
 #include "libdelta.h"
+#include "kernel/usb_rpc.h"
+#include "kernel/syscall.h"
 
 /* ------------------------------------------------------------------ */
 /* UHCI register definitions (Intel UHCI 1.1 / BSD uhcireg.h)         */
@@ -48,6 +50,10 @@
 #define USB_DEV_NONE       0
 #define USB_DEV_KEYBOARD   1
 #define USB_DEV_HUB        2
+#define USB_DEV_MOUSE      3
+#define USB_DEV_STORAGE    4
+#define USB_DEV_AUDIO      5
+#define USB_DEV_UNKNOWN    0
 
 #define USB_PORT_STAT_CONNECTION  0x0001u
 #define USB_PORT_STAT_ENABLE      0x0002u
@@ -161,7 +167,7 @@ static void drv_delay_ms(unsigned ms)
 /* ------------------------------------------------------------------ */
 /* DMA schedule (identity-mapped: user virt == physical)              */
 /* ------------------------------------------------------------------ */
-#define ARENA_CTL_TDS 40
+#define ARENA_CTL_TDS 96
 
 struct usb_arena {
     uint32_t frame_list[1024];
@@ -373,6 +379,176 @@ static int uhci_control_transfer(unsigned addr, unsigned maxp, int low_speed,
             return -1;
     if (len && data && data_in)
         mem_copy(data, a->data_buf, len);
+    return 0;
+}
+
+/* Generic synchronous transfer for class drivers through USB RPC.
+ * Data buffers belong to the caller and are addressed by physical DMA
+ * address, so no copy is needed; control setup packets live in the arena. */
+static int uhci_xfer_phys(unsigned addr, unsigned ep, unsigned maxp,
+                          int low_speed, const uint8_t setup[8],
+                          unsigned type, uint32_t data_phys, unsigned len,
+                          int data_in, uint32_t timeout_ms, uint32_t *actual)
+{
+    struct usb_arena *a = g_arena;
+    unsigned count = 0;
+    unsigned chunk_max;
+    unsigned offset = 0;
+    unsigned toggle = 0;
+    uint32_t pid;
+    uint32_t start;
+    unsigned i;
+    int status_in;
+
+    if (actual)
+        *actual = 0;
+    if (!g_uhci_ready || !a || len > 4096u)
+        return -1;
+    chunk_max = maxp ? maxp : 8u;
+    if (chunk_max > 1023u)
+        chunk_max = 1023u;
+    if (timeout_ms == 0)
+        timeout_ms = 1000u;
+
+    if (type == USB_RPC_XFER_CONTROL) {
+        for (i = 0; i < 8; i++)
+            a->setup_buf[i] = setup ? setup[i] : 0;
+        if (count >= ARENA_CTL_TDS)
+            return -1;
+        td_write(&a->ctl_tds[count++], 0,
+                 td_status_active(0) | (low_speed ? UHCI_TD_LS : 0),
+                 UHCI_TD_PID_SETUP | UHCI_SET_DEVADDR(addr) |
+                 UHCI_SET_ENDPT(0) | UHCI_SET_DT(0) | td_len(8),
+                 v2p(a->setup_buf));
+        toggle = 1;
+        while (offset < len && data_phys && count + 2 < ARENA_CTL_TDS) {
+            unsigned chunk = len - offset;
+            uint32_t st;
+            if (chunk > chunk_max)
+                chunk = chunk_max;
+            pid = data_in ? UHCI_TD_PID_IN : UHCI_TD_PID_OUT;
+            st = td_status_active(data_in);
+            if (low_speed)
+                st |= UHCI_TD_LS;
+            td_write(&a->ctl_tds[count++], 0, st,
+                     pid | UHCI_SET_DEVADDR(addr) | UHCI_SET_ENDPT(0) |
+                     UHCI_SET_DT(toggle) | td_len(chunk),
+                     data_phys + offset);
+            offset += chunk;
+            toggle ^= 1u;
+        }
+        status_in = (len && data_phys) ? !data_in : 1;
+        pid = status_in ? UHCI_TD_PID_IN : UHCI_TD_PID_OUT;
+        {
+            uint32_t st = td_status_active(status_in);
+            if (low_speed)
+                st |= UHCI_TD_LS;
+            if (count >= ARENA_CTL_TDS)
+                return -1;
+            td_write(&a->ctl_tds[count++], UHCI_PTR_T, st,
+                     pid | UHCI_SET_DEVADDR(addr) | UHCI_SET_ENDPT(0) |
+                     UHCI_SET_DT(1) | td_len(0), 0);
+        }
+    } else {
+        /* Bulk, interrupt and isochronous share the TD layout; for an
+         * interrupt endpoint a timeout means "no data" (NAK). */
+        pid = (ep & 0x80u) ? UHCI_TD_PID_IN : UHCI_TD_PID_OUT;
+        offset = 0;
+        while ((offset < len || len == 0) && count < ARENA_CTL_TDS - 1) {
+            unsigned chunk = len - offset;
+            uint32_t st;
+            if (chunk > chunk_max)
+                chunk = chunk_max;
+            st = td_status_active((ep & 0x80u) != 0);
+            if (low_speed)
+                st |= UHCI_TD_LS;
+            td_write(&a->ctl_tds[count++], 0, st,
+                     pid | UHCI_SET_DEVADDR(addr) |
+                     UHCI_SET_ENDPT(ep & 0x0Fu) |
+                     UHCI_SET_DT(toggle) |
+                     td_len(chunk ? chunk : 0),
+                     chunk && data_phys ? data_phys + offset : 0);
+            toggle ^= 1u;
+            offset += chunk;
+            if (len == 0)
+                break;
+        }
+        if (count)
+            a->ctl_tds[count - 1].link = UHCI_PTR_T;
+        else
+            return -1;
+    }
+
+    for (i = 0; i + 1 < count; i++)
+        a->ctl_tds[i].link = v2p(&a->ctl_tds[i + 1]);
+    if (type == USB_RPC_XFER_CONTROL)
+        a->ctl_tds[count - 1].link = UHCI_PTR_T;
+    barrier();
+    a->ctl_qh.element = v2p(&a->ctl_tds[0]);
+    barrier();
+
+    start = delta_uptime_ms();
+    for (;;) {
+        int done = 1;
+        int error = 0;
+        for (i = 0; i < count; i++) {
+            uint32_t st = a->ctl_tds[i].status;
+            if (st & UHCI_TD_ACTIVE)
+                done = 0;
+            if (st & (UHCI_TD_STALLED | UHCI_TD_DBUFFER |
+                      UHCI_TD_BABBLE | UHCI_TD_CRCTO | UHCI_TD_BITSTUFF))
+                error = 1;
+        }
+        if (error)
+            break;
+        if (done)
+            break;
+        if ((uint32_t)(delta_uptime_ms() - start) > timeout_ms) {
+            a->ctl_qh.element = UHCI_PTR_T;
+            barrier();
+            return (type == USB_RPC_XFER_INTR) ? 0 : -1;
+        }
+        __asm__ volatile("pause");
+    }
+    {
+        uint32_t st = a->ctl_tds[0].status;
+        if (type != USB_RPC_XFER_CONTROL && (st & UHCI_TD_NAK)) {
+            a->ctl_qh.element = UHCI_PTR_T;
+            barrier();
+            return 0;
+        }
+        if (st & (UHCI_TD_STALLED | UHCI_TD_DBUFFER |
+                  UHCI_TD_BABBLE | UHCI_TD_CRCTO | UHCI_TD_BITSTUFF)) {
+            a->ctl_qh.element = UHCI_PTR_T;
+            barrier();
+            return -1;
+        }
+    }
+    a->ctl_qh.element = UHCI_PTR_T;
+    barrier();
+    if (actual && count) {
+        uint32_t st = a->ctl_tds[count - 1].status;
+        if (type == USB_RPC_XFER_CONTROL && len && data_phys) {
+            /* Sum completed payload TDs (skip setup and status). */
+            uint32_t total = 0;
+            for (i = 1; i + 1 < count; i++) {
+                if (!(a->ctl_tds[i].status & UHCI_TD_ACTIVE))
+                    total += ((a->ctl_tds[i].status + 1u) & 0x3FFu);
+            }
+            *actual = total;
+        } else if (type == USB_RPC_XFER_BULK ||
+                   type == USB_RPC_XFER_INTR ||
+                   type == USB_RPC_XFER_ISO) {
+            uint32_t total = 0;
+            for (i = 0; i < count; i++) {
+                if (!(a->ctl_tds[i].status & UHCI_TD_ACTIVE))
+                    total += ((a->ctl_tds[i].status + 1u) & 0x3FFu);
+            }
+            *actual = total > len ? len : total;
+        } else if (type == USB_RPC_XFER_CONTROL) {
+            (void)st;
+        }
+    }
     return 0;
 }
 
@@ -646,29 +822,78 @@ static int usb_hub_reset_port(unsigned addr, unsigned maxp, int low_speed,
 /* ------------------------------------------------------------------ */
 /* Enumerate a device at default address 0; returns USB_DEV_*         */
 /* ------------------------------------------------------------------ */
+struct usb_iface_info {
+    unsigned num;
+    unsigned cls;
+    unsigned sub;
+    unsigned proto;
+    unsigned ep_bulk_in, ep_bulk_out;
+    unsigned bulk_in_maxp, bulk_out_maxp;
+    unsigned ep_intr_in, intr_in_maxp;
+    unsigned ep_iso_out, iso_out_maxp;
+};
+
+static void usb_publish_interface(const struct usb_iface_info *iface,
+                                  unsigned addr, unsigned vendor,
+                                  unsigned product, unsigned maxp0,
+                                  int low_speed, unsigned kind)
+{
+    struct sys_usb_dev_info info;
+    unsigned char *p = (unsigned char *)&info;
+    unsigned i;
+
+    for (i = 0; i < sizeof(info); i++)
+        p[i] = 0;
+    info.addr = addr;
+    info.vendor = vendor;
+    info.product = product;
+    info.interface_class = iface->cls;
+    info.interface_subclass = iface->sub;
+    info.interface_protocol = iface->proto;
+    info.kind = kind;
+    info.low_speed = low_speed ? 1u : 0u;
+    info.maxp0 = maxp0;
+    info.interface_num = iface->num;
+    info.ep_bulk_in = iface->ep_bulk_in;
+    info.ep_bulk_out = iface->ep_bulk_out;
+    info.bulk_in_maxp = iface->bulk_in_maxp;
+    info.bulk_out_maxp = iface->bulk_out_maxp;
+    info.ep_intr_in = iface->ep_intr_in;
+    info.intr_in_maxp = iface->intr_in_maxp;
+    info.ep_iso_out = iface->ep_iso_out;
+    info.iso_out_maxp = iface->iso_out_maxp;
+    (void)delta_drv_usb_add_device2(&info);
+}
+
 static int usb_enumerate_device(unsigned addr, int low_speed,
                                 unsigned *hub_nports_out,
                                 unsigned *dev_maxp_out)
 {
     struct usb_arena *a = g_arena;
     uint8_t dev[18];
-    uint8_t cfg[128];
+    uint8_t cfg[160];
     uint8_t hubdesc[7];
     uint8_t req[8];
-    unsigned maxp = 8;
-    unsigned cfg_len;
-    unsigned total;
-    unsigned iface = 0;
-    unsigned iface_class = 0;
-    unsigned ep = 0;
-    unsigned ep_maxp = 0;
-    int kbd_iface = 0;
-    int hub_iface = 0;
-    int found_kbd = 0;
+    struct usb_iface_info ifs[8];
+    unsigned maxp = 8, total, iface_count = 0;
+    int kbd_idx = -1, hub_idx = -1, mouse_idx = -1;
+    int storage_idx = -1, audio_idx = -1;
     unsigned vendor, product;
+    unsigned i;
+    int published = 0;
 
     if (hub_nports_out)
         *hub_nports_out = 0;
+    if (dev_maxp_out)
+        *dev_maxp_out = 8;
+    if (!a)
+        return USB_DEV_NONE;
+    for (i = 0; i < 8; i++) {
+        uint8_t *q = (uint8_t *)&ifs[i];
+        unsigned k;
+        for (k = 0; k < sizeof(ifs[i]); k++)
+            q[k] = 0;
+    }
 
     req[0] = 0x80; req[1] = 0x06; req[2] = 0x00; req[3] = 0x01;
     req[4] = 0; req[5] = 0; req[6] = 8; req[7] = 0;
@@ -687,6 +912,8 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
     req[4] = 0; req[5] = 0; req[6] = 18; req[7] = 0;
     if (uhci_control_transfer(addr, maxp, low_speed, req, dev, 18, 1) != 0)
         return USB_DEV_NONE;
+    vendor = (unsigned)dev[8] | ((unsigned)dev[9] << 8);
+    product = (unsigned)dev[10] | ((unsigned)dev[11] << 8);
 
     req[0] = 0x80; req[1] = 0x06; req[2] = 0x00; req[3] = 0x02;
     req[4] = 0; req[5] = 0; req[6] = 9; req[7] = 0;
@@ -695,55 +922,89 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
     total = (unsigned)cfg[2] | ((unsigned)cfg[3] << 8);
     if (total < 9 || total > sizeof(cfg))
         return USB_DEV_NONE;
-
     req[6] = (uint8_t)total;
     req[7] = (uint8_t)(total >> 8);
     if (uhci_control_transfer(addr, maxp, low_speed, req, cfg, total, 1) != 0)
         return USB_DEV_NONE;
-    cfg_len = total;
 
-    for (unsigned off = 0; off + 2 <= cfg_len; ) {
+    for (unsigned off = 0; off + 2 <= total; ) {
         unsigned dlen = cfg[off];
         unsigned dtype = cfg[off + 1];
-        if (dlen < 2 || off + dlen > cfg_len)
+        if (dlen < 2 || off + dlen > total)
             break;
-        if (dtype == 4) {
-            iface = cfg[off + 2];
-            iface_class = cfg[off + 5];
-            kbd_iface = (cfg[off + 5] == 3 && cfg[off + 6] == 1 &&
-                         cfg[off + 7] == 1);
-            hub_iface = (cfg[off + 5] == 9);
-        } else if (dtype == 5 && kbd_iface) {
+        if (dtype == 4 && dlen >= 9) {
+            if (iface_count < 8) {
+                struct usb_iface_info *it = &ifs[iface_count++];
+                it->num = cfg[off + 2];
+                it->cls = cfg[off + 5];
+                it->sub = cfg[off + 6];
+                it->proto = cfg[off + 7];
+            }
+        } else if (dtype == 5 && dlen >= 7 && iface_count > 0) {
+            struct usb_iface_info *it = &ifs[iface_count - 1];
             unsigned ep_addr = cfg[off + 2];
-            unsigned attributes = cfg[off + 3];
-            if ((ep_addr & 0x80u) != 0 &&
-                (attributes & 0x03u) == 0x03u) {
-                ep = ep_addr & 0x0Fu;
-                ep_maxp = cfg[off + 4] | ((unsigned)cfg[off + 5] << 8);
-                ep_maxp &= 0x7FFu;
-                found_kbd = 1;
-                break;
+            unsigned attr = cfg[off + 3];
+            unsigned etype = attr & 0x03u;
+            unsigned mps = (cfg[off + 4] | ((unsigned)cfg[off + 5] << 8)) & 0x7FFu;
+            if (etype == 3 && (ep_addr & 0x80u)) {
+                it->ep_intr_in = ep_addr;
+                it->intr_in_maxp = mps;
+            } else if (etype == 2 && (ep_addr & 0x80u)) {
+                it->ep_bulk_in = ep_addr;
+                it->bulk_in_maxp = mps;
+            } else if (etype == 2 && !(ep_addr & 0x80u)) {
+                it->ep_bulk_out = ep_addr;
+                it->bulk_out_maxp = mps;
+            } else if (etype == 1 && !(ep_addr & 0x80u)) {
+                it->ep_iso_out = ep_addr;
+                it->iso_out_maxp = mps;
             }
         }
         off += dlen;
     }
 
-    if (!found_kbd && !hub_iface)
+    for (i = 0; i < iface_count; i++) {
+        struct usb_iface_info *it = &ifs[i];
+        if (it->cls == 3 && it->sub == 1 && it->proto == 1 &&
+            it->ep_intr_in && kbd_idx < 0)
+            kbd_idx = (int)i;
+        else if (it->cls == 3 && it->sub == 1 && it->proto == 2 &&
+                 it->ep_intr_in && mouse_idx < 0)
+            mouse_idx = (int)i;
+        else if (it->cls == 9 && hub_idx < 0)
+            hub_idx = (int)i;
+        else if (it->cls == 8 && it->sub == 6 && it->proto == 0x50 &&
+                 it->ep_bulk_in && it->ep_bulk_out && storage_idx < 0)
+            storage_idx = (int)i;
+        else if (it->cls == 1 && audio_idx < 0)
+            audio_idx = (int)i;
+    }
+    if (audio_idx >= 0) {
+        for (i = 0; i < iface_count; i++) {
+            if (ifs[i].cls == 1 && ifs[i].ep_iso_out) {
+                audio_idx = (int)i;
+                break;
+            }
+        }
+    }
+    if (kbd_idx < 0 && hub_idx < 0 && mouse_idx < 0 &&
+        storage_idx < 0 && audio_idx < 0)
         return USB_DEV_NONE;
 
     req[0] = 0x00; req[1] = 0x09; req[2] = cfg[5]; req[3] = 0;
     req[4] = 0; req[5] = 0; req[6] = 0; req[7] = 0;
     if (uhci_control_transfer(addr, maxp, low_speed, req, NULL, 0, 0) != 0)
         return USB_DEV_NONE;
+    if (dev_maxp_out)
+        *dev_maxp_out = maxp;
 
-    vendor = (unsigned)dev[8] | ((unsigned)dev[9] << 8);
-    product = (unsigned)dev[10] | ((unsigned)dev[11] << 8);
-
-    if (found_kbd && ep_maxp) {
+    if (kbd_idx >= 0) {
+        struct usb_iface_info *it = &ifs[kbd_idx];
+        unsigned ep = it->ep_intr_in & 0x0Fu;
+        unsigned ep_maxp = it->intr_in_maxp;
         req[0] = 0x21; req[1] = 0x0B; req[2] = 0; req[3] = 0;
-        req[4] = (uint8_t)iface; req[5] = 0; req[6] = 0; req[7] = 0;
+        req[4] = (uint8_t)it->num; req[5] = 0; req[6] = 0; req[7] = 0;
         (void)uhci_control_transfer(addr, maxp, low_speed, req, NULL, 0, 0);
-
         g_kbd_addr = addr;
         g_kbd_ep = ep;
         g_kbd_maxp = ep_maxp > 8 ? 8 : ep_maxp;
@@ -758,8 +1019,7 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
         g_repeat_active = 0;
         g_repeat_next_tick = 0;
         g_kbd_attached = 1;
-
-        for (unsigned i = 0; i < 8; i++)
+        for (i = 0; i < 8; i++)
             a->kbd_buf[i] = 0;
         a->kbd_td.link = UHCI_PTR_T;
         a->kbd_td.status = td_status_active(1) |
@@ -771,40 +1031,60 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
         barrier();
         a->kbd_qh.element = v2p(&a->kbd_td);
         barrier();
-
-        (void)delta_drv_usb_add_device(addr, vendor, product, iface_class,
-                                       USB_DEV_KEYBOARD, (unsigned)low_speed);
-        if (dev_maxp_out)
-            *dev_maxp_out = maxp;
-        return USB_DEV_KEYBOARD;
+        usb_publish_interface(it, addr, vendor, product, maxp, low_speed,
+                              USB_DEV_KEYBOARD);
+        published = 1;
     }
-
-    if (hub_iface) {
+    if (mouse_idx >= 0) {
+        usb_publish_interface(&ifs[mouse_idx], addr, vendor, product, maxp,
+                              low_speed, USB_DEV_MOUSE);
+        published = 1;
+    }
+    if (storage_idx >= 0) {
+        usb_publish_interface(&ifs[storage_idx], addr, vendor, product, maxp,
+                              low_speed, USB_DEV_STORAGE);
+        published = 1;
+    }
+    if (audio_idx >= 0) {
+        usb_publish_interface(&ifs[audio_idx], addr, vendor, product, maxp,
+                              low_speed, USB_DEV_AUDIO);
+        published = 1;
+    }
+    if (hub_idx >= 0) {
         unsigned nports;
         unsigned wait_ms;
-
-        if (usb_hub_get_descriptor(addr, maxp, low_speed, hubdesc) != 0)
-            return USB_DEV_NONE;
+        req[0] = 0xA0; req[1] = 0x06; req[2] = 0x00; req[3] = 0x29;
+        req[4] = 0; req[5] = 0; req[6] = 7; req[7] = 0;
+        if (uhci_control_transfer(addr, maxp, low_speed, req, hubdesc, 7, 1) != 0)
+            return published ? (kbd_idx >= 0 ? USB_DEV_KEYBOARD : USB_DEV_NONE)
+                             : USB_DEV_NONE;
         nports = hubdesc[2];
         if (nports == 0 || nports > USB_MAX_HUB_PORTS)
-            return USB_DEV_NONE;
-        for (unsigned p = 1; p <= nports; p++)
-            (void)usb_hub_port_feature(addr, maxp, low_speed, p,
-                                       USB_PORT_FEAT_POWER, 1);
-        wait_ms = (unsigned)hubdesc[5] * 2u + 10u;
-        if (wait_ms > 500)
-            wait_ms = 500;
-        drv_delay_ms(wait_ms);
-
-        (void)delta_drv_usb_add_device(addr, vendor, product, iface_class,
-                                       USB_DEV_HUB, (unsigned)low_speed);
-        if (dev_maxp_out)
-            *dev_maxp_out = maxp;
+            nports = 0;
+        else {
+            for (unsigned p = 1; p <= nports; p++)
+                (void)usb_hub_port_feature(addr, maxp, low_speed, p,
+                                           USB_PORT_FEAT_POWER, 1);
+            wait_ms = (unsigned)hubdesc[5] * 2u + 10u;
+            if (wait_ms > 500)
+                wait_ms = 500;
+            drv_delay_ms(wait_ms);
+        }
+        usb_publish_interface(&ifs[hub_idx], addr, vendor, product, maxp,
+                              low_speed, USB_DEV_HUB);
         if (hub_nports_out)
             *hub_nports_out = nports;
         return USB_DEV_HUB;
     }
-    return USB_DEV_NONE;
+    if (kbd_idx >= 0)
+        return USB_DEV_KEYBOARD;
+    if (mouse_idx >= 0)
+        return USB_DEV_MOUSE;
+    if (storage_idx >= 0)
+        return USB_DEV_STORAGE;
+    if (audio_idx >= 0)
+        return USB_DEV_AUDIO;
+    return published ? USB_DEV_UNKNOWN : USB_DEV_NONE;
 }
 
 static void usb_hub_add(unsigned addr, unsigned maxp, int low_speed,
@@ -1050,8 +1330,40 @@ static void usb_uhci_exit(void)
     }
 }
 
+static void uhci_handle_rpc(const usb_rpc_xfer_req_t *req)
+{
+    usb_rpc_xfer_resp_t resp;
+    uint32_t actual = 0;
+    int rc = uhci_xfer_phys(req->addr, req->ep, req->maxp,
+                            req->low_speed ? 1 : 0, req->setup, req->type,
+                            req->data_phys, req->data_len, req->data_in,
+                            req->timeout_ms, &actual);
+    resp.seq = req->seq;
+    resp.status = rc;
+    resp.actual = actual;
+    resp.reserved = 0;
+    for (unsigned tries = 0; tries < 2000u; tries++) {
+        if (delta_ipc_send((int)req->pid, USB_RPC_RESP_TYPE, &resp,
+                           sizeof(resp)) == 0)
+            break;
+        delta_yield();
+    }
+}
+
+static void uhci_rpc_service(void)
+{
+    for (unsigned i = 0; i < 4u; i++) {
+        uint8_t buf[64];
+        int n = delta_ipc_recv(USB_RPC_REQ_TYPE, buf, sizeof(buf));
+        if (n < (int)sizeof(usb_rpc_xfer_req_t))
+            break;
+        uhci_handle_rpc((const usb_rpc_xfer_req_t *)buf);
+    }
+}
+
 int delta_driver_service(void)
 {
+    uhci_rpc_service();
     if (!g_uhci_ready)
         return 0;
     usb_hubs_poll_due();

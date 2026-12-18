@@ -66,7 +66,7 @@ def run_scenario(directory, base, tag, extra_args, marker, label, wav_name):
             check(pos is not None and int(pos.group(1)) > 0,
                   f"intel-hda stream did not advance: {match.group(0)!r}")
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=9" in out,
+        check(b"DRIVERS: count=17" in out,
               f"expected nine system drivers: {out!r}")
         check(f"{label} 1.0.0 type=3 state=RUNNING".encode() in out,
               f"{label} not running: {out!r}")

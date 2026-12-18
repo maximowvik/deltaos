@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "name": "usb-audio",
+  "version": "1.0.0",
+  "binary": "usb-audio.drv",
+  "type": "alsa",
+  "max_restarts": 0,
+  "deps": ["usb-uhci"],
+  "description": "USB Audio Class 1 playback driver"
+}

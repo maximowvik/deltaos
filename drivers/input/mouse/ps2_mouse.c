@@ -79,7 +79,9 @@ static int mouse_write(uint8_t value)
     return 0;
 }
 
-static int g_present;
+static int g_usb_present;
+static int g_usb_x, g_usb_y;
+int g_present;
 static int g_packet_index;
 static int g_packet_size = 3;
 static int g_has_wheel;
@@ -250,7 +252,30 @@ int mouse_init(void)
 
 int mouse_present(void)
 {
-    return g_present;
+    return g_present || g_usb_present;
+}
+
+void mouse_inject_usb(int dx, int dy, unsigned buttons, int wheel)
+{
+    g_usb_present = 1;
+    g_buttons = buttons & 0x07u;
+    g_wheel += wheel;
+    g_packets++;
+    if (!(dx == 0 && dy == 0))
+        vga_mouse_move(dx, dy);
+    if (vga_mouse_supported()) {
+        int px, py;
+        vga_mouse_get_pos(&px, &py);
+        g_usb_x = px;
+        g_usb_y = py;
+        g_x = px;
+        g_y = py;
+    } else {
+        g_usb_x += dx;
+        g_usb_y += dy;
+        g_x = g_usb_x;
+        g_y = g_usb_y;
+    }
 }
 
 unsigned mouse_packet_count(void)

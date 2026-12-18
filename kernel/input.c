@@ -130,6 +130,11 @@ void input_init(void)
     g_input_count = 3u;
 }
 
+void input_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel)
+{
+    mouse_inject_usb(dx, dy, buttons, wheel);
+}
+
 uint32_t input_keycode_from_delta(int key)
 {
     if (key <= 0)

@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "name": "usb-mouse",
+  "version": "1.0.0",
+  "binary": "usb-mouse.drv",
+  "type": "input",
+  "max_restarts": 0,
+  "deps": ["usb-uhci"],
+  "description": "USB HID boot mouse driver"
+}

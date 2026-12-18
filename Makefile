@@ -117,7 +117,8 @@ PROG_CFLAGS  := -m64 -ffreestanding -nostdlib -Os \
                 -fcf-protection=none -ffunction-sections -fdata-sections \
                 -Wall -Wextra \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/drivers/filesystem \
-                -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(PROG_COMMON_DIR)
+                -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(SRC_DIR)/drivers/filesystem/ntfs/shim \
+                -I$(SRC_DIR)/drivers/common -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER
 
 # Дополнительный образ данных: make run DATA_IMAGE=/path/to/disk.img
 # Запятые внутри -drive нельзя помещать непосредственно в функцию $(if ...).
@@ -278,7 +279,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
                   $(KERNEL_DIR)/block.o \
-                  $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
+                  $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/fs_ext.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
@@ -297,6 +298,9 @@ $(KERNEL_DIR)/block.o: $(SRC_DIR)/drivers/filesystem/block.c $(SRC_DIR)/drivers/
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/part.o: $(SRC_DIR)/drivers/filesystem/part.c $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/block.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/fs_ext.o: $(SRC_DIR)/drivers/filesystem/fs_ext.c $(SRC_DIR)/drivers/filesystem/fs_ext.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/kernel/fs_rpc.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # GRUB2 NTFS driver (drivers/filesystem/ntfs/ntfs.c + fshelp.c) built against
@@ -1134,7 +1138,8 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 # Пакет: driver_manifest.json + исходники *.c (собирается в <name>.drv через
 # общий crt0/libdelta/program.ld и SDK drivers/common/driver_entry.o) +
 # необязательные *.conf и вспомогательные файлы.
-driver_srcs = $(sort $(wildcard $(1)/*.c) $(wildcard $(1)/*.S) $(wildcard $(1)/*.s))
+driver_extra_srcs = $(if $(wildcard $(1)/extra_sources.txt),$(addprefix $(SRC_DIR)/,$(shell sed -e 's/\#.*//' -e '/^[[:space:]]*$$/d' $(1)/extra_sources.txt | tr -d '\r')))
+driver_srcs = $(sort $(wildcard $(1)/*.c) $(wildcard $(1)/*.S) $(wildcard $(1)/*.s) $(call driver_extra_srcs,$(1)))
 driver_objs = $(foreach s,$(call driver_srcs,$(2)),$(DRIVER_BUILD_DIR)/$(1)/$(basename $(notdir $(s))).o)
 
 $(DRIVER_ENTRY_O): $(DRIVER_SDK_DIR)/driver_entry.c $(DRIVER_SDK_DIR)/driver_entry.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile

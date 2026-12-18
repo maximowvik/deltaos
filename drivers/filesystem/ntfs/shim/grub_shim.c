@@ -20,8 +20,12 @@
 #include <grub/lockdown.h>
 #include <stdarg.h>
 #include "drivers/filesystem/block.h"
+#ifdef DELTA_NTFS_DRIVER
+#include "libdelta.h"
+#else
 #ifndef DELTA_NTFS_HOST
 #include "kernel/heap.h"
+#endif
 #endif
 
 #ifdef DELTA_NTFS_KERNEL_DEBUG
@@ -95,7 +99,13 @@ void grub_fs_unregister(grub_fs_t fs) { (void)fs; }
 /* ------------------------------------------------------------------ */
 /* Memory                                                              */
 /* ------------------------------------------------------------------ */
-#ifdef DELTA_NTFS_HOST
+#ifdef DELTA_NTFS_DRIVER
+void *grub_malloc(grub_size_t size) { return delta_alloc((unsigned)(size ? size : 1)); }
+void *grub_zalloc(grub_size_t size) { void *p = grub_malloc(size); if (p) grub_memset(p, 0, size); return p; }
+void *grub_calloc(grub_size_t count, grub_size_t size) { return grub_zalloc(count * size); }
+void grub_free(void *ptr) { if (ptr) delta_free(ptr); }
+char *grub_strdup(const char *s) { grub_size_t n = grub_strlen(s) + 1; char *p = grub_malloc(n); if (p) grub_memcpy(p, s, n); return p; }
+#elif defined(DELTA_NTFS_HOST)
 #include <stdlib.h>
 #include <string.h>
 
@@ -432,7 +442,11 @@ grub_err_t grub_disk_read(grub_disk_t disk, grub_disk_addr_t sector,
         if (chunk > remaining) chunk = remaining;
         absolute = disk->partition_start + sector + pos / BLOCK_SECTOR_SIZE;
         if (absolute > 0xffffffffULL ||
+#ifdef DELTA_NTFS_DRIVER
+            !delta_drv_block_read(disk->drive, (uint32_t)absolute, sector_buf)) {
+#else
             !block_read(disk->drive, (uint32_t)absolute, sector_buf)) {
+#endif
 #if defined(DELTA_NTFS_KERNEL_DEBUG) && !defined(DELTA_NTFS_HOST)
             kernel_debug_print("\ndisk_read fail drive=");
             kernel_debug_uint(disk ? disk->drive : 9999);

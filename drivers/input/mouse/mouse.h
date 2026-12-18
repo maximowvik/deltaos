@@ -25,4 +25,7 @@ int  mouse_take_wheel(void);
 /* Called by the 8042 keyboard poller when it sees an AUX byte (status bit 5). */
 void ps2_mouse_handle_byte(uint8_t byte);
 
+/* Report from an external USB HID mouse driver. */
+void mouse_inject_usb(int dx, int dy, unsigned buttons, int wheel);
+
 #endif /* DRIVERS_INPUT_MOUSE_MOUSE_H */

@@ -238,6 +238,29 @@
 #define SYS_INPUT_DEV_CREATE         181 /* (const char *name, type, seat) -> index/-1 */
 #define SYS_INPUT_DEV_DESTROY        182 /* (index) -> 0/-1 (virtual only) */
 
+/* External block and USB class driver bridges (TODO 2.3.6). */
+#define SYS_DRV_BLOCK_REGISTER       183 /* (kind, sectors, model, writable) -> slot/-1 */
+#define SYS_DRV_BLOCK_UNREGISTER     184 /* (slot) -> 0/-1 */
+#define SYS_DRV_USB_DEV_COUNT        185 /* () -> number of USB devices */
+#define SYS_DRV_USB_DEV_INFO         186 /* (index, struct sys_usb_dev_info *) -> 1/0 */
+#define SYS_DRV_USB_DEVICE_ADD2      187 /* (const struct sys_usb_dev_info *) -> 1/0 */
+#define SYS_DRV_USB_XFER             188 /* (const struct sys_usb_xfer *) -> actual/-1 */
+#define SYS_DRV_USB_MOUSE_EVENT      189 /* (dx, dy, buttons, wheel) -> 0/-1 */
+#define SYS_DRV_BLOCK_READ           190 /* (drive, lba, buffer) -> 1/0 */
+#define SYS_DRV_BLOCK_WRITE          191 /* (drive, lba, buffer) -> 1/0 */
+
+#define SYS_USB_KIND_UNKNOWN         0u
+#define SYS_USB_KIND_KEYBOARD        1u
+#define SYS_USB_KIND_HUB             2u
+#define SYS_USB_KIND_MOUSE           3u
+#define SYS_USB_KIND_STORAGE         4u
+#define SYS_USB_KIND_AUDIO           5u
+
+#define SYS_USB_XFER_CONTROL         0u
+#define SYS_USB_XFER_BULK            1u
+#define SYS_USB_XFER_INTR            2u
+#define SYS_USB_XFER_ISO             3u
+
 #define INPUT_DEV_KEYBOARD           1u
 #define INPUT_DEV_POINTER            2u
 #define INPUT_DEV_TOUCH              3u
@@ -369,7 +392,7 @@
 #define DRM_FB_SCANOUT               1u
 #define DRM_FB_ACTIVE                2u
 
-#define LCOMPAT_MODULE_MAX           16u
+#define LCOMPAT_MODULE_MAX           20u
 #define LCOMPAT_NAME_MAX             32u
 #define LCOMPAT_VERSION_MAX          16u
 #define LCOMPAT_PATH_MAX             64u
@@ -563,6 +586,49 @@ struct sys_drv_fb_info {
     uint32_t height;
     uint32_t bpp;
     uint32_t format;
+};
+
+/* Description of a USB interface published by the HCD (usb-uhci) and
+ * consumed by class drivers (usb-hub, usb-storage, usb-audio, usb-mouse).
+ * The HCD also includes the endpoints class drivers normally need so they
+ * do not have to parse the configuration descriptor themselves. */
+struct sys_usb_dev_info {
+    uint32_t addr;
+    uint32_t vendor;
+    uint32_t product;
+    uint32_t interface_class;
+    uint32_t interface_subclass;
+    uint32_t interface_protocol;
+    uint32_t kind;              /* SYS_USB_KIND_* */
+    uint32_t low_speed;
+    uint32_t maxp0;
+    uint32_t interface_num;
+    uint32_t ep_bulk_in;
+    uint32_t ep_bulk_out;
+    uint32_t bulk_in_maxp;
+    uint32_t bulk_out_maxp;
+    uint32_t ep_intr_in;
+    uint32_t intr_in_maxp;
+    uint32_t ep_iso_out;
+    uint32_t iso_out_maxp;
+    uint32_t reserved[2];
+};
+
+/* One synchronous USB transfer submitted by a class driver. `data_phys`
+ * is the physical address of the caller's DMA buffer (allocated with
+ * SYS_DRV_DMA_ALLOC), so the HCD programs UHCI TDs directly on it. */
+struct sys_usb_xfer {
+    uint32_t addr;
+    uint32_t ep;                /* endpoint address (bit 7 = IN) */
+    uint32_t type;              /* SYS_USB_XFER_* */
+    uint32_t maxp;
+    uint32_t low_speed;
+    uint32_t data_phys;
+    uint32_t data_len;
+    int32_t  data_in;
+    uint8_t  setup[8];
+    uint32_t timeout_ms;
+    uint32_t reserved;
 };
 
 struct sys_lxmod_info {

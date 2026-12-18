@@ -8,12 +8,20 @@
 #include "drivers/storage/floppy.h"
 #include "raid.h"
 #include "block.h"
+#include "kernel/block_rpc.h"
+#include "kernel/ipc.h"
+#include "kernel/process.h"
+#include "kernel/sched.h"
+#include "kernel/timer.h"
 
 struct block_device {
     int present;
     int kind;              /* enum block_kind */
     int ahci_atapi;        /* BLOCK_KIND_ATAPI served by AHCI, not IDE */
     int is_ram;            /* BLOCK_KIND_ATAPI backed by boot ISO in RAM */
+    int external;          /* served by an external driver via block_rpc */
+    int writable;          /* external disk accepts writes */
+    int ext_owner;         /* pid of the external driver process */
     uint32_t ram_base;     /* physical/base address of the RAM image */
     unsigned sub;          /* driver-local index */
     uint32_t sectors;
@@ -21,6 +29,35 @@ struct block_device {
     char name[8];          /* "sda", "fd0", "md0" */
     char letter;           /* 'A'..'Z' or 0 */
 };
+
+static uint32_t g_block_rpc_seq = 1u;
+#define BLOCK_RPC_TIMEOUT_TICKS 3000u
+#define BLOCK_RPC_MAX_MSGS 16u
+
+static void block_copy_text(char *dst, unsigned cap, const char *src);
+static void ensure_init(void);
+static void assign_names(void);
+static void assign_letters(void);
+static int block_ext_transfer(const struct block_device *dev, int write,
+                              uint32_t lba, unsigned count, void *buffer);
+
+static int block_ext_read(const struct block_device *dev, uint32_t lba,
+                          void *buffer)
+{
+    return block_ext_transfer(dev, 0, lba, 1u, buffer);
+}
+
+static int block_ext_write(const struct block_device *dev, uint32_t lba,
+                           const void *buffer)
+{
+    return block_ext_transfer(dev, 1, lba, 1u, (void *)buffer);
+}
+
+static int block_ext_read4(const struct block_device *dev, uint32_t lba,
+                           void *buffer)
+{
+    return block_ext_transfer(dev, 0, lba, 4u, buffer);
+}
 
 static struct block_device devices[BLOCK_DRIVE_COUNT];
 static int block_initialized;
@@ -34,6 +71,11 @@ static void copy_text(char *dst, unsigned capacity, const char *src)
     if (!src) src = "";
     while (src[i] && i + 1 < capacity) { dst[i] = src[i]; ++i; }
     dst[i] = '\0';
+}
+
+static void block_copy_text(char *dst, unsigned cap, const char *src)
+{
+    copy_text(dst, cap, src);
 }
 
 static int ide_read(unsigned sub, uint32_t lba, void *buffer)
@@ -112,6 +154,8 @@ static int ram_atapi_read512(const struct block_device *dev, uint32_t lba,
 static int dispatch_read(const struct block_device *dev, uint32_t lba,
                          void *buffer)
 {
+    if (dev->external)
+        return block_ext_read(dev, lba, buffer);
     switch (dev->kind) {
     case BLOCK_KIND_IDE:    return ide_read(dev->sub, lba, buffer);
     case BLOCK_KIND_SATA:   return ahci_read(dev->sub, lba, buffer);
@@ -129,6 +173,8 @@ static int dispatch_read(const struct block_device *dev, uint32_t lba,
 static int dispatch_write(const struct block_device *dev, uint32_t lba,
                           const void *buffer)
 {
+    if (dev->external)
+        return dev->writable ? block_ext_write(dev, lba, buffer) : 0;
     switch (dev->kind) {
     case BLOCK_KIND_IDE:    return ide_write(dev->sub, lba, buffer);
     case BLOCK_KIND_SATA:   return ahci_write(dev->sub, lba, buffer);
@@ -204,6 +250,184 @@ static void assign_letters(void)
             dev->letter = next_hdd++;
         }
     }
+}
+
+static int block_ext_transfer(const struct block_device *dev, int write,
+                              uint32_t lba, unsigned count, void *buffer)
+{
+    block_rpc_request_t req;
+    uint8_t msg[BLOCK_RPC_MSG_MAX];
+    uint8_t *out = (uint8_t *)buffer;
+    uint32_t total, data_total, got = 0;
+    uint32_t seq, start;
+    int saw_total = 0;
+    int32_t status = -1;
+    unsigned i, k;
+
+    if (!dev || !dev->external || !dev->present || !out ||
+        dev->ext_owner <= 0 || count == 0 || count > 4u ||
+        (write && !dev->writable))
+        return 0;
+    data_total = count * BLOCK_SECTOR_SIZE;
+    total = write ? 0u : data_total;
+    if (data_total > BLOCK_RPC_MAX_DATA)
+        return 0;
+    if ((uint64_t)lba + count > (uint64_t)dev->sectors)
+        return 0;
+    seq = g_block_rpc_seq++;
+    if (seq == 0)
+        seq = g_block_rpc_seq++;
+    for (i = 0; i < sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0;
+    req.seq = seq;
+    req.op = write ? BLOCK_RPC_OP_WRITE : BLOCK_RPC_OP_READ;
+    req.pid = (uint32_t)proc_current_pid();
+    req.slot = (uint32_t)dev->sub;
+    req.lba = lba;
+    req.count = count;
+    if (ipc_mail_send(dev->ext_owner, BLOCK_RPC_REQ_TYPE, &req,
+                      sizeof(req)) != 0)
+        return 0;
+
+    if (write) {
+        uint32_t offset = 0;
+        start = timer_get_ticks();
+        while (offset < data_total) {
+            block_rpc_data_hdr_t *h = (block_rpc_data_hdr_t *)msg;
+            uint32_t chunk = data_total - offset;
+            if (chunk > BLOCK_RPC_CHUNK_DATA_MAX)
+                chunk = BLOCK_RPC_CHUNK_DATA_MAX;
+            h->seq = seq;
+            h->offset = offset;
+            h->total = data_total;
+            h->len = chunk;
+            for (k = 0; k < chunk; k++)
+                msg[BLOCK_RPC_CHUNK_HDR_SIZE + k] = out[offset + k];
+            while (ipc_mail_send(dev->ext_owner, BLOCK_RPC_DATA_TYPE, msg,
+                                 BLOCK_RPC_CHUNK_HDR_SIZE + chunk) != 0) {
+                if ((uint32_t)(timer_get_ticks() - start) >=
+                    BLOCK_RPC_TIMEOUT_TICKS)
+                    return 0;
+                sched_yield();
+            }
+            offset += chunk;
+        }
+    }
+
+    start = timer_get_ticks();
+    while (!saw_total || got < total) {
+        /* For writes the reply carries total=0 and only confirms status. */
+        for (i = 0; i < BLOCK_RPC_MAX_MSGS; i++) {
+            ipc_msg_t imsg;
+            const block_rpc_chunk_t *h;
+            uint32_t chunk;
+
+            if (ipc_mail_recv(proc_current_pid(), BLOCK_RPC_RESP_TYPE,
+                              &imsg) != 1)
+                break;
+            if (imsg.len < BLOCK_RPC_CHUNK_HDR_SIZE)
+                continue;
+            h = (const block_rpc_chunk_t *)imsg.data;
+            if (h->seq != seq)
+                continue;
+            status = h->status;
+            total = h->total;
+            saw_total = 1;
+            if (h->offset != got)
+                continue;
+            chunk = imsg.len - BLOCK_RPC_CHUNK_HDR_SIZE;
+            if (chunk > total - got)
+                chunk = total - got;
+            if (!write && chunk && got + chunk <= count * BLOCK_SECTOR_SIZE) {
+                for (k = 0; k < chunk; k++)
+                    out[got + k] =
+                        imsg.data[BLOCK_RPC_CHUNK_HDR_SIZE + k];
+            }
+            got += chunk;
+        }
+        if (saw_total && got >= total)
+            break;
+        if ((uint32_t)(timer_get_ticks() - start) >=
+            BLOCK_RPC_TIMEOUT_TICKS)
+            return 0;
+        sched_yield();
+    }
+    if (status != 0)
+        return 0;
+    return write || got == data_total;
+}
+
+int block_register_external(int owner_pid, int kind, uint32_t sectors,
+                            const char *model, int writable)
+{
+    struct block_device *dev = 0;
+    int slot = -1;
+    unsigned d;
+
+    ensure_init();
+    if (owner_pid <= 0 || sectors == 0 ||
+        (kind != BLOCK_KIND_ATAPI && kind != BLOCK_KIND_SATA))
+        return -1;
+    if (kind == BLOCK_KIND_ATAPI) {
+        for (d = 0; d < BLOCK_EXT_BASE; ++d) {
+            if (devices[d].present && devices[d].kind == BLOCK_KIND_ATAPI &&
+                !devices[d].is_ram && !devices[d].external) {
+                slot = (int)d;
+                dev = &devices[d];
+                break;
+            }
+        }
+    }
+    if (!dev) {
+        for (d = BLOCK_EXT_BASE; d < BLOCK_DRIVE_COUNT; ++d) {
+            if (!devices[d].present) {
+                slot = (int)d;
+                dev = &devices[d];
+                break;
+            }
+        }
+    }
+    if (!dev)
+        return -1;
+    dev->present = 1;
+    dev->kind = kind;
+    dev->ahci_atapi = 0;
+    dev->is_ram = 0;
+    dev->external = 1;
+    dev->writable = kind == BLOCK_KIND_ATAPI ? 0 : (writable ? 1 : 0);
+    dev->ext_owner = owner_pid;
+    dev->ram_base = 0;
+    dev->sub = (unsigned)slot;
+    dev->sectors = sectors;
+    block_copy_text(dev->model, sizeof(dev->model), model ? model : "External");
+    dev->name[0] = '\0';
+    dev->letter = 0;
+    assign_names();
+    assign_letters();
+    return slot;
+}
+
+int block_unregister_external(int slot)
+{
+    struct block_device *dev;
+
+    if (slot < BLOCK_EXT_BASE || slot >= BLOCK_DRIVE_COUNT)
+        return -1;
+    ensure_init();
+    dev = &devices[slot];
+    if (!dev->present || !dev->external)
+        return -1;
+    block_copy_text(dev->model, sizeof(dev->model), "");
+    dev->present = 0;
+    dev->external = 0;
+    dev->writable = 0;
+    dev->ext_owner = 0;
+    dev->sectors = 0;
+    dev->name[0] = '\0';
+    dev->letter = 0;
+    assign_names();
+    assign_letters();
+    return 0;
 }
 
 int block_register_virtual(int kind, unsigned sub_index, uint32_t sectors,
@@ -591,6 +815,8 @@ int block_read2048(unsigned drive, uint32_t lba, void *buffer)
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !bytes)
         return 0;
+    if (devices[drive].external)
+        return block_ext_read4(&devices[drive], lba * 4u, bytes);
     if (devices[drive].kind == BLOCK_KIND_ATAPI && !devices[drive].is_ram) {
         if (lba >= devices[drive].sectors / 4u) return 0;
         if (devices[drive].ahci_atapi)

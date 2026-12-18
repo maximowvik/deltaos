@@ -18,7 +18,7 @@
  * Восстановление выполняется отложенно на следующей точке входа в ядро
  * (usrdrv_poll() в syscall_dispatch()), без постоянного kernel-потока. */
 
-#define USRDRV_MAX 16u
+#define USRDRV_MAX 20u
 
 void usrdrv_init(void);
 int usrdrv_ready(void);

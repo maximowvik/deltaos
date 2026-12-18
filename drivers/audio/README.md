@@ -22,3 +22,5 @@ ALSA PCM-адаптер и встроенный драйвер `sndnull` нах�
   DSP reset/version, 8-bit mono 22.05 кГц через auto-init DMA 8237 ch1.
 
 Документация новых драйверов: `Documents/os/2.3.5-audio-drivers.md`.
+
+- `usb-audio/` — USB Audio Class 1 (UAC1) playback.

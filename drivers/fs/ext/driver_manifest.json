@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "ext",
+  "version": "1.0.0",
+  "binary": "ext.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "External ext2/ext3/ext4 filesystem driver"
+}

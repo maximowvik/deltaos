@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "ntfs",
+  "version": "1.0.0",
+  "binary": "ntfs.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "External NTFS read-only filesystem driver (GRUB2 port)"
+}

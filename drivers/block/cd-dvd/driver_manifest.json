@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "cd-dvd",
+  "version": "1.0.0",
+  "binary": "cd-dvd.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "CD/DVD ISO ATAPI block driver"
+}

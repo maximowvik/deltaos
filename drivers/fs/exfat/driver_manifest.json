@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "exfat",
+  "version": "1.0.0",
+  "binary": "exfat.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "External exFAT filesystem driver (FatFs R0.16)"
+}

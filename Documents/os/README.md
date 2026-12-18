@@ -636,3 +636,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
 берутся из окружения, сборка идёт во временный `BUILD_DIR`.
+
+- [Внешние драйверы CD/DVD и USB (2.3.6)](2.3.6-usb-and-cd-drivers.md)
+
+- [Внешние драйверы файловых систем (2.3.7)](2.3.7-fs-drivers.md)

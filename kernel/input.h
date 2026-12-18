@@ -29,4 +29,7 @@ int input_device_destroy(unsigned index);
 /* Перевод кода клавиши DeltaOS (ASCII/KEY_*) в evdev keycode. */
 uint32_t input_keycode_from_delta(int key);
 
+/* Inject a relative pointer report from an external HID driver. */
+void input_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel);
+
 #endif /* KERNEL_INPUT_H */

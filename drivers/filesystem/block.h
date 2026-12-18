@@ -30,7 +30,7 @@
  * only as a compatibility helper in the block layer. */
 
 #define BLOCK_SECTOR_SIZE 512u
-#define BLOCK_DRIVE_COUNT 17
+#define BLOCK_DRIVE_COUNT 21
 
 #define BLOCK_IDE_COUNT 4
 #define BLOCK_AHCI_BASE 4
@@ -41,6 +41,8 @@
 #define BLOCK_RAID_COUNT 2
 #define BLOCK_RAM_BASE 16      /* boot ISO RAM disk (Ventoy/firmware boot) */
 #define BLOCK_RAM_COUNT 1
+#define BLOCK_EXT_BASE 17      /* external block drivers (cd-dvd, usb-storage) */
+#define BLOCK_EXT_COUNT 4
 
 enum block_kind {
     BLOCK_KIND_NONE = 0,
@@ -105,6 +107,15 @@ unsigned block_boot_slot(void);
  * Internal: used by the RAID assembler in drivers/filesystem/raid.c. */
 int block_register_virtual(int kind, unsigned sub_index, uint32_t sectors,
                            const char *model, const char *name);
+
+/* Register a block device served by an external driver process through
+ * kernel/block_rpc.h. kind is BLOCK_KIND_ATAPI (read-only CD/DVD) or
+ * BLOCK_KIND_SATA (writable USB/ATAPI disk). For ATAPI an existing
+ * built-in CD slot is replaced in place to avoid duplicate srN devices.
+ * Returns the slot or -1. */
+int block_register_external(int owner_pid, int kind, uint32_t sectors,
+                            const char *model, int writable);
+int block_unregister_external(int slot);
 
 /* Block-device information (TODO 1.7.5). Sizes are in 512-byte logical
  * sectors, matching block_read()/block_write() (ATAPI CD/DVD units are

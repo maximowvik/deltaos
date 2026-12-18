@@ -4,7 +4,7 @@
 #include <stdint.h>
 /* 127 path bytes, plus a volume prefix ("sda1:" etc.) and the NUL. */
 #define FS_PATH_CAP 160
-#define FS_DRIVE_COUNT 17 /* mirrors BLOCK_DRIVE_COUNT (block.h): IDE + AHCI + floppy + RAID + RAM ISO */
+#define FS_DRIVE_COUNT 21 /* mirrors BLOCK_DRIVE_COUNT (block.h): IDE + AHCI + floppy + RAID + RAM ISO + external */
 void fs_set_output(void (*writer)(const char *text, unsigned short color));
 void fs_command(const char *command, const char *argument);
 /* Returns nonzero only when the current directory was changed successfully. */

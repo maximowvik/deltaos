@@ -7,6 +7,7 @@
 #include "part.h"
 #include "fatmap.h"
 #include "drivers/filesystem/ntfs/ntfs_delta.h"
+#include "fs_ext.h"
 #include "iso9660.h"
 #ifdef DELTAFS_KERNEL
 #include "deltafs.h"
@@ -45,6 +46,7 @@ typedef struct {
     int fat_mounted;
     delta_ntfs_t ntfs;
     int ntfs_mounted;
+    int ext_mounted;
     delta_iso_t iso;
     int iso_mounted;
 #ifdef DELTAFS_KERNEL
@@ -57,7 +59,8 @@ typedef struct {
 
 static fs_volume_t volume_tab[FS_MAX_VOLUMES];
 static int auto_volume[BLOCK_DRIVE_COUNT] = {
-    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 };
 static part_table_t part_tables[BLOCK_DRIVE_COUNT];
 static int part_table_valid[BLOCK_DRIVE_COUNT];
@@ -160,7 +163,7 @@ static int get_auto_volume(unsigned drive, FRESULT *err)
     const part_table_t *table;
     int kinds[PART_MAX];
     unsigned i;
-    int fat_part = -1, ntfs_part = -1, deltafs_part = -1;
+    int fat_part = -1, ntfs_part = -1, ext_part = -1, deltafs_part = -1;
 
     *err = FR_OK;
     if (drive >= BLOCK_DRIVE_COUNT) { *err = FR_INVALID_DRIVE; return -1; }
@@ -184,12 +187,16 @@ static int get_auto_volume(unsigned drive, FRESULT *err)
             fat_part = (int)i;
         if (ntfs_part < 0 && kinds[i] == FSK_NTFS)
             ntfs_part = (int)i;
+        if (ext_part < 0 && (kinds[i] == FSK_EXT2 || kinds[i] == FSK_EXT3 ||
+                             kinds[i] == FSK_EXT4))
+            ext_part = (int)i;
         if (deltafs_part < 0 && kinds[i] == FSK_DELTAFS)
             deltafs_part = (int)i;
     }
     {
         int chosen = fat_part >= 0 ? fat_part
-                   : ntfs_part >= 0 ? ntfs_part : deltafs_part;
+                   : ntfs_part >= 0 ? ntfs_part
+                   : ext_part >= 0 ? ext_part : deltafs_part;
         if (chosen >= 0) {
             const part_entry_t *part = &table->parts[chosen];
             int idx = create_volume(drive, part->start, part->slot, part->count,
@@ -240,6 +247,17 @@ static int volume_is_fat(const fs_volume_t *vol)
 static int volume_is_iso(const fs_volume_t *vol)
 {
     return vol->kind == FSK_ISO9660 && !vol->auto_fallback;
+}
+
+static int volume_ext_active(const fs_volume_t *vol)
+{
+    return fs_ext_available(vol->kind);
+}
+
+static int volume_is_extfs(const fs_volume_t *vol)
+{
+    return vol->kind == FSK_EXT2 || vol->kind == FSK_EXT3 ||
+           vol->kind == FSK_EXT4;
 }
 
 #ifdef DELTAFS_KERNEL
@@ -389,8 +407,8 @@ static int deltafs_split_last(const char *path, char *parent, unsigned pcap,
 /* NTFS and ISO9660 volumes are read-only. */
 static int volume_is_readonly_fs(const fs_volume_t *vol)
 {
-    return (vol->kind == FSK_NTFS || vol->kind == FSK_ISO9660) &&
-           !vol->auto_fallback;
+    return (vol->kind == FSK_NTFS || vol->kind == FSK_ISO9660 ||
+            volume_is_extfs(vol)) && !vol->auto_fallback;
 }
 
 /* Give a volume a free FatFs logical drive and publish the
@@ -417,6 +435,14 @@ static FRESULT ensure_mounted(int vol_idx)
 {
     fs_volume_t *vol = &volume_tab[vol_idx];
     if (!block_present(vol->drive)) return FR_NOT_READY;
+    if (volume_ext_active(vol)) {
+        if (vol->ext_mounted) return FR_OK;
+        if (fs_ext_mount(vol->kind, vol->drive, vol->start, vol->count) == 0) {
+            vol->ext_mounted = 1;
+            return FR_OK;
+        }
+        return FR_NO_FILESYSTEM;
+    }
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         if (vol->ntfs_mounted) return FR_OK;
         if (delta_ntfs_mount(&vol->ntfs, vol->drive, vol->start)) {
@@ -520,6 +546,13 @@ static FRESULT check_directory_fatpath(const char *path)
 static FRESULT check_bare_directory(int vol_idx, const char *bare)
 {
     fs_volume_t *vol = &volume_tab[vol_idx];
+    if (volume_ext_active(vol)) {
+        int is_dir = 0;
+        if (!fs_ext_stat(vol->kind, vol->drive, vol->start, vol->count,
+                         bare, 0, &is_dir, 0, 0))
+            return FR_NO_PATH;
+        return is_dir ? FR_OK : FR_NO_PATH;
+    }
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         int is_dir = 0;
         if (!delta_ntfs_stat(&vol->ntfs, bare, &is_dir, NULL)) return FR_NO_PATH;
@@ -730,8 +763,12 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
     trailing_slash = strlen(segment) > 0 && segment[strlen(segment) - 1] == '/';
     {
         int allow_space = (volume_tab[vol_idx].kind == FSK_NTFS ||
+                           volume_tab[vol_idx].kind == FSK_EXFAT ||
                            volume_tab[vol_idx].kind == FSK_ISO9660 ||
-                           volume_tab[vol_idx].kind == FSK_DELTAFS);
+                           volume_tab[vol_idx].kind == FSK_DELTAFS ||
+                           volume_tab[vol_idx].kind == FSK_EXT2 ||
+                           volume_tab[vol_idx].kind == FSK_EXT3 ||
+                           volume_tab[vol_idx].kind == FSK_EXT4);
         p = segment;
         while (*p) {
             const char *start;
@@ -826,6 +863,12 @@ static void volume_label(int vol_idx, char *buf, unsigned capacity)
 {
     fs_volume_t *vol = &volume_tab[vol_idx];
     if (capacity) buf[0] = '\0';
+    if (volume_ext_active(vol)) {
+        if (ensure_mounted(vol_idx) == FR_OK)
+            (void)fs_ext_label(vol->kind, vol->drive, vol->start, vol->count,
+                               buf, capacity);
+        return;
+    }
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         if (!vol->label_ready) {
             vol->label[0] = '\0';
@@ -1341,6 +1384,37 @@ static void deltafs_fs_command(const char *command, const resolved_t *res,
 }
 #endif
 
+static void ext_print_entry(const char *name, uint32_t size, int is_dir, void *ctx)
+{
+    (void)size; (void)ctx;
+    print(is_dir ? "[dir]  " : "[file] ");
+    print(name);
+    print("\n");
+}
+
+static void ext_print_file(fs_volume_t *vol, const char *path)
+{
+    uint64_t size = 0;
+    int is_dir = 0;
+    uint32_t off = 0;
+    if (!fs_ext_stat(vol->kind, vol->drive, vol->start, vol->count,
+                     path, &size, &is_dir, 0, 0) || is_dir) {
+        print("cat: file not found\n");
+        return;
+    }
+    while ((uint64_t)off < size) {
+        char buf[513];
+        uint32_t got = 0;
+        uint32_t want = (size - off) > 512u ? 512u : (uint32_t)(size - off);
+        if (fs_ext_read(vol->kind, vol->drive, vol->start, vol->count,
+                        path, off, buf, want, &got) != 0 || got == 0)
+            break;
+        buf[got] = '\0';
+        output(buf, COLOR_DEFAULT);
+        off += got;
+    }
+}
+
 void fs_command(const char *command, const char *argument)
 {
     int list = same(command, "ls");
@@ -1372,6 +1446,37 @@ void fs_command(const char *command, const char *argument)
     }
     if (!list && !cat && res.bare[1] == '\0') {
         print("Cannot modify the root directory.\n");
+        return;
+    }
+    if (volume_ext_active(vol)) {
+        if (list) {
+            if (!fs_ext_list(vol->kind, vol->drive, vol->start, vol->count,
+                             res.bare, ext_print_entry, 0))
+                error(FR_NO_PATH);
+            return;
+        }
+        if (cat) {
+            ext_print_file(vol, res.bare);
+            return;
+        }
+        if (same(command, "mkdir")) {
+            if (fs_ext_mkdir(vol->kind, vol->drive, vol->start, vol->count,
+                             res.bare) != 0)
+                error(FR_DENIED);
+            return;
+        }
+        if (same(command, "touch")) {
+            if (fs_ext_write(vol->kind, vol->drive, vol->start, vol->count,
+                             res.bare, 0, 0, 0, 1) != 0)
+                error(FR_DENIED);
+            return;
+        }
+        if (same(command, "rm") || recursive) {
+            if (fs_ext_unlink(vol->kind, vol->drive, vol->start, vol->count,
+                              res.bare) != 0)
+                error(FR_DENIED);
+            return;
+        }
         return;
     }
 #ifdef DELTAFS_KERNEL
@@ -1611,6 +1716,28 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
 
+    if (volume_ext_active(vol)) {
+        uint64_t size = 0;
+        int is_dir = 0;
+        uint32_t total = 0;
+        if (!fs_ext_stat(vol->kind, vol->drive, vol->start, vol->count,
+                         res.bare, &size, &is_dir, 0, 0) || is_dir ||
+            size > capacity)
+            return 0;
+        while ((uint64_t)total < size) {
+            uint32_t got = 0;
+            uint32_t want = (size - total) > 1024u ? 1024u
+                                                    : (uint32_t)(size - total);
+            if (fs_ext_read(vol->kind, vol->drive, vol->start, vol->count,
+                            res.bare, total, (char *)buffer + total, want,
+                            &got) != 0 || got == 0)
+                return 0;
+            total += got;
+        }
+        if (out_len) *out_len = total;
+        return 1;
+    }
+
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         int is_dir = 0;
         uint64_t size = 0;
@@ -1724,6 +1851,15 @@ int fs_stat_path(const char *path, uint32_t *size, int *is_dir)
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
 
+    if (volume_ext_active(vol)) {
+        int dir = 0;
+        uint64_t sz = 0;
+        if (!fs_ext_stat(vol->kind, vol->drive, vol->start, vol->count,
+                         res.bare, &sz, &dir, 0, 0)) return 0;
+        if (is_dir) *is_dir = dir;
+        if (size) *size = sz > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sz;
+        return 1;
+    }
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         int dir = 0;
         uint64_t sz = 0;
@@ -1837,6 +1973,19 @@ int fs_stat_detailed(const char *path, fs_stat_info_t *out)
     out->kind = (uint8_t)vol->kind;
     out->readonly = volume_is_readonly_fs(vol) ? 1 : 0;
 
+    if (volume_ext_active(vol)) {
+        int dir = 0;
+        uint64_t sz = 0;
+        uint32_t attrib = 0, mtime = 0;
+        if (!fs_ext_stat(vol->kind, vol->drive, vol->start, vol->count,
+                         res.bare, &sz, &dir, &attrib, &mtime))
+            return 0;
+        out->is_dir = dir ? 1 : 0;
+        out->size = sz > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)sz;
+        out->attrib = attrib;
+        out->mtime = mtime;
+        return 1;
+    }
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         int dir = 0;
         uint64_t sz = 0;
@@ -1927,6 +2076,11 @@ int fs_unlink_path(const char *path)
     r = resolve_path(path, &res, 0);
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
+    if (volume_ext_active(vol)) {
+        if (volume_is_readonly_fs(vol)) return 0;
+        return fs_ext_unlink(vol->kind, vol->drive, vol->start, vol->count,
+                             res.bare) == 0;
+    }
 #ifdef DELTAFS_KERNEL
     if (volume_is_deltafs(vol)) {
         uint32_t ino = 0;
@@ -1962,6 +2116,11 @@ int fs_mkdir_path(const char *path)
     r = resolve_path(path, &res, 0);
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
+    if (volume_ext_active(vol)) {
+        if (volume_is_readonly_fs(vol)) return 0;
+        return fs_ext_mkdir(vol->kind, vol->drive, vol->start, vol->count,
+                            res.bare) == 0;
+    }
 #ifdef DELTAFS_KERNEL
     if (volume_is_deltafs(vol)) {
         char parent[PATH_LIMIT];
@@ -1994,6 +2153,11 @@ int fs_rename_path(const char *old_path, const char *new_path)
     if (r != FR_OK) return 0;
     if (src.vol_idx != dst.vol_idx) return 0;
     vol = &volume_tab[src.vol_idx];
+    if (volume_ext_active(vol)) {
+        if (volume_is_readonly_fs(vol)) return 0;
+        return fs_ext_rename(vol->kind, vol->drive, vol->start, vol->count,
+                             src.bare, dst.bare) == 0;
+    }
 #ifdef DELTAFS_KERNEL
     if (volume_is_deltafs(vol))
         return 0; /* DeltaFS API has no rename operation yet */
@@ -2016,6 +2180,22 @@ int fs_write_file_full(const char *path, const void *buffer, unsigned length)
     vol = &volume_tab[res.vol_idx];
     if (volume_is_readonly_fs(vol))
         return 0; /* NTFS and ISO9660 are read-only in DeltaOS */
+    if (volume_ext_active(vol)) {
+        unsigned off = 0;
+        if (length == 0)
+            return fs_ext_write(vol->kind, vol->drive, vol->start, vol->count,
+                                res.bare, 0, 0, 0, 1) == 0;
+        while (off < length) {
+            unsigned chunk = length - off;
+            if (chunk > 2048u) chunk = 2048u;
+            if (fs_ext_write(vol->kind, vol->drive, vol->start, vol->count,
+                             res.bare, off, (const char *)buffer + off, chunk,
+                             off == 0) != 0)
+                return 0;
+            off += chunk;
+        }
+        return 1;
+    }
 #ifdef DELTAFS_KERNEL
     if (volume_is_deltafs(vol)) {
         delta_file_t file;
@@ -2078,6 +2258,14 @@ static int ntfs_list_adapter(const char *name, int is_dir, void *ctx)
     return 0;
 }
 
+static void fs_ext_list_adapter(const char *name, uint32_t size, int is_dir,
+                                void *ctx)
+{
+    fs_list_adapter_t *a = (fs_list_adapter_t *)ctx;
+    if (!a || !a->cb) return;
+    a->cb(name, size, is_dir ? 1 : 0, a->ctx);
+}
+
 static int iso_list_adapter(const char *name, int is_dir, void *ctx)
 {
     fs_list_adapter_t *a = (fs_list_adapter_t *)ctx;
@@ -2097,6 +2285,13 @@ int fs_list_dir(const char *path, fs_list_cb cb, void *ctx)
     if (r != FR_OK) return 0;
     vol = &volume_tab[res.vol_idx];
 
+    if (volume_ext_active(vol)) {
+        fs_list_adapter_t a;
+        a.cb = cb;
+        a.ctx = ctx;
+        return fs_ext_list(vol->kind, vol->drive, vol->start, vol->count,
+                           res.bare, fs_ext_list_adapter, &a) ? 1 : 0;
+    }
     if (vol->kind == FSK_NTFS && !vol->auto_fallback) {
         fs_list_adapter_t a;
         a.cb = cb;

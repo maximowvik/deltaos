@@ -386,6 +386,15 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_USB_DEVICE_ADD:
     case SYS_DRV_USB_KEY_EVENT:
     case SYS_DRV_USB_REPORT:
+    case SYS_DRV_BLOCK_REGISTER:
+    case SYS_DRV_BLOCK_UNREGISTER:
+    case SYS_DRV_USB_DEV_COUNT:
+    case SYS_DRV_USB_DEV_INFO:
+    case SYS_DRV_USB_DEVICE_ADD2:
+    case SYS_DRV_USB_XFER:
+    case SYS_DRV_USB_MOUSE_EVENT:
+    case SYS_DRV_BLOCK_READ:
+    case SYS_DRV_BLOCK_WRITE:
     case SYS_GET_UPTIME_MS:
     case SYS_INPUT_DEV_COUNT:
     case SYS_INPUT_DEV_INFO:

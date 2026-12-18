@@ -15,6 +15,7 @@
 #include "drivers/video/vga.h"
 #include "input/keyboard/ps2.h"
 #include "drivers/filesystem/block.h"
+#include "drivers/filesystem/part.h"
 #include "drivers/filesystem/devfs.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/vfs.h"
@@ -233,6 +234,20 @@ static int sys_hw_probe_sb16(unsigned base)
     return 0;
 }
 
+static int sys_hw_fs_match(const char *spec, int kind)
+{
+    if (spec[0] == 'e' && spec[1] == 'x' && spec[2] == 'f' &&
+        spec[3] == 'a' && spec[4] == 't' && spec[5] == '\0')
+        return kind == FSK_EXFAT;
+    if (spec[0] == 'n' && spec[1] == 't' && spec[2] == 'f' &&
+        spec[3] == 's' && spec[4] == '\0')
+        return kind == FSK_NTFS;
+    if (spec[0] == 'e' && spec[1] == 'x' && spec[2] == 't' &&
+        spec[3] == '\0')
+        return kind == FSK_EXT2 || kind == FSK_EXT3 || kind == FSK_EXT4;
+    return 0;
+}
+
 static int sys_hw_match(const char *spec)
 {
     char buf[64];
@@ -273,6 +288,45 @@ static int sys_hw_match(const char *spec)
         if (code <= 0xFFFFu)
             code <<= 8;
         return sys_drv_pci_find_class(code, 0) >= 0 ? 1 : 0;
+    }
+    if (buf[0] == 'u' && buf[1] == 's' && buf[2] == 'b' &&
+        buf[3] == '-' && buf[4] == 'c' && buf[5] == 'l' &&
+        buf[6] == 'a' && buf[7] == 's' && buf[8] == 's' &&
+        buf[9] == ':') {
+        unsigned cls = 0;
+        p = buf + 10;
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+            p += 2;
+        if (sys_hw_parse_hex(&p, '\0', &cls) != 0 || cls > 0xFFu)
+            return -1;
+        return usb_external_has_class(cls) ? 1 : 0;
+    }
+    if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == 'r' &&
+        buf[3] == 'o' && buf[4] == 'm' && buf[5] == '\0') {
+        unsigned d;
+        for (d = 0; d < BLOCK_DRIVE_COUNT; ++d) {
+            if (block_present(d) && block_kind(d) == BLOCK_KIND_ATAPI)
+                return 1;
+        }
+        return 0;
+    }
+    if (buf[0] == 'f' && buf[1] == 's' && buf[2] == ':') {
+        unsigned d;
+        for (d = 0; d < BLOCK_DRIVE_COUNT; ++d) {
+            part_table_t table;
+            unsigned i;
+            if (!block_present(d)) continue;
+            if (!part_read_table(d, &table)) continue;
+            if (table.whole_disk_fs &&
+                sys_hw_fs_match(buf + 3, part_probe_fs(d, 0)))
+                return 1;
+            for (i = 0; i < table.count; ++i) {
+                if (sys_hw_fs_match(buf + 3,
+                        part_probe_fs(d, table.parts[i].start)))
+                    return 1;
+            }
+        }
+        return 0;
     }
     if (buf[0] == 's' && buf[1] == 'b' && buf[2] == '1' &&
         buf[3] == '6' && buf[4] == ':') {
@@ -2354,6 +2408,126 @@ void syscall_dispatch(struct syscall_regs *regs)
         usb_external_note_report();
         ret = 0;
         break;
+    case SYS_DRV_BLOCK_REGISTER: {
+        char model[64];
+        int kind;
+        if (drv_id <= 0 || !a3 ||
+            copy_user_string(model, sizeof(model), (uintptr_t)a3) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        kind = (int)a1 == 0 ? BLOCK_KIND_ATAPI : BLOCK_KIND_SATA;
+        ret = (uint32_t)block_register_external(proc_current_pid(), kind,
+                                                (uint32_t)a2, model,
+                                                (int)a4);
+        break;
+    }
+    case SYS_DRV_BLOCK_UNREGISTER:
+        if (drv_id <= 0)
+            ret = (uint32_t)-1;
+        else
+            ret = block_unregister_external((int)a1) == 0 ? 0u
+                                                          : (uint32_t)-1;
+        break;
+    case SYS_DRV_USB_DEV_COUNT:
+        ret = (uint32_t)usb_device_count();
+        break;
+    case SYS_DRV_USB_DEV_INFO: {
+        struct sys_usb_dev_info out;
+        usb_device_info_t dev;
+        if (!a2 || !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                         sizeof(out))) {
+            ret = 0;
+            break;
+        }
+        {
+            unsigned char *p = (unsigned char *)&out;
+            for (unsigned i = 0; i < sizeof(out); i++)
+                p[i] = 0;
+        }
+        if (!usb_device_get((int)a1, &dev)) {
+            ret = 0;
+            break;
+        }
+        out.addr = dev.addr;
+        out.vendor = dev.vendor;
+        out.product = dev.product;
+        out.interface_class = dev.interface_class;
+        out.interface_subclass = dev.interface_subclass;
+        out.interface_protocol = dev.interface_protocol;
+        out.kind = dev.kind;
+        out.low_speed = dev.low_speed;
+        out.maxp0 = dev.maxp0;
+        out.interface_num = dev.interface_num;
+        out.ep_bulk_in = dev.ep_bulk_in;
+        out.ep_bulk_out = dev.ep_bulk_out;
+        out.bulk_in_maxp = dev.bulk_in_maxp;
+        out.bulk_out_maxp = dev.bulk_out_maxp;
+        out.ep_intr_in = dev.ep_intr_in;
+        out.intr_in_maxp = dev.intr_in_maxp;
+        out.ep_iso_out = dev.ep_iso_out;
+        out.iso_out_maxp = dev.iso_out_maxp;
+        ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_DRV_USB_DEVICE_ADD2: {
+        struct sys_usb_dev_info info;
+        if (drv_id <= 0 || !a1 ||
+            copy_from_user(&info, (uintptr_t)a1, sizeof(info)) != 0) {
+            ret = 0;
+            break;
+        }
+        ret = (uint32_t)usb_external_add_device2(&info);
+        break;
+    }
+    case SYS_DRV_USB_XFER: {
+        struct sys_usb_xfer req;
+        uint32_t actual = 0;
+        if (drv_id <= 0 || !a1 ||
+            copy_from_user(&req, (uintptr_t)a1, sizeof(req)) != 0 ||
+            req.data_len > 16384u ||
+            (req.data_len && req.data_phys == 0)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = usb_bridge_xfer(&req, &actual) == 0
+                  ? (uint32_t)actual : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRV_USB_MOUSE_EVENT:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        input_usb_mouse_event((int)(int32_t)a1, (int)(int32_t)a2,
+                              (unsigned)a3, (int)(int32_t)a4);
+        usb_external_note_report();
+        ret = 0;
+        break;
+    case SYS_DRV_BLOCK_READ: {
+        uint8_t sec[BLOCK_SECTOR_SIZE];
+        if (drv_id <= 0 || !a3 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a3, sizeof(sec))) {
+            ret = 0;
+            break;
+        }
+        if (!block_read((unsigned)a1, (uint32_t)a2, sec)) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a3, sec, sizeof(sec)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_DRV_BLOCK_WRITE: {
+        uint8_t sec[BLOCK_SECTOR_SIZE];
+        if (drv_id <= 0 || !a3 ||
+            copy_from_user(sec, (uintptr_t)a3, sizeof(sec)) != 0) {
+            ret = 0;
+            break;
+        }
+        ret = block_write((unsigned)a1, (uint32_t)a2, sec) ? 1u : 0u;
+        break;
+    }
     case SYS_GET_UPTIME_MS:
         ret = (uint64_t)timer_get_ticks();
         break;
