@@ -398,6 +398,9 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_ACPI_CLAIM:
     case SYS_DRV_ACPI_NOTIFY:
     case SYS_GET_UPTIME_MS:
+    case SYS_DRM_INFO:
+    case SYS_DRM_MODE_GET:
+    case SYS_DRM_SET_MODE:
     case SYS_INPUT_DEV_COUNT:
     case SYS_INPUT_DEV_INFO:
     case SYS_INPUT_READ:

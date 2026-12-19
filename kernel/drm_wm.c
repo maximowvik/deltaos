@@ -405,10 +405,14 @@ static void wm_fill_rect(volatile uint32_t *dst, uint32_t stride,
     if (y1 > (int64_t)height) y1 = (int64_t)height;
     if (x1 <= x0 || y1 <= y0)
         return;
+    uint64_t pair = ((uint64_t)raw << 32) | raw;
     for (int64_t yy = y0; yy < y1; yy++) {
         volatile uint32_t *row = dst + (uint64_t)yy * stride;
-        for (int64_t xx = x0; xx < x1; xx++)
-            row[(uint32_t)xx] = raw;
+        int64_t xx = x0;
+        if ((xx & 1) && xx < x1) row[(uint32_t)xx++] = raw;
+        for (; xx + 1 < x1; xx += 2)
+            *(volatile uint64_t *)(row + xx) = pair;
+        if (xx < x1) row[(uint32_t)xx] = raw;
     }
 }
 
@@ -454,8 +458,11 @@ static void wm_clear_rect(volatile uint32_t *dst, uint32_t stride,
         return;
     for (int64_t yy = y0; yy < y1; yy++) {
         volatile uint32_t *row = dst + (uint64_t)yy * stride;
-        for (int64_t xx = x0; xx < x1; xx++)
-            row[(uint32_t)xx] = 0;
+        int64_t xx = x0;
+        if ((xx & 1) && xx < x1) row[(uint32_t)xx++] = 0;
+        for (; xx + 1 < x1; xx += 2)
+            *(volatile uint64_t *)(row + xx) = 0;
+        if (xx < x1) row[(uint32_t)xx] = 0;
     }
 }
 
@@ -555,6 +562,23 @@ static void wm_draw_window(const wm_window_t *w, uint32_t frame,
     if (visible_dw == 0u || dh == 0u)
         return;
 
+    if (w->attr.blend == DRM_WIN_BLEND_NONE && eff_alpha == 255u &&
+        w->attr.shader == DRM_WIN_SHADER_NONE &&
+        dw == w->attr.src_w && dh == w->attr.src_h &&
+        dx >= 0 && dy >= 0 && dx + dw <= cx1 && dy + dh <= cy1 &&
+        (int64_t)dx >= cx0 && (int64_t)dy >= cy0) {
+        for (uint32_t yy = 0; yy < dh; yy++) {
+            const volatile uint32_t *srow = src + (uint64_t)(w->attr.src_y + yy) * sstride;
+            volatile uint32_t *drow = dst + (uint64_t)(dy + yy) * stride;
+            uint32_t xx = 0;
+            if ((dx & 1) && dw > 0) { drow[dx] = srow[w->attr.src_x]; xx = 1; }
+            for (; xx + 1 < dw; xx += 2)
+                *(volatile uint64_t *)(drow + dx + xx) =
+                    *(const volatile uint64_t *)(srow + w->attr.src_x + xx);
+            if (xx < dw) drow[dx + xx] = srow[w->attr.src_x + xx];
+        }
+        return;
+    }
     for (uint32_t yy = 0; yy < dh; yy++) {
         int64_t sy_screen = dy + (int64_t)yy;
         uint32_t sy_off;

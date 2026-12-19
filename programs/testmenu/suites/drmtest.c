@@ -1,10 +1,10 @@
 /* drmtest — проверка DRM/KMS card0 (TODO 4.1.1):
  * direct GPU access (map VRAM-буфера), buffer management, mode setting
  * и page flipping. Подкоманды:
- *   (без аргумента) — полный набор проверок с возвратом режима 1024x768;
+ *   (без аргумента) — полный набор проверок с возвратом режима 1280x1024;
  *   hold            — создать буфер, залить зелёным и оставить на экране;
  *   small           — переключить режим на 800x600 и оставить;
- *   restore         — вернуть консольный буфер, удалить буферы и режим 1024x768. */
+ *   restore         — вернуть консольный буфер, удалить буферы и режим 1280x1024. */
 
 #include "libdelta.h"
 
@@ -117,15 +117,15 @@ static int restore_console_state(void)
         }
     }
     if (delta_drm_info(0, &info) == 1 &&
-        (info.width != 1024u || info.height != 768u || info.bpp != 32u)) {
-        if (!check(delta_drm_set_mode(0, 1024, 768, 32) == 0,
-                   "restore: set mode 1024x768"))
+        (info.width != 1280u || info.height != 1024u || info.bpp != 32u)) {
+        if (!check(delta_drm_set_mode(0, 1280, 1024, 32) == 0,
+                   "restore: set mode 1280x1024"))
             return -1;
     }
-    if (!check(delta_drm_info(0, &info) == 1 && info.width == 1024u &&
-               info.height == 768u && info.current_fb == 1u &&
+    if (!check(delta_drm_info(0, &info) == 1 && info.width == 1280u &&
+               info.height == 1024u && info.current_fb == 1u &&
                info.fb_count == 1u,
-               "restore: final 1024x768 console state"))
+               "restore: final 1280x1024 console state"))
         return -1;
     say_pair("DRM RESTORE: ok mode=", info.width, "x", info.height,
              " active=1 fb_count=1\n");
@@ -189,8 +189,8 @@ static int run_full(void)
     say("drmtest: DRM/KMS card0 direct GPU, modeset, flip, buffers\n");
 
     if (!check(delta_drm_info(0, &info) == 1, "info card0") ||
-        !check(info.width == 1024u && info.height == 768u &&
-               info.bpp == 32u && info.pitch == 4096u &&
+        !check(info.width == 1280u && info.height == 1024u &&
+               info.bpp == 32u && info.pitch == 5120u &&
                info.current_fb == 1u && info.fb_count == 1u,
                "initial mode and console fb") ||
         !check(info.driver[0] != '\0' && info.name[0] != '\0',
@@ -208,40 +208,40 @@ static int run_full(void)
                    mode.pitch == mode.width * 4u && mode.refresh != 0u,
                    "mode entry"))
             continue;
-        if (mode.width == 1024u && mode.height == 768u &&
+        if (mode.width == 1280u && mode.height == 1024u &&
             (mode.flags & DRM_MODE_PREFERRED))
             found_preferred = 1;
         if (mode.width == 800u && mode.height == 600u)
             found_800 = 1;
     }
-    check(found_preferred, "preferred 1024x768 present");
+    check(found_preferred, "preferred 1280x1024 present");
     check(found_800, "800x600 mode present");
     check(delta_drm_mode_get(0, 999, &mode) == 0, "invalid mode index rejected");
 
     /* Buffer management: два буфера, проверка геометрии и выравнивания. */
-    if (!check(delta_drm_fb_create(0, 1024, 768, 32, info.format, &id2) == 0 &&
-               delta_drm_fb_create(0, 1024, 768, 32, info.format, &id3) == 0 &&
+    if (!check(delta_drm_fb_create(0, 1280, 1024, 32, info.format, &id2) == 0 &&
+               delta_drm_fb_create(0, 1280, 1024, 32, info.format, &id3) == 0 &&
                id2 != id3 && id2 != 1u && id3 != 1u,
                "create two scanout buffers"))
         return 1;
     check(delta_drm_fb_create(0, 800, 600, 32, info.format, &id2) < 0,
           "wrong geometry rejected");
-    check(delta_drm_fb_create(0, 1024, 768, 16, info.format, &id2) < 0,
+    check(delta_drm_fb_create(0, 1280, 1024, 16, info.format, &id2) < 0,
           "wrong bpp rejected");
-    check(delta_drm_fb_create(0, 1024, 768, 32, info.format ^ 1u, &id2) < 0,
+    check(delta_drm_fb_create(0, 1280, 1024, 32, info.format ^ 1u, &id2) < 0,
           "wrong format rejected");
     if (!check(delta_drm_fb_info(0, id2, &a) == 1 &&
                delta_drm_fb_info(0, id3, &b) == 1,
                "fb info"))
         return 1;
-    check(a.width == 1024u && a.height == 768u && a.bpp == 32u &&
-          a.pitch == 4096u && a.format == info.format &&
-          a.size >= 1024u * 768u * 4u &&
+    check(a.width == 1280u && a.height == 1024u && a.bpp == 32u &&
+          a.pitch == 5120u && a.format == info.format &&
+          a.size >= 1280u * 1024u * 4u &&
           (a.offset % 4096u) == 0u && (a.offset % a.pitch) == 0u &&
           (a.phys_lo != 0 || a.phys_hi != 0) && a.owner != 0u &&
           (a.flags & DRM_FB_SCANOUT),
           "first buffer geometry/phys/owner");
-    check(b.width == 1024u && b.height == 768u && b.size >= 1024u * 768u * 4u &&
+    check(b.width == 1280u && b.height == 1024u && b.size >= 1280u * 1024u * 4u &&
           (b.offset % 4096u) == 0u && (b.offset % b.pitch) == 0u &&
           (b.offset >= a.offset + a.size || a.offset >= b.offset + b.size),
           "second buffer does not overlap first");
@@ -284,7 +284,7 @@ static int run_full(void)
     check(delta_drm_info(0, &info2) == 1 && info2.fb_count == 1u,
           "fb_count after cleanup");
 
-    /* Mode setting: 800x600 с новым буфером, затем возврат 1024x768. */
+    /* Mode setting: 800x600 с новым буфером, затем возврат 1280x1024. */
     mode_sets = info2.mode_sets;
     check(delta_drm_set_mode(0, 777, 444, 32) < 0, "unsupported mode rejected");
     check(delta_drm_set_mode(0, 800, 600, 24) < 0, "unsupported bpp rejected");
@@ -314,15 +314,15 @@ static int run_full(void)
               "unmap 800x600 fb");
     }
     check(delta_drm_fb_destroy(0, id2) == 0, "destroy 800x600 fb");
-    if (!check(delta_drm_set_mode(0, 1024, 768, 32) == 0,
-               "restore mode 1024x768"))
+    if (!check(delta_drm_set_mode(0, 1280, 1024, 32) == 0,
+               "restore mode 1280x1024"))
         return 1;
-    check(delta_drm_info(0, &info2) == 1 && info2.width == 1024u &&
-          info2.height == 768u && info2.pitch == 4096u &&
+    check(delta_drm_info(0, &info2) == 1 && info2.width == 1280u &&
+          info2.height == 1024u && info2.pitch == 5120u &&
           info2.fb_count == 1u && info2.current_fb == 1u &&
-          info2.mode_sets == mode_sets + 2u, "final info 1024x768");
-    check(vga_screen_cols() == 85u && vga_screen_rows() == 32u,
-          "console reinitialized for 1024x768");
+          info2.mode_sets == mode_sets + 2u, "final info 1280x1024");
+    check(vga_screen_cols() == 96u && vga_screen_rows() == 42u,
+          "console reinitialized for 1280x1024");
 
     if (fails) {
         say("DRM TEST: FAIL\n");
@@ -819,19 +819,19 @@ static int run_wmrestore(void)
     struct sys_drm_info info;
 
     wm_cleanup_all();
-    if (!check(delta_drm_set_mode(0, 1024, 768, 32) == 0,
-               "wmrestore: set mode 1024x768"))
+    if (!check(delta_drm_set_mode(0, 1280, 1024, 32) == 0,
+               "wmrestore: set mode 1280x1024"))
         return 1;
-    if (!check(delta_drm_info(0, &info) == 1 && info.width == 1024u &&
-               info.height == 768u && info.current_fb == 1u &&
+    if (!check(delta_drm_info(0, &info) == 1 && info.width == 1280u &&
+               info.height == 1024u && info.current_fb == 1u &&
                info.fb_count == 1u,
-               "wmrestore: final 1024x768 console state"))
+               "wmrestore: final 1280x1024 console state"))
         return 1;
     if (fails) {
         say("DRM WM RESTORE: FAIL\n");
         return 1;
     }
-    say("DRM WM RESTORE: ok mode=1024x768\n");
+    say("DRM WM RESTORE: ok mode=1280x1024\n");
     return 0;
 }
 

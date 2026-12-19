@@ -65,6 +65,13 @@ SYSTEM_COMPOSITOR_STAMP := $(SYSTEM_COMPOSITOR_BUILD_DIR)/package.stamp
 ETC_DRIVERS_CONF := $(SRC_DIR)/etc/drivers.conf
 SYSTEM_FONTS_DIR := $(SRC_DIR)/assets/fonts
 SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt
+SYSTEM_METEORIT_SRC := $(SRC_DIR)/system/meteorit
+SYSTEM_METEORIT_DIR := $(BUILD_DIR)/system/meteorit
+SYSTEM_METEORIT_BUILD := $(BUILD_DIR)/meteorit
+SYSTEM_METEORIT_LIB := $(SYSTEM_METEORIT_DIR)/lib/libmeteorit.a
+SYSTEM_GRAPHICS_LIB := $(SYSTEM_METEORIT_DIR)/lib/libGL.a
+SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/package.stamp
+SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/mgl.o
 USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF),$(APP_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
@@ -84,6 +91,7 @@ NASM         := nasm
 CC           := gcc
 LD           := ld
 OBJCOPY      := objcopy
+AR           := ar
 DD           := dd
 QEMU         := qemu-system-x86_64
 QEMU_MEM     ?= 4096
@@ -118,7 +126,7 @@ PROG_CFLAGS  := -m64 -ffreestanding -nostdlib -Os \
                 -Wall -Wextra \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/drivers/filesystem \
                 -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(SRC_DIR)/drivers/filesystem/ntfs/shim \
-                -I$(SRC_DIR)/drivers/common -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER
+                -I$(SRC_DIR)/drivers/common -I$(SRC_DIR)/system/meteorit/include -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER
 
 # Дополнительный образ данных: make run DATA_IMAGE=/path/to/disk.img
 # Запятые внутри -drive нельзя помещать непосредственно в функцию $(if ...).
@@ -317,7 +325,7 @@ $(KERNEL_DIR)/fshelp.o: $(SRC_DIR)/drivers/filesystem/ntfs/fshelp.c $(NTFS_SHIM_
 $(KERNEL_DIR)/grub_shim.o: $(SRC_DIR)/drivers/filesystem/ntfs/shim/grub_shim.c $(SRC_DIR)/drivers/filesystem/block.h $(NTFS_SHIM_H) | $(KERNEL_DIR)
 	$(CC) $(NTFS_CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(VFS_O): $(VFS_C) $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
@@ -409,7 +417,7 @@ $(RINGPOLICY_O): $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $
 $(SMP_O): $(SMP_C) $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h | $(KERNEL_DIR)
+$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(THREAD_O): $(THREAD_C) $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
@@ -501,7 +509,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -696,6 +704,9 @@ test-input-evdev-qemu:
 
 test-scrollback-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_scrollback_qemu.py
+
+test-shell-gl-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_shell_gl_qemu.py
 
 test-keyinput: $(BUILD_DIR)/keyinput-test
 	$<
@@ -913,11 +924,11 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/input.h $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/gdt.h $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/input.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/gdt.h $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(SHELL_O): $(SHELL_C) $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
+$(SHELL_O): $(SHELL_C) $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling shell.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -983,7 +994,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating FAT32 disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -1025,16 +1036,17 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYST
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$volume" "$(BUILD_DIR)/system/drivers"; \
 	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$volume" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
+	    sh "$(SRC_DIR)/tools/install_meteorit.sh" "$$volume" "$(SYSTEM_METEORIT_DIR)"; \
 	    mv "$$img" "$@"
 	@echo "Образ диска создан: $@"
 
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1056,7 +1068,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -1092,13 +1104,14 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DR
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img@@1048576" "$(BUILD_DIR)/system/drivers"; \
 	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$img@@1048576" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
+	    sh "$(SRC_DIR)/tools/install_meteorit.sh" "$$img@@1048576" "$(SYSTEM_METEORIT_DIR)"; \
 	    mv "$$img" "$@"
 	@echo "UEFI GPT/ESP-образ создан: $@"
 
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
@@ -1132,6 +1145,7 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img" "$(BUILD_DIR)/system/drivers"; \
 	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$img" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
+	    sh "$(SRC_DIR)/tools/install_meteorit.sh" "$$img" "$(SYSTEM_METEORIT_DIR)"; \
 	    mv "$$img" "$@"
 	@echo "EFI-образ для ISO создан: $@"
 
@@ -1209,6 +1223,49 @@ drivers: $(SYSTEM_DRIVER_TARGETS)
 
 test-driver-packages: $(TEST_DRIVER_TARGETS)
 	@echo "📦 Тестовые пакеты драйверов собраны: $(TEST_DRIVER_TARGETS)"
+
+# =============================================================================
+# Meteorit: /system/meteorit (unified API + OpenGL/MGL + headers + docs)
+$(SYSTEM_METEORIT_BUILD)/dgl.o: $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
+$(SYSTEM_METEORIT_BUILD)/glu.o: $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
+$(SYSTEM_METEORIT_BUILD)/meteorit.o: $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
+$(SYSTEM_METEORIT_BUILD)/mgl.o: $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
+$(SYSTEM_METEORIT_BUILD):
+	@mkdir -p $@
+
+$(SYSTEM_GRAPHICS_LIB): $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o | $(SYSTEM_METEORIT_DIR)/lib
+	@echo "📚 Archiving libGL.a..."
+	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o
+
+$(SYSTEM_METEORIT_LIB): $(SYSTEM_METEORIT_OBJS) | $(SYSTEM_METEORIT_DIR)/lib
+	@echo "📚 Archiving libmeteorit.a..."
+	$(AR) rcs $@ $(SYSTEM_METEORIT_OBJS)
+
+$(SYSTEM_METEORIT_DIR)/lib $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src $(SYSTEM_METEORIT_DIR)/mesa:
+	@mkdir -p $@
+
+$(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/README.md $(wildcard $(SYSTEM_METEORIT_SRC)/mesa/include/GL/*.h $(SYSTEM_METEORIT_SRC)/mesa/include/KHR/*.h $(SYSTEM_METEORIT_SRC)/mesa/*) $(MAKEFILE_DIR)/Makefile | $(SYSTEM_METEORIT_DIR)/lib $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src $(SYSTEM_METEORIT_DIR)/mesa
+	@cp $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_DIR)/include/GL/
+	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_DIR)/include/meteorit/
+	@cp $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_DIR)/src/
+	@cp -R $(SYSTEM_METEORIT_SRC)/mesa/. $(SYSTEM_METEORIT_DIR)/mesa/
+	@cp $(SYSTEM_METEORIT_SRC)/README.md $(SYSTEM_METEORIT_DIR)/README.md
+	@touch $@
+
+.PHONY: graphics meteorit
+graphics meteorit: $(SYSTEM_METEORIT_STAMP)
+	@echo "📦 Подсистема Meteorit собрана: $(SYSTEM_METEORIT_DIR)"
+
+test-gl-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_gl_qemu.py
 
 # =============================================================================
 # Programs: separate user-space ELFs in programs/ (унифицированная сборка)
@@ -1388,6 +1445,7 @@ help:
 	@echo "  test-wayland      - Host-тест Wayland-протокола (4.2.1/4.2.2): wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell"
 	@echo "  test-wayland-qemu - Проверка Wayland-слоя и /programs/debug/testmenu.elf waylandtest в QEMU"
 	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
+	@echo "  test-shell-gl-qemu - Проверка OpenGL-рендера shell: статус, текст, курсор и прокрутка в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
 	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"
 	@echo "  test-shell-commands-qemu - Проверка lsblk/lsusb/cp/mv/rename/dmesg и help shell"

@@ -1800,6 +1800,21 @@ void syscall_dispatch(struct syscall_regs *regs)
         status_poll();
         ret = (uint32_t)mouse_take_wheel();
         break;
+    case SYS_VGA_SHADOW_MODE:
+        vga_set_shadow_mode((int)a1);
+        ret = 0;
+        break;
+    case SYS_SCREEN_SNAPSHOT: {
+        uint32_t cap = (uint32_t)a2;
+        if (cap > 131072u)
+            cap = 131072u;
+        if (a1 && cap > 0 && !is_user_ptr_writable((void *)(uintptr_t)a1, cap)) {
+            ret = 0;
+            break;
+        }
+        ret = vga_screen_snapshot((void *)(uintptr_t)a1, cap);
+        break;
+    }
     case SYS_SCROLL:
         ret = (uint32_t)vga_scrollback((int)a1);
         break;

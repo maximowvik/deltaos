@@ -33,7 +33,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `efi.h`, `pm32.S`; загрузка `/system/KERNEL.BIN` из ESP, GOP, ExitBootServices.
 - [Legacy BIOS bootloader](1.1.2-legacy-bootloader.md) — MBR→VBR→FAT32
   и El Torito ISO; текстовый старт 80×25 (`boot/vbe.asm`), переключение
-  в VBE 1024×748/1024×768 в ядре (`kernel/vbe.c`, `kernel/vbe_tramp.asm`),
+  в VBE 1280×1024 (fallback 1024×768) в ядре (`kernel/vbe.c`, `kernel/vbe_tramp.asm`),
   E820/RSDP (`boot/biosinfo.asm`).
 - [Переход в long mode](1.1.2-protected-mode.md) — BIOS/ISO:
   `boot/longmode.asm` (4-уровневые таблицы по `0x100000`, `EFER.LME`,
@@ -332,7 +332,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 ## Внешние драйверы QEMU (видео и аудио)
 
 - [Внешние драйверы QEMU](2.3.3-qemu-drivers.md) — `drivers/gpu/qemu-vga/`
-  (QEMU std VGA / Bochs VBE 1024x768x32, `SYS_DRV_FB_GET/SET`, MMIO) и
+  (QEMU std VGA / Bochs VBE 1280x1024x32, `SYS_DRV_FB_GET/SET`, MMIO) и
   `drivers/audio/qemu-ac97/` (Intel 82801AA AC'97, PCI bus master DMA,
   48 кГц stereo S16); syscall `SYS_DRV_PCI_*`, `SYS_DRV_IO_*`,
   `SYS_DRV_MMIO_MAP`, `SYS_DRV_DMA_ALLOC`, `SYS_DRV_FB_*` только для
@@ -344,7 +344,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 - [Внешние драйверы VirtualBox](2.3.4-vbox-drivers.md) —
   `drivers/virt/vboxguest/` (PCI `80EE:CAFE`, проверка `vmmdev_memory`,
   `VMMDEVREQ_GET_HOST_VERSION`) и `drivers/gpu/vboxvideo/` (PCI
-  `80EE:BEEF`, BAR0 framebuffer, VBE 1024x768x32); при отсутствии
+  `80EE:BEEF`, BAR0 framebuffer, VBE 1280x1024x32); при отсутствии
   устройства оба сообщают `device not present`; QEMU+VirtualBox-тест
   `make test-vbox-drivers`.
 
@@ -393,7 +393,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `SYS_DRM_INFO/MODE_GET/SET_MODE/FB_CREATE/FB_DESTROY/FB_INFO/FB_MAP/FB_UNMAP/FLIP`
   (155–163), пул VRAM-буферов с выравниванием по странице и `pitch`,
   прямой доступ к GPU-памяти из user-space через mapping, переключение
-  режимов `640x480/800x600/1024x768/1280x720/1280x1024` и аппаратный
+  режимов `640x480/800x600/1024x768/1280x720/1280x1024` (максимальный 1280x1024 применяется при старте) и аппаратный
   page flip через VBE `Y_OFFSET`; автозагрузка внешнего пакета
   `/system/drivers/drm-kms/` (`/etc/drivers.conf`, `delta-driver`),
   команда `drm`, suite `drmtest` и QEMU-тест `make test-drm-qemu`.
@@ -552,7 +552,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 по физическому `0x5000`; валидность — проверка `magic == 0x53724572`.
 Графика: BIOS-загрузчик оставляет текстовый режим 80×25 и `fb.addr==0`;
 ядро (`kernel/kernel.c`) после инициализации и до shell переключает BIOS-VBE
-на 1024×748 (если режим есть) или на стандартный 1024×768x32/8.
+на 1280×1024x32 (fallback 1024×768x32/8).
 На UEFI GOP framebuffer уже задан загрузчиком (`fb.addr!=0`, `bpp=32`).
 `fb_format` читается для 32 bpp.
 Поля `total_memory` (байты), `rsdp_addr`, `tables_phys`,
@@ -634,10 +634,10 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-driverpkg-qemu` | `tests/test_driverpkg_qemu.py` | QEMU: `/system/drivers/<name>/` — системные `qemu-vga`/`qemu-ac97` + `okdrv`/`badcall`/`crashdrv`, legacy `manifest.json`, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов (7 сценариев) |
 | `make test-video-audio-qemu` | `tests/test_video_audio_qemu.py` | QEMU: `qemu-vga` Bochs VBE 1024x768x32 + MMIO write test, `qemu-ac97` DMA PCM Out 48 кГц и ненулевой WAV; сценарий без AC'97 |
 | `make test-audio-drivers` | `tests/test_audio_drivers_qemu.py` | QEMU: `intel-hda` (`hda-output`, 48 кГц, WAV), `ES1370` (ветка `es1371`, 44.1 кГц, WAV) и `sb16` (8-bit DMA, WAV) |
-| `make test-vbox-drivers` | `tests/test_vbox_drivers.py` | QEMU без устройств VirtualBox (`vboxguest`/`vboxvideo` → `device not present`) и реальная VirtualBox VM: маркеры `VBOXGUEST ready` и `VBOXVIDEO ready ... set=ok mode=1024x768 bpp=32` |
+| `make test-vbox-drivers` | `tests/test_vbox_drivers.py` | QEMU без устройств VirtualBox (`vboxguest`/`vboxvideo` → `device not present`) и реальная VirtualBox VM: маркеры `VBOXGUEST ready` и `VBOXVIDEO ready ... set=ok mode=1280x1024 bpp=32` |
 | `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxmodtest` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
 | `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxtypetest` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
-| `make test-drm-qemu` | `tests/test_drm_qemu.py` | QEMU: DRM/KMS card0 — режимы и caps, пул VRAM-буферов, прямой map-доступ, modeset 800x600→1024x768 по screendump, page flip зелёного VRAM-буфера и возврат консоли |
+| `make test-drm-qemu` | `tests/test_drm_qemu.py` | QEMU: DRM/KMS card0 — режимы и caps, пул VRAM-буферов, прямой map-доступ, modeset 800x600→1280x1024 по screendump, page flip зелёного VRAM-буфера и возврат консоли |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
 Все тесты — только stdlib Python; `QEMU`/`QEMU_X64` и `TIMEOUT_SCALE`
@@ -646,3 +646,5 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 - [Внешние драйверы CD/DVD и USB (2.3.6)](2.3.6-usb-and-cd-drivers.md)
 
 - [Внешние драйверы файловых систем (2.3.7)](2.3.7-fs-drivers.md)
+
+- [4.4. Графическая подсистема Meteorit и OpenGL/MGL](4.4-opengl.md)

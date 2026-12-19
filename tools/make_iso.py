@@ -173,6 +173,149 @@ def plain_iso_name(filename, used):
         number += 1
 
 
+def plain_iso_dir_name(name, used):
+    """ISO9660 plain 8.3 идентификатор каталога (без ;1)."""
+    clean = "".join(
+        c if (c.isalnum() or c == "_") else "_" for c in name.upper()
+    ) or "_"
+    base = clean[:8]
+    number = 0
+    while True:
+        suffix = "" if number == 0 else str(number)
+        candidate = (base[: 8 - len(suffix)] + suffix) or "_"
+        if candidate not in used:
+            used.add(candidate)
+            return candidate.encode("ascii")
+        number += 1
+
+
+def build_iso_tree(files):
+    """Собрать дерево каталогов из списка (относительный путь, данные)."""
+    root = {"files": {}, "dirs": {}}
+    for rel, data in files or []:
+        if not rel or rel.startswith("/") or "\\" in rel:
+            raise ValueError(f"недопустимый относительный путь: {rel!r}")
+        parts = rel.split("/")
+        if any(not p or p in (".", "..") for p in parts):
+            raise ValueError(f"недопустимый относительный путь: {rel!r}")
+        try:
+            rel.encode("ascii")
+        except UnicodeEncodeError:
+            raise ValueError(f"путь не ASCII: {rel!r}")
+        node = root
+        for part in parts[:-1]:
+            node = node["dirs"].setdefault(
+                part, {"files": {}, "dirs": {}}
+            )
+        leaf = parts[-1]
+        if leaf in node["files"] or leaf in node["dirs"]:
+            raise ValueError(f"дубликат файла в дереве: {rel!r}")
+        node["files"][leaf] = data
+    return root
+
+
+def prepare_iso_tree(node):
+    """Назначить plain/Joliet имена и отсортировать записи узла."""
+    used_plain = set()
+    entries = []
+    for name, data in sorted(node["files"].items()):
+        entries.append({
+            "kind": "file",
+            "name": name,
+            "plain": plain_iso_name(name, used_plain),
+            "data": data,
+        })
+    for name, child in sorted(node["dirs"].items()):
+        entries.append({
+            "kind": "dir",
+            "name": name,
+            "plain": plain_iso_dir_name(name, used_plain),
+            "child": child,
+        })
+        prepare_iso_tree(child)
+    entries.sort(key=lambda item: item["name"])
+    node["entries"] = entries
+
+
+def tree_dir_sizes(node, date7):
+    """Посчитать размеры каталогов дерева (и классического, и Joliet)."""
+    plain = [
+        directory_record(0, SECTOR, 2, b"\x00", date7),
+        directory_record(0, SECTOR, 2, b"\x01", date7),
+    ]
+    joliet = [
+        directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+        directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+    ]
+    for entry in node["entries"]:
+        if entry["kind"] == "file":
+            size = len(entry["data"])
+            flags = 0
+        else:
+            tree_dir_sizes(entry["child"], date7)
+            size = SECTOR
+            flags = 2
+        plain.append(
+            directory_record(0, size, flags, entry["plain"], date7)
+        )
+        joliet.append(
+            directory_record(0, size, flags, ucs2be(entry["name"]), date7)
+        )
+    node["plain_size"] = len(pack_directory(plain))
+    node["joliet_size"] = len(pack_directory(joliet))
+
+
+def tree_dir_bytes(node, parent_plain, parent_plain_size,
+                   parent_joliet, parent_joliet_size, date7):
+    """Сформировать байты всех каталогов дерева после выделения extent'ов."""
+    plain = [
+        directory_record(node["plain_lba"], node["plain_size"], 2,
+                         b"\x00", date7),
+        directory_record(parent_plain, parent_plain_size, 2, b"\x01", date7),
+    ]
+    joliet = [
+        directory_record(node["joliet_lba"], node["joliet_size"], 2,
+                         b"\x00\x00", date7),
+        directory_record(parent_joliet, parent_joliet_size, 2,
+                         b"\x00\x01", date7),
+    ]
+    for entry in node["entries"]:
+        if entry["kind"] == "file":
+            extent = entry["extent"]
+            size = len(entry["data"])
+            flags = 0
+        else:
+            child = entry["child"]
+            extent = child["plain_lba"]
+            size = child["plain_size"]
+            flags = 2
+        plain.append(directory_record(extent, size, flags,
+                                      entry["plain"], date7))
+        if entry["kind"] == "file":
+            extent = entry["extent"]
+            size = len(entry["data"])
+            flags = 0
+        else:
+            child = entry["child"]
+            extent = child["joliet_lba"]
+            size = child["joliet_size"]
+            flags = 2
+        joliet.append(directory_record(extent, size, flags,
+                                       ucs2be(entry["name"]), date7))
+    plain_bytes = pack_directory(plain)
+    joliet_bytes = pack_directory(joliet)
+    if len(plain_bytes) != node["plain_size"] or \
+       len(joliet_bytes) != node["joliet_size"]:
+        raise ValueError("размер каталога дерева изменился при сборке")
+    result = [(node, plain_bytes, joliet_bytes)]
+    for entry in node["entries"]:
+        if entry["kind"] == "dir":
+            result.extend(tree_dir_bytes(
+                entry["child"], node["plain_lba"], node["plain_size"],
+                node["joliet_lba"], node["joliet_size"], date7))
+    return result
+
+
 def pack_directory(records):
     """Упаковать записи каталога в сектора без пересечения границы сектора."""
     sectors = []
@@ -347,7 +490,8 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               debug_programs=None, system_shell=None, system_driver=None,
               drivers_conf=None, system_fonts=None, driver_packages=None,
-              system_boot_files=None, compositor_files=None):
+              system_boot_files=None, compositor_files=None,
+              graphics_files=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -632,6 +776,37 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         comp_joliet_lba = next_sector
         next_sector += comp_joliet_size // SECTOR
 
+    # Дерево /system/meteorit (include/GL/*.h, src/*.c, lib/libGL.a, ...):
+    # вложенные каталоги, поэтому раскладывается рекурсивно.
+    graphics_root = None
+    graphics_dir_blocks = []
+    if graphics_files:
+        graphics_root = build_iso_tree(graphics_files)
+        prepare_iso_tree(graphics_root)
+
+        def alloc_tree_file_extents(node):
+            nonlocal next_sector
+            for entry in node["entries"]:
+                if entry["kind"] == "file":
+                    entry["extent"] = next_sector
+                    next_sector += (len(entry["data"]) + SECTOR - 1) // SECTOR
+                else:
+                    alloc_tree_file_extents(entry["child"])
+
+        def alloc_tree_dir_extents(node):
+            nonlocal next_sector
+            node["plain_lba"] = next_sector
+            next_sector += node["plain_size"] // SECTOR
+            node["joliet_lba"] = next_sector
+            next_sector += node["joliet_size"] // SECTOR
+            for entry in node["entries"]:
+                if entry["kind"] == "dir":
+                    alloc_tree_dir_extents(entry["child"])
+
+        alloc_tree_file_extents(graphics_root)
+        tree_dir_sizes(graphics_root, date7)
+        alloc_tree_dir_extents(graphics_root)
+
     efi_lba = None
     if efi_image is not None:
         efi_lba = next_sector
@@ -702,6 +877,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     has_fonts = bool(font_entries)
     has_drv = bool(drv_entries)
     has_comp = bool(comp_entries)
+    has_gfx = graphics_root is not None
     dummy_system_plain = [
         directory_record(0, SECTOR, 2, b"\x00", date7),
         directory_record(0, SECTOR, 2, b"\x01", date7),
@@ -743,6 +919,13 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         )
         dummy_system_joliet.append(
             directory_record(0, SECTOR, 2, ucs2be("compositor"), date7)
+        )
+    if has_gfx:
+        dummy_system_plain.append(
+            directory_record(0, SECTOR, 2, b"METEORIT", date7)
+        )
+        dummy_system_joliet.append(
+            directory_record(0, SECTOR, 2, ucs2be("meteorit"), date7)
         )
     system_plain_lba = next_sector
     system_plain_size = len(pack_directory(dummy_system_plain))
@@ -942,6 +1125,17 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             directory_record(comp_joliet_lba, comp_joliet_size, 2,
                              ucs2be("compositor"), date7)
         )
+    if has_gfx:
+        system_plain_records.append(
+            directory_record(graphics_root["plain_lba"],
+                             graphics_root["plain_size"], 2,
+                             b"METEORIT", date7)
+        )
+        system_joliet_records.append(
+            directory_record(graphics_root["joliet_lba"],
+                             graphics_root["joliet_size"], 2,
+                             ucs2be("meteorit"), date7)
+        )
     if has_boot:
         system_plain_records.append(
             directory_record(boot_plain_lba, boot_plain_size, 2,
@@ -953,6 +1147,10 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         )
     system_plain_bytes = pack_directory(system_plain_records)
     system_joliet_bytes = pack_directory(system_joliet_records)
+    if has_gfx:
+        graphics_dir_blocks = tree_dir_bytes(
+            graphics_root, system_plain_lba, system_plain_size,
+            system_joliet_lba, system_joliet_size, date7)
 
     boot_plain_bytes = b""
     boot_joliet_bytes = b""
@@ -1187,6 +1385,13 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         put_sector(comp_joliet_lba, comp_joliet_bytes)
         for _, _, data, ext in comp_entries:
             put_sector(ext, data)
+    if has_gfx:
+        for node, plain_bytes, joliet_bytes in graphics_dir_blocks:
+            put_sector(node["plain_lba"], plain_bytes)
+            put_sector(node["joliet_lba"], joliet_bytes)
+            for entry in node["entries"]:
+                if entry["kind"] == "file":
+                    put_sector(entry["extent"], entry["data"])
     if has_programs:
         put_sector(plain_dir_lba, plain_prog_bytes)
         put_sector(joliet_dir_lba, joliet_prog_bytes)
@@ -1246,6 +1451,12 @@ def main(argv=None):
         "--compositor-dir",
         default=None,
         help="каталог файлов композитора (*.elf, *.dsys, *.drv) для /system/compositor",
+    )
+    parser.add_argument(
+        "--meteorit-dir",
+        default=None,
+        help="каталог графической библиотеки (с вложенными каталогами) "
+             "для /system/meteorit",
     )
     parser.add_argument(
         "--system-boot-file",
@@ -1331,6 +1542,16 @@ def main(argv=None):
                 if not f.is_file() or f.name == "package.stamp":
                     continue
                 compositor_files.append((f.name, f.read_bytes()))
+        graphics_files = []
+        if args.meteorit_dir:
+            gfx_root = Path(args.meteorit_dir)
+            if not gfx_root.is_dir():
+                return fail(f"--meteorit-dir: нет каталога {gfx_root}")
+            for f in sorted(p for p in gfx_root.rglob("*") if p.is_file()):
+                if f.name == "package.stamp":
+                    continue
+                rel = f.relative_to(gfx_root).as_posix()
+                graphics_files.append((rel, f.read_bytes()))
         programs = []
         for program_path in args.program:
             path = Path(program_path)
@@ -1346,7 +1567,7 @@ def main(argv=None):
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
                         debug_programs, system_shell, system_driver,
                         drivers_conf, system_fonts, driver_packages,
-                        system_boot_files, compositor_files)
+                        system_boot_files, compositor_files, graphics_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

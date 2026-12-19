@@ -11,11 +11,11 @@
 Внешние пакеты:
 
 - `drivers/gpu/qemu-vga/` — QEMU std VGA (`1234:1111`), Bochs VBE:
-  выставляет 1024x768x32, передаёт framebuffer ядру через
+  выставляет максимальный режим 1280x1024x32, передаёт framebuffer ядру через
   `SYS_DRV_FB_SET`, проверяет MMIO-запись. Документация:
   `Documents/os/2.3.3-qemu-drivers.md`.
 - `drivers/gpu/vboxvideo/` — Oracle VirtualBox VBoxVideo (`80EE:BEEF`):
-  VBE-режим 1024x768x32, framebuffer из BAR0 через `SYS_DRV_FB_SET`.
+  VBE-режим 1280x1024x32 (максимальный режим системы), framebuffer из BAR0 через `SYS_DRV_FB_SET`.
   Документация: `Documents/os/2.3.4-vbox-drivers.md`.
 - `drivers/gpu/drm-kms/` — внешний DRM/KMS-сервис `drm-kms` (Bochs VBE
   modeset/page flip, пул VRAM-буферов, IPC-RPC с `kernel/drm_rpc.h`).

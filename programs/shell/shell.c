@@ -6,6 +6,7 @@
  * kernel backend through SYS_SHELL_INIT / SYS_SHELL_CMD so every existing
  * command keeps working. The mouse wheel scrolls the console history. */
 #include "libdelta.h"
+#include "shell_gl.h"
 
 #define SHELL_CMD_MAX 128
 #define SHELL_HISTORY_MAX 10
@@ -107,6 +108,8 @@ static void sh_prompt(void)
         prompt[n++] = suffix[i];
     prompt[n] = '\0';
     delta_vga_print(prompt);
+    if (shgl_active())
+        shgl_redraw_now();
     delta_serial_print(prompt);
     delta_get_cursor(&cmd_origin_x, &cmd_origin_y);
     cmd_drawn = 0;
@@ -264,20 +267,57 @@ static void sh_insert_char(char c)
     sh_serial_char(c);
 }
 
+static int sh_is_elf_command(const char *cmd)
+{
+    unsigned n = 0;
+    if (!cmd) return 0;
+    while (cmd[n] == ' ' || cmd[n] == '\t') ++n;
+    if (cmd[n] == '>') return 1;
+    {
+        const char *p = cmd + n;
+        unsigned k = 0;
+        while (p[k] && p[k] != ' ' && p[k] != '\t') ++k;
+        if (k == 12 && p[0] == 'd' && p[1] == 'e' && p[2] == 'l' &&
+            p[3] == 't' && p[4] == 'a' && p[5] == '-' && p[6] == 'd' &&
+            p[7] == 'r' && p[8] == 'i' && p[9] == 'v' && p[10] == 'e' &&
+            p[11] == 'r')
+            return 1;
+        if (k == 14 && p[0] == 's' && p[1] == 'e' && p[2] == 't' &&
+            p[3] == '-' && p[4] == 'r' && p[5] == 'e' && p[6] == 's' &&
+            p[7] == 'o' && p[8] == 'l' && p[9] == 'u' && p[10] == 't' &&
+            p[11] == 'i' && p[12] == 'o' && p[13] == 'n')
+            return 1;
+    }
+    n = 0;
+    while (cmd[n] && cmd[n] != ' ' && cmd[n] != '\t') ++n;
+    if (n >= 2 && cmd[0] == '.' && cmd[1] == '/') return 1;
+    return n >= 4 && cmd[n - 4] == '.' && cmd[n - 3] == 'e' &&
+           cmd[n - 2] == 'l' && cmd[n - 1] == 'f';
+}
+
 static void sh_handle_key(int key)
 {
     /* PageUp/PageDown scroll the console history (like the mouse wheel). */
     if (key == KEY_PGUP) {
-        (void)delta_scroll(3);
+        if (shgl_active())
+            shgl_scroll_add(3);
+        else
+            (void)delta_scroll(3);
         return;
     }
     if (key == KEY_PGDN) {
-        (void)delta_scroll(-3);
+        if (shgl_active())
+            shgl_scroll_add(-3);
+        else
+            (void)delta_scroll(-3);
         return;
     }
 
     /* Any other keystroke returns the console view to live output. */
-    (void)delta_scroll(0);
+    if (shgl_active())
+        shgl_scroll_reset();
+    else
+        (void)delta_scroll(0);
 
     if (key == '\n' || key == '\r') {
         cmd_line[cmd_len] = '\0';
@@ -286,8 +326,19 @@ static void sh_handle_key(int key)
         if (cmd_overflow) {
             sh_out("Command too long; not executed.\n");
         } else {
+            int gl = shgl_active();
+            int external = sh_is_elf_command(cmd_line);
             sh_history_add(cmd_line);
+            if (gl && external) shgl_suspend();
             delta_shell_cmd(cmd_line);
+            cmd_len = 0;
+            cmd_pos = 0;
+            cmd_overflow = 0;
+            cmd_history_pos = -1;
+            cmd_draft[0] = '\0';
+            if (gl && external) shgl_resume();
+            sh_prompt();
+            return;
         }
         cmd_len = 0;
         cmd_pos = 0;
@@ -337,18 +388,26 @@ static void sh_handle_key(int key)
 
 int delta_main(unsigned drive)
 {
+    int gl;
     (void)drive;
     delta_shell_init();
+    gl = shgl_init();
     sh_prompt();
 
     for (;;) {
         int key = keyboard_poll_key();
         int wheel;
-        if (key)
+        if (key) {
             sh_handle_key(key);
+            if (gl) shgl_invalidate();
+        }
         wheel = delta_ui_poll();
-        if (wheel)
-            (void)delta_scroll(wheel);
+        if (wheel) {
+            if (gl) shgl_scroll_add(wheel);
+            else (void)delta_scroll(wheel);
+        }
+        if (gl) shgl_tick();
+        delta_yield();
     }
     return 0;
 }

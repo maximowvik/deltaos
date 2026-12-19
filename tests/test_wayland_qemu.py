@@ -6,7 +6,7 @@ wl_display/wl_registry, wl_surface/wl_buffer, wl_shm, wl_drm, xdg_shell
 (configure/ack, title, maximize/fullscreen), xdg-decoration, wl_seat
 input events, gtk_shell and integration with the DRM/WM compositor and
 shared memory. The second run checks that cleanup leaves the DRM state
-reusable; `drmtest wmrestore` verifies mode 1024x768 and fb_count=1.
+reusable; `drmtest wmrestore` verifies mode 1280x1024 and fb_count=1.
 """
 
 import os
@@ -66,7 +66,7 @@ def run(directory):
                 check(b"FAIL:" not in out,
                       f"waylandtest run {attempt + 1} reported failure: {out!r}")
             out = guest.type_command("./testmenu.elf drmtest wmrestore")
-            check(b"DRM WM RESTORE: ok mode=1024x768" in out,
+            check(b"DRM WM RESTORE: ok mode=1280x1024" in out,
                   f"DRM state not restored after Wayland test: {out!r}")
             print("PASS: Wayland protocol layer, SHM/DRM buffers, xdg_shell, "
                   "input, decorations and gtk_shell", flush=True)

@@ -26,8 +26,8 @@ QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 PROMPT = b"deltaos> "
 PROMPT_PREFIX_RE = re.compile(rb"\[[^\[\]\r\n]*\] deltaos> $")
 CELL_HEIGHT = 24
-SCREEN_W = 1024
-SCREEN_H = 768
+SCREEN_W = 1280
+SCREEN_H = 1024
 
 
 def deadline(seconds):

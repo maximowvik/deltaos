@@ -4,14 +4,16 @@
 #include <stdint.h>
 #include "vmem.h"
 
-/* User program virtual layout (one private PDE, VM_USER_PD_INDEX = 1):
+/* User program virtual layout (private window 0x400000..ELF_VA_END):
  * code/data/BSS at 0x400000..ELF_LOAD_LIMIT, stack below ELF_STACK_TOP
- * and a dedicated fork-resume context page at ELF_CTX_PAGE. */
+ * and a dedicated fork-resume context page at ELF_CTX_PAGE. Окно 12 МиБ
+ * оставляет место для маппинга DRM-framebuffer'ов до 1280x1024x32 (5 МиБ). */
 #define ELF_PROG_BASE        0x400000u
-#define ELF_LOAD_LIMIT       0x7EE000u
-#define ELF_STACK_TOP        0x7FE000u
+#define ELF_LOAD_LIMIT       0xFEE000u
+#define ELF_STACK_TOP        0xFFE000u
 #define ELF_STACK_PAGES      16u
-#define ELF_CTX_PAGE         0x7FE000u
+#define ELF_CTX_PAGE         0xFFE000u
+#define ELF_VA_END           0x1000000u
 
 /* Load ELF32 PT_LOAD segments into a fresh user vm_space (allocating and
  * mapping every page); also maps the user stack and fork context page.
@@ -33,7 +35,7 @@ void elf_enter_user_frame(uint64_t frame_esp, uint64_t cr3, void *space);
 void elf_set_prog_args(const char *s);
 const char *elf_get_prog_args(void);
 
-/* Зарезервировать в physmem область программ (0x400000..0x800000) и
+/* Зарезервировать в physmem область программ (0x400000..0x1000000) и
  * scratch-буфер загрузчика. Вызывать после physmem_init(), но до
  * vmem_init()/heap_init(): иначе page tables или slab'ы могут попасть
  * в адреса, куда ELF-загрузчик пишет сегменты и BSS. */

@@ -50,6 +50,7 @@ typedef struct process {
     int task_id;                 /* scheduler task id (0 if not started) */
     int priority;                /* MLFQ priority for proc_start() */
     char name[PROC_NAME_MAX];
+    unsigned char system_prog; /* образ из /system (одиночный запуск) */
     proc_entry_t entry;          /* kernel entry (NULL for ELF/init) */
     void *arg;
     int is_user;                 /* isolated ELF process */

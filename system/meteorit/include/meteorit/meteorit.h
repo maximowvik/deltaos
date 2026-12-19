@@ -1,0 +1,140 @@
+#ifndef METEORIT_H
+#define METEORIT_H
+
+/* Meteorit — графическая подсистема DeltaOS.
+ *
+ * Архитектура повторяет Linux DRM/KMS без X.Org и Wayland: ядро владеет
+ * режимом экрана и VRAM (kernel/drm.c, kernel/drm_wm.c), а пользовательские
+ * приложения рисуют напрямую в DRM-буферы и композитор окон (DRM_WIN_*).
+ * Поверх этого слоя Meteorit даёт единый Win32-подобный API: дисплей ->
+ * окно -> поверхность -> контекст рисования -> события/презентация.
+ * OpenGL-совместимые функции доступны через meteorit/mgl.h (MGL) и
+ * заголовки GL/gl.h, GL/glu.h. */
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define METEORIT_VERSION_MAJOR 1u
+#define METEORIT_VERSION_MINOR 0u
+#define METEORIT_VERSION_STRING "Meteorit 1.0"
+
+/* Разрешение по умолчанию, если графический драйвер не инициализирован.
+ * При инициализированном драйвере Meteorit автоматически берёт доступное
+ * разрешение из DRM/KMS (card0). */
+#define METEORIT_FALLBACK_WIDTH      1368u
+#define METEORIT_FALLBACK_HEIGHT     768u
+#define METEORIT_FALLBACK_BPP        32u
+
+/* Флаги окна (совместимы с DRM_WIN_F_*). */
+#define METEORIT_WINDOW_DECORATED   0x0001u
+#define METEORIT_WINDOW_FULLSCREEN  0x0002u
+
+/* Флаги контекста. */
+#define METEORIT_CONTEXT_DEPTH      0x0001u
+
+/* Типы событий. */
+#define METEORIT_EVENT_NONE         0u
+#define METEORIT_EVENT_KEY          1u
+#define METEORIT_EVENT_MOUSE_MOVE   2u
+#define METEORIT_EVENT_MOUSE_BUTTON 3u
+#define METEORIT_EVENT_MOUSE_WHEEL  4u
+
+typedef struct meteorit_display MeteoritDisplay;
+typedef struct meteorit_window MeteoritWindow;
+typedef struct meteorit_context MeteoritContext;
+
+/* Публичное описание поверхности 32-битного пиксельного буфера. */
+typedef struct meteorit_surface {
+    void *pixels;          /* указатель на 32bpp буфер (DRM map/память) */
+    int width;
+    int height;
+    unsigned pitch;        /* байт на строку */
+    unsigned format;       /* 0 = 0x00RRGGBB, 1 = DRM BGR */
+} MeteoritSurface;
+
+typedef struct meteorit_display_info {
+    unsigned width;
+    unsigned height;
+    unsigned bpp;
+    unsigned pitch;
+    unsigned format;
+    unsigned max_width;
+    unsigned max_height;
+    unsigned vram_size;
+    unsigned vram_used;
+    unsigned fb_count;
+    unsigned refresh_hz;
+    unsigned mode_sets;
+    unsigned page_flips;
+    char driver[16];
+    char name[16];
+} MeteoritDisplayInfo;
+
+typedef struct meteorit_window_desc {
+    int x;
+    int y;
+    unsigned width;        /* 0 — вся ширина дисплея */
+    unsigned height;       /* 0 — вся высота дисплея */
+    unsigned flags;        /* METEORIT_WINDOW_* */
+    uint32_t background;   /* 0xAARRGGBB (0 — не заполнять) */
+    char title[32];
+} MeteoritWindowDesc;
+
+typedef struct meteorit_event {
+    unsigned type;
+    int key;               /* METEORIT_EVENT_KEY: код клавиши */
+    int x, y;              /* METEORIT_EVENT_MOUSE_* */
+    unsigned buttons;
+    int wheel;             /* METEORIT_EVENT_MOUSE_WHEEL */
+} MeteoritEvent;
+
+const char *meteorit_version(void);
+
+/* Инициализация/завершение подсистемы. Дисплей — card0 DRM/KMS. */
+int meteorit_init(MeteoritDisplay **out);
+void meteorit_shutdown(MeteoritDisplay *display);
+int meteorit_get_display_info(MeteoritDisplay *display,
+                              MeteoritDisplayInfo *out);
+int meteorit_set_mode(MeteoritDisplay *display, unsigned width,
+                      unsigned height, unsigned bpp);
+
+/* Окно: полноэкранный DRM-FB + окно композитора DRM/WM. */
+int meteorit_window_create(MeteoritDisplay *display,
+                           const MeteoritWindowDesc *desc,
+                           MeteoritWindow **out);
+void meteorit_window_destroy(MeteoritWindow *window);
+int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
+                             unsigned width, unsigned height);
+int meteorit_window_set_title(MeteoritWindow *window, const char *title);
+MeteoritSurface *meteorit_window_surface(MeteoritWindow *window);
+int meteorit_window_present(MeteoritWindow *window, unsigned frame);
+
+/* Контекст 2D/3D над поверхностью окна или пользовательским буфером. */
+MeteoritContext *meteorit_context_create(MeteoritSurface *surface,
+                                         unsigned flags);
+void meteorit_context_destroy(MeteoritContext *context);
+void meteorit_make_current(MeteoritContext *context);
+void meteorit_context_swap(MeteoritContext *context);
+void *meteorit_context_native(MeteoritContext *context); /* DGLContext* */
+
+/* Единый 2D-API (цвета 0xAARRGGBB). */
+void meteorit_clear(MeteoritContext *context, uint32_t argb);
+void meteorit_fill_rect(MeteoritContext *context, int x, int y,
+                        int width, int height, uint32_t argb);
+void meteorit_gradient_rect(MeteoritContext *context, int x, int y,
+                            int width, int height, uint32_t top,
+                            uint32_t bottom, int vertical);
+void meteorit_line(MeteoritContext *context, int x0, int y0,
+                   int x1, int y1, uint32_t argb);
+
+/* Очередь событий клавиатуры/мыши (неблокирующий опрос). */
+int meteorit_poll_event(MeteoritEvent *event);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* METEORIT_H */

@@ -196,6 +196,16 @@ int delta_shell_info(const char *cmd)
     return sys_call1(SYS_SHELL_INFO, (uint32_t)cmd);
 }
 
+uint32_t delta_screen_snapshot(void *buf, uint32_t capacity)
+{
+    return (uint32_t)sys_call2(SYS_SCREEN_SNAPSHOT, (uint32_t)buf, capacity);
+}
+
+void delta_vga_shadow_mode(int enable)
+{
+    (void)sys_call1(SYS_VGA_SHADOW_MODE, (uint32_t)(enable ? 1 : 0));
+}
+
 /* --- block layer (declared in drivers/filesystem/block.h) --- */
 
 void block_init(unsigned boot_kind, unsigned boot_number)

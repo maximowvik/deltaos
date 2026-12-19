@@ -762,7 +762,7 @@ int main(void)
         }
     }
 
-    /* Области фиксированных адресов ELF-загрузчика (0x400000..0x800000
+    /* Области фиксированных адресов ELF-загрузчика (0x400000..0x1000000
      * и scratch 0x1000000) резервируются до page tables и кучи: иначе
      * BSS программы затирает страницы таблиц, и обращение к framebuffer
      * даёт #PF. */
@@ -986,10 +986,10 @@ int main(void)
         info->firmware == BOOTINFO_FIRMWARE_BIOS &&
         info->fb.addr == 0 && info->fb_addr_hi == 0) {
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'B'), "Nd"((uint16_t)0xE9));
-        int gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, 748u);
+        int gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, VBE_TARGET_HEIGHT);
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)(gfx ? 'G' : 'g')), "Nd"((uint16_t)0xE9));
         if (!gfx)
-            gfx = vbe_enter_graphics(info, VBE_TARGET_WIDTH, VBE_TARGET_HEIGHT);
+            gfx = vbe_enter_graphics(info, 1024u, 768u);
         if (gfx) {
             status_init();
             vga_cursor_init();

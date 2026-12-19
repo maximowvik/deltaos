@@ -1,6 +1,8 @@
 #ifndef VGA_H
 #define VGA_H
 
+#include <stdint.h>
+
 #define VGA_ADDRESS 0xB8000
 #define VGA_WIDTH 80
 #define VGA_HEIGHT 25
@@ -79,6 +81,9 @@ void vga_update_cursor(int x, int y);
 void vga_get_cursor(int *x, int *y);
 void vga_cursor_init(void);
 void vga_cursor_set_visibility(int visible);
+/* 1: update only the text shadow grid (GL/DRM client is scanout target);
+ * 0: redraw the full console framebuffer from the grid and render normally. */
+void vga_set_shadow_mode(int enable);
 void vga_cursor_set_shape(int top, int bottom);
 void vga_update_cursor_hw(void);
 
@@ -109,6 +114,11 @@ void vga_scrollback_init(void);
  * negative scrolls back down towards live output, and 0 returns to the live
  * view. Returns 1 when the view changed. Mouse-wheel scrolling uses this. */
 int vga_scrollback(int lines);
+
+/* Скопировать полную текстовую сетку (scrollback + live + статусная строка)
+ * в буфер формата struct sys_screen_snapshot (см. kernel/syscall.h).
+ * Возвращает требуемый размер в байтах; копирует, если capacity достаточна. */
+uint32_t vga_screen_snapshot(void *out, uint32_t capacity);
 
 /* Number printing */
 void print_dec(unsigned int num, unsigned short fg_color, unsigned short bg_color);

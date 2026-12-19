@@ -774,9 +774,9 @@ int test_wayland_run(unsigned drive)
         }
     }
     check(delta_drm_win_compose(0) == 0, "final compose");
-    check(delta_drm_info(0, &dinfo) == 1 && dinfo.width == 1024u &&
-          dinfo.height == 768u && dinfo.current_fb == 1u,
-          "final 1024x768 console state");
+    check(delta_drm_info(0, &dinfo) == 1 && dinfo.width == 1280u &&
+          dinfo.height == 1024u && dinfo.current_fb == 1u,
+          "final 1280x1024 console state");
     if (fails) {
         cleanup_all();
         say("WAYLAND TEST: FAIL\n");

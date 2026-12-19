@@ -194,9 +194,9 @@ static int load_iso_ramdisk(efi_boot_services_t *bs,
     if (total_size == 0 || total_size > 0xFFFFFFFFULL)
         return 0;
     pages = (total_size + 0xFFFu) / 0x1000u;
-    /* Ядро использует фиксированные области 0x400000..0x800000 (ELF) и
-     * 0x1000000..0x1200000 (scratch ELF_FILE_BUF); RAM-диск должен быть
-     * выше и не пересекать их. */
+    /* Ядро использует фиксированные области 0x400000..0x1000000 (окно
+     * пользователя) и 0x1000000..0x1200000 (scratch ELF_FILE_BUF); RAM-диск
+     * должен быть выше и не пересекать их. */
     {
         static const efi_u64 candidates[] = {
             0x02000000ULL, 0x04000000ULL, 0x06000000ULL,

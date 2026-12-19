@@ -16,6 +16,133 @@
 #define VBE_DISPI_ENABLED          0x01u
 #define VBE_DISPI_LFB_ENABLED      0x40u
 
+/* Максимальный режим, поддерживаемый системой (DRM mode list / консоль). */
+#define VBOXVIDEO_MAX_WIDTH        1920u
+#define VBOXVIDEO_MAX_HEIGHT       1200u
+#define VBOXVIDEO_DEFAULT_WIDTH    1280u
+#define VBOXVIDEO_DEFAULT_HEIGHT   1024u
+
+#define VBOXGUEST_VENDOR            0x80EEu
+#define VBOXGUEST_DEVICE            0xCAFEu
+#define VMMDEV_REQUEST_HEADER_VER   0x00010001u
+#define VMMDEVREQ_GET_DISPLAY_CHANGE_REQUEST2 54u
+#define VMMDEVREQ_REPORT_GUEST_CAPABILITIES   55u
+#define VMMDEV_GUEST_SUPPORTS_GRAPHICS        0x00000004u
+#define VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST   0x00000004u
+#define VMMDEV_REQ_MAX 4096u
+
+static unsigned char *g_vmm_dma;
+static uint32_t g_vmm_dma_phys;
+static unsigned g_vmm_io;
+static int g_vmm_ready;
+static uint32_t g_video_width;
+static uint32_t g_video_height;
+static unsigned g_vmm_poll_count;
+
+static void vmm_put32(unsigned char *p, unsigned off, uint32_t value)
+{
+    p[off + 0] = (unsigned char)(value & 0xFFu);
+    p[off + 1] = (unsigned char)((value >> 8) & 0xFFu);
+    p[off + 2] = (unsigned char)((value >> 16) & 0xFFu);
+    p[off + 3] = (unsigned char)((value >> 24) & 0xFFu);
+}
+
+static uint32_t vmm_get32(const unsigned char *p, unsigned off)
+{
+    return (uint32_t)p[off + 0] |
+           ((uint32_t)p[off + 1] << 8) |
+           ((uint32_t)p[off + 2] << 16) |
+           ((uint32_t)p[off + 3] << 24);
+}
+
+static int vbox_vmmdev_init(void)
+{
+    int pci;
+    uint32_t bar0, command;
+
+    if (g_vmm_ready)
+        return 1;
+    pci = delta_drv_pci_find(VBOXGUEST_VENDOR, VBOXGUEST_DEVICE);
+    if (pci < 0)
+        return 0;
+    bar0 = delta_drv_pci_read((unsigned)pci, 0x10);
+    command = delta_drv_pci_read((unsigned)pci, 0x04);
+    (void)delta_drv_pci_write((unsigned)pci, 0x04, command | 0x0007u);
+    if ((bar0 & 1u) == 0)
+        return 0;
+    g_vmm_io = bar0 & ~0x3u;
+    if (!g_vmm_io)
+        return 0;
+    g_vmm_dma = (unsigned char *)delta_drv_dma_alloc(VMMDEV_REQ_MAX,
+                                                     &g_vmm_dma_phys);
+    if (!g_vmm_dma || !g_vmm_dma_phys)
+        return 0;
+    g_vmm_ready = 1;
+    return 1;
+}
+
+static int vbox_vmmdev_call(uint32_t type, uint32_t size)
+{
+    uint32_t rc;
+    unsigned i;
+
+    if (!g_vmm_ready)
+        return -1;
+    for (i = 0; i < size && i < VMMDEV_REQ_MAX; i++)
+        g_vmm_dma[i] = 0;
+    vmm_put32(g_vmm_dma, 0, size);
+    vmm_put32(g_vmm_dma, 4, VMMDEV_REQUEST_HEADER_VER);
+    vmm_put32(g_vmm_dma, 8, type);
+    vmm_put32(g_vmm_dma, 12, 0xFFFFFFFFu);
+    vmm_put32(g_vmm_dma, 16, 0);
+    vmm_put32(g_vmm_dma, 20, 1u);
+    (void)delta_drv_io_write(g_vmm_io, 4, g_vmm_dma_phys);
+    rc = vmm_get32(g_vmm_dma, 12);
+    return (int)rc;
+}
+
+static void vbox_vmmdev_report_caps(void)
+{
+    if (!vbox_vmmdev_init())
+        return;
+    if (vbox_vmmdev_call(VMMDEVREQ_REPORT_GUEST_CAPABILITIES, 28u) != 0)
+        return;
+    vmm_put32(g_vmm_dma, 24, VMMDEV_GUEST_SUPPORTS_GRAPHICS);
+    (void)delta_drv_io_write(g_vmm_io, 4, g_vmm_dma_phys);
+}
+
+static int vbox_vmmdev_display_request(unsigned *w, unsigned *h,
+                                       unsigned *bpp, int ack)
+{
+    uint32_t rc, xres, yres, bits;
+
+    if (!w || !h || !bpp || !vbox_vmmdev_init())
+        return 0;
+    if (vbox_vmmdev_call(VMMDEVREQ_GET_DISPLAY_CHANGE_REQUEST2, 44u) != 0)
+        return 0;
+    vmm_put32(g_vmm_dma, 24, 0);
+    vmm_put32(g_vmm_dma, 28, 0);
+    vmm_put32(g_vmm_dma, 32, 0);
+    vmm_put32(g_vmm_dma, 36, ack ? VMMDEV_EVENT_DISPLAY_CHANGE_REQUEST : 0);
+    vmm_put32(g_vmm_dma, 40, 0);
+    (void)delta_drv_io_write(g_vmm_io, 4, g_vmm_dma_phys);
+    rc = vmm_get32(g_vmm_dma, 12);
+    if ((int32_t)rc != 0)
+        return 0;
+    xres = vmm_get32(g_vmm_dma, 24);
+    yres = vmm_get32(g_vmm_dma, 28);
+    bits = vmm_get32(g_vmm_dma, 32);
+    if (xres < 320u || yres < 200u ||
+        xres > VBOXVIDEO_MAX_WIDTH || yres > VBOXVIDEO_MAX_HEIGHT)
+        return 0;
+    if (bits != 0 && bits != 32u)
+        return 0;
+    *w = (unsigned)xres;
+    *h = (unsigned)yres;
+    *bpp = 32u;
+    return 1;
+}
+
 static unsigned vbe_read(unsigned index)
 {
     (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
@@ -101,6 +228,7 @@ static int vboxvideo_init(unsigned arg)
         fb_phys |= (uint64_t)delta_drv_pci_read((unsigned)pci, 0x14) << 32;
 
     vram = vbe_read32(VBE_DISPI_INDEX_VBOX_VIDEO);
+    vbox_vmmdev_report_caps();
     active = delta_drv_fb_get(&info);
     if (active) {
         id = vbe_read(VBE_DISPI_INDEX_ID);
@@ -112,12 +240,39 @@ static int vboxvideo_init(unsigned arg)
         pitch = info.pitch;
     } else {
         unsigned virt_width;
+        unsigned req_w = 0, req_h = 0, req_bpp = 0;
+        unsigned cur_w, cur_h, cur_bpp, enable;
+        int have_mode = 0;
+
+        if (vbox_vmmdev_display_request(&req_w, &req_h, &req_bpp, 1) ||
+            vbox_vmmdev_display_request(&req_w, &req_h, &req_bpp, 0))
+            have_mode = 1;
+        if (!have_mode) {
+            enable = vbe_read(VBE_DISPI_INDEX_ENABLE);
+            cur_w = vbe_read(VBE_DISPI_INDEX_XRES);
+            cur_h = vbe_read(VBE_DISPI_INDEX_YRES);
+            cur_bpp = vbe_read(VBE_DISPI_INDEX_BPP);
+            if ((enable & VBE_DISPI_LFB_ENABLED) &&
+                cur_w >= 320u && cur_h >= 200u && cur_bpp == 32u &&
+                cur_w <= VBOXVIDEO_MAX_WIDTH &&
+                cur_h <= VBOXVIDEO_MAX_HEIGHT) {
+                req_w = cur_w;
+                req_h = cur_h;
+                have_mode = 1;
+            }
+        }
+        if (!have_mode) {
+            req_w = VBOXVIDEO_DEFAULT_WIDTH;
+            req_h = VBOXVIDEO_DEFAULT_HEIGHT;
+        }
+        g_video_width = req_w;
+        g_video_height = req_h;
 
         vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
-        vbe_write(VBE_DISPI_INDEX_XRES, 1024);
-        vbe_write(VBE_DISPI_INDEX_YRES, 768);
+        vbe_write(VBE_DISPI_INDEX_XRES, req_w);
+        vbe_write(VBE_DISPI_INDEX_YRES, req_h);
         vbe_write(VBE_DISPI_INDEX_BPP, 32);
-        vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, 1024);
+        vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, req_w);
         vbe_write(VBE_DISPI_INDEX_ENABLE,
                   VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
 
@@ -168,6 +323,26 @@ static int vboxvideo_init(unsigned arg)
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);
+    return 0;
+}
+
+int delta_driver_service(void)
+{
+    unsigned w = 0, h = 0, bpp = 0;
+
+    if (!g_vmm_ready || g_video_width == 0 || g_video_height == 0)
+        return 0;
+    g_vmm_poll_count++;
+    if ((g_vmm_poll_count & 255u) != 0u)
+        return 0;
+    if (!vbox_vmmdev_display_request(&w, &h, &bpp, 1))
+        return 0;
+    if (w == g_video_width && h == g_video_height)
+        return 0;
+    if (delta_drm_set_mode(0, w, h, 32) == 0) {
+        g_video_width = w;
+        g_video_height = h;
+    }
     return 0;
 }
 

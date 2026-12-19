@@ -28,6 +28,9 @@
 #include "syscall.h"
 #include "drm.h"
 #include "driverpkg.h"
+#include "ipc.h"
+#include "timer.h"
+#include "drv_ipc.h"
 
 /* The normal interactive shell is the user-space program
  * programs/shell/shell.elf; the kernel exposes its command implementations
@@ -277,7 +280,8 @@ static void shell_help(void) {
     dbg_print("  mkfs [-t fat32|exfat|deltafs] vol - Format a volume, e.g. sdb1:\n");
     dbg_print("  date [+FORMAT]  - Show formatted RTC date and time\n");
     dbg_print("  dmesg           - Print full boot/kernel/program log\n");
-    dbg_print("  /system/delta-driver.elf [list|info|load|unload|autoload] - manage drivers\n");
+    dbg_print("  /system/delta-driver.elf [list|info|load|unload|autoload|set-resolution] - manage drivers\n");
+    dbg_print("  set-resolution WxH [bpp] - change screen resolution through DRM driver\n");
     dbg_print("  /programs/debug/testmenu.elf [test] - tests, diagnostics and info tools\n");
     dbg_print("  power off|reboot|sleep - Power management\n");
     dbg_print("  clear           - Clear the screen\n");
@@ -590,6 +594,177 @@ static int shell_try_elf_path(const char *prefix, const char *base,
     return elf_load_and_run(alt, drive) == 0;
 }
 
+
+/* --- Алиасы запущенных программ и IPC-серверу delta-driver --- */
+
+static int shell_ends_with(const char *s, const char *suffix)
+{
+    unsigned n = 0, m = 0;
+    if (!s || !suffix) return 0;
+    while (s[n]) n++;
+    while (suffix[m]) m++;
+    if (m > n) return 0;
+    return str_eq(s + (n - m), suffix);
+}
+
+static int shell_is_system_path(const char *path)
+{
+    const char *p = path ? path : "";
+    while (*p) {
+        if (p[0] == '/' && p[1] == 's' && p[2] == 'y' && p[3] == 's' &&
+            p[4] == 't' && p[5] == 'e' && p[6] == 'm' && p[7] == '/')
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
+static const char *shell_tok_base(const char *path)
+{
+    const char *base = path ? path : "";
+    const char *p;
+    for (p = base; *p; p++)
+        if (*p == '/' || *p == ':')
+            base = p + 1;
+    return base;
+}
+
+static int shell_name_matches(const char *proc_path, const char *proc_name,
+                              const char *token)
+{
+    const char *tb = shell_tok_base(token);
+    const char *pb = shell_tok_base(proc_path && proc_path[0] ? proc_path : proc_name);
+    unsigned tl = 0, pl = 0;
+    while (tb[tl]) tl++;
+    while (pb[pl]) pl++;
+    if (tl == pl && str_eq(tb, pb)) return 1;
+    if (tl > 4 && shell_ends_with(tb, ".elf")) {
+        if (pl == tl && str_eq(tb, pb)) return 1;
+        if (pl + 4 == tl && pb[0] && str_eq(tb + (tl - 4), ".elf")) {
+            int i;
+            for (i = 0; pb[i]; i++)
+                if (tb[i] != pb[i]) return 0;
+            return pb[i] == '\0';
+        }
+        return 0;
+    }
+    if (pl > 4 && shell_ends_with(pb, ".elf") && pl == tl + 4) {
+        int i;
+        for (i = 0; tb[i]; i++)
+            if (tb[i] != pb[i]) return 0;
+        return pb[tl] == '.' && pb[tl + 1] == 'e' && pb[tl + 2] == 'l' &&
+               pb[tl + 3] == 'f';
+    }
+    return 0;
+}
+
+static int shell_is_delta_name(const char *token)
+{
+    const char *b = shell_tok_base(token);
+    return str_eq(b, "delta-driver") || str_eq(b, "delta-driver.elf");
+}
+
+static int shell_is_bare_token(const char *token)
+{
+    const char *p = token ? token : "";
+    if (!*p || shell_ends_with(p, ".elf")) return 0;
+    while (*p) {
+        if (*p == '/' || *p == ':' || *p == ' ') return 0;
+        p++;
+    }
+    return 1;
+}
+
+static int shell_find_running_proc(const char *token, char *name_out,
+                                   unsigned cap)
+{
+    int slot;
+    for (slot = 0; slot < PROC_MAX; slot++) {
+        const process_t *p = proc_at(slot);
+        if (!p || p->state == PROC_STATE_FREE || p->state == PROC_STATE_ZOMBIE)
+            continue;
+        if (!p->is_user)
+            continue;
+        {
+            const char *pname = (p->pid == PROC_PID_INIT && p->system_prog)
+                                    ? "shell.elf" : p->name;
+            if (!shell_name_matches(0, pname, token))
+                continue;
+        }
+        if (name_out && cap) {
+            const char *src = (p->pid == PROC_PID_INIT && p->system_prog)
+                                  ? "shell.elf" : p->name;
+            unsigned i = 0;
+            while (src[i] && i + 1 < cap) { name_out[i] = src[i]; i++; }
+            name_out[i] = '\0';
+        }
+        return p->pid;
+    }
+    return 0;
+}
+
+static int shell_driver_alias_call(int pid, const char *args)
+{
+    static uint32_t seq = 1;
+    drv_ipc_request_t req;
+    ipc_msg_t msg;
+    unsigned got = 0, total = 0, i;
+    int complete = 0;
+    int32_t status = -1;
+    uint32_t start;
+
+    if (pid <= 0) return -1;
+    for (i = 0; i < sizeof(req); i++) ((uint8_t *)&req)[i] = 0;
+    req.seq = seq++;
+    if (req.seq == 0) req.seq = seq++;
+    req.pid = (uint32_t)proc_current_pid();
+    if (args) {
+        while (*args == ' ' || *args == '\t') args++;
+        for (i = 0; *args && i < DRV_IPC_CMD_MAX; i++, args++)
+            req.cmd[i] = *args;
+        req.cmd[i] = '\0';
+    }
+    if (ipc_mail_send(pid, DRV_IPC_REQ_TYPE, &req, sizeof(req)) != 0) {
+        out("alias: cannot reach delta-driver\n", VGA_LIGHTRED);
+        return -1;
+    }
+    start = timer_get_ticks();
+    while (!complete) {
+        int r = ipc_mail_recv(proc_current_pid(), DRV_IPC_RESP_TYPE, &msg);
+        if (r == 1) {
+            if (msg.len >= DRV_IPC_HDR_SIZE) {
+                const drv_ipc_chunk_t *h = (const drv_ipc_chunk_t *)msg.data;
+                if (h->seq == req.seq) {
+                    uint32_t chunk = msg.len - DRV_IPC_HDR_SIZE;
+                    const uint8_t *data = msg.data + DRV_IPC_HDR_SIZE;
+                    if (chunk > DRV_IPC_DATA_MAX) chunk = DRV_IPC_DATA_MAX;
+                    status = h->status;
+                    total = h->total;
+                    if (h->offset == got) {
+                        if (chunk) {
+                            char tmp[DRV_IPC_DATA_MAX + 1];
+                            unsigned k;
+                            for (k = 0; k < chunk; k++)
+                                tmp[k] = (char)data[k];
+                            tmp[chunk] = '\0';
+                            out(tmp, VGA_LIGHTGRAY);
+                        }
+                        got += chunk;
+                    }
+                    if (got >= total) complete = 1;
+                }
+            }
+        } else {
+            if ((uint32_t)(timer_get_ticks() - start) >= 3000u) {
+                out("alias: delta-driver timeout\n", VGA_LIGHTRED);
+                return -1;
+            }
+            sched_yield();
+        }
+    }
+    return status == 0 ? 0 : -1;
+}
+
 /* "<path>.elf [device] [args...]" / "./<name>.elf [device] [args...]":
  * run an ELF program given by path (relative to cwd, like cat), falling
  * back to /programs/<basename> on the current volume. The rest of the
@@ -610,6 +785,21 @@ static void run_elf_command(const char *cmd)
         ++p;
     }
     path[n] = '\0';
+    {
+        const char *base = shell_tok_base(path);
+        int alias_pid = shell_find_running_proc(base, 0, 0);
+        if (alias_pid > 0 && shell_is_delta_name(base)) {
+            while (*p == ' ' || *p == '\t') ++p;
+            (void)shell_driver_alias_call(alias_pid, p);
+            return;
+        }
+        if (alias_pid > 0 && shell_is_system_path(path)) {
+            out("exec: system program already running: ", VGA_LIGHTRED);
+            out(base, VGA_LIGHTRED);
+            out("\n", VGA_LIGHTRED);
+            return;
+        }
+    }
     {
         /* Try to interpret the first argument as a device. If it is one,
          * consume it as the drive and keep the tail as program args;
@@ -1194,7 +1384,162 @@ static void shell_lsusb(void)
     }
 }
 
+
+static int shell_parse_u32(const char *s, unsigned *out)
+{
+    unsigned v = 0;
+    int digits = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        if (v > 100000u) return 0;
+        v = v * 10u + (unsigned)(*s - '0');
+        digits++;
+        s++;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    if (!digits || *s) return 0;
+    *out = v;
+    return 1;
+}
+
+static void shell_set_resolution(const char *arg)
+{
+    char a[32], b[32], c[16];
+    const char *p = arg ? arg : "";
+    char *sep = 0;
+    unsigned w = 0, h = 0, bpp = 32;
+    struct sys_drm_mode_req req;
+    char line[128];
+    unsigned i;
+
+    if (!shell_next_arg(&p, a, sizeof(a))) {
+        out("Usage: set-resolution WxH [bpp] | set-resolution W H [bpp]\n",
+            VGA_YELLOW);
+        return;
+    }
+    for (i = 0; a[i]; i++)
+        if (a[i] == 'x' || a[i] == 'X') { sep = &a[i]; break; }
+    if (sep) {
+        *sep = '\0';
+        if (!shell_parse_u32(a, &w) || !shell_parse_u32(sep + 1, &h)) {
+            out("set-resolution: invalid resolution\n", VGA_LIGHTRED);
+            return;
+        }
+    } else {
+        if (!shell_parse_u32(a, &w) || !shell_next_arg(&p, b, sizeof(b)) ||
+            !shell_parse_u32(b, &h)) {
+            out("set-resolution: expected WxH or W H\n", VGA_LIGHTRED);
+            return;
+        }
+    }
+    if (shell_next_arg(&p, c, sizeof(c))) {
+        if (!shell_parse_u32(c, &bpp)) {
+            out("set-resolution: invalid bpp\n", VGA_LIGHTRED);
+            return;
+        }
+    }
+    if (w == 0 || h == 0) {
+        out("set-resolution: invalid resolution\n", VGA_LIGHTRED);
+        return;
+    }
+    req.width = w;
+    req.height = h;
+    req.bpp = bpp;
+    if (drm_kms_set_mode(0, &req) != 0) {
+        ksnprintf(line, sizeof(line),
+                  "SET-RESOLUTION: failed %ux%ux%u (driver not initialized or mode unsupported)\n",
+                  w, h, bpp);
+        out(line, VGA_LIGHTRED);
+        return;
+    }
+    ksnprintf(line, sizeof(line), "SET-RESOLUTION: ok %ux%ux%u\n", w, h, bpp);
+    out(line, VGA_LIGHTCYAN);
+}
+
 static void shell_execute(const char* cmd) {
+    char alias_line[256];
+    char alias_norm[256];
+    const char *p = cmd ? cmd : "";
+    const char *line;
+    const char *rest;
+    char tok[96];
+    char running_name[64];
+    int forced_alias = 0;
+    int running_pid;
+    unsigned tn = 0;
+
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) return;
+    {
+        unsigned n = 0;
+        while (*p && n + 1 < sizeof(alias_line)) alias_line[n++] = *p++;
+        alias_line[n] = '\0';
+    }
+    p = alias_line;
+    if (*p == '>') {
+        forced_alias = 1;
+        p++;
+        while (*p == ' ' || *p == '\t') p++;
+    }
+    line = p;
+    {
+        const char *q = line;
+        while (*q && *q != ' ' && *q != '\t' && tn + 1 < sizeof(tok))
+            tok[tn++] = *q++;
+        tok[tn] = '\0';
+        while (*q == ' ' || *q == '\t') q++;
+        rest = q;
+    }
+    running_pid = shell_find_running_proc(tok, running_name,
+                                          sizeof(running_name));
+    if (forced_alias) {
+        if (running_pid <= 0) {
+            out("alias: no running program: ", VGA_LIGHTRED);
+            out(tok, VGA_LIGHTRED);
+            out("\n", VGA_LIGHTRED);
+            return;
+        }
+        if (shell_is_delta_name(tok) || shell_is_delta_name(running_name)) {
+            (void)shell_driver_alias_call(running_pid, rest);
+            return;
+        }
+        out("alias: already running: ", VGA_YELLOW);
+        out(running_name, VGA_LIGHTGRAY);
+        out("\n", VGA_YELLOW);
+        return;
+    }
+    if (running_pid > 0 && shell_is_delta_name(tok)) {
+        (void)shell_driver_alias_call(running_pid, rest);
+        return;
+    }
+    if (running_pid > 0 && shell_is_bare_token(tok)) {
+        const process_t *rp = proc_find(running_pid);
+        if (rp && rp->system_prog) {
+            out("alias: system program already running: ", VGA_YELLOW);
+            out(running_name, VGA_LIGHTGRAY);
+            out("\n", VGA_YELLOW);
+            return;
+        }
+    }
+    if (running_pid > 0 && shell_is_system_path(tok)) {
+        out("exec: system program already running: ", VGA_LIGHTRED);
+        out(running_name, VGA_LIGHTRED);
+        out("\n", VGA_LIGHTRED);
+        return;
+    }
+    if (str_eq(tok, "delta-driver") || str_eq(tok, "delta-driver.elf")) {
+        const char *path = "/system/delta-driver.elf";
+        unsigned n = 0;
+        while (path[n]) { alias_norm[n] = path[n]; n++; }
+        if (*rest) {
+            const char *r = rest;
+            alias_norm[n++] = ' ';
+            while (*r && n + 1 < sizeof(alias_norm)) alias_norm[n++] = *r++;
+        }
+        alias_norm[n] = '\0';
+        line = alias_norm;
+    }
+    cmd = line;
     if (cmd[0] == '\0') {
         return;
     }
@@ -1268,6 +1613,14 @@ static void shell_execute(const char* cmd) {
         shell_clear();
     } else if (str_eq(cmd, "help")) {
         shell_help();
+    } else if (str_eq(cmd, "set-resolution")) {
+        shell_set_resolution("");
+    } else if (cmd[0] == 's' && cmd[1] == 'e' && cmd[2] == 't' && cmd[3] == '-' &&
+               cmd[4] == 'r' && cmd[5] == 'e' && cmd[6] == 's' && cmd[7] == 'o' &&
+               cmd[8] == 'l' && cmd[9] == 'u' && cmd[10] == 't' && cmd[11] == 'i' &&
+               cmd[12] == 'o' && cmd[13] == 'n' &&
+               (cmd[14] == ' ' || cmd[14] == '\t')) {
+        shell_set_resolution(cmd + 15);
     } else if (is_elf_command(cmd)) {
         run_elf_command(cmd);
     } else {

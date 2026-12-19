@@ -3,6 +3,7 @@
  * Читает политику автозагрузки из /etc/drivers.conf, проверяет наличие
  * устройства через SYS_HW_MATCH и загружает только подходящие пакеты. */
 #include "libdelta.h"
+#include "kernel/drv_ipc.h"
 
 #define DRV_CFG_PATH   "/etc/drivers.conf"
 #define DRV_CFG_CAP    4096u
@@ -24,6 +25,10 @@ static drv_policy_t g_policy[DRV_MAX_POLICY];
 static unsigned g_policy_count;
 static char g_cfg[DRV_CFG_CAP];
 static unsigned g_cfg_len;
+
+static char drv_capture_buf[4096];
+static unsigned drv_capture_len;
+static int drv_capture_on;
 
 static unsigned drv_strlen(const char *s)
 {
@@ -103,8 +108,21 @@ static void drv_append_uint(char *dst, unsigned cap, unsigned *pos, unsigned v)
         drv_append_char(dst, cap, pos, tmp[--n]);
 }
 
+static void drv_capture_append(const char *s)
+{
+    if (!s || !drv_capture_on)
+        return;
+    while (*s && drv_capture_len + 1u < sizeof(drv_capture_buf))
+        drv_capture_buf[drv_capture_len++] = *s++;
+    drv_capture_buf[drv_capture_len] = '\0';
+}
+
 static void drv_out(const char *s, int to_vga, int to_serial)
 {
+    if (drv_capture_on) {
+        drv_capture_append(s);
+        return;
+    }
     if (to_vga)
         delta_vga_print(s);
     if (to_serial)
@@ -471,6 +489,86 @@ static void drv_append_deps(char *line, unsigned cap, unsigned *pos,
     }
 }
 
+static int drv_parse_u32(const char *s, unsigned *out)
+{
+    unsigned v = 0;
+    int digits = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        if (v > 100000u) return 0;
+        v = v * 10u + (unsigned)(*s - '0');
+        digits++;
+        s++;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    if (!digits || *s) return 0;
+    *out = v;
+    return 1;
+}
+
+static int drv_cmd_set_resolution(const char *a1, const char *a2,
+                                  int to_vga, int to_serial)
+{
+    char first[32];
+    unsigned w = 0, h = 0, bpp = 32u;
+    unsigned i;
+    char sep = 0;
+    char line[DRV_OUT_CAP];
+    unsigned pos = 0;
+
+    if (!a1 || !a1[0]) {
+        drv_out("SET-RESOLUTION: usage: set-resolution WxH | W H [bpp]\n",
+                to_vga, to_serial);
+        return 1;
+    }
+    for (i = 0; a1[i] && i + 1 < sizeof(first); i++) {
+        first[i] = a1[i];
+        if (first[i] == 'x' || first[i] == 'X') sep = first[i];
+    }
+    first[i] = '\0';
+    if (sep) {
+        char *p = first;
+        while (*p && *p != 'x' && *p != 'X') p++;
+        if (!*p) return 1;
+        *p = '\0';
+        if (!drv_parse_u32(first, &w) || !drv_parse_u32(p + 1, &h)) {
+            drv_out("SET-RESOLUTION: invalid resolution\n", to_vga, to_serial);
+            return 1;
+        }
+    } else {
+        if (!drv_parse_u32(first, &w) || !a2 ||
+            !drv_parse_u32(a2, &h)) {
+            drv_out("SET-RESOLUTION: expected WxH or W H\n", to_vga, to_serial);
+            return 1;
+        }
+    }
+    if (!w || !h) {
+        drv_out("SET-RESOLUTION: invalid resolution\n", to_vga, to_serial);
+        return 1;
+    }
+    if (delta_drm_set_mode(0, w, h, bpp) != 0) {
+        drv_append(line, sizeof(line), &pos, "SET-RESOLUTION: failed ");
+        drv_append_uint(line, sizeof(line), &pos, w);
+        drv_append_char(line, sizeof(line), &pos, 'x');
+        drv_append_uint(line, sizeof(line), &pos, h);
+        drv_append(line, sizeof(line), &pos, " bpp=");
+        drv_append_uint(line, sizeof(line), &pos, bpp);
+        drv_append(line, sizeof(line), &pos,
+                   " (driver not initialized or mode unsupported)\n");
+        drv_out(line, to_vga, to_serial);
+        return 1;
+    }
+    drv_append(line, sizeof(line), &pos, "SET-RESOLUTION: ok ");
+    drv_append_uint(line, sizeof(line), &pos, w);
+    drv_append_char(line, sizeof(line), &pos, 'x');
+    drv_append_uint(line, sizeof(line), &pos, h);
+    drv_append(line, sizeof(line), &pos, " bpp=");
+    drv_append_uint(line, sizeof(line), &pos, bpp);
+    drv_append_char(line, sizeof(line), &pos, '\n');
+    drv_out(line, to_vga, to_serial);
+    return 0;
+}
+
 static void drv_print_usage(void)
 {
     static const char *lines =
@@ -482,7 +580,8 @@ static void drv_print_usage(void)
         "  autoload             load configured packages with devices\n"
         "  hotplug [--once]     monitor/reload drivers on device appear\n"
         "  enable <name>        enable autoload in " DRV_CFG_PATH "\n"
-        "  disable <name>       disable autoload in " DRV_CFG_PATH "\n";
+        "  disable <name>       disable autoload in " DRV_CFG_PATH "\n"
+        "  set-resolution WxH | W H [bpp]  set screen mode via DRM driver\n";
     drv_out(lines, 1, 1);
 }
 
@@ -727,6 +826,8 @@ static int drv_cmd_autoload(int to_vga, int to_serial)
     return failed ? 1 : 0;
 }
 
+static void drv_service_poll(void);
+
 static int drv_cmd_hotplug(int once, int to_vga, int to_serial)
 {
     unsigned char present[DRV_PKG_MAX];
@@ -739,6 +840,8 @@ static int drv_cmd_hotplug(int once, int to_vga, int to_serial)
         drv_out("DELTA-HOTPLUG: watching\n", to_vga, to_serial);
     for (;;) {
         unsigned order_count, ord;
+        if (!once)
+            drv_service_poll();
         drv_load_pkgs();
         order_count = drv_auto_order_build();
         for (ord = 0; ord < order_count; ord++) {
@@ -792,8 +895,11 @@ static int drv_cmd_hotplug(int once, int to_vga, int to_serial)
         }
         if (once)
             break;
-        for (i = 0; i < DRV_HOTPLUG_YIELD_ITERS; i++)
+        for (i = 0; i < DRV_HOTPLUG_YIELD_ITERS; i++) {
             delta_yield();
+            if ((i & 63u) == 63u)
+                drv_service_poll();
+        }
     }
     if (once) {
         unsigned pos = 0;
@@ -840,9 +946,9 @@ static int drv_cmd_set_autoload(const char *name, int enabled)
     return 1;
 }
 
-int delta_main(unsigned drive)
+static int drv_exec_args(char *args, int to_vga, int to_serial,
+                         int from_service)
 {
-    char args[256];
     unsigned n;
     char *p;
     char *cmd;
@@ -851,16 +957,8 @@ int delta_main(unsigned drive)
     int force = 0;
     int rc = 0;
 
-    if (drive == DRV_PKG_HOTPLUG_ARG) {
-        drv_cfg_load();
-        return drv_cmd_hotplug(0, 0, 1);
-    }
-    (void)drive;
-    args[0] = '\0';
-    n = delta_prog_args(args, sizeof(args) - 1u);
-    if (n >= sizeof(args))
-        n = sizeof(args) - 1u;
-    args[n] = '\0';
+    n = drv_strlen(args);
+    (void)n;
     p = args;
     while (*p == ' ' || *p == '\t')
         p++;
@@ -898,49 +996,160 @@ int delta_main(unsigned drive)
         return cmd[0] ? 0 : 1;
     }
     if (drv_streq(cmd, "list")) {
-        rc = drv_cmd_list(1, 1);
+        rc = drv_cmd_list(to_vga, to_serial);
     } else if (drv_streq(cmd, "info")) {
-        if (!arg1)
-            drv_out("PKG error: name required\n", 1, 1), rc = 1;
-        else
-            rc = drv_cmd_info(arg1, 1, 1);
-    } else if (drv_streq(cmd, "load")) {
-        if (!arg1)
-            drv_out("PKG error: name required\n", 1, 1), rc = 1;
-        else
-            rc = drv_cmd_load(arg1, force, 1, 1);
-    } else if (drv_streq(cmd, "unload")) {
-        if (!arg1)
-            drv_out("PKG error: name required\n", 1, 1), rc = 1;
-        else
-            rc = drv_cmd_unload(arg1, 1, 1);
-    } else if (drv_streq(cmd, "autoload")) {
-        /* При старте вывод идёт в serial и VGA (до shell); при ручном
-         * запуске из shell — в оба потока. */
-        rc = drv_cmd_autoload(1, 1);
-    } else if (drv_streq(cmd, "hotplug")) {
-        if (arg1 && !drv_streq(arg1, "--once")) {
-            drv_out("PKG error: usage: hotplug [--once]\n", 1, 1);
+        if (!arg1) {
+            drv_out("PKG error: name required\n", to_vga, to_serial);
             rc = 1;
         } else {
-            rc = drv_cmd_hotplug(arg1 != NULL, 1, 1);
+            rc = drv_cmd_info(arg1, to_vga, to_serial);
+        }
+    } else if (drv_streq(cmd, "load")) {
+        if (!arg1) {
+            drv_out("PKG error: name required\n", to_vga, to_serial);
+            rc = 1;
+        } else {
+            rc = drv_cmd_load(arg1, force, to_vga, to_serial);
+        }
+    } else if (drv_streq(cmd, "unload")) {
+        if (!arg1) {
+            drv_out("PKG error: name required\n", to_vga, to_serial);
+            rc = 1;
+        } else {
+            rc = drv_cmd_unload(arg1, to_vga, to_serial);
+        }
+    } else if (drv_streq(cmd, "autoload")) {
+        rc = drv_cmd_autoload(to_vga, to_serial);
+    } else if (drv_streq(cmd, "hotplug")) {
+        if (from_service && !(arg1 && drv_streq(arg1, "--once"))) {
+            drv_out("PKG error: hotplug watcher already running\n",
+                    to_vga, to_serial);
+            rc = 1;
+        } else if (arg1 && !drv_streq(arg1, "--once")) {
+            drv_out("PKG error: usage: hotplug [--once]\n",
+                    to_vga, to_serial);
+            rc = 1;
+        } else {
+            rc = drv_cmd_hotplug(arg1 != NULL, to_vga, to_serial);
         }
     } else if (drv_streq(cmd, "enable")) {
-        if (!arg1)
-            drv_out("PKG error: name required\n", 1, 1), rc = 1;
-        else
+        if (!arg1) {
+            drv_out("PKG error: name required\n", to_vga, to_serial);
+            rc = 1;
+        } else {
             rc = drv_cmd_set_autoload(arg1, 1);
+        }
     } else if (drv_streq(cmd, "disable")) {
-        if (!arg1)
-            drv_out("PKG error: name required\n", 1, 1), rc = 1;
-        else
+        if (!arg1) {
+            drv_out("PKG error: name required\n", to_vga, to_serial);
+            rc = 1;
+        } else {
             rc = drv_cmd_set_autoload(arg1, 0);
+        }
+    } else if (drv_streq(cmd, "set-resolution")) {
+        rc = drv_cmd_set_resolution(arg1, arg2, to_vga, to_serial);
     } else {
-        drv_out("PKG error: unknown command: ", 1, 1);
-        drv_out(cmd, 1, 1);
-        drv_out("\n", 1, 1);
+        drv_out("PKG error: unknown command: ", to_vga, to_serial);
+        drv_out(cmd, to_vga, to_serial);
+        drv_out("\n", to_vga, to_serial);
         drv_print_usage();
         rc = 1;
     }
     return rc;
+}
+
+static void drv_ipc_reply(uint32_t pid, uint32_t seq, int32_t status)
+{
+    uint32_t total = (uint32_t)drv_capture_len;
+    uint32_t off = 0;
+
+    if (pid == 0)
+        return;
+    for (;;) {
+        uint8_t msg[DRV_IPC_MSG_MAX];
+        drv_ipc_chunk_t *h = (drv_ipc_chunk_t *)msg;
+        uint32_t chunk = total - off;
+        unsigned tries;
+
+        if (chunk > DRV_IPC_DATA_MAX)
+            chunk = DRV_IPC_DATA_MAX;
+        h->seq = seq;
+        h->status = status;
+        h->offset = off;
+        h->total = total;
+        if (chunk) {
+            uint32_t k;
+            for (k = 0; k < chunk; k++)
+                msg[DRV_IPC_HDR_SIZE + k] = (uint8_t)drv_capture_buf[off + k];
+        }
+        for (tries = 0; tries < 2000u; tries++) {
+            if (delta_ipc_send((int)pid, DRV_IPC_RESP_TYPE, msg,
+                               DRV_IPC_HDR_SIZE + chunk) == 0)
+                break;
+            delta_yield();
+        }
+        off += chunk;
+        if (off >= total)
+            break;
+    }
+}
+
+static void drv_service_handle(const uint8_t *buf, int len)
+{
+    drv_ipc_request_t req;
+    uint32_t seq;
+    uint32_t pid;
+    unsigned i;
+    char args[256];
+    int rc;
+
+    if (!buf || len < (int)sizeof(req))
+        return;
+    for (i = 0; i < sizeof(req); i++)
+        ((uint8_t *)&req)[i] = buf[i];
+    if (req.cmd[DRV_IPC_CMD_MAX] != '\0') {
+        /* last byte is reserved for NUL */
+    }
+    seq = req.seq;
+    pid = req.pid;
+    for (i = 0; i < sizeof(args) - 1 && i <= DRV_IPC_CMD_MAX; i++)
+        args[i] = req.cmd[i];
+    args[sizeof(args) - 1] = '\0';
+    drv_cfg_load();
+    drv_capture_len = 0;
+    drv_capture_buf[0] = '\0';
+    drv_capture_on = 1;
+    rc = drv_exec_args(args, 0, 0, 1);
+    drv_capture_on = 0;
+    drv_ipc_reply(pid, seq, rc);
+}
+
+static void drv_service_poll(void)
+{
+    unsigned i;
+    for (i = 0; i < 4u; i++) {
+        uint8_t buf[DRV_IPC_MSG_MAX];
+        int n = delta_ipc_recv(DRV_IPC_REQ_TYPE, buf, sizeof(buf));
+        if (n <= 0)
+            break;
+        drv_service_handle(buf, n);
+    }
+}
+
+int delta_main(unsigned drive)
+{
+    char args[256];
+    unsigned n;
+
+    if (drive == DRV_PKG_HOTPLUG_ARG) {
+        drv_cfg_load();
+        return drv_cmd_hotplug(0, 0, 1);
+    }
+    (void)drive;
+    args[0] = '\0';
+    n = delta_prog_args(args, sizeof(args) - 1u);
+    if (n >= sizeof(args))
+        n = sizeof(args) - 1u;
+    args[n] = '\0';
+    return drv_exec_args(args, 1, 1, 0);
 }

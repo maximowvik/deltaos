@@ -114,6 +114,11 @@ int delta_scroll(int lines);
  * "fault div0|gp|pf". Returns 1 when handled, 0 for unknown commands. */
 int delta_shell_info(const char *cmd);
 
+/* Snapshot текстовой консоли для OpenGL-рендера (SYS_SCREEN_SNAPSHOT).
+ * Возвращает требуемый размер буфера; заполняет buf при capacity >= size. */
+uint32_t delta_screen_snapshot(void *buf, uint32_t capacity);
+void delta_vga_shadow_mode(int enable);
+
 /* Block devices and FS cache control are declared in block.h / fs.h;
  * the implementations here forward to syscalls, so binaries do not
  * link the kernel drivers. fs_invalidate_drive() is declared in

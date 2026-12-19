@@ -4,10 +4,12 @@
 #include "font.h"
 #include "mouse_cursor.h"
 #include "kernel/heap.h"
+#include "kernel/syscall.h"
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
 typedef unsigned int   u32;
+typedef unsigned long long u64;
 
 /* Row 0 belongs to the status bar in both backends. */
 #define CONSOLE_TOP 1
@@ -176,6 +178,12 @@ static int fb_mouse_nest = 0;
 static int fb_mouse_saved_x = 0, fb_mouse_saved_y = 0;
 static u32 *fb_mouse_bg;
 
+/* Режим теневой сетки: OpenGL-shell рисует экран сам из vga_screen_snapshot(),
+ * поэтому ядру достаточно обновлять только текстовую сетку (g_chars/g_fg/g_bg),
+ * без растеризации тысяч глифов в скрытый консольный framebuffer. */
+static int fb_shadow_mode;
+int fb_shadow_active(void) { return fb_shadow_mode && g_gfx; }
+
 static u32 fb_get_raw(u32 x, u32 y)
 {
     if (x >= g_w || y >= g_h)
@@ -275,7 +283,7 @@ static void fb_mouse_paint_pixel(u32 x, u32 y, u32 raw_bg, u8 alpha, u8 color)
 
 static void fb_mouse_paint(void)
 {
-    if (!g_gfx || !fb_mouse_visible || fb_mouse_drawn)
+    if (!g_gfx || !fb_mouse_visible || fb_mouse_drawn || fb_shadow_mode)
         return;
     if (!fb_mouse_bg) {
         fb_mouse_bg = (u32 *)kmalloc(sizeof(u32) * MOUSE_CURSOR_WIDTH * MOUSE_CURSOR_HEIGHT);
@@ -322,19 +330,28 @@ static void fb_mouse_show(void)
 static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
 {
     u32 x_end = x + w;
+    if (fb_shadow_mode)
+        return;
     if (g_gfx)
         fb_mouse_hide();
     if (x_end > g_w)
         x_end = g_w;
     if (g_fb_bpp == 32) {
         u32 pix = fb_pixel(c);
+        u64 pair = ((u64)pix << 32) | pix;
         for (u32 row = 0; row < h; row++) {
             u32 yy = y + row;
             volatile u32 *line32;
+            u32 xx;
             if (yy >= g_h || x >= x_end)
                 continue;
             line32 = (volatile u32 *)(g_fb + yy * g_pitch);
-            for (u32 xx = x; xx < x_end; xx++)
+            xx = x;
+            if ((xx & 1u) && xx < x_end)
+                line32[xx++] = pix;
+            for (; xx + 1u < x_end; xx += 2u)
+                *(volatile u64 *)(line32 + xx) = pair;
+            if (xx < x_end)
                 line32[xx] = pix;
         }
     } else {
@@ -352,20 +369,72 @@ static void fb_fill_rect(u32 x, u32 y, u32 w, u32 h, u8 c)
         fb_mouse_show();
 }
 
+/* Курсор мыши нужно прятать только если перерисовываемая область
+ * пересекается с сохранённым прямоугольником курсора. Иначе каждый
+ * символ вызывал бы дорогое alpha-смешивание 16x22 пикселей впустую
+ * (полная перерисовка экрана TUI — тысячи ячеек). */
+static int fb_mouse_touches(u32 x, u32 y, u32 w, u32 h)
+{
+    int mx0, my0, mx1, my1;
+
+    if (!g_gfx || !fb_mouse_visible || !fb_mouse_drawn)
+        return 0;
+    mx0 = fb_mouse_saved_x;
+    my0 = fb_mouse_saved_y;
+    mx1 = mx0 + MOUSE_CURSOR_WIDTH;
+    my1 = my0 + MOUSE_CURSOR_HEIGHT;
+    return !((int)(x + w) <= mx0 || (int)x >= mx1 ||
+             (int)(y + h) <= my0 || (int)y >= my1);
+}
+
 static void fb_draw_cell_vals(u32 cx, u32 cy, u32 ch, u8 fg, u8 bg)
 {
     u32 px = cx * FB_CELL_W, py = cy * FB_CELL_H;
     const u8 *glyph;
+    int touch;
 
     if (cx >= g_cols || cy >= g_rows)
         return;
-    if (g_gfx)
+    touch = fb_mouse_touches(px, py, FB_CELL_W, FB_CELL_H);
+    if (touch)
         fb_mouse_hide();
     glyph = font_glyph(ch);
     if (!glyph)
         glyph = font_glyph('?');
     if (!glyph) {
-        if (g_gfx)
+        if (touch)
+            fb_mouse_show();
+        return;
+    }
+
+    if (ch == ' ') {
+        /* Пробел в fbfont полностью прозрачный: заливаем фоном напрямую,
+         * без обхода 288 прозрачных пикселей глифа. */
+        if (g_fb_bpp == 32) {
+            u32 raw = fb_pixel(bg);
+            u64 pair = ((u64)raw << 32) | raw;
+            for (u32 y = 0; y < FB_CELL_H; y++) {
+                volatile u32 *line32;
+                if (py + y >= g_h || px >= g_w)
+                    break;
+                line32 = (volatile u32 *)(g_fb + (u32)(py + y) * g_pitch) + px;
+                for (u32 x = 0; x + 1u < FB_CELL_W; x += 2u)
+                    *(volatile u64 *)(line32 + x) = pair;
+            }
+        } else {
+            for (u32 y = 0; y < FB_CELL_H; y++) {
+                volatile u8 *line;
+                u32 lim = FB_CELL_W;
+                if (py + y >= g_h)
+                    break;
+                line = g_fb + (u32)(py + y) * g_pitch + px;
+                if (px + lim > g_w)
+                    lim = g_w > px ? g_w - px : 0;
+                for (u32 x = 0; x < lim; x++)
+                    line[x] = bg;
+            }
+        }
+        if (touch)
             fb_mouse_show();
         return;
     }
@@ -416,7 +485,7 @@ static void fb_draw_cell_vals(u32 cx, u32 cy, u32 ch, u8 fg, u8 bg)
             }
         }
     }
-    if (g_gfx)
+    if (touch)
         fb_mouse_show();
 }
 
@@ -424,6 +493,8 @@ static void fb_draw_cell(u32 cx, u32 cy)
 {
     u32 idx;
     if (cx >= g_cols || cy >= g_rows)
+        return;
+    if (fb_shadow_mode)
         return;
     idx = cy * g_cols + cx;
     fb_draw_cell_vals(cx, cy, g_chars[idx], g_fg[idx], g_bg[idx]);
@@ -483,6 +554,8 @@ static void fb_redraw_view(void)
 {
     int rows_console = (int)g_rows - CONSOLE_TOP;
 
+    if (fb_shadow_mode)
+        return;
     fb_drawn_x = fb_drawn_y = -1;
     if (g_gfx)
         fb_mouse_hide();
@@ -546,10 +619,37 @@ int vga_scrollback(int lines)
 /* Перерисовать ячейку; on != 0 — подчёркнуть курсор (нижние 3 пикселя) */
 static void fb_cursor_at(u32 cx, u32 cy, int on)
 {
+    if (fb_shadow_mode)
+        return;
     fb_draw_cell(cx, cy);
-    if (on)
-        fb_fill_rect(cx * FB_CELL_W, cy * FB_CELL_H + FB_CELL_H - 3,
-                     FB_CELL_W, 3, VGA_YELLOW);
+    if (on) {
+        /* Рисуем курсор напрямую в framebuffer без fb_fill_rect: он вызывает
+         * fb_mouse_hide/show и перерисовывает знакоместо целиком, что даёт
+         * мерцание. Только нижние 3 пикселя строки (подчёркивание). */
+        u32 py = cy * FB_CELL_H + FB_CELL_H - 3;
+        u32 px = cx * FB_CELL_W;
+        u32 pix = fb_pixel(VGA_YELLOW);
+        u64 pair = ((u64)pix << 32) | pix;
+        if (g_fb_bpp == 32) {
+            for (u32 dy = 0; dy < 3; dy++) {
+                u32 yy = py + dy;
+                volatile u32 *line;
+                if (yy >= g_h) break;
+                line = (volatile u32 *)(g_fb + yy * g_pitch) + px;
+                line[0] = pix;
+                for (u32 dx = 1; dx + 1 < FB_CELL_W; dx += 2)
+                    *(volatile u64 *)(line + dx) = pair;
+            }
+        } else {
+            for (u32 dy = 0; dy < 3; dy++) {
+                u32 yy = py + dy;
+                volatile u8 *line;
+                if (yy >= g_h) break;
+                line = g_fb + yy * g_pitch + px;
+                for (u32 dx = 0; dx < FB_CELL_W; dx++) line[dx] = (u8)pix;
+            }
+        }
+    }
 }
 
 static void fb_clear(u8 bg, u32 first_row)
@@ -557,6 +657,17 @@ static void fb_clear(u8 bg, u32 first_row)
     u32 first = g_pitch * FB_CELL_H * first_row;
     u32 total = g_pitch * g_h;
 
+    if (fb_shadow_mode) {
+        for (u32 i = first_row * g_cols; i < g_cols * g_rows; i++) {
+            g_chars[i] = ' ';
+            g_fg[i] = FB_DEFAULT_FG;
+            g_bg[i] = FB_DEFAULT_BG;
+        }
+        sb_view = 0;
+        sb_count = 0;
+        sb_start = 0;
+        return;
+    }
     if (g_gfx)
         fb_mouse_hide();
     if ((g_pitch & 3) == 0) {
@@ -585,6 +696,19 @@ static void fb_scroll(void)
 {
     sb_push_line();
     sb_view = 0;
+    if (fb_shadow_mode) {
+        for (u32 i = CONSOLE_TOP * g_cols; i < (g_rows - 1) * g_cols; i++) {
+            g_chars[i] = g_chars[i + g_cols];
+            g_fg[i] = g_fg[i + g_cols];
+            g_bg[i] = g_bg[i + g_cols];
+        }
+        for (u32 i = (g_rows - 1) * g_cols; i < g_rows * g_cols; i++) {
+            g_chars[i] = ' ';
+            g_fg[i] = FB_DEFAULT_FG;
+            g_bg[i] = FB_DEFAULT_BG;
+        }
+        return;
+    }
     if (g_gfx)
         fb_mouse_hide();
     if (fb_drawn_x >= 0 && fb_drawn_y >= 0 &&
@@ -727,6 +851,30 @@ void vga_status_invalidate(void)
 void vga_set_status_line(const char *left, const char *right)
 {
     u32 cols = g_gfx ? g_cols : VGA_WIDTH;
+    if (fb_shadow_mode) {
+        /* Статусная строка только в теневой сетке: GL-shell рисует её сам. */
+        u32 margin = cols > 2 ? 1 : 0, right_end = cols - margin;
+        u32 right_len = 0, right_start, left_end, x;
+        while (right[right_len]) ++right_len;
+        if (right_len > right_end - margin) {
+            right += right_len - (right_end - margin);
+            right_len = right_end - margin;
+        }
+        right_start = right_end - right_len;
+        left_end = right_len && right_start > margin ? right_start - 1 : right_start;
+        for (x = 0; x < cols; ++x) {
+            u32 ch = ' ';
+            if (x >= right_start && x < right_end) ch = (u8)*right++;
+            else if (x >= margin && x < left_end && *left) ch = (u8)*left++;
+            if (g_chars[x] == (u16)ch && g_fg[x] == STATUS_FG &&
+                g_bg[x] == FB_STATUS_BG)
+                continue;
+            g_chars[x] = (u16)ch;
+            g_fg[x] = STATUS_FG;
+            g_bg[x] = FB_STATUS_BG;
+        }
+        return;
+    }
     u32 margin = cols > 2 ? 1 : 0;
     u32 right_end = cols - margin;
     u32 right_len = 0;
@@ -1041,6 +1189,12 @@ void vga_mouse_set_pos(int x, int y)
     if (y < 0) y = 0;
     if ((u32)x >= g_w) x = (int)g_w - 1;
     if ((u32)y >= g_h) y = (int)g_h - 1;
+    if (fb_shadow_mode) {
+        fb_mouse_x = x;
+        fb_mouse_y = y;
+        fb_mouse_visible = 1;
+        return;
+    }
     fb_mouse_hide();
     fb_mouse_x = x;
     fb_mouse_y = y;
@@ -1156,6 +1310,8 @@ static u8 vga_crtc_read(u8 reg_index) {
 
 // Обновить курсор до текущей позиции (x, y)
 void vga_update_cursor_hw(void) {
+    if (fb_shadow_mode)
+        return;
     if (g_gfx) {
         if (fb_drawn_x >= 0 && fb_drawn_y >= 0 &&
             (u32)fb_drawn_x < g_cols && (u32)fb_drawn_y < g_rows)
@@ -1295,4 +1451,85 @@ void vga_screen_restore(void)
 
     kfree(g_snapshot);
     g_snapshot = NULL;
+}
+
+/* Скопировать полную текстовую сетку для OpenGL-shell: историю scrollback,
+ * живую консоль (строки 1..rows-1) и статусную строку 0. */
+uint32_t vga_screen_snapshot(void *out, uint32_t capacity)
+{
+    struct sys_screen_snapshot *hdr;
+    struct sys_screen_cell *cells;
+    uint32_t hist, live, stream, count, need, i, x;
+
+    if (!g_gfx)
+        return 0;
+    hist = (sb_ch && sb_fg && sb_bg) ? sb_count : 0u;
+    live = g_rows > CONSOLE_TOP ? g_rows - CONSOLE_TOP : 0u;
+    stream = hist + live;
+    count = (stream + 1u) * g_cols;
+    need = (uint32_t)sizeof(*hdr) + count * (uint32_t)sizeof(*cells);
+    if (!out || capacity < need)
+        return need;
+
+    hdr = (struct sys_screen_snapshot *)out;
+    hdr->magic = SCREEN_SNAPSHOT_MAGIC;
+    hdr->version = SCREEN_SNAPSHOT_VERSION;
+    hdr->cols = g_cols;
+    hdr->rows = g_rows;
+    hdr->history_rows = hist;
+    hdr->stream_rows = stream;
+    hdr->cursor_x = (uint32_t)cursor_x;
+    hdr->cursor_y = (uint32_t)cursor_y;
+    hdr->sb_view = (uint32_t)(sb_view < 0 ? 0 : sb_view);
+    hdr->cell_count = count;
+
+    cells = (struct sys_screen_cell *)(hdr + 1);
+    for (i = 0; i < hist; i++) {
+        unsigned idx = (sb_start + i) % SB_LINES;
+        for (x = 0; x < g_cols; x++) {
+            uint32_t di = idx * FB_MAX_COLS + x;
+            cells[i * g_cols + x].ch = sb_ch[di];
+            cells[i * g_cols + x].fg = sb_fg[di];
+            cells[i * g_cols + x].bg = sb_bg[di];
+        }
+    }
+    for (i = 0; i < live; i++) {
+        uint32_t gy = CONSOLE_TOP + i;
+        for (x = 0; x < g_cols; x++) {
+            uint32_t si = gy * g_cols + x;
+            cells[(hist + i) * g_cols + x].ch = g_chars[si];
+            cells[(hist + i) * g_cols + x].fg = g_fg[si];
+            cells[(hist + i) * g_cols + x].bg = g_bg[si];
+        }
+    }
+    for (x = 0; x < g_cols; x++) {
+        struct sys_screen_cell *c = &cells[stream * g_cols + x];
+        c->ch = g_chars[x];
+        c->fg = g_fg[x];
+        c->bg = g_bg[x];
+    }
+    return need;
+}
+
+void vga_set_shadow_mode(int enable)
+{
+    int want = enable ? 1 : 0;
+    if (!g_gfx || fb_shadow_mode == want)
+        return;
+    if (want) {
+        if (fb_mouse_drawn)
+            fb_mouse_restore();
+        fb_mouse_drawn = 0;
+        fb_drawn_x = fb_drawn_y = -1;
+        fb_shadow_mode = 1;
+        return;
+    }
+    fb_shadow_mode = 0;
+    fb_drawn_x = fb_drawn_y = -1;
+    for (u32 yy = 0; yy < g_rows; yy++)
+        for (u32 xx = 0; xx < g_cols; xx++)
+            fb_draw_cell(xx, yy);
+    if (fb_mouse_visible)
+        fb_mouse_paint();
+    vga_update_cursor_hw();
 }

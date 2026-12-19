@@ -49,9 +49,9 @@ const char *elf_get_prog_args(void)
 
 void elf_reserve_memory(void)
 {
-    /* Keep kernel frames out of PDE index 1 (0x400000..0x7FFFFF) so
+    /* Keep kernel frames out of the user VA window (0x400000..0xFFFFFF) so
      * identity accesses to physical frames never alias user virtual pages. */
-    physmem_reserve(0x400000u, 0x800000u);
+    physmem_reserve(0x400000u, 0x1000000u);
     physmem_reserve((uint64_t)(uintptr_t)ELF_FILE_BUF,
                     (uint64_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
     /* Временные загрузочные таблицы, GDT и переходник (boot/longmode.asm,

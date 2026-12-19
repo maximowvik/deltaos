@@ -6,7 +6,7 @@ Scenarios:
     пакета как отсутствующие устройства, boot продолжается;
   * real VirtualBox (when VBoxManage/VBoxHeadless are available): a
     temporary VM with vboxvga initializes vboxguest (VMMDev host version)
-    and vboxvideo (1024x768x32 framebuffer) and reaches the shell.
+    and vboxvideo (1280x1024x32 framebuffer) and reaches the shell.
 """
 
 import os
@@ -32,7 +32,7 @@ PROMPT = rb"deltaos> "
 VBOXGUEST_MARKER = (rb"VBOXGUEST ready io=0x[0-9A-F]+ mmio=0x[0-9A-F]+ "
                     rb"size=\d+ host=\d+\.\d+\.\d+ r\d+ features=0x[0-9A-F]+")
 VBOXVIDEO_MARKER = (rb"VBOXVIDEO ready id=0x[0-9A-F]+ active=[01] set=ok "
-                    rb"mode=1024x768 bpp=32 fb=0x[0-9A-F]+ vram=0x[0-9A-F]+")
+                    rb"mode=1280x1024 bpp=32 fb=0x[0-9A-F]+ vram=0x[0-9A-F]+")
 
 
 def check(condition, message):
@@ -160,7 +160,7 @@ def scenario_vbox_present(directory, base):
               f"boot self-test failed in VirtualBox: {data[-1500:]!r}")
         check(b"DeltaOS Shell v1.0" in data,
               f"shell did not start in VirtualBox: {data[-1500:]!r}")
-        print("PASS: VirtualBox vboxvga -> vboxguest host version + vboxvideo 1024x768x32",
+        print("PASS: VirtualBox vboxvga -> vboxguest host version + vboxvideo 1280x1024x32",
               flush=True)
     finally:
         if process is not None and process.poll() is None:

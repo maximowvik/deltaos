@@ -859,10 +859,10 @@ bool vmem_init(void)
     }
 
     ram_end = PHYS_BASE_ADDR + (uint64_t)total * PHYS_PAGE_SIZE;
-    /* 2 MiB pages for [2 MiB, 4 GiB), excluding user window 4..8 MiB. */
+    /* 2 MiB pages for [2 MiB, 4 GiB), excluding user window 4..16 MiB. */
     for (addr = 0x200000ULL; addr < 0x100000000ULL; addr += 0x200000ULL) {
         uint64_t flags = VM_PAGE_WRITABLE | VM_PAGE_NO_REF;
-        if (addr >= 0x400000ULL && addr < 0x800000ULL)
+        if (addr >= 0x400000ULL && addr < 0x1000000ULL)
             continue;
         if (addr >= ram_end)
             flags |= VM_PAGE_PCD;

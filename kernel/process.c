@@ -69,6 +69,7 @@ static void proc_clear_slot(process_t *p)
     p->task_id = 0;
     p->priority = 0;
     p->name[0] = '\0';
+    p->system_prog = 0;
     p->entry = 0;
     p->arg = 0;
     p->is_user = 0;
@@ -285,6 +286,7 @@ int proc_fork(int parent_pid)
     child->task_id = 0;
     child->priority = parent->priority;
     proc_copy_name(child->name, parent->name);
+    child->system_prog = parent->system_prog;
     child->entry = parent->entry;
     child->arg = parent->arg;
     child->is_user = 0;
@@ -651,14 +653,61 @@ typedef struct user_fork_ctx {
     uint64_t rsp;
 } user_fork_ctx_t;
 
+static int proc_path_is_system(const char *path);
+
 static void proc_set_name_from_path(process_t *p, const char *path)
 {
     const char *base = path ? path : "user";
     const char *q;
     for (q = base; *q; q++)
-        if (*q == '/')
+        if (*q == '/' || *q == ':')
             base = q + 1;
     proc_copy_name(p->name, base);
+    p->system_prog = proc_path_is_system(path) ? 1u : 0u;
+}
+
+static int proc_path_is_system(const char *path)
+{
+    const char *p = path ? path : "";
+
+    while (*p) {
+        if (p[0] == '/' && p[1] == 's' && p[2] == 'y' && p[3] == 's' &&
+            p[4] == 't' && p[5] == 'e' && p[6] == 'm' && p[7] == '/')
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
+static int proc_system_duplicate(const char *path)
+{
+    const char *base = path ? path : "";
+    const char *p;
+    unsigned i;
+
+    if (!proc_path_is_system(path))
+        return 0;
+    for (p = base; *p; p++)
+        if (*p == '/' || *p == ':')
+            base = p + 1;
+    for (i = 0; i < PROC_MAX; i++) {
+        const process_t *q = &g_procs[i];
+        if (q->state == PROC_STATE_FREE || q->state == PROC_STATE_ZOMBIE ||
+            !q->is_user)
+            continue;
+        if (!q->system_prog)
+            continue;
+        {
+            const char *qname = (q->pid == PROC_PID_INIT && q->system_prog)
+                                    ? "shell.elf" : q->name;
+            const char *a = qname;
+            const char *b = base;
+            while (*a && *b && *a == *b) { a++; b++; }
+            if (*a == '\0' && *b == '\0')
+                return 1;
+        }
+    }
+    return 0;
 }
 
 static void proc_fill_user_frame(uint64_t *frame, uint64_t entry, uint64_t arg)
@@ -685,7 +734,7 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
 
     if (vm_user_space_create(child) != VM_OK)
         return -1;
-    for (va = ELF_PROG_BASE; va < 0x800000u; va += VM_PAGE_SIZE) {
+    for (va = ELF_PROG_BASE; va < ELF_VA_END; va += VM_PAGE_SIZE) {
         uint64_t pphys = 0, cphys = 0;
         uint8_t *src, *dst;
         unsigned i;
@@ -798,6 +847,8 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
         if (!fs_stat_path(path, &fsize, &is_dir) || is_dir)
             return -1;
     }
+    if (proc_system_duplicate(path))
+        return -1;
     pid = proc_fork(parent_pid);
     if (pid <= 0)
         return -1;
@@ -806,6 +857,7 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
         return -1;
     }
     p->mmap_count = 0;
+    p->heap_count = 0;
     vm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
     if (!vm) {
         proc_clear_slot(p);
@@ -930,6 +982,7 @@ int proc_start_init_elf(const char *path)
         return -1;
     }
     proc_fill_user_frame(user_frame, entry, 0);
+    p->system_prog = proc_path_is_system(path) ? 1u : 0u;
     main_tid = thread_alloc_user(PROC_PID_INIT, p->name, 1, 1);
     if (main_tid < 0) {
         vm_space_destroy(vm);

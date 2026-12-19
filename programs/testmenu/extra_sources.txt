@@ -1,2 +1,6 @@
 drivers/filesystem/deltafs.c
 drivers/filesystem/deltafs_crypt.c
+system/meteorit/src/dgl.c
+system/meteorit/src/glu.c
+system/meteorit/src/meteorit.c
+system/meteorit/src/mgl.c

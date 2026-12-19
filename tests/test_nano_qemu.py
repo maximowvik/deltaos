@@ -99,7 +99,7 @@ def scenario(directory):
             # screenshot for the render check
             pix = guest.screenshot()
 
-            # nano render check with the real 1024x768 framebuffer geometry
+            # nano render check with the real framebuffer geometry
             # (12x24 px cells). The curses shim paints the title and the
             # shortcut/status rows as text on a dark background; the edit
             # area of an empty buffer stays empty. Assert that those bands
@@ -120,7 +120,8 @@ def scenario(directory):
                 return ink
 
             check(band_ink(0, 1) > 2, "nano title row has no glyphs")
-            check(band_ink(29, 32) > 4, "nano shortcut/status rows have no glyphs")
+            rows = T.SCREEN_H // CELL_H
+            check(band_ink(rows - 3, rows) > 4, "nano shortcut/status rows have no glyphs")
 
             # Exit via ^X (Ctrl+X). send-key presses ctrl+x together and releases.
             qmp.command("send-key", {"keys": [

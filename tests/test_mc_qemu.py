@@ -119,10 +119,13 @@ def run(directory):
             check(pixel(shot, 10, 10) != pixel(shot, T.SCREEN_W - 10, T.SCREEN_H - 10),
                   "mc panels did not render a colored UI")
 
-            # Cursor starts at (512,384). Root entries are:
-            #   .., etc, programs, system  (rows 3,4,5,6)
-            # Left panel row 6 -> system.
-            mouse_click(guest, qmp, -392, -228, rb"MC SELECT system\n")
+            # Cursor starts at center (T.SCREEN_W//2, T.SCREEN_H//2).
+            # Root entries are: .., etc, programs, system  (rows 3,4,5,6)
+            # Left panel row 6 -> system (cell col 10, row 6 => 120,156).
+            mouse_click(guest, qmp,
+                        -(T.SCREEN_W // 2 - 120),
+                        -(T.SCREEN_H // 2 - 156),
+                        rb"MC SELECT system\n")
             shot = guest.screenshot()
             cursor_box_has_icon(shot, 120, 156)
 

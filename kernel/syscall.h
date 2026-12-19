@@ -252,6 +252,31 @@
 #define SYS_DRV_BLOCK_WRITE          191 /* (drive, lba, buffer) -> 1/0 */
 #define SYS_DRV_ACPI_CLAIM           192 /* (const struct sys_acpi_state *) -> 0/-1 */
 #define SYS_DRV_ACPI_NOTIFY          193 /* (event, value0, value1) -> 0/-1 */
+#define SYS_SCREEN_SNAPSHOT          194 /* (out, capacity) -> required bytes / 0 if no gfx */
+#define SYS_VGA_SHADOW_MODE          195 /* (enable) -> 0: only update text grid while GL shell is visible */
+
+/* Снимок текстовой консоли для OpenGL-интерфейса shell.ell: заголовок,
+ * затем stream_rows * cols ячеек (история + живая консоль), затем cols
+ * ячеек статусной строки. */
+#define SCREEN_SNAPSHOT_MAGIC        0x534E4150u
+#define SCREEN_SNAPSHOT_VERSION      1u
+struct sys_screen_cell {
+    uint16_t ch;
+    uint8_t fg;
+    uint8_t bg;
+};
+struct sys_screen_snapshot {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t cols;
+    uint32_t rows;          /* полная сетка, включая статусную строку */
+    uint32_t history_rows;  /* строки scrollback */
+    uint32_t stream_rows;   /* history_rows + rows - 1 */
+    uint32_t cursor_x;
+    uint32_t cursor_y;
+    uint32_t sb_view;
+    uint32_t cell_count;    /* (stream_rows + 1) * cols */
+};
 
 #define SYS_USB_KIND_UNKNOWN         0u
 #define SYS_USB_KIND_KEYBOARD        1u

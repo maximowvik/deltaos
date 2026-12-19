@@ -15,6 +15,10 @@
 #define VBE_DISPI_ENABLED          0x01u
 #define VBE_DISPI_LFB_ENABLED      0x40u
 
+/* Максимальный режим, поддерживаемый системой (DRM mode list / консоль). */
+#define QEMU_VGA_MAX_WIDTH         1280u
+#define QEMU_VGA_MAX_HEIGHT        1024u
+
 static unsigned vbe_read(unsigned index)
 {
     (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
@@ -25,6 +29,20 @@ static void vbe_write(unsigned index, unsigned value)
 {
     (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
     (void)delta_drv_io_write(VBE_DATA_PORT, 2, value & 0xFFFFu);
+}
+
+static int vbe_program_mode(unsigned width, unsigned height)
+{
+    vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
+    vbe_write(VBE_DISPI_INDEX_XRES, width);
+    vbe_write(VBE_DISPI_INDEX_YRES, height);
+    vbe_write(VBE_DISPI_INDEX_BPP, 32);
+    vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, width);
+    vbe_write(VBE_DISPI_INDEX_ENABLE,
+              VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
+    return vbe_read(VBE_DISPI_INDEX_XRES) == width &&
+           vbe_read(VBE_DISPI_INDEX_YRES) == height &&
+           vbe_read(VBE_DISPI_INDEX_BPP) == 32u;
 }
 
 static char *append_str(char *p, const char *s)
@@ -93,15 +111,11 @@ static int qemu_vga_init(unsigned arg)
     } else {
         unsigned virt_width;
 
-        /* BIOS boot: enable Bochs VBE 1024x768x32 LFB and hand the mode
-         * to the kernel through SYS_DRV_FB_SET. */
-        vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
-        vbe_write(VBE_DISPI_INDEX_XRES, 1024);
-        vbe_write(VBE_DISPI_INDEX_YRES, 768);
-        vbe_write(VBE_DISPI_INDEX_BPP, 32);
-        vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, 1024);
-        vbe_write(VBE_DISPI_INDEX_ENABLE,
-                  VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
+        /* BIOS boot: enable Bochs VBE в максимальном режиме 1280x1024x32
+         * и передать его системе через SYS_DRV_FB_SET. Если адаптер не
+         * принял максимальный режим, откатываемся на 1024x768x32. */
+        if (!vbe_program_mode(QEMU_VGA_MAX_WIDTH, QEMU_VGA_MAX_HEIGHT))
+            (void)vbe_program_mode(1024u, 768u);
 
         id = vbe_read(VBE_DISPI_INDEX_ID);
         width = vbe_read(VBE_DISPI_INDEX_XRES);
@@ -139,7 +153,7 @@ static int qemu_vga_init(unsigned arg)
         height >= 200u && width <= 4096u && height <= 2160u &&
         (bpp == 8u || bpp == 32u) && pitch != 0 &&
         pitch >= width * bytes_per_pixel && fb_size != 0 &&
-        fb_size <= 0x400000u) {
+        fb_size <= 0x600000u) {
         void *fb = delta_drv_mmio_map(fb_phys, (unsigned)fb_size);
         if (fb) {
             mapped = 1;

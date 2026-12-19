@@ -2,11 +2,11 @@
 """QEMU integration test for the DeltaOS DRM/KMS core (TODO 4.1.1).
 
 Checks:
-  * `drm` reports card0 (bochs-vbe), 1024x768, preferred mode and caps;
+  * `drm` reports card0 (bochs-vbe), 1280x1024, preferred mode and caps;
   * `drmtest` passes buffer management, direct GPU mapping, page flipping
     and mode switching checks;
   * `drmtest small` really changes the QEMU display to 800x600, and
-    `drmtest restore` returns to 1024x768 with a working status bar;
+    `drmtest restore` returns to 1280x1024 with a working status bar;
   * `drmtest hold` puts a mapped VRAM buffer onto the screen via hardware
     page flip (solid green screendump), and `restore` brings the console
     back.
@@ -146,9 +146,9 @@ def run(directory):
                   f"{name!r} missing from drm-kms package: {out!r}")
         out = guest.type_command("/programs/debug/testmenu.elf drm")
         check(b"DRM: card0 driver=bochs-vbe" in out and
-              b"mode=1024x768x32" in out and b"caps=" in out,
+              b"mode=1280x1024x32" in out and b"caps=" in out,
               f"DRM info missing/unexpected: {out!r}")
-        check(b"DRM: mode[2]=1024x768@60 bpp=32 preferred" in out,
+        check(b"DRM: mode[4]=1280x1024@60 bpp=32 preferred" in out,
               f"preferred mode entry missing: {out!r}")
 
         out = guest.type_command("/programs/debug/testmenu.elf drmtest")
@@ -156,8 +156,8 @@ def run(directory):
               f"drmtest failed: {out!r}")
 
         width, height, pixels = screenshot_any(guest)
-        check((width, height) == (1024, 768),
-              f"after drmtest screen is {width}x{height}, expected 1024x768")
+        check((width, height) == (1280, 1024),
+              f"after drmtest screen is {width}x{height}, expected 1280x1024")
         T.verify_bar(pixels, "after drmtest")
 
         out = guest.type_command("/programs/debug/testmenu.elf drmtest small")
@@ -172,30 +172,30 @@ def run(directory):
         check(non_bg > 100, "800x600 screen is blank after modeset")
 
         out = guest.type_command("/programs/debug/testmenu.elf drmtest restore")
-        check(b"DRM RESTORE: ok mode=1024x768" in out and
+        check(b"DRM RESTORE: ok mode=1280x1024" in out and
               b"FAIL:" not in out,
               f"drmtest restore failed: {out!r}")
         width, height, pixels = screenshot_any(guest)
-        check((width, height) == (1024, 768),
-              f"screen did not return to 1024x768: {width}x{height}")
+        check((width, height) == (1280, 1024),
+              f"screen did not return to 1280x1024: {width}x{height}")
         T.verify_bar(pixels, "after restore")
 
         out = guest.type_command("/programs/debug/testmenu.elf drmtest hold")
         check(b"DRM HOLD: active=1 id=" in out and b"FAIL:" not in out,
               f"drmtest hold failed: {out!r}")
         width, height, pixels = screenshot_any(guest)
-        check((width, height) == (1024, 768),
-              f"hold screen is {width}x{height}, expected 1024x768")
+        check((width, height) == (1280, 1024),
+              f"hold screen is {width}x{height}, expected 1280x1024")
         ratio = green_ratio(pixels)
         check(ratio > 0.995,
               f"page flip did not show green VRAM buffer: ratio={ratio:.4f}")
 
         out = guest.type_command("/programs/debug/testmenu.elf drmtest restore")
-        check(b"DRM RESTORE: ok mode=1024x768" in out and
+        check(b"DRM RESTORE: ok mode=1280x1024" in out and
               b"FAIL:" not in out,
               f"restore after hold failed: {out!r}")
         width, height, pixels = screenshot_any(guest)
-        check((width, height) == (1024, 768),
+        check((width, height) == (1280, 1024),
               f"restored screen is {width}x{height}")
         ratio = green_ratio(pixels)
         check(ratio < 0.5, f"console not restored after page flip: {ratio:.4f}")
@@ -232,17 +232,17 @@ def run(directory):
               f"fullscreen window does not cover screen: ratio={ratio:.4f}")
 
         out = guest.type_command("/programs/debug/testmenu.elf drmtest wmrestore")
-        check(b"DRM WM RESTORE: ok mode=1024x768" in out and
+        check(b"DRM WM RESTORE: ok mode=1280x1024" in out and
               b"FAIL:" not in out,
               f"drmtest wmrestore failed: {out!r}")
         width, height, pixels = screenshot_any(guest)
-        check((width, height) == (1024, 768),
-              f"wmrestore screen is {width}x{height}, expected 1024x768")
+        check((width, height) == (1280, 1024),
+              f"wmrestore screen is {width}x{height}, expected 1280x1024")
         T.verify_bar(pixels, "after wmrestore")
 
         out = guest.type_command("/programs/debug/testmenu.elf drm")
         check(b"DRM: card0 driver=bochs-vbe" in out and
-              b"mode=1024x768x32" in out and b"fb_count=1" in out,
+              b"mode=1280x1024x32" in out and b"fb_count=1" in out,
               f"final DRM info unexpected: {out!r}")
         m = re.search(rb"mode_sets=(\d+) flips=(\d+)", out)
         check(m is not None and int(m.group(1)) >= 2 and

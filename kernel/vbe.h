@@ -5,8 +5,8 @@
 #include "boot/bootinfo.h"
 
 /* Preferred target of the deferred BIOS/VBE switch (before shell). */
-#define VBE_TARGET_WIDTH  1024u
-#define VBE_TARGET_HEIGHT 768u
+#define VBE_TARGET_WIDTH  1280u
+#define VBE_TARGET_HEIGHT 1024u
 
 /* Switch from VGA text mode to a VBE linear-framebuffer graphics mode.
  * info must be the boot_info at 0x5000; on success its fb fields are updated

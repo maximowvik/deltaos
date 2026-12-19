@@ -2,10 +2,10 @@
 """QEMU integration test for external video/audio drivers.
 
 Scenarios:
-  * QEMU std VGA + AC'97: qemu-vga enables 1024x768x32 Bochs VBE mode,
+  * QEMU std VGA + AC'97: qemu-vga enables 1280x1024x32 Bochs VBE mode,
     maps the framebuffer and verifies a read/write; qemu-ac97 plays a
     440 Hz stereo square wave through DMA. The test checks the serial
-    markers, `drivers`, a 1024x768 screenshot and the captured WAV PCM
+    markers, `drivers`, a 1280x1024 screenshot and the captured WAV PCM
     data (must contain non-zero samples);
   * no AC'97 device: delta-driver пропускает qemu-ac97 как отсутствующее
     устройство, boot продолжается, qemu-vga поднимает framebuffer;
@@ -33,7 +33,7 @@ QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 PROMPT = rb"deltaos> "
 
 VGA_MARKER = (rb"QEMU-VGA ready[^\r\n]*active=0[^\r\n]*set=ok[^\r\n]*"
-              rb"mode=1024x768 bpp=32[^\r\n]*map=ok write=ok")
+              rb"mode=1280x1024 bpp=32[^\r\n]*map=ok write=ok")
 AC97_MARKER = rb"QEMU-AC97 ready[^\r\n]*play=ok"
 
 
@@ -179,7 +179,7 @@ def scenario_audio_video(directory, base):
         check(len(set(payload[:20000])) >= 2,
               "WAV payload has no varying sample values")
         print(
-            f"PASS: qemu-vga 1024x768x32 + qemu-ac97 WAV "
+            f"PASS: qemu-vga 1280x1024x32 + qemu-ac97 WAV "
             f"({len(payload)} bytes, {nonzero} non-zero)",
             flush=True,
         )

@@ -13,12 +13,12 @@
 #include "boot/bootinfo.h"
 
 #define DRM_CARD_NAME       "card0"
-#define DRM_MAX_WIDTH       1280u
-#define DRM_MAX_HEIGHT      1024u
+#define DRM_MAX_WIDTH       1920u
+#define DRM_MAX_HEIGHT      1200u
 #define DRM_VRAM_BYTES      (16u * 1024u * 1024u)
 #define DRM_PAGE_SIZE       4096u
 #define DRM_CONSOLE_FB_ID   1u
-#define DRM_MAX_MODES       5u
+#define DRM_MAX_MODES       10u
 
 #define DRM_VBE_INDEX_PORT  0x1CEu
 #define DRM_VBE_DATA_PORT   0x1CFu
@@ -44,9 +44,14 @@ typedef struct drm_mode_entry {
 static const drm_mode_entry_t g_drm_modes[DRM_MAX_MODES] = {
     { 640u,  480u,  32u, 60u, 0u },
     { 800u,  600u,  32u, 60u, 0u },
-    { 1024u, 768u,  32u, 60u, DRM_MODE_PREFERRED },
+    { 1024u, 768u,  32u, 60u, 0u },
     { 1280u, 720u,  32u, 60u, 0u },
-    { 1280u, 1024u, 32u, 60u, 0u }
+    { 1280u, 1024u, 32u, 60u, DRM_MODE_PREFERRED },
+    { 1368u, 768u,  32u, 60u, 0u },
+    { 1366u, 768u,  32u, 60u, 0u },
+    { 1280u, 800u,  32u, 60u, 0u },
+    { 1440u, 900u,  32u, 60u, 0u },
+    { 1600u, 900u,  32u, 60u, 0u }
 };
 
 typedef struct drm_fb_slot {
@@ -289,10 +294,29 @@ static int drm_attach_fb(void)
     return 1;
 }
 
+static int32_t drm_op_set_mode(uint32_t width, uint32_t height, uint32_t bpp);
+
 static int32_t drm_op_init(void)
 {
+    unsigned i, best = 0;
+
     if (!drm_attach_fb())
         return 0;
+    /* Драйвер экрана (vboxvideo/qemu-vga/прошивка) уже выбрал доступное
+     * разрешение — сохраняем его и не перезаписываем максимумом из
+     * статического списка. Modeset по умолчанию нужен только если
+     * текущий режим явно непригоден (например, 8bpp). */
+    if (g_drm.bga && (g_drm.width < 320u || g_drm.height < 200u ||
+                      g_drm.bpp != 32u)) {
+        for (i = 1; i < DRM_MAX_MODES; i++) {
+            if (g_drm_modes[i].width * g_drm_modes[i].height >
+                g_drm_modes[best].width * g_drm_modes[best].height)
+                best = i;
+        }
+        (void)drm_op_set_mode(g_drm_modes[best].width,
+                              g_drm_modes[best].height,
+                              g_drm_modes[best].bpp);
+    }
     return 1;
 }
 
@@ -307,8 +331,8 @@ static int32_t drm_op_info(struct sys_drm_info *out)
     out->bpp = g_drm.bpp;
     out->pitch = g_drm.pitch;
     out->format = g_drm.format;
-    out->max_width = DRM_MAX_WIDTH;
-    out->max_height = DRM_MAX_HEIGHT;
+    out->max_width = g_drm.width > DRM_MAX_WIDTH ? g_drm.width : DRM_MAX_WIDTH;
+    out->max_height = g_drm.height > DRM_MAX_HEIGHT ? g_drm.height : DRM_MAX_HEIGHT;
     out->vram_size = g_drm.vram_size;
     out->vram_used = drm_vram_used();
     out->fb_count = drm_fb_count();
