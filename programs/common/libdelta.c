@@ -1175,6 +1175,19 @@ int delta_drv_block_write(unsigned drive, uint32_t lba, const void *buffer)
                      (uint32_t)(uintptr_t)buffer) == 1 ? 1 : 0;
 }
 
+int delta_drv_acpi_claim(const struct sys_acpi_state *state)
+{
+    return sys_call1(SYS_DRV_ACPI_CLAIM, (uint32_t)(uintptr_t)state) == 0
+               ? 0 : -1;
+}
+
+int delta_drv_acpi_notify(unsigned event, uint32_t value0, uint32_t value1)
+{
+    return sys_call3(SYS_DRV_ACPI_NOTIFY, event, value0, value1) == 0
+               ? 0 : -1;
+}
+
+
 uint32_t delta_uptime_ms(void)
 {
     return (uint32_t)sys_call1(SYS_GET_UPTIME_MS, 0);

@@ -1,6 +1,8 @@
 #ifndef DELTA_SYSCALL_H
 #define DELTA_SYSCALL_H
 
+#include "kernel/acpi_bridge.h"
+
 /* System-call interface between the kernel and user ELF programs
  * (the ELF programs in programs/, loaded by kernel/elf.c). Invocation: int $0x80 with
  * the call number in EAX and arguments in EBX, ECX, EDX, ESI, EDI;
@@ -248,6 +250,8 @@
 #define SYS_DRV_USB_MOUSE_EVENT      189 /* (dx, dy, buttons, wheel) -> 0/-1 */
 #define SYS_DRV_BLOCK_READ           190 /* (drive, lba, buffer) -> 1/0 */
 #define SYS_DRV_BLOCK_WRITE          191 /* (drive, lba, buffer) -> 1/0 */
+#define SYS_DRV_ACPI_CLAIM           192 /* (const struct sys_acpi_state *) -> 0/-1 */
+#define SYS_DRV_ACPI_NOTIFY          193 /* (event, value0, value1) -> 0/-1 */
 
 #define SYS_USB_KIND_UNKNOWN         0u
 #define SYS_USB_KIND_KEYBOARD        1u

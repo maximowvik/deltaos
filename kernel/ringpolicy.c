@@ -126,6 +126,8 @@ static int rp_is_driver_syscall(uint32_t nr)
     case SYS_DRV_USB_DEVICE_ADD:
     case SYS_DRV_USB_KEY_EVENT:
     case SYS_DRV_USB_REPORT:
+    case SYS_DRV_ACPI_CLAIM:
+    case SYS_DRV_ACPI_NOTIFY:
         return 1;
     default:
         return 0;

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "acpi",
+  "version": "1.0.0",
+  "binary": "acpi.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "External full ACPI/AML platform driver"
+}

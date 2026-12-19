@@ -2,6 +2,7 @@
 #define ACPI_H
 
 #include "drivers/video/vga.h"
+#include "kernel/acpi_bridge.h"
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
@@ -138,5 +139,9 @@ int acpi_reset(void);
 
 rsdp_t* acpi_find_rsdp(void);
 u8 acpi_checksum(const void* data, u32 len);
+
+/* Bridge from the external user-space ACPI/AML driver. */
+int acpi_external_claim(const struct sys_acpi_state *state);
+int acpi_external_notify(unsigned event, uint32_t value0, uint32_t value1);
 
 #endif /* ACPI_H */

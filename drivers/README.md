@@ -21,7 +21,9 @@
 - `drivers/video/` — текущий VGA/framebuffer-вывод и шрифт, сохраняется как
   legacy-путь до миграции в `drivers/gpu/`;
 - `drivers/bus/`, `drivers/acpi/`, `drivers/rtc/`, `drivers/system/`,
-  `drivers/filesystem/` — шины, платформенные драйверы и файловые системы.
+  `drivers/filesystem/` — шины, платформенные драйверы и файловые системы;
+  в `drivers/acpi/` находится ранний встроенный ACPI-fallback и внешний
+  пакет `acpi/` (`acpi.drv`, ACPI/AML-драйвер).
 
 Новые драйверы класса следует размещать в соответствующем каноническом
 каталоге; README каждого каталога фиксирует назначение и текущее наполнение.
@@ -54,5 +56,8 @@ sandbox-нарушения и падения драйверов приводят
 (`drivers/usb/usb-hub/`), `usb-storage` (`drivers/block/usb-storage/`),
 `usb-audio` (`drivers/audio/usb-audio/`), `usb-mouse`
 (`drivers/input/usb-mouse/`).
+
+Дополнительно (6.3.1): `acpi` (`drivers/acpi/acpi/`) — внешний
+ACPI/AML-драйвер с ранним встроенным fallback в `drivers/acpi/acpi.c`.
 
 Файловые системы: `drivers/fs/exfat/`, `drivers/fs/ntfs/`, `drivers/fs/ext/` (2.3.7).

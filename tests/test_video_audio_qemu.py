@@ -133,7 +133,7 @@ def scenario_audio_video(directory, base):
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
 
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=20" in out,
+        check(b"DRIVERS: count=21" in out,
               f"expected 20 system driver packages: {out!r}")
         check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
               f"qemu-vga not running: {out!r}")
@@ -205,7 +205,7 @@ def scenario_no_audio(directory, base):
             check(f"DELTA-DRIVER: skip {pkg} (device not present)".encode() in data,
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=20" in out,
+        check(b"DRIVERS: count=21" in out,
               f"expected 20 system driver packages without AC97: {out!r}")
         check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
               f"absent qemu-ac97 should be stopped: {out!r}")

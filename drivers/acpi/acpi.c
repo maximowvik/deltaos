@@ -56,6 +56,10 @@ static u8  g_s5_slp_typ = 5;
 static int g_s5_slp_valid = 0;
 static int g_irq_installed = 0;
 
+/* State claimed by the external user-space ACPI driver. */
+static struct sys_acpi_state g_ext_acpi;
+static int g_ext_acpi_valid = 0;
+
 #define ACPI_SCI_EN              0x0001u
 #define ACPI_PM1_PWRBTN_STS      0x0100u
 #define ACPI_PM1_PWRBTN_EN       0x0100u
@@ -421,6 +425,7 @@ int acpi_init(void) {
     g_s5_slp_typ = 5;
     g_s5_slp_valid = 0;
     g_irq_installed = 0;
+    g_ext_acpi_valid = 0;
 
     rsdp_t* rsdp = find_rsdp();
     if (!rsdp) {
@@ -502,18 +507,19 @@ int acpi_init(void) {
     return 1;
 }
 
-static void acpi_write_pm1_cnt(int sleep_typ, int enable_sleep) {
+static void acpi_write_pm1_cnt_types(int sleep_typa, int sleep_typb,
+                                     int enable_sleep) {
     u16 mask = (u16)((ACPI_SLP_TYP_MASK << ACPI_SLP_TYP_SHIFT) |
                      ACPI_SLP_EN);
     u16 val = (u16)(inw(g_pm1a_cnt_blk) & ~mask);
-    val |= (u16)(((u16)sleep_typ & ACPI_SLP_TYP_MASK) << ACPI_SLP_TYP_SHIFT);
+    val |= (u16)(((u16)sleep_typa & ACPI_SLP_TYP_MASK) << ACPI_SLP_TYP_SHIFT);
     if (enable_sleep)
         val |= ACPI_SLP_EN;
     outw(g_pm1a_cnt_blk, val);
 
     if (g_pm1b_cnt_blk) {
         u16 valb = (u16)(inw(g_pm1b_cnt_blk) & ~mask);
-        valb |= (u16)(((u16)sleep_typ & ACPI_SLP_TYP_MASK) <<
+        valb |= (u16)(((u16)sleep_typb & ACPI_SLP_TYP_MASK) <<
                       ACPI_SLP_TYP_SHIFT);
         if (enable_sleep)
             valb |= ACPI_SLP_EN;
@@ -521,19 +527,28 @@ static void acpi_write_pm1_cnt(int sleep_typ, int enable_sleep) {
     }
 }
 
-static void acpi_enter_sleep(int sleep_typ) {
+static void acpi_enter_sleep_types(int sleep_typa, int sleep_typb) {
     /* Linux/ACPI: program SLP_TYP without SLP_EN first, then assert SLP_EN. */
-    acpi_write_pm1_cnt(sleep_typ, 0);
+    acpi_write_pm1_cnt_types(sleep_typa, sleep_typb, 0);
     for (u32 i = 0; i < 10000u; i++)
         __asm__ volatile("pause");
-    acpi_write_pm1_cnt(sleep_typ, 1);
+    acpi_write_pm1_cnt_types(sleep_typa, sleep_typb, 1);
     for (u32 i = 0; i < 100000u; i++)
         __asm__ volatile("pause");
 }
 
-void acpi_poweroff(void) {
-    if (!g_acpi_available) return;
+static void acpi_enter_sleep(int sleep_typ) {
+    acpi_enter_sleep_types(sleep_typ, sleep_typ);
+}
 
+void acpi_poweroff(void) {
+    if (!g_acpi_available && !g_ext_acpi_valid) return;
+
+    if (g_ext_acpi_valid && g_ext_acpi.s5_valid) {
+        acpi_enter_sleep_types((int)g_ext_acpi.s5_slp_typa,
+                               (int)g_ext_acpi.s5_slp_typb);
+        return;
+    }
     if (g_s5_slp_valid) {
         acpi_enter_sleep(g_s5_slp_typ);
         return;
@@ -546,7 +561,13 @@ void acpi_poweroff(void) {
 }
 
 void acpi_sleep(void) {
-    if (!g_acpi_available) return;
+    if (!g_acpi_available && !g_ext_acpi_valid) return;
+
+    if (g_ext_acpi_valid && g_ext_acpi.s3_valid) {
+        acpi_enter_sleep_types((int)g_ext_acpi.s3_slp_typa,
+                               (int)g_ext_acpi.s3_slp_typb);
+        return;
+    }
 
     /* SLP_TYP = 3 (S3 - suspend to RAM), SLP_EN = 1 */
     acpi_enter_sleep(3);
@@ -563,26 +584,45 @@ static void kbc_pulse_reset(void) {
         __asm__ volatile("pause");
 }
 
+static int acpi_write_reset_reg(u8 space, u8 width, u64 addr, u8 val) {
+    if (space == 1) {
+        if (addr > 0xFFFFu) return 0;
+        if (width == 8)
+            outb((u16)addr, val);
+        else if (width == 16)
+            outw((u16)addr, (u16)val);
+        else if (width == 32)
+            outl((u16)addr, (u32)val);
+        else
+            return 0;
+        return 1;
+    }
+    if (space == 0 && addr < 0x100000000ull) {
+        if (width == 8)
+            *(volatile u8 *)(uintptr_t)addr = val;
+        else if (width == 16)
+            *(volatile u16 *)(uintptr_t)addr = (u16)val;
+        else if (width == 32)
+            *(volatile u32 *)(uintptr_t)addr = (u32)val;
+        else
+            return 0;
+        return 1;
+    }
+    return 0;
+}
+
 void acpi_reboot(void) {
     /* 1. FADT ACPI reset register (RESET_REG / RESET_VALUE), if valid. */
-    if (g_reset_reg_valid) {
-        u64 addr = g_reset_reg.address;
-        u8 val = g_reset_value;
-        if (g_reset_reg.address_space_id == 1) {
-            if (g_reset_reg.register_bit_width == 8)
-                outb((u16)addr, val);
-            else if (g_reset_reg.register_bit_width == 16)
-                outw((u16)addr, (u16)val);
-            else
-                outl((u16)addr, (u32)val);
-        } else if (addr < 0x100000000ull) {
-            if (g_reset_reg.register_bit_width == 8)
-                *(volatile u8 *)(uintptr_t)addr = val;
-            else if (g_reset_reg.register_bit_width == 16)
-                *(volatile u16 *)(uintptr_t)addr = (u16)val;
-            else
-                *(volatile u32 *)(uintptr_t)addr = (u32)val;
-        }
+    if (g_ext_acpi_valid && g_ext_acpi.reset_valid) {
+        u64 addr = (u64)g_ext_acpi.reset_addr_lo |
+                   ((u64)g_ext_acpi.reset_addr_hi << 32);
+        (void)acpi_write_reset_reg((u8)g_ext_acpi.reset_space,
+                                   (u8)g_ext_acpi.reset_width,
+                                   addr, (u8)g_ext_acpi.reset_value);
+    } else if (g_reset_reg_valid) {
+        (void)acpi_write_reset_reg(g_reset_reg.address_space_id,
+                                   g_reset_reg.register_bit_width,
+                                   g_reset_reg.address, g_reset_value);
     }
 
     /* 2. Common chipset reset control port 0xCF9. */
@@ -595,7 +635,7 @@ void acpi_reboot(void) {
 }
 
 int acpi_available(void) {
-    return g_acpi_available;
+    return g_acpi_available || g_ext_acpi_valid;
 }
 
 unsigned short acpi_pm1a_cnt_port(void) {
@@ -629,24 +669,65 @@ void acpi_disable(void) {
 }
 
 int acpi_reset(void) {
-    if (!g_acpi_available || !g_reset_reg_valid) return 0;
-    u64 addr = g_reset_reg.address;
-    if (g_reset_reg.address_space_id == 1) {
-        if (g_reset_reg.register_bit_width == 8)
-            outb((u16)addr, g_reset_value);
-        else if (g_reset_reg.register_bit_width == 16)
-            outw((u16)addr, g_reset_value);
-        else
-            outl((u16)addr, g_reset_value);
-    } else if (addr < 0x100000000ull) {
-        if (g_reset_reg.register_bit_width == 8)
-            *(volatile u8 *)(uintptr_t)addr = g_reset_value;
-        else if (g_reset_reg.register_bit_width == 16)
-            *(volatile u16 *)(uintptr_t)addr = g_reset_value;
-        else
-            *(volatile u32 *)(uintptr_t)addr = g_reset_value;
-    } else {
-        return 0;
+    if (g_ext_acpi_valid && g_ext_acpi.reset_valid) {
+        u64 addr = (u64)g_ext_acpi.reset_addr_lo |
+                   ((u64)g_ext_acpi.reset_addr_hi << 32);
+        return acpi_write_reset_reg((u8)g_ext_acpi.reset_space,
+                                    (u8)g_ext_acpi.reset_width,
+                                    addr, (u8)g_ext_acpi.reset_value);
     }
-    return 1;
+    if (!g_acpi_available || !g_reset_reg_valid) return 0;
+    return acpi_write_reset_reg(g_reset_reg.address_space_id,
+                                g_reset_reg.register_bit_width,
+                                g_reset_reg.address, g_reset_value);
+}
+
+int acpi_external_claim(const struct sys_acpi_state *state) {
+    if (!state || state->magic != SYS_ACPI_STATE_MAGIC || !state->available)
+        return -1;
+    if (state->pm1a_cnt_blk == 0 || state->pm1_cnt_len < 2)
+        return -1;
+    g_ext_acpi = *state;
+    g_ext_acpi_valid = 1;
+    g_acpi_available = 1;
+    if (state->pm1a_evt_blk) g_pm1a_evt_blk = (u16)state->pm1a_evt_blk;
+    if (state->pm1b_evt_blk) g_pm1b_evt_blk = (u16)state->pm1b_evt_blk;
+    if (state->pm1a_cnt_blk) g_pm1a_cnt_blk = (u16)state->pm1a_cnt_blk;
+    if (state->pm1b_cnt_blk) g_pm1b_cnt_blk = (u16)state->pm1b_cnt_blk;
+    if (state->pm1_evt_len) g_pm1_evt_len = (u8)state->pm1_evt_len;
+    if (state->pm1_cnt_len) g_pm1a_cnt_len = (u16)state->pm1_cnt_len;
+    if (state->sci_int) g_sci_int = (u8)state->sci_int;
+    if (state->smi_cmd) g_fadt_smi_cmd = state->smi_cmd;
+    if (state->acpi_enable) g_fadt_acpi_enable = (u8)state->acpi_enable;
+    if (state->acpi_disable) g_fadt_acpi_disable = (u8)state->acpi_disable;
+    if (state->s5_valid) {
+        g_s5_slp_typ = (u8)(state->s5_slp_typa & 7u);
+        g_s5_slp_valid = 1;
+    }
+    if (state->reset_valid && state->reset_space <= 1 &&
+        (state->reset_width == 8 || state->reset_width == 16 ||
+         state->reset_width == 32)) {
+        g_reset_reg.address_space_id = (u8)state->reset_space;
+        g_reset_reg.register_bit_width = (u8)state->reset_width;
+        g_reset_reg.address = (u64)state->reset_addr_lo |
+                              ((u64)state->reset_addr_hi << 32);
+        g_reset_value = (u8)state->reset_value;
+        g_reset_reg_valid = 1;
+    }
+    acpi_install_irq();
+    klog_print(KLOG_INFO,
+               "[acpi] external driver claimed: tables=%u aml=%u "
+               "objects=%u methods=%u S5=%u/%u\n",
+               (unsigned)state->table_count, (unsigned)state->aml_valid,
+               (unsigned)state->aml_objects, (unsigned)state->aml_methods,
+               (unsigned)state->s5_slp_typa, (unsigned)state->s5_slp_typb);
+    return 0;
+}
+
+int acpi_external_notify(unsigned event, uint32_t value0, uint32_t value1) {
+    if (!g_ext_acpi_valid)
+        return -1;
+    klog_print(KLOG_INFO, "[acpi] event=%u data=0x%x,0x%x\n",
+               event, value0, value1);
+    return 0;
 }

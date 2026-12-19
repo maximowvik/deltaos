@@ -395,6 +395,8 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_USB_MOUSE_EVENT:
     case SYS_DRV_BLOCK_READ:
     case SYS_DRV_BLOCK_WRITE:
+    case SYS_DRV_ACPI_CLAIM:
+    case SYS_DRV_ACPI_NOTIFY:
     case SYS_GET_UPTIME_MS:
     case SYS_INPUT_DEV_COUNT:
     case SYS_INPUT_DEV_INFO:

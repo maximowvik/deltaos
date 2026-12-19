@@ -501,7 +501,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -580,6 +580,9 @@ test-input-qemu:
 
 test-usb-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_usb_keyboard_qemu.py
+
+test-acpi-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_acpi_qemu.py
 
 test-mouse-cursor:
 	$(PYTHON) $(SRC_DIR)/tests/test_mouse_cursor.py
@@ -1367,6 +1370,7 @@ help:
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
 	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
 	@echo "  test-usb-qemu     - Проверка UHCI/OHCI/EHCI/xHCI, USB-хаба, HID boot-клавиатуры и автоповтора в QEMU"
+	@echo "  test-acpi-qemu    - Проверка внешнего ACPI/AML-драйвера, claim в ядро и ACPI powerdown в QEMU"
 	@echo "  test-sched        - Host-тест PCB, кадров, MLFQ и планировщика (пункты 1.4.1–1.4.3)"
 	@echo "  test-sched-qemu   - Проверка таймерной преемпции, yield и MLFQ в QEMU"
 	@echo "  test-testmenu-qemu - Проверка меню тестов testmenu.elf и удаления команд из shell"

@@ -477,10 +477,15 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   вызываемый из `panic()`, фатальных исключений и `SYS_BSOD=127`; на BSOD
   работают Ctrl+Alt+Del (перезагрузка) и ACPI-сигнал выключения; программа
   `./testmenu.elf bsod [code]`; тест
-  `make test-bsod-qemu`. ACPI-драйвер `drivers/acpi/acpi.c` входит в
-  ACPI-режим через `FADT.SMI_CMD/ACPI_ENABLE` с ожиданием `SCI_EN`,
+  `make test-bsod-qemu`. Ранний встроенный ACPI-fallback `drivers/acpi/acpi.c`
+  входит в ACPI-режим через `FADT.SMI_CMD/ACPI_ENABLE` с ожиданием `SCI_EN`,
   разбирает XSDT/RSDT, DSDT/SSDT `_S5`, настраивает level-trigger SCI в
   ELCR, обрабатывает PWRBTN и выполняет двухфазное S5-выключение.
+  Полноценный внешний ACPI/AML-драйвер `drivers/acpi/acpi/` (`acpi.drv`)
+  автозагружается по `SYS_HW_MATCH acpi`, строит AML-пространство имён из
+  DSDT/SSDT, вычисляет `_S5`/`_S3`/`_LID`/батарею/термозоны и передаёт
+  состояние в ядро через `SYS_DRV_ACPI_CLAIM`/`SYS_DRV_ACPI_NOTIFY`
+  (подробно: `Documents/os/6.3.1-acpi.md`).
 
 ## Драйверы: структура и USB-клавиатура
 
@@ -589,6 +594,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-iso9660` | `tests/test_iso9660.c` | host: ISO9660/Joliet драйвер (mount/list/stat/read, multi-extent, чередование монтов) |
 | `make test-cdrom` | `tests/test_cdrom_qemu.py` | QEMU: CD `sr0` (`lsblk`, `ls sr0:/`, read-only), загрузка только с CD и CD+HDD |
 | `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
+| `make test-acpi-qemu` | `tests/test_acpi_qemu.py` | QEMU: внешний ACPI/AML-драйвер, таблицы/методы, claim в ядро, ACPI powerdown |
 | `make test-shell-commands-qemu` | `tests/test_shell_commands_qemu.py` | QEMU: help, `lsblk`/`lsusb`, `cp`/`mv`/`rename`, полный `dmesg` и удалённая `acpi info` |
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |

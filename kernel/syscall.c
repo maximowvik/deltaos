@@ -43,6 +43,7 @@
 #include "shell.h"
 #include "selftest.h"
 #include "status.h"
+#include "drivers/acpi/acpi.h"
 #include "drm.h"
 #include "drm_wm.h"
 #include "input.h"
@@ -300,6 +301,10 @@ static int sys_hw_match(const char *spec)
         if (sys_hw_parse_hex(&p, '\0', &cls) != 0 || cls > 0xFFu)
             return -1;
         return usb_external_has_class(cls) ? 1 : 0;
+    }
+    if (buf[0] == 'a' && buf[1] == 'c' && buf[2] == 'p' &&
+        buf[3] == 'i' && buf[4] == '\0') {
+        return acpi_available() ? 1 : 0;
     }
     if (buf[0] == 'c' && buf[1] == 'd' && buf[2] == 'r' &&
         buf[3] == 'o' && buf[4] == 'm' && buf[5] == '\0') {
@@ -2723,6 +2728,24 @@ void syscall_dispatch(struct syscall_regs *regs)
         ret = n >= 0 ? (uint32_t)n : (uint32_t)-1;
         break;
     }
+    case SYS_DRV_ACPI_CLAIM: {
+        struct sys_acpi_state st;
+        if (drv_id <= 0 || !a1 ||
+            copy_from_user(&st, (uintptr_t)a1, sizeof(st)) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = acpi_external_claim(&st) == 0 ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRV_ACPI_NOTIFY:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = acpi_external_notify((unsigned)a1, (uint32_t)a2,
+                                   (uint32_t)a3) == 0 ? 0u : (uint32_t)-1;
+        break;
     default:
         break;
     }

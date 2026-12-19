@@ -318,6 +318,8 @@ int delta_drv_usb_xfer(const struct sys_usb_xfer *req);
 int delta_drv_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel);
 int delta_drv_block_read(unsigned drive, uint32_t lba, void *buffer);
 int delta_drv_block_write(unsigned drive, uint32_t lba, const void *buffer);
+int delta_drv_acpi_claim(const struct sys_acpi_state *state);
+int delta_drv_acpi_notify(unsigned event, uint32_t value0, uint32_t value1);
 uint32_t delta_uptime_ms(void);
 
 /* DRM/KMS (TODO 4.1.1). */

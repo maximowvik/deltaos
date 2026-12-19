@@ -617,6 +617,10 @@ delta-update list
 - **События:** Кнопка питания, крышка ноутбука, батарея
 - **Уведомления:** Интегpaция с GΝΟΜΕ Ѕhеll  
 - **Действия:** Suspend, hibernate, shutdown
+- **Реализация:** ранний встроенный fallback `drivers/acpi/acpi.c` и внешний
+  пакет `drivers/acpi/acpi/` (`acpi.drv`) с AML-интерпретатором DSDT/SSDT,
+  claim состояния через `SYS_DRV_ACPI_CLAIM` и событиями
+  `SYS_DRV_ACPI_NOTIFY`
 
 ### 12.2 CPU Frеquеnсy Scaling
 

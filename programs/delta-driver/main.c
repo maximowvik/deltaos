@@ -156,6 +156,7 @@ static void drv_policy_defaults(void)
     drv_policy_add("usb-ehci", "pci-class:0c0320", 1);
     drv_policy_add("usb-xhci", "pci-class:0c0330", 1);
     drv_policy_add("cd-dvd", "cdrom", 1);
+    drv_policy_add("acpi", "acpi", 1);
     drv_policy_add("usb-hub", "usb-class:09", 1);
     drv_policy_add("usb-storage", "usb-class:08", 1);
     drv_policy_add("usb-audio", "usb-class:01", 1);
