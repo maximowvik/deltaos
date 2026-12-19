@@ -401,6 +401,7 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRM_INFO:
     case SYS_DRM_MODE_GET:
     case SYS_DRM_SET_MODE:
+    case SYS_DRM_SET_MODE_AUTO:
     case SYS_INPUT_DEV_COUNT:
     case SYS_INPUT_DEV_INFO:
     case SYS_INPUT_READ:

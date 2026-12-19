@@ -228,6 +228,7 @@
 #define SYS_DRM_WIN_LIST             174 /* (card, sys_drm_win_info *, max) -> count/-1 */
 #define SYS_DRM_WIN_COMPOSE_RECT     175 /* (card, frame, const sys_drm_rect *) -> 0/-1 */
 #define SYS_GET_REFRESH_HZ           176 /* () -> display refresh rate, Hz */
+#define SYS_DRM_SET_MODE_AUTO        196 /* (card, width, height, bpp) -> 0/-1; host/auto mode */
 
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are

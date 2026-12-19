@@ -2643,6 +2643,11 @@ void syscall_dispatch(struct syscall_regs *regs)
                   ? 0u : (uint32_t)-1;
         break;
     }
+    case SYS_DRM_SET_MODE_AUTO:
+        ret = drm_kms_set_mode_auto((uint32_t)a1, (uint32_t)a2,
+                                    (uint32_t)a3, (uint32_t)a4) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
     case SYS_DRM_FB_CREATE: {
         uint32_t id = 0;
         const struct sys_drm_fb_req *req =

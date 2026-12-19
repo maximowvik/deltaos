@@ -1262,6 +1262,13 @@ int delta_drm_set_mode(unsigned card, unsigned width, unsigned height,
                      (uint32_t)(uintptr_t)&req) == 0 ? 0 : -1;
 }
 
+int delta_drm_set_mode_auto(unsigned card, unsigned width, unsigned height,
+                            unsigned bpp)
+{
+    return sys_call4(SYS_DRM_SET_MODE_AUTO, card, width, height, bpp) == 0
+               ? 0 : -1;
+}
+
 int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
                         unsigned bpp, unsigned format, unsigned *id_out)
 {

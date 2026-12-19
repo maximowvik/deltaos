@@ -51,6 +51,7 @@ typedef struct process {
     int priority;                /* MLFQ priority for proc_start() */
     char name[PROC_NAME_MAX];
     unsigned char system_prog; /* образ из /system (одиночный запуск) */
+    unsigned char init_prog;   /* 1=shell.elf, 2=deltainit.elf (pid 1) */
     proc_entry_t entry;          /* kernel entry (NULL for ELF/init) */
     void *arg;
     int is_user;                 /* isolated ELF process */

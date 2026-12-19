@@ -55,6 +55,7 @@ TEST_PROGRAM_NAMES := testmenu
 TEST_PROGRAM_ELFS := $(sort $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST_PROGRAM_NAMES))))
 APP_PROGRAM_ELFS  := $(filter-out $(TEST_PROGRAM_ELFS),$(ALL_PROGRAM_ELFS))
 SYSTEM_SHELL_ELF := $(PROGRAMS_DIR)/shell.elf
+SYSTEM_INIT_ELF := $(PROGRAMS_DIR)/deltainit.elf
 SYSTEM_DRIVER_ELF := $(PROGRAMS_DIR)/delta-driver.elf
 SYSTEM_COMPOSITOR_ELF := $(PROGRAMS_DIR)/compositor.elf
 SYSTEM_COMPOSITOR_SRC_DIR := $(SRC_DIR)/drivers/system/compositor
@@ -72,7 +73,7 @@ SYSTEM_METEORIT_LIB := $(SYSTEM_METEORIT_DIR)/lib/libmeteorit.a
 SYSTEM_GRAPHICS_LIB := $(SYSTEM_METEORIT_DIR)/lib/libGL.a
 SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/package.stamp
 SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/mgl.o
-USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF),$(APP_PROGRAM_ELFS))
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF),$(APP_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -994,7 +995,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating FAT32 disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -1014,6 +1015,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYST
 	    mcopy -o -i "$$volume" "$(BOOT_BIN)" ::system/boot/BOOT.BIN </dev/null; \
 	    mcopy -o -i "$$volume" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$volume" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mcopy -o -i "$$volume" "$(SYSTEM_INIT_ELF)" ::system/deltainit.elf </dev/null; \
 	    mcopy -o -i "$$volume" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
 	    mmd -i "$$volume" ::system/fonts </dev/null || true; \
 	    mcopy -o -i "$$volume" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
@@ -1043,10 +1045,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYST
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1068,7 +1070,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -1084,6 +1086,7 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DR
 	    mcopy -o -i "$$img@@1048576" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INIT_ELF)" ::system/deltainit.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
 	    mmd -i "$$img@@1048576" ::system/fonts </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
@@ -1111,7 +1114,7 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DR
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
@@ -1125,6 +1128,7 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    mcopy -o -i "$$img" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_INIT_ELF)" ::system/deltainit.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
 	    mmd -i "$$img" ::system/fonts </dev/null || true; \
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \

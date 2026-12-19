@@ -294,6 +294,49 @@ static int drm_attach_fb(void)
     return 1;
 }
 
+static int32_t drm_apply_mode(uint32_t width, uint32_t height, uint32_t bpp)
+{
+    struct sys_drv_fb_info out;
+    uint32_t old_w, old_h, pitch, size;
+
+    if (g_drm.width == width && g_drm.height == height && g_drm.bpp == bpp)
+        return 0;
+
+    old_w = g_drm.width;
+    old_h = g_drm.height;
+    drm_vbe_program(width, height);
+    if (!drm_vbe_readback(width, height)) {
+        drm_vbe_program(old_w, old_h);
+        (void)drm_vbe_readback(old_w, old_h);
+        return -1;
+    }
+    pitch = width * 4u;
+    if (drm_fb_size(width, height, bpp, &pitch, &size) != 0)
+        return -1;
+    (void)size;
+
+    g_drm.width = width;
+    g_drm.height = height;
+    g_drm.bpp = bpp;
+    g_drm.pitch = pitch;
+    g_drm.format = FB_FORMAT_BGR;
+    g_drm.current_fb = DRM_CONSOLE_FB_ID;
+    drm_zero(g_drm.fbs, sizeof(g_drm.fbs));
+    drm_setup_console_fb();
+
+    out.addr_lo = (uint32_t)(g_drm.fb_base & 0xFFFFFFFFu);
+    out.addr_hi = (uint32_t)(g_drm.fb_base >> 32);
+    out.pitch = g_drm.pitch;
+    out.width = g_drm.width;
+    out.height = g_drm.height;
+    out.bpp = g_drm.bpp;
+    out.format = g_drm.format;
+    if (delta_drv_fb_set(&out) != 0)
+        return -1;
+    g_drm.mode_sets++;
+    return 0;
+}
+
 static int32_t drm_op_set_mode(uint32_t width, uint32_t height, uint32_t bpp);
 
 static int32_t drm_op_init(void)
@@ -366,49 +409,22 @@ static int32_t drm_op_mode_get(uint32_t index, struct sys_drm_mode *out)
 
 static int32_t drm_op_set_mode(uint32_t width, uint32_t height, uint32_t bpp)
 {
-    struct sys_drv_fb_info out;
-    uint32_t old_w, old_h, pitch, size;
-
     if (!g_drm.ready || !g_drm.has_fb || !g_drm.bga)
         return -1;
     if (!drm_mode_supported(width, height, bpp))
         return -1;
-    if (g_drm.width == width && g_drm.height == height && g_drm.bpp == bpp)
-        return 0;
+    return drm_apply_mode(width, height, bpp);
+}
 
-    old_w = g_drm.width;
-    old_h = g_drm.height;
-    drm_vbe_program(width, height);
-    if (!drm_vbe_readback(width, height)) {
-        drm_vbe_program(old_w, old_h);
-        (void)drm_vbe_readback(old_w, old_h);
+static int32_t drm_op_set_mode_auto(uint32_t width, uint32_t height,
+                                    uint32_t bpp)
+{
+    if (!g_drm.ready || !g_drm.has_fb || !g_drm.bga)
         return -1;
-    }
-    pitch = width * 4u;
-    if (drm_fb_size(width, height, bpp, &pitch, &size) != 0)
+    if (bpp != 32u || width < 320u || height < 200u ||
+        width > DRM_MAX_WIDTH || height > DRM_MAX_HEIGHT)
         return -1;
-    (void)size;
-
-    g_drm.width = width;
-    g_drm.height = height;
-    g_drm.bpp = bpp;
-    g_drm.pitch = pitch;
-    g_drm.format = FB_FORMAT_BGR;
-    g_drm.current_fb = DRM_CONSOLE_FB_ID;
-    drm_zero(g_drm.fbs, sizeof(g_drm.fbs));
-    drm_setup_console_fb();
-
-    out.addr_lo = (uint32_t)(g_drm.fb_base & 0xFFFFFFFFu);
-    out.addr_hi = (uint32_t)(g_drm.fb_base >> 32);
-    out.pitch = g_drm.pitch;
-    out.width = g_drm.width;
-    out.height = g_drm.height;
-    out.bpp = g_drm.bpp;
-    out.format = g_drm.format;
-    if (delta_drv_fb_set(&out) != 0)
-        return -1;
-    g_drm.mode_sets++;
-    return 0;
+    return drm_apply_mode(width, height, bpp);
 }
 
 static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
@@ -612,6 +628,10 @@ static void drm_handle_request(const drm_rpc_request_t *req)
     case DRM_RPC_OP_SET_MODE:
         status = drm_op_set_mode(req->args[1], req->args[2],
                                  req->args[3]);
+        break;
+    case DRM_RPC_OP_SET_MODE_AUTO:
+        status = drm_op_set_mode_auto(req->args[1], req->args[2],
+                                      req->args[3]);
         break;
     case DRM_RPC_OP_FB_CREATE:
         status = drm_op_fb_create(req->args[1], req->args[2], req->args[3],

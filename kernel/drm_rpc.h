@@ -27,6 +27,7 @@
 #define DRM_RPC_OP_FB_INFO     7u
 #define DRM_RPC_OP_FLIP        8u
 #define DRM_RPC_OP_SYNC        9u
+#define DRM_RPC_OP_SET_MODE_AUTO 10u
 
 typedef struct drm_rpc_request {
     uint32_t seq;

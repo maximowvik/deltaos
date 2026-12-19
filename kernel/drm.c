@@ -203,6 +203,26 @@ int drm_kms_set_mode(uint32_t card, const struct sys_drm_mode_req *req)
     return 0;
 }
 
+int drm_kms_set_mode_auto(uint32_t card, uint32_t width, uint32_t height,
+                          uint32_t bpp)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+
+    if (card != 0 || width == 0 || height == 0 || !drm_kms_ready())
+        return -1;
+    args[0] = card;
+    args[1] = width;
+    args[2] = height;
+    args[3] = bpp;
+    if (drm_call_once(DRM_RPC_OP_SET_MODE_AUTO, args, &status, 0, 0, 0) != 0 ||
+        status != 0)
+        return -1;
+    drm_wm_reset();
+    status_refresh();
+    return 0;
+}
+
 int drm_kms_fb_create(uint32_t card, const struct sys_drm_fb_req *req,
                       uint32_t *id_out)
 {

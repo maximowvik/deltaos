@@ -686,14 +686,20 @@ static int shell_find_running_proc(const char *token, char *name_out,
         if (!p->is_user)
             continue;
         {
-            const char *pname = (p->pid == PROC_PID_INIT && p->system_prog)
-                                    ? "shell.elf" : p->name;
+            const char *pname = p->name;
+            if (p->pid == PROC_PID_INIT && p->system_prog) {
+                if (p->init_prog == 1) pname = "shell.elf";
+                else if (p->init_prog == 2) pname = "deltainit.elf";
+            }
             if (!shell_name_matches(0, pname, token))
                 continue;
         }
         if (name_out && cap) {
-            const char *src = (p->pid == PROC_PID_INIT && p->system_prog)
-                                  ? "shell.elf" : p->name;
+            const char *src = p->name;
+            if (p->pid == PROC_PID_INIT && p->system_prog) {
+                if (p->init_prog == 1) src = "shell.elf";
+                else if (p->init_prog == 2) src = "deltainit.elf";
+            }
             unsigned i = 0;
             while (src[i] && i + 1 < cap) { name_out[i] = src[i]; i++; }
             name_out[i] = '\0';

@@ -488,7 +488,8 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 
 
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
-              debug_programs=None, system_shell=None, system_driver=None,
+              debug_programs=None, system_shell=None, system_init=None,
+              system_driver=None,
               drivers_conf=None, system_fonts=None, driver_packages=None,
               system_boot_files=None, compositor_files=None,
               graphics_files=None):
@@ -619,6 +620,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     if system_shell is not None:
         shell_extent = next_sector
         next_sector += (len(system_shell) + SECTOR - 1) // SECTOR
+
+    init_extent = None
+    if system_init is not None:
+        init_extent = next_sector
+        next_sector += (len(system_init) + SECTOR - 1) // SECTOR
 
     driver_extent = None
     if system_driver is not None:
@@ -861,6 +867,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             (plain_iso_name("shell.elf", system_plain_used), shell_extent,
              len(system_shell))
         )
+    if system_init is not None:
+        system_plain_names.append(
+            (plain_iso_name("deltainit.elf", system_plain_used), init_extent,
+             len(system_init))
+        )
     if system_driver is not None:
         system_plain_names.append(
             (plain_iso_name("delta-driver.elf", system_plain_used),
@@ -869,6 +880,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     system_joliet_names = [("KERNEL.BIN", kernel_lba, len(kernel))]
     if system_shell is not None:
         system_joliet_names.append(("shell.elf", shell_extent, len(system_shell)))
+    if system_init is not None:
+        system_joliet_names.append(("deltainit.elf", init_extent, len(system_init)))
     if system_driver is not None:
         system_joliet_names.append(
             ("delta-driver.elf", driver_extent, len(system_driver))
@@ -1356,6 +1369,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     put_sector(system_joliet_lba, system_joliet_bytes)
     if system_shell is not None:
         put_sector(shell_extent, system_shell)
+    if system_init is not None:
+        put_sector(init_extent, system_init)
     if system_driver is not None:
         put_sector(driver_extent, system_driver)
     if has_fonts:
@@ -1425,6 +1440,11 @@ def main(argv=None):
         "--system-shell",
         default=None,
         help="ELF shell для /system/shell.elf",
+    )
+    parser.add_argument(
+        "--system-init",
+        default=None,
+        help="ELF deltaInit для /system/deltainit.elf",
     )
     parser.add_argument(
         "--system-driver",
@@ -1503,6 +1523,9 @@ def main(argv=None):
         system_shell = (
             Path(args.system_shell).read_bytes() if args.system_shell else None
         )
+        system_init = (
+            Path(args.system_init).read_bytes() if args.system_init else None
+        )
         system_driver = (
             Path(args.system_driver).read_bytes() if args.system_driver else None
         )
@@ -1565,7 +1588,7 @@ def main(argv=None):
 
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
-                        debug_programs, system_shell, system_driver,
+                        debug_programs, system_shell, system_init, system_driver,
                         drivers_conf, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files)
     except (ValueError, OverflowError) as exc:

@@ -18,6 +18,8 @@ int drm_kms_ready(void);
 int drm_kms_info(uint32_t card, struct sys_drm_info *out);
 int drm_kms_mode_get(uint32_t card, uint32_t index, struct sys_drm_mode *out);
 int drm_kms_set_mode(uint32_t card, const struct sys_drm_mode_req *req);
+int drm_kms_set_mode_auto(uint32_t card, uint32_t width, uint32_t height,
+                          uint32_t bpp);
 
 int drm_kms_fb_create(uint32_t card, const struct sys_drm_fb_req *req,
                       uint32_t *id_out);

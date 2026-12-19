@@ -1021,6 +1021,15 @@ int main(void)
      * /system/shell.elf). Run it as the init process (pid 1) on the boot
      * task so process/scheduler semantics stay the same as before. */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'S'), "Nd"((uint16_t)0xE9));
+    {
+        uint32_t isz = 0;
+        int idir = 0;
+        if (fs_stat_path("/system/deltainit.elf", &isz, &idir) && !idir) {
+            if (proc_start_init_elf("/system/deltainit.elf") != 0)
+                klog_print(KLOG_WARNING,
+                           "[init] deltainit.elf failed to start; falling back\n");
+        }
+    }
     if (proc_start_init_elf("/system/shell.elf") != 0) {
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));
         /* Media without /system/shell.elf (e.g. a CD-only boot): fall back to the

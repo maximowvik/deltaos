@@ -59,6 +59,13 @@ static void proc_copy_name(char *dst, const char *src)
     dst[i] = '\0';
 }
 
+static int proc_streq(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
 static void proc_clear_slot(process_t *p)
 {
     p->pid = 0;
@@ -70,6 +77,7 @@ static void proc_clear_slot(process_t *p)
     p->priority = 0;
     p->name[0] = '\0';
     p->system_prog = 0;
+    p->init_prog = 0;
     p->entry = 0;
     p->arg = 0;
     p->is_user = 0;
@@ -287,6 +295,7 @@ int proc_fork(int parent_pid)
     child->priority = parent->priority;
     proc_copy_name(child->name, parent->name);
     child->system_prog = parent->system_prog;
+    child->init_prog = parent->init_prog;
     child->entry = parent->entry;
     child->arg = parent->arg;
     child->is_user = 0;
@@ -698,8 +707,11 @@ static int proc_system_duplicate(const char *path)
         if (!q->system_prog)
             continue;
         {
-            const char *qname = (q->pid == PROC_PID_INIT && q->system_prog)
-                                    ? "shell.elf" : q->name;
+            const char *qname = q->name;
+            if (q->pid == PROC_PID_INIT && q->system_prog) {
+                if (q->init_prog == 1) qname = "shell.elf";
+                else if (q->init_prog == 2) qname = "deltainit.elf";
+            }
             const char *a = qname;
             const char *b = base;
             while (*a && *b && *a == *b) { a++; b++; }
@@ -982,7 +994,15 @@ int proc_start_init_elf(const char *path)
         return -1;
     }
     proc_fill_user_frame(user_frame, entry, 0);
+    elf_set_prog_args("");
     p->system_prog = proc_path_is_system(path) ? 1u : 0u;
+    {
+        const char *bn = path, *qq;
+        for (qq = path; *qq; qq++) if (*qq == '/' || *qq == ':') bn = qq + 1;
+        if (proc_streq(bn, "deltainit.elf")) p->init_prog = 2u;
+        else if (proc_streq(bn, "shell.elf")) p->init_prog = 1u;
+        else p->init_prog = 0u;
+    }
     main_tid = thread_alloc_user(PROC_PID_INIT, p->name, 1, 1);
     if (main_tid < 0) {
         vm_space_destroy(vm);

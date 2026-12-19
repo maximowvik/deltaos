@@ -333,6 +333,8 @@ int delta_drm_mode_get(unsigned card, unsigned index,
                        struct sys_drm_mode *out);
 int delta_drm_set_mode(unsigned card, unsigned width, unsigned height,
                        unsigned bpp);
+int delta_drm_set_mode_auto(unsigned card, unsigned width, unsigned height,
+                            unsigned bpp);
 int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
                         unsigned bpp, unsigned format, unsigned *id_out);
 int delta_drm_fb_destroy(unsigned card, unsigned id);
