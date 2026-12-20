@@ -12,6 +12,7 @@
  *     операция, требующая привилегий ядра. */
 
 #include "drm.h"
+#include "meteorit_perf.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -317,9 +318,13 @@ int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
     args[0] = card;
     args[1] = id;
     args[2] = flags;
-    if (drm_call_once(DRM_RPC_OP_FLIP, args, &status, 0, 0, 0) != 0 ||
-        status != 0)
-        return -1;
+    {
+        uint64_t perf_t0 = meteorit_perf_now_us();
+        int rc = drm_call_once(DRM_RPC_OP_FLIP, args, &status, 0, 0, 0);
+        meteorit_perf_record(METEORIT_PERF_PAGE_FLIP, perf_t0, 0);
+        if (rc != 0 || status != 0)
+            return -1;
+    }
     drm_wm_invalidate_card();
     return 0;
 }

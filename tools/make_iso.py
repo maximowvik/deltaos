@@ -490,7 +490,8 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               debug_programs=None, system_shell=None, system_init=None,
               system_driver=None,
-              drivers_conf=None, system_fonts=None, driver_packages=None,
+              drivers_conf=None, etc_services=None, system_fonts=None,
+              driver_packages=None,
               system_boot_files=None, compositor_files=None,
               graphics_files=None):
     if not kernel:
@@ -635,6 +636,39 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     if drivers_conf is not None:
         conf_extent = next_sector
         next_sector += (len(drivers_conf) + SECTOR - 1) // SECTOR
+
+    etc_srv_entries = []
+    etc_srv_plain_lba = etc_srv_plain_size = 0
+    etc_srv_joliet_lba = etc_srv_joliet_size = 0
+    if etc_services:
+        used_srv = set()
+        for sname, sdata in sorted(etc_services, key=lambda item: item[0]):
+            if not sname or "/" in sname or "\\" in sname or sname in (".", ".."):
+                raise ValueError(f"недопустимое имя сервиса: {sname!r}")
+            pname = plain_iso_name(sname, used_srv)
+            ext = next_sector
+            next_sector += (len(sdata) + SECTOR - 1) // SECTOR
+            etc_srv_entries.append((sname, pname, sdata, ext))
+        dummy_srv_plain = [
+            directory_record(0, SECTOR, 2, b"\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, pname, date7)
+            for _, pname, sdata, ext in etc_srv_entries
+        ]
+        dummy_srv_joliet = [
+            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, ucs2be(sname), date7)
+            for sname, _, sdata, ext in etc_srv_entries
+        ]
+        etc_srv_plain_size = len(pack_directory(dummy_srv_plain))
+        etc_srv_plain_lba = next_sector
+        next_sector += etc_srv_plain_size // SECTOR
+        etc_srv_joliet_size = len(pack_directory(dummy_srv_joliet))
+        etc_srv_joliet_lba = next_sector
+        next_sector += etc_srv_joliet_size // SECTOR
 
     boot_file_entries = []
     for bname, bdata in sorted(system_boot_files or [], key=lambda item: item[0]):
@@ -980,21 +1014,32 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     etc_plain_lba = etc_plain_size = 0
     etc_joliet_lba = etc_joliet_size = 0
     etc_plain_name = etc_joliet_name = None
-    if drivers_conf is not None:
+    has_etc = drivers_conf is not None or bool(etc_services)
+    if has_etc:
         etc_plain_used = set()
-        etc_plain_name = plain_iso_name("drivers.conf", etc_plain_used)
-        etc_joliet_name = "drivers.conf"
+        if drivers_conf is not None:
+            etc_plain_name = plain_iso_name("drivers.conf", etc_plain_used)
+            etc_joliet_name = "drivers.conf"
         dummy_etc_plain = [
             directory_record(0, SECTOR, 2, b"\x00", date7),
             directory_record(0, SECTOR, 2, b"\x01", date7),
-            directory_record(0, len(drivers_conf), 0, etc_plain_name, date7),
         ]
         dummy_etc_joliet = [
             directory_record(0, SECTOR, 2, b"\x00\x00", date7),
             directory_record(0, SECTOR, 2, b"\x00\x01", date7),
-            directory_record(0, len(drivers_conf), 0,
-                             ucs2be(etc_joliet_name), date7),
         ]
+        if drivers_conf is not None:
+            dummy_etc_plain.append(
+                directory_record(0, len(drivers_conf), 0, etc_plain_name, date7))
+            dummy_etc_joliet.append(
+                directory_record(0, len(drivers_conf), 0,
+                                 ucs2be(etc_joliet_name), date7))
+        if etc_services:
+            dummy_etc_plain.append(
+                directory_record(0, etc_srv_plain_size, 2, b"SERVICES", date7))
+            dummy_etc_joliet.append(
+                directory_record(0, etc_srv_joliet_size, 2,
+                                 ucs2be("services"), date7))
         etc_plain_size = len(pack_directory(dummy_etc_plain))
         etc_plain_lba = next_sector
         next_sector += etc_plain_size // SECTOR
@@ -1015,7 +1060,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         directory_record(system_joliet_lba, system_joliet_size, 2,
                          ucs2be("system"), date7),
     ]
-    if drivers_conf is not None:
+    if has_etc:
         root_plain_records.append(
             directory_record(etc_plain_lba, etc_plain_size, 2, b"ETC", date7)
         )
@@ -1302,21 +1347,55 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
 
     etc_plain_bytes = b""
     etc_joliet_bytes = b""
-    if drivers_conf is not None:
+    etc_srv_plain_bytes = b""
+    etc_srv_joliet_bytes = b""
+    if etc_services:
+        etc_srv_plain_records = [
+            directory_record(etc_srv_plain_lba, etc_srv_plain_size, 2, b"\x00", date7),
+            directory_record(etc_plain_lba, etc_plain_size, 2, b"\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, pname, date7)
+            for _, pname, sdata, ext in etc_srv_entries
+        ]
+        etc_srv_joliet_records = [
+            directory_record(etc_srv_joliet_lba, etc_srv_joliet_size, 2,
+                             b"\x00\x00", date7),
+            directory_record(etc_joliet_lba, etc_joliet_size, 2,
+                             b"\x00\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, ucs2be(sname), date7)
+            for sname, _, sdata, ext in etc_srv_entries
+        ]
+        etc_srv_plain_bytes = pack_directory(etc_srv_plain_records)
+        etc_srv_joliet_bytes = pack_directory(etc_srv_joliet_records)
+        if len(etc_srv_plain_bytes) != etc_srv_plain_size or \
+           len(etc_srv_joliet_bytes) != etc_srv_joliet_size:
+            raise ValueError("размер каталога /etc/services изменился при сборке")
+    if has_etc:
         etc_plain_records = [
             directory_record(etc_plain_lba, etc_plain_size, 2, b"\x00", date7),
             directory_record(ROOT_DIR_SECTOR, SECTOR, 2, b"\x01", date7),
-            directory_record(conf_extent, len(drivers_conf), 0,
-                             etc_plain_name, date7),
         ]
         etc_joliet_records = [
             directory_record(etc_joliet_lba, etc_joliet_size, 2,
                              b"\x00\x00", date7),
             directory_record(JOLIET_ROOT_DIR_SECTOR, SECTOR, 2,
                              b"\x00\x01", date7),
-            directory_record(conf_extent, len(drivers_conf), 0,
-                             ucs2be(etc_joliet_name), date7),
         ]
+        if drivers_conf is not None:
+            etc_plain_records.append(
+                directory_record(conf_extent, len(drivers_conf), 0,
+                                 etc_plain_name, date7))
+            etc_joliet_records.append(
+                directory_record(conf_extent, len(drivers_conf), 0,
+                                 ucs2be(etc_joliet_name), date7))
+        if etc_services:
+            etc_plain_records.append(
+                directory_record(etc_srv_plain_lba, etc_srv_plain_size, 2,
+                                 b"SERVICES", date7))
+            etc_joliet_records.append(
+                directory_record(etc_srv_joliet_lba, etc_srv_joliet_size, 2,
+                                 ucs2be("services"), date7))
         etc_plain_bytes = pack_directory(etc_plain_records)
         etc_joliet_bytes = pack_directory(etc_joliet_records)
         if len(etc_plain_bytes) != etc_plain_size or \
@@ -1380,8 +1459,14 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             put_sector(extent, data)
     if drivers_conf is not None:
         put_sector(conf_extent, drivers_conf)
+    if has_etc:
         put_sector(etc_plain_lba, etc_plain_bytes)
         put_sector(etc_joliet_lba, etc_joliet_bytes)
+    if etc_services:
+        put_sector(etc_srv_plain_lba, etc_srv_plain_bytes)
+        put_sector(etc_srv_joliet_lba, etc_srv_joliet_bytes)
+        for _, _, sdata, ext in etc_srv_entries:
+            put_sector(ext, sdata)
     if has_boot:
         put_sector(boot_plain_lba, boot_plain_bytes)
         put_sector(boot_joliet_lba, boot_joliet_bytes)
@@ -1455,6 +1540,11 @@ def main(argv=None):
         "--drivers-conf",
         default=None,
         help="конфигурация драйверов для /etc/drivers.conf",
+    )
+    parser.add_argument(
+        "--etc-services-dir",
+        default=None,
+        help="каталог *.link сервисов для /etc/services",
     )
     parser.add_argument(
         "--system-font",
@@ -1532,6 +1622,14 @@ def main(argv=None):
         drivers_conf = (
             Path(args.drivers_conf).read_bytes() if args.drivers_conf else None
         )
+        etc_services = []
+        if args.etc_services_dir:
+            srv_root = Path(args.etc_services_dir)
+            if not srv_root.is_dir():
+                return fail(f"--etc-services-dir: нет каталога {srv_root}")
+            for f in sorted(p for p in srv_root.iterdir()
+                            if p.is_file() and p.name.endswith(".link")):
+                etc_services.append((f.name, f.read_bytes()))
         system_fonts = []
         for font_path in args.system_font:
             path = Path(font_path)
@@ -1589,7 +1687,7 @@ def main(argv=None):
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
                         debug_programs, system_shell, system_init, system_driver,
-                        drivers_conf, system_fonts, driver_packages,
+                        drivers_conf, etc_services, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))

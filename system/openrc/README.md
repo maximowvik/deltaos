@@ -9,11 +9,27 @@
 
 - `/system/deltainit.elf` — pid 1 (init), запускается ядром вместо shell;
 - проходит runlevels `sysinit` → `boot` → `default`;
-- запускает сервисы и сессию: при наличии `/system/xfce4-session.elf`
-  запускает её (заменяя shell), иначе `shell.elf`; при ошибке сессии
-  возвращается к shell;
+- запускает сервисы и сессию `/system/shell.elf`; при ошибке сессии
+  продолжает попытки;
 - CLI: `deltainit rc-status`, `rc-service <name> ...`, `openrc`.
 
 Официальные исходники OpenRC для справки: <https://github.com/OpenRC/openrc>.
 Полный перенос upstream OpenRC требует портирования libc/POSIX и
 POSIX-shell, которого в DeltaOS пока нет.
+
+## Конфигурация сервисов
+
+Список запускаемых сервисов больше не вшит в `deltaInit`: он читается из
+`/etc/services/*.link`. Формат `.link`:
+
+```
+level=sysinit|boot|default
+exec=/system/путь/к/программе.elf
+session=1      # для сессии (shell)
+builtin=1      # сервис уже предоставлен ядром (drivers, devfs)
+```
+
+Файлы `drivers.link`, `devfs.link`, `compositor.link`,
+`shell.link` (и при наличии будущие session-сервисы) упаковываются в `/etc/services` на
+диске, ESP и ISO. Для простого случая допускается строка с путём к
+программе без `exec=`.

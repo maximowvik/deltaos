@@ -16,6 +16,7 @@
  * переключением scanout (drm_kms_info/fb_info/flip). */
 
 #include "drm_wm.h"
+#include "meteorit_perf.h"
 
 #include <stddef.h>
 
@@ -456,13 +457,18 @@ static void wm_clear_rect(volatile uint32_t *dst, uint32_t stride,
     if (y1 > (int64_t)height) y1 = (int64_t)height;
     if (x1 <= x0 || y1 <= y0)
         return;
-    for (int64_t yy = y0; yy < y1; yy++) {
-        volatile uint32_t *row = dst + (uint64_t)yy * stride;
-        int64_t xx = x0;
-        if ((xx & 1) && xx < x1) row[(uint32_t)xx++] = 0;
-        for (; xx + 1 < x1; xx += 2)
-            *(volatile uint64_t *)(row + xx) = 0;
-        if (xx < x1) row[(uint32_t)xx] = 0;
+    {
+        uint64_t perf_t0 = meteorit_perf_now_us();
+        for (int64_t yy = y0; yy < y1; yy++) {
+            volatile uint32_t *row = dst + (uint64_t)yy * stride;
+            int64_t xx = x0;
+            if ((xx & 1) && xx < x1) row[(uint32_t)xx++] = 0;
+            for (; xx + 1 < x1; xx += 2)
+                *(volatile uint64_t *)(row + xx) = 0;
+            if (xx < x1) row[(uint32_t)xx] = 0;
+        }
+        meteorit_perf_record(METEORIT_PERF_MMIO_COPY, perf_t0,
+                             (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0) * 4ull);
     }
 }
 
@@ -567,15 +573,20 @@ static void wm_draw_window(const wm_window_t *w, uint32_t frame,
         dw == w->attr.src_w && dh == w->attr.src_h &&
         dx >= 0 && dy >= 0 && dx + dw <= cx1 && dy + dh <= cy1 &&
         (int64_t)dx >= cx0 && (int64_t)dy >= cy0) {
-        for (uint32_t yy = 0; yy < dh; yy++) {
-            const volatile uint32_t *srow = src + (uint64_t)(w->attr.src_y + yy) * sstride;
-            volatile uint32_t *drow = dst + (uint64_t)(dy + yy) * stride;
-            uint32_t xx = 0;
-            if ((dx & 1) && dw > 0) { drow[dx] = srow[w->attr.src_x]; xx = 1; }
-            for (; xx + 1 < dw; xx += 2)
-                *(volatile uint64_t *)(drow + dx + xx) =
-                    *(const volatile uint64_t *)(srow + w->attr.src_x + xx);
-            if (xx < dw) drow[dx + xx] = srow[w->attr.src_x + xx];
+        {
+            uint64_t perf_t0 = meteorit_perf_now_us();
+            for (uint32_t yy = 0; yy < dh; yy++) {
+                const volatile uint32_t *srow = src + (uint64_t)(w->attr.src_y + yy) * sstride;
+                volatile uint32_t *drow = dst + (uint64_t)(dy + yy) * stride;
+                uint32_t xx = 0;
+                if ((dx & 1) && dw > 0) { drow[dx] = srow[w->attr.src_x]; xx = 1; }
+                for (; xx + 1 < dw; xx += 2)
+                    *(volatile uint64_t *)(drow + dx + xx) =
+                        *(const volatile uint64_t *)(srow + w->attr.src_x + xx);
+                if (xx < dw) drow[dx + xx] = srow[w->attr.src_x + xx];
+            }
+            meteorit_perf_record(METEORIT_PERF_MMIO_COPY, perf_t0,
+                                 (uint64_t)dw * (uint64_t)dh * 4ull);
         }
         return;
     }
@@ -628,13 +639,14 @@ static void wm_draw_window(const wm_window_t *w, uint32_t frame,
     }
 }
 
-int drm_wm_compose(uint32_t card, uint32_t frame, uint32_t flags)
+static int wm_compose_impl(uint32_t card, uint32_t frame, uint32_t flags)
 {
     struct sys_drm_info di;
     struct sys_drm_fb_info tfi;
     volatile uint32_t *target;
     uint32_t stride;
     uint32_t fswin_id = 0;
+    uint64_t compose_t0;
 
     if (card != 0 || flags != 0)
         return -1;
@@ -682,6 +694,7 @@ int drm_wm_compose(uint32_t card, uint32_t frame, uint32_t flags)
     stride = tfi.pitch / 4u;
 
     vga_mouse_overlay_hide();
+    compose_t0 = meteorit_perf_now_us();
     wm_clear_rect(target, stride, tfi.width, tfi.height, 0, 0,
                   tfi.width, tfi.height);
     for (uint32_t i = 0; i < g_wm_count; i++) {
@@ -690,13 +703,14 @@ int drm_wm_compose(uint32_t card, uint32_t frame, uint32_t flags)
             wm_draw_window(w, frame, target, stride, tfi.width, tfi.height,
                            tfi.format, 0, 0, tfi.width, tfi.height);
     }
+    meteorit_perf_record(METEORIT_PERF_COMPOSE, compose_t0, 0);
     vga_mouse_overlay_show();
     vga_status_invalidate();
     return 0;
 }
 
-int drm_wm_compose_rect(uint32_t card, uint32_t frame,
-                        int32_t x, int32_t y, uint32_t w, uint32_t h)
+static int wm_compose_rect_impl(uint32_t card, uint32_t frame,
+                                int32_t x, int32_t y, uint32_t w, uint32_t h)
 {
     struct sys_drm_info di;
     struct sys_drm_fb_info tfi;
@@ -706,6 +720,7 @@ int drm_wm_compose_rect(uint32_t card, uint32_t frame,
     uint32_t cw, ch;
     int64_t x0, y0, x1, y1;
     int covered = 0;
+    uint64_t compose_t0;
 
     if (card != 0 || w == 0u || h == 0u)
         return -1;
@@ -714,7 +729,7 @@ int drm_wm_compose_rect(uint32_t card, uint32_t frame,
     for (uint32_t i = 0; i < g_wm_count; i++) {
         wm_window_t *fw = wm_get(g_wm_order[i]);
         if (fw && (fw->attr.flags & DRM_WIN_F_FULLSCREEN))
-            return drm_wm_compose(card, frame, 0);
+            return wm_compose_impl(card, frame, 0);
     }
     if (di.current_fb != 1u) {
         if (drm_kms_flip(0, 1u, 0) != 0)
@@ -764,6 +779,7 @@ int drm_wm_compose_rect(uint32_t card, uint32_t frame,
     }
 
     vga_mouse_overlay_hide();
+    compose_t0 = meteorit_perf_now_us();
     if (!covered)
         wm_clear_rect(target, stride, tfi.width, tfi.height, cx, cy, cw, ch);
     for (uint32_t i = 0; i < g_wm_count; i++) {
@@ -772,7 +788,29 @@ int drm_wm_compose_rect(uint32_t card, uint32_t frame,
             wm_draw_window(wn, frame, target, stride, tfi.width, tfi.height,
                            tfi.format, cx, cy, cw, ch);
     }
+    meteorit_perf_record(METEORIT_PERF_COMPOSE, compose_t0, 0);
     vga_mouse_overlay_show();
     vga_status_invalidate();
     return 0;
+}
+
+int drm_wm_compose(uint32_t card, uint32_t frame, uint32_t flags)
+{
+    uint64_t perf_t0 = meteorit_perf_now_us();
+    int rc = wm_compose_impl(card, frame, flags);
+    meteorit_perf_record(METEORIT_PERF_SURF_COMMIT, perf_t0, 0);
+    if (rc == 0)
+        meteorit_perf_frame(perf_t0);
+    return rc;
+}
+
+int drm_wm_compose_rect(uint32_t card, uint32_t frame,
+                        int32_t x, int32_t y, uint32_t w, uint32_t h)
+{
+    uint64_t perf_t0 = meteorit_perf_now_us();
+    int rc = wm_compose_rect_impl(card, frame, x, y, w, h);
+    meteorit_perf_record(METEORIT_PERF_SURF_COMMIT, perf_t0, 0);
+    if (rc == 0)
+        meteorit_perf_frame(perf_t0);
+    return rc;
 }

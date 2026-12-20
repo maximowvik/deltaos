@@ -86,6 +86,7 @@ static int qemu_vga_init(unsigned arg)
     int active = 0, set_ok = 0, mapped = 0, tested = 0;
     uint32_t bar0, id, width = 0, height = 0, bpp = 0, pitch = 0;
     uint32_t bytes_per_pixel;
+    uint32_t mmio_us = 0;
     uint64_t fb_phys = 0, fb_size;
     struct sys_drv_fb_info info;
     char line[224];
@@ -162,11 +163,13 @@ static int qemu_vga_init(unsigned arg)
                     (volatile uint32_t *)((uint8_t *)fb +
                         (uint64_t)(height - 1u) * pitch +
                         (uint64_t)(width - 1u) * 4u);
+                uint32_t t0 = delta_uptime_ms();
                 uint32_t original = *last;
                 uint32_t changed = ~original;
                 *last = changed;
                 tested = (*last == changed);
                 *last = original;
+                mmio_us = (delta_uptime_ms() - t0) * 1000u;
             }
         }
     }
@@ -190,6 +193,19 @@ static int qemu_vga_init(unsigned arg)
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);
+    if (mapped && tested) {
+        char perf[176];
+        char *q = perf;
+        q = append_str(q, "METEORIT_PERF op=driver_init driver=qemu-vga mode=");
+        q = append_uint(q, width);
+        q = append_str(q, "x");
+        q = append_uint(q, height);
+        q = append_str(q, " mmio_copy_us=");
+        q = append_uint(q, mmio_us);
+        q = append_str(q, " bytes=4\n");
+        *q = '\0';
+        delta_serial_print(perf);
+    }
     return 0;
 }
 

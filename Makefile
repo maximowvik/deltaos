@@ -64,6 +64,8 @@ SYSTEM_COMPOSITOR_DRV := $(SYSTEM_COMPOSITOR_BUILD_DIR)/compositor.drv
 SYSTEM_COMPOSITOR_DSYS := $(SYSTEM_COMPOSITOR_BUILD_DIR)/compositor.dsys
 SYSTEM_COMPOSITOR_STAMP := $(SYSTEM_COMPOSITOR_BUILD_DIR)/package.stamp
 ETC_DRIVERS_CONF := $(SRC_DIR)/etc/drivers.conf
+ETC_SERVICES_DIR := $(SRC_DIR)/etc/services
+ETC_SERVICES := $(sort $(wildcard $(ETC_SERVICES_DIR)/*.link))
 SYSTEM_FONTS_DIR := $(SRC_DIR)/assets/fonts
 SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt
 SYSTEM_METEORIT_SRC := $(SRC_DIR)/system/meteorit
@@ -232,6 +234,7 @@ LCOMPAT_O      := $(KERNEL_DIR)/lcompat.o
 LCOMPAT_TYPES_O := $(KERNEL_DIR)/lcompat_types.o
 DRM_O          := $(KERNEL_DIR)/drm.o
 DRM_WM_O       := $(KERNEL_DIR)/drm_wm.o
+PERF_O         := $(KERNEL_DIR)/meteorit_perf.o
 INPUT_O        := $(KERNEL_DIR)/input.o
 DRIVERPKG_PARSE_O := $(KERNEL_DIR)/driverpkg_parse.o
 DRIVERPKG_O     := $(KERNEL_DIR)/driverpkg.o
@@ -291,7 +294,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/fs_ext.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
-                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
+                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
@@ -457,6 +460,10 @@ $(DRM_WM_O): $(SRC_DIR)/kernel/drm_wm.c $(SRC_DIR)/kernel/drm_wm.h $(SRC_DIR)/ke
 	@echo "🔨 Compiling drm_wm.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(PERF_O): $(SRC_DIR)/kernel/meteorit_perf.c $(SRC_DIR)/kernel/meteorit_perf.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling meteorit_perf.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(DRIVERPKG_PARSE_O): $(SRC_DIR)/kernel/driverpkg_parse.c $(SRC_DIR)/kernel/driverpkg_parse.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling driverpkg_parse.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -510,7 +517,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-meteorit-baseline-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -764,6 +771,9 @@ test-refresh-qemu:
 test-drm-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_drm_qemu.py
 
+test-meteorit-baseline-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_baseline_qemu.py
+
 test-vfs:
 	sh $(SRC_DIR)/tests/run_vfs_test.sh
 
@@ -995,7 +1005,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating FAT32 disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -1022,6 +1032,8 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYST
 	    mcopy -o -i "$$volume" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
 	    mmd -i "$$volume" ::etc </dev/null || true; \
 	    mcopy -o -i "$$volume" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
+	    mmd -i "$$volume" ::etc/services </dev/null || true; \
+	    for svc in $(ETC_SERVICES); do mcopy -o -i "$$volume" "$$svc" "::etc/services/$$(basename $$svc)" </dev/null; done; \
 	    mmd -i "$$volume" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
@@ -1045,10 +1057,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYST
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1070,7 +1082,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -1093,6 +1105,8 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_IN
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
 	    mmd -i "$$img@@1048576" ::etc </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
+	    mmd -i "$$img@@1048576" ::etc/services </dev/null || true; \
+	    for svc in $(ETC_SERVICES); do mcopy -o -i "$$img@@1048576" "$$svc" "::etc/services/$$(basename $$svc)" </dev/null; done; \
 	    mmd -i "$$img@@1048576" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
@@ -1114,7 +1128,7 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_IN
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
@@ -1135,6 +1149,8 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
 	    mmd -i "$$img" ::etc </dev/null || true; \
 	    mcopy -o -i "$$img" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
+	    mmd -i "$$img" ::etc/services </dev/null || true; \
+	    for svc in $(ETC_SERVICES); do mcopy -o -i "$$img" "$$svc" "::etc/services/$$(basename $$svc)" </dev/null; done; \
 	    mmd -i "$$img" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
@@ -1401,7 +1417,8 @@ help:
 	@echo "  test-driverpkg-qemu - QEMU-тест /system/drivers: загрузка *.drv, BSOD и shell без драйверов"
 	@echo "  test-fonts-qemu   - QEMU-тест системы шрифтов: .dfnt Latin/Cyrillic, UTF-8 и рендеринг"
 	@echo "  test-refresh-qemu - QEMU-тест 60 Гц обновления экрана/статуса и настройки refresh"
-	@echo "  test-drm-qemu     - QEMU-тест DRM/KMS: modeset, page flip, VRAM-буферы (4.1.1)"
+	@echo "  test-drm-qemu     - QEMU-тест DRM/KMS: modeset, page flip, VRAM-буферы (4.1.1)
+  test-meteorit-baseline-qemu - Этап 0 Meteorit: METEORIT_PERF baseline и usrdrv restart в QEMU
 	@echo "  test-video-audio-qemu - QEMU-тест внешних qemu-vga (Bochs VBE) и qemu-ac97 (WAV)"
 	@echo "  test-audio-drivers - QEMU-тест intel-hda, es1371 (ES1370) и sb16 с WAV"
 	@echo "  test-vbox-drivers - QEMU/VirtualBox-тест внешних vboxguest (VMMDev) и vboxvideo"

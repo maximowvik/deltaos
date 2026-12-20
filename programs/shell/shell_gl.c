@@ -668,8 +668,11 @@ static void shgl_poll_mouse(void)
         return;
     }
     if (mi.x != mouse_x || mi.y != mouse_y) {
-        mouse_old_x = mouse_x;
-        mouse_old_y = mouse_y;
+        /* Стираем последний реально нарисованный курсор, а не предыдущую
+         * позицию опроса: при нескольких событиях мыши между кадрами
+         * иначе остаются шлейфы курсора. */
+        mouse_old_x = mouse_drawn_x;
+        mouse_old_y = mouse_drawn_y;
         mouse_x = mi.x;
         mouse_y = mi.y;
         mouse_changed = 1;

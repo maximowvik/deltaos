@@ -1,7 +1,6 @@
 /* programs/deltainit/deltainit.c — DeltaOS init и сервисный менеджер
  * в стиле OpenRC. Запускается как pid 1; проходит runlevels sysinit ->
- * boot -> default, поднимает сервисы и запускает сессию
- * (/system/xfce4-session.elf, иначе /system/shell.elf). */
+ * boot -> default, поднимает сервисы и запускает сессию /system/shell.elf. */
 #include "libdelta.h"
 
 #define DI_MAX_SERVICES 16
@@ -68,7 +67,7 @@ static int di_file_exists(const char *path)
 }
 
 static void di_add_service(const char *name, const char *path,
-                           const char *level, int session)
+                           const char *level, int session, int builtin)
 {
     di_service_t *s;
     if (g_service_count >= DI_MAX_SERVICES)
@@ -80,7 +79,138 @@ static void di_add_service(const char *name, const char *path,
     s->pid = 0;
     s->started = 0;
     s->session = session;
-    s->builtin_started = !path || !path[0];
+    s->builtin_started = builtin ? 1 : 0;
+}
+
+static int di_ends_with(const char *s, const char *suffix)
+{
+    unsigned n = 0, m = 0, i;
+    if (!s || !suffix) return 0;
+    while (s[n]) n++;
+    while (suffix[m]) m++;
+    if (m > n) return 0;
+    for (i = 0; i < m; i++) {
+        if (s[n - m + i] != suffix[i]) return 0;
+    }
+    return 1;
+}
+
+static void di_trim(char *s)
+{
+    char *p = s;
+    unsigned n;
+    while (*p == ' ' || *p == '\t') p++;
+    if (p != s) {
+        unsigned i = 0;
+        while (p[i]) { s[i] = p[i]; i++; }
+        s[i] = '\0';
+    }
+    n = 0;
+    while (s[n]) n++;
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' ||
+                     s[n - 1] == '\r'))
+        s[--n] = '\0';
+}
+
+static int di_truthy(const char *s)
+{
+    if (!s || !*s) return 0;
+    if (s[0] == '0' || s[0] == 'n' || s[0] == 'N') return 0;
+    return 1;
+}
+
+static void di_parse_link(const char *filename, const char *data, unsigned len)
+{
+    char name[DI_NAME_MAX];
+    char level[DI_LEVEL_MAX];
+    char exec[DI_PATH_MAX];
+    int session = 0, builtin = 0;
+    unsigned n = 0, i, li = 0;
+    char line[160];
+
+    di_set_text(level, sizeof(level), "default");
+    exec[0] = '\0';
+    while (filename[n] && n + 1 < sizeof(name)) { name[n] = filename[n]; n++; }
+    name[n] = '\0';
+    if (n > 5 && di_ends_with(name, ".link")) name[n - 5] = '\0';
+
+    for (i = 0; i <= len; i++) {
+        char c = (i < len) ? data[i] : '\n';
+        if (c == '\n' || c == '\r') {
+            char *eq;
+            if (li == 0) continue;
+            line[li] = '\0';
+            li = 0;
+            di_trim(line);
+            if (!line[0] || line[0] == '#') continue;
+            eq = line;
+            while (*eq && *eq != '=') eq++;
+            if (*eq == '=') {
+                char *key = line;
+                char *val = eq + 1;
+                *eq = '\0';
+                di_trim(key);
+                di_trim(val);
+                if (di_streq(key, "level") || di_streq(key, "runlevel"))
+                    di_set_text(level, sizeof(level), val);
+                else if (di_streq(key, "exec") || di_streq(key, "path") ||
+                         di_streq(key, "program"))
+                    di_set_text(exec, sizeof(exec), val);
+                else if (di_streq(key, "session"))
+                    session = di_truthy(val);
+                else if (di_streq(key, "builtin"))
+                    builtin = di_truthy(val);
+            } else if (!exec[0]) {
+                di_set_text(exec, sizeof(exec), line);
+            }
+            continue;
+        }
+        if (li + 1 < sizeof(line)) line[li++] = c;
+    }
+    if (!exec[0] && !builtin)
+        return;
+    di_add_service(name, exec, level, session, builtin);
+}
+
+static void di_load_services(void)
+{
+    struct sys_dirent ents[64];
+    int n, i;
+    g_service_count = 0;
+    n = delta_read_dir("/etc/services", ents, 64);
+    if (n <= 0) {
+        di_say("[deltaInit] /etc/services not found or empty\n");
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        char path[128];
+        char buf[512];
+        unsigned len = 0, pos = 0;
+        if (ents[i].is_dir || !di_ends_with(ents[i].name, ".link"))
+            continue;
+        di_append(path, sizeof(path), &pos, "/etc/services/");
+        di_append(path, sizeof(path), &pos, ents[i].name);
+        if (!fs_file_read(path, buf, sizeof(buf) - 1u, &len))
+            continue;
+        if (len >= sizeof(buf)) len = sizeof(buf) - 1u;
+        buf[len] = '\0';
+        di_parse_link(ents[i].name, buf, len);
+    }
+    {
+        char line[160];
+        unsigned pos = 0;
+        di_append(line, sizeof(line), &pos, "[deltaInit] loaded /etc/services/*.link count=");
+        {
+            char num[12]; unsigned v = (unsigned)g_service_count, k = 0, j;
+            if (!v) num[k++] = '0';
+            while (v && k < sizeof(num)) { num[k++] = (char)('0' + v % 10u); v /= 10u; }
+            for (j = 0; j < k; j++) {
+                if (pos + 1u < sizeof(line)) line[pos++] = num[k - 1u - j];
+            }
+        }
+        di_append(line, sizeof(line), &pos, "\n");
+        di_say(line);
+    }
 }
 
 static di_service_t *di_find_service(const char *name)
@@ -145,31 +275,7 @@ static void di_run_level(const char *level)
 
 static int di_run_session(void)
 {
-    di_service_t *s = di_find_service("xfce4-session");
-    if (s && di_file_exists(s->path)) {
-        int status = 0;
-        delta_set_prog_args("");
-        int pid = delta_spawn(s->path, 0);
-        if (pid > 0) {
-            s->pid = pid;
-            s->started = 1;
-            di_say("[deltaInit] session=xfce4-session (replaces shell.elf)\n");
-            for (;;) {
-                int r = delta_wait(pid, &status);
-                if (r == pid)
-                    break;
-                if (r < 0)
-                    break;
-                delta_sleep(50);
-            }
-            di_say("[deltaInit] xfce4-session exited; falling back to shell.elf\n");
-        } else {
-            di_say("[deltaInit] xfce4-session unavailable; falling back to shell.elf\n");
-        }
-    } else {
-        di_say("[deltaInit] xfce4-session not installed; starting shell.elf\n");
-    }
-    s = di_find_service("shell");
+    di_service_t *s = di_find_service("shell");
     if (!s || !di_file_exists(s->path)) {
         di_say("[deltaInit] shell.elf missing\n");
         return -1;
@@ -187,9 +293,7 @@ static int di_run_session(void)
         di_say("[deltaInit] session=shell.elf\n");
         for (;;) {
             int r = delta_wait(pid, &status);
-            if (r == pid)
-                break;
-            if (r < 0)
+            if (r == pid || r < 0)
                 break;
             delta_sleep(50);
         }
@@ -198,14 +302,6 @@ static int di_run_session(void)
     return 0;
 }
 
-static void di_init_services(void)
-{
-    di_add_service("drivers", "", "sysinit", 0);
-    di_add_service("devfs", "", "sysinit", 0);
-    di_add_service("compositor", "/system/compositor/compositor.elf", "boot", 0);
-    di_add_service("xfce4-session", "/system/xfce4-session.elf", "default", 1);
-    di_add_service("shell", "/system/shell.elf", "default", 1);
-}
 
 static int di_cmd_status(void)
 {
@@ -228,7 +324,7 @@ static int di_cli(const char *args)
     tok[n] = '\0';
     while (*args == ' ' || *args == '\t') args++;
     if (di_streq(tok, "rc-status") || di_streq(tok, "status")) {
-        di_init_services();
+        di_load_services();
         return di_cmd_status();
     }
     if (di_streq(tok, "rc-service")) {
@@ -237,7 +333,7 @@ static int di_cli(const char *args)
         while (*args && *args != ' ' && *args != '\t' && n + 1 < sizeof(svc))
             svc[n++] = *args++;
         svc[n] = '\0';
-        di_init_services();
+        di_load_services();
         if (!di_find_service(svc)) {
             di_say("[deltaInit] rc-service: unknown service\n");
             return 1;
@@ -246,7 +342,7 @@ static int di_cli(const char *args)
         return 0;
     }
     if (di_streq(tok, "openrc") || di_streq(tok, "rc-update")) {
-        di_init_services();
+        di_load_services();
         di_log_kv("[deltaInit] OpenRC runlevel operation: ", tok);
         return 0;
     }
@@ -270,7 +366,7 @@ int delta_main(unsigned drive)
         di_say("[deltaInit] CLI mode\n");
         return di_cli(args);
     }
-    di_init_services();
+    di_load_services();
     di_say("[deltaInit] OpenRC runlevels: sysinit -> boot -> default\n");
     di_run_level("sysinit");
     di_run_level("boot");

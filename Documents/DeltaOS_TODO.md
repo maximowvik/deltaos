@@ -4,6 +4,8 @@
 **Дата:** 12 декабря 2026
 **Автор:** Виктор Максимов
 
+**План переработки графической подсистемы Meteorit:** [Documents/DeltaOS_TODO_Meteorit.md](DeltaOS_TODO_Meteorit.md)
+
 ---
 
 ## Фаза 1: Ядро (3 месяца)

@@ -1,11 +1,8 @@
-# Xfce 4 (официальный источник)
+# Xfce 4 для DeltaOS
 
 Официальный архив базового Xfce 4: <https://archive.xfce.org/src/xfce/>.
 Пакет `xfce4-goodies` намеренно не подключается.
 
-Полный перенос Xfce 4 в DeltaOS пока заблокирован отсутствием платформенных
-зависимостей: X11/Wayland-клиентской библиотеки, GLib, GTK 3, Cairo/Pango,
-gdk-pixbuf, dbus и динамического линкера. Поэтому `/system/xfce4-session.elf`
-в образ не включается; deltaInit проверяет его наличие и при отсутствии
-запускает `shell.elf`. Порядок запуска уже готов: после появления
-работоспособного `/system/xfce4-session.elf` он будет выбран вместо shell.
+Код графической сессии Xfce4 временно удалён из репозитория и образа;
+сессия запускает `/system/shell.elf`. Полный перенос Xfce4/GTK4 на
+Meteorit остаётся отдельной задачей в `Documents/DeltaOS_TODO_Meteorit.md`.

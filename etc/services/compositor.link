@@ -1,0 +1,2 @@
+level=boot
+exec=/system/compositor/compositor.elf

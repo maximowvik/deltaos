@@ -161,6 +161,11 @@ int thread_set_task_stack(int tid, int task_id, uint32_t stack_base,
 
     if (!t || task_id <= 0)
         return -1;
+    for (int i = 0; i < THREAD_MAX; i++) {
+        if (g_threads[i].state != THREAD_STATE_FREE &&
+            g_threads[i].tid != tid && g_threads[i].task_id == task_id)
+            g_threads[i].task_id = 0;
+    }
     t->task_id = task_id;
     t->state = THREAD_STATE_READY;
     t->user_stack_base = stack_base;

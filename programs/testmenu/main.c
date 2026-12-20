@@ -85,6 +85,7 @@ static const struct info_entry info_entries[] = {
     { "fonts", "fonts", "font atlas statistics" },
     { "fonttest", "fonttest", "Latin/Cyrillic font sample" },
     { "drm", "drm", "DRM/KMS card0 state and modes" },
+    { "drmperf", "drmperf", "Meteorit baseline performance report" },
     { "drivers", "drivers", "external driver packages" },
     { "usb", "usb", "USB controller and keyboard status" },
     { "mouse", "mouse", "PS/2 mouse state" },
@@ -303,7 +304,7 @@ static void print_usage(void)
     say("       syscalltest threads userfork vfstest lxmodtest lxtypetest\n");
     say("       usrdrvtest drmtest waylandtest evdevtest gltest bsod\n");
     say("info:  sched smp proc vmem heap exc dmesg fonts fonttest drm drivers\n");
-    say("       usb mouse refresh [hz] fault [div0|gp|pf]\n");
+    say("       usb mouse refresh [hz] drmperf fault [div0|gp|pf]\n");
 }
 
 static int cli_mode(unsigned drive, const char *args, const char *orig_args)

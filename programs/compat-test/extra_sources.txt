@@ -1,0 +1,7 @@
+system/compat/libc/src/libc.c
+system/compat/libc/src/string.c
+system/compat/x11/src/x11_meteorit.c
+system/meteorit/src/meteorit.c
+system/meteorit/src/dgl.c
+system/meteorit/src/glu.c
+system/meteorit/src/mgl.c

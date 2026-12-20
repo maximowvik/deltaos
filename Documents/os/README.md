@@ -648,3 +648,5 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 - [Внешние драйверы файловых систем (2.3.7)](2.3.7-fs-drivers.md)
 
 - [4.4. Графическая подсистема Meteorit и OpenGL/MGL](4.4-opengl.md)
+- [4.5. Meteorit — этап 0: диагностика и baseline (METEORIT_PERF)](4.5-meteorit-baseline.md)
+- [TODO: план переработки графической подсистемы Meteorit и DeltaIPC](../DeltaOS_TODO_Meteorit.md)

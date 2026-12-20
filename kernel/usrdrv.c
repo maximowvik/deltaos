@@ -9,6 +9,7 @@
 #include "sched.h"
 #include "bsod.h"
 #include "ringpolicy.h"
+#include "meteorit_perf.h"
 
 typedef struct usrdrv_entry {
     int used;
@@ -298,6 +299,7 @@ int usrdrv_load(const char *name, unsigned arg)
         e->pid = pid;
         usrdrv_irq_restore(flags);
     }
+    meteorit_perf_driver_event(e->name, "load", pid);
     return pid;
 }
 
@@ -437,6 +439,7 @@ void usrdrv_on_process_exit(int pid, int status)
             continue;
         e->state = USRDRV_STATE_CRASHED;
         e->last_status = status;
+        meteorit_perf_driver_event(e->name, "crash", status);
         if (e->critical && !e->unload_requested)
             bsod_fatal(BSOD_STOP_DRIVER_CRASHED, e->name, 0, 0);
         return;
@@ -470,6 +473,7 @@ void usrdrv_poll(void)
         if (e->unload_requested) {
             e->state = USRDRV_STATE_STOPPED;
             e->unload_requested = 0;
+            meteorit_perf_driver_event(e->name, "unload", 0);
             continue;
         }
         e->crashes++;
@@ -483,14 +487,18 @@ void usrdrv_poll(void)
             if (newpid > 0) {
                 e->state = USRDRV_STATE_RUNNING;
                 e->pid = newpid;
+                usrdrv_irq_restore(flags);
+                meteorit_perf_driver_event(e->name, "restart", newpid);
             } else {
                 e->state = USRDRV_STATE_FAILED;
                 e->pid = 0;
+                usrdrv_irq_restore(flags);
+                meteorit_perf_driver_event(e->name, "failed", 0);
             }
-            usrdrv_irq_restore(flags);
         } else {
             e->state = USRDRV_STATE_FAILED;
             e->pid = 0;
+            meteorit_perf_driver_event(e->name, "failed", 0);
         }
     }
 }

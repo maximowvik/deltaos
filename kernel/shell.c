@@ -27,6 +27,7 @@
 #include "drivers/usb/usb.h"
 #include "syscall.h"
 #include "drm.h"
+#include "meteorit_perf.h"
 #include "driverpkg.h"
 #include "ipc.h"
 #include "timer.h"
@@ -1077,6 +1078,12 @@ int shell_info_execute(const char *cmd) {
                       (m.flags & DRM_MODE_PREFERRED) ? " preferred" : "");
             out(line, VGA_LIGHTGRAY);
         }
+        return 1;
+    }
+    if (str_eq(cmd, "drmperf")) {
+        meteorit_perf_report();
+        out("DRMPERF: Meteorit baseline report written to COM1\n",
+            VGA_LIGHTCYAN);
         return 1;
     }
     if (str_eq(cmd, "drivers")) {

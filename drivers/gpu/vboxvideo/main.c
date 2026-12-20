@@ -250,6 +250,7 @@ static int vboxvideo_init(unsigned arg)
     uint32_t bar0, command;
     uint32_t id, width = 0, height = 0, bpp = 0, pitch = 0;
     uint32_t bytes_per_pixel;
+    uint32_t mode_us = 0;
     uint32_t vram;
     uint64_t fb_phys;
     struct sys_drv_fb_info info;
@@ -291,6 +292,7 @@ static int vboxvideo_init(unsigned arg)
         unsigned req_w = 0, req_h = 0, req_bpp = 0;
         unsigned cur_w, cur_h, cur_bpp, enable;
         int have_mode = 0;
+        uint32_t mt0 = delta_uptime_ms();
 
         if (vbox_vmmdev_display_request(&req_w, &req_h, &req_bpp, 1) ||
             vbox_vmmdev_display_request(&req_w, &req_h, &req_bpp, 0))
@@ -351,6 +353,7 @@ static int vboxvideo_init(unsigned arg)
             if (delta_drv_fb_set(&out) == 0)
                 set_ok = 1;
         }
+        mode_us = (delta_uptime_ms() - mt0) * 1000u;
     }
 
     p = line;
@@ -371,6 +374,19 @@ static int vboxvideo_init(unsigned arg)
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);
+    {
+        char perf[176];
+        char *q = perf;
+        q = append_str(q, "METEORIT_PERF op=driver_init driver=vboxvideo mode=");
+        q = append_uint(q, width);
+        q = append_str(q, "x");
+        q = append_uint(q, height);
+        q = append_str(q, " mode_us=");
+        q = append_uint(q, mode_us);
+        q = append_str(q, "\n");
+        *q = '\0';
+        delta_serial_print(perf);
+    }
     return 0;
 }
 

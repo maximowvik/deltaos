@@ -5,6 +5,12 @@
 #include <stddef.h>
 
 #include "usrdrv.h"
+#ifndef LCOMPAT_HOST_TEST
+#include "meteorit_perf.h"
+#define LCOMPAT_PERF_EVENT(d, e, s) meteorit_perf_driver_event((d), (e), (s))
+#else
+#define LCOMPAT_PERF_EVENT(d, e, s) ((void)0)
+#endif
 
 #ifdef LCOMPAT_HOST_TEST
 #include <stdlib.h>
@@ -763,6 +769,7 @@ int lcompat_load_module(const char *name)
             return -1;
         m->load_seq = ++g_load_seq;
     }
+    LCOMPAT_PERF_EVENT("lcompat", "module_load", (int)order_count);
     return 0;
 }
 
@@ -808,6 +815,7 @@ int lcompat_unload_module(const char *name)
         m->symbols_active = 0;
     }
     m->load_seq = 0;
+    LCOMPAT_PERF_EVENT("lcompat", "module_unload", 0);
     return 0;
 }
 

@@ -34,6 +34,7 @@
 #include "lcompat.h"
 #include "lcompat_types.h"
 #include "drm.h"
+#include "meteorit_perf.h"
 #include "driverpkg.h"
 #include "drivers/filesystem/vfs.h"
 #include "drivers/filesystem/devfs.h"
@@ -924,6 +925,7 @@ int main(void)
 
     /* Включаем прерывания (sti) — IDT уже инициализирована, обработчики IRQ готовы. */
     __asm__ volatile("sti");
+    meteorit_perf_init(); /* этап 0: baseline-тайминги Meteorit в COM1 */
 
     /* Отладочный маркер debugcon: 'I' — обработчики прерываний инициализированы */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'I'), "Nd"((uint16_t)0xE9));

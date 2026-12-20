@@ -1,0 +1,42 @@
+#ifndef DELTA_METEORIT_PERF_H
+#define DELTA_METEORIT_PERF_H
+
+#include <stdint.h>
+
+#define METEORIT_PERF_SURF_COMMIT 0
+#define METEORIT_PERF_COMPOSE     1
+#define METEORIT_PERF_MMIO_COPY   2
+#define METEORIT_PERF_PAGE_FLIP   3
+#define METEORIT_PERF_OPS         4
+
+typedef struct meteorit_perf_op {
+    uint64_t count;
+    uint64_t total_us;
+    uint64_t min_us;
+    uint64_t max_us;
+    uint64_t bytes;
+} meteorit_perf_op_t;
+
+typedef struct meteorit_perf_snapshot {
+    meteorit_perf_op_t ops[METEORIT_PERF_OPS];
+    uint64_t frames;
+    uint64_t frame_us_total;
+    uint64_t frame_us_last;
+    uint64_t fps_x100;
+    uint64_t driver_events;
+    uint64_t usrdrv_crashes;
+    uint64_t usrdrv_restarts;
+} meteorit_perf_snapshot_t;
+
+void meteorit_perf_init(void);
+void meteorit_perf_reset(void);
+uint64_t meteorit_perf_now_us(void);
+void meteorit_perf_record(int op, uint64_t start_us, uint64_t bytes);
+void meteorit_perf_frame(uint64_t start_us);
+void meteorit_perf_driver_event(const char *driver, const char *event,
+                                int status);
+void meteorit_perf_snapshot(meteorit_perf_snapshot_t *out);
+void meteorit_perf_report(void);
+const char *meteorit_perf_op_name(int op);
+
+#endif
