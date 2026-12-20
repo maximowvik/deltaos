@@ -11,6 +11,8 @@
 #include "ringpolicy.h"
 #include "meteorit_perf.h"
 #include "driver_event.h"
+#include "driverpkg.h"
+#include "drm.h"
 
 typedef struct usrdrv_entry {
     int used;
@@ -383,7 +385,8 @@ int usrdrv_is_display_pid(int pid)
             continue;
         if (usrdrv_name_is(e->name, "drm-kms") ||
             usrdrv_name_is(e->name, "qemu-vga") ||
-            usrdrv_name_is(e->name, "vboxvideo"))
+            usrdrv_name_is(e->name, "vboxvideo") ||
+            usrdrv_name_is(e->name, "stdvga"))
             return 1;
         return 0;
     }
@@ -469,7 +472,8 @@ void usrdrv_on_process_exit(int pid, int status)
         e->last_status = status;
         driver_event_emit(e->name, DRIVER_EVENT_CRASH,
                           (uint32_t)status, status);
-        if (e->critical && !e->unload_requested)
+        if (e->critical && !e->unload_requested &&
+            !driverpkg_is_display_name(e->name))
             bsod_fatal(BSOD_STOP_DRIVER_CRASHED, e->name, 0, 0);
         return;
     }
@@ -478,9 +482,11 @@ void usrdrv_on_process_exit(int pid, int status)
 void usrdrv_poll(void)
 {
     unsigned i;
+    char fallback_name[DRIVERPKG_NAME_MAX];
 
     if (!g_usrdrv_ready)
         return;
+    fallback_name[0] = '\0';
     for (i = 0; i < USRDRV_MAX; i++) {
         usrdrv_entry_t *e = &g_usrdrv[i];
         const process_t *p;
@@ -519,16 +525,37 @@ void usrdrv_poll(void)
                 usrdrv_irq_restore(flags);
                 driver_event_emit(e->name, DRIVER_EVENT_RESTART,
                                   (uint32_t)newpid, newpid);
+                drm_kms_driver_changed(e->name);
             } else {
                 e->state = USRDRV_STATE_FAILED;
                 e->pid = 0;
                 usrdrv_irq_restore(flags);
                 driver_event_emit(e->name, DRIVER_EVENT_FAILED, 0u, 0);
+                if (driverpkg_is_display_name(e->name) &&
+                    fallback_name[0] == '\0') {
+                    unsigned k = 0;
+                    while (e->name[k] && k + 1u < sizeof(fallback_name)) {
+                        fallback_name[k] = e->name[k];
+                        k++;
+                    }
+                    fallback_name[k] = '\0';
+                }
             }
         } else {
             e->state = USRDRV_STATE_FAILED;
             e->pid = 0;
             driver_event_emit(e->name, DRIVER_EVENT_FAILED, 0u, 0);
+            if (driverpkg_is_display_name(e->name) &&
+                fallback_name[0] == '\0') {
+                unsigned k = 0;
+                while (e->name[k] && k + 1u < sizeof(fallback_name)) {
+                    fallback_name[k] = e->name[k];
+                    k++;
+                }
+                fallback_name[k] = '\0';
+            }
         }
     }
+    if (fallback_name[0])
+        (void)driverpkg_display_fallback(fallback_name);
 }

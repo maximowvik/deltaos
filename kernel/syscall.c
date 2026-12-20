@@ -2254,6 +2254,16 @@ void syscall_dispatch(struct syscall_regs *regs)
                   ? 0u : (uint32_t)-1;
         break;
     }
+    case SYS_DRV_PKG_RESTART: {
+        char name[32];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = driverpkg_restart_by_name(name) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
     case SYS_HW_MATCH: {
         char spec[64];
         if (copy_user_string(spec, sizeof(spec), (uintptr_t)a1) < 0) {

@@ -38,5 +38,10 @@ int driverpkg_info_at(unsigned index, driverpkg_info_t *out);
  * сохраняет прежнее boot-поведение: ошибка -> соответствующий BSOD. */
 int driverpkg_load_by_name(const char *name, int fatal);
 int driverpkg_unload_by_name(const char *name);
+/* Hot-restart пакета (unload -> reload) с обновлением DRM-моста. */
+int driverpkg_restart_by_name(const char *name);
+/* Замена сломанного display-драйвера стандартным stdvga/консолью. */
+int driverpkg_display_fallback(const char *failed_name);
+int driverpkg_is_display_name(const char *name);
 
 #endif /* KERNEL_DRIVERPKG_H */

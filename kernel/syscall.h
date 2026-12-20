@@ -235,6 +235,7 @@
 #define SYS_DRM_FLIP_FENCE           200 /* (struct sys_drm_flip_req *) -> 0/-1 */
 #define SYS_DRM_FENCE_INFO           201 /* (id, struct sys_drm_fence_info *) -> 1/0 */
 #define SYS_DRV_EVENT_POLL           202 /* (struct sys_driver_event *) -> 1/0 */
+#define SYS_DRV_PKG_RESTART          203 /* (name) -> 0/-1; hot restart package driver */
 
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are
@@ -439,6 +440,7 @@ struct sys_screen_snapshot {
 #define DRIVER_EVENT_LEASE           6u
 #define DRIVER_EVENT_LEASE_REVOKE    7u
 #define DRIVER_EVENT_FRAME_DONE      8u
+#define DRIVER_EVENT_FALLBACK        9u
 
 #define LCOMPAT_MODULE_MAX           20u
 #define LCOMPAT_NAME_MAX             32u

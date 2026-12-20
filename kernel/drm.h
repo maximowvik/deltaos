@@ -14,6 +14,10 @@
 
 void drm_kms_init(void);
 int drm_kms_ready(void);
+/* Уведомление моста о hot-restart/fallback display-драйвера. */
+void drm_kms_driver_changed(const char *name);
+/* Аварийный переход на стандартную framebuffer-консоль ядра. */
+void drm_kms_fallback_standard(void);
 
 int drm_kms_info(uint32_t card, struct sys_drm_info *out);
 int drm_kms_mode_get(uint32_t card, uint32_t index, struct sys_drm_mode *out);

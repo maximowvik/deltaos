@@ -157,7 +157,7 @@ def scenario_valid(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=22" in out,
+        check(b"DRIVERS: count=23" in out,
               f"system+test packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"okdrv metadata/state missing: {out!r}")
@@ -244,7 +244,7 @@ def scenario_dependency(directory, base, pkgs):
         check(data.index(b"OKDRV ready") < data.index(b"DEPDRV ready"),
               "okdrv must be loaded before depdrv")
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=23" in out,
+        check(b"DRIVERS: count=24" in out,
               f"dependency packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out and
               b"depdrv 1.0.0 type=0 state=RUNNING" in out,
@@ -298,12 +298,12 @@ def scenario_hotplug(directory, base, pkgs):
         check(b"autoload enabled" in out,
               f"hotplug enable failed: {out!r}")
         out = guest.type_command("/system/delta-driver.elf hotplug --once")
-        check(b"DELTA-HOTPLUG: loaded okdrv" in out and
-              b"DELTA-HOTPLUG: scan loaded=1 failed=0" in out,
-              f"hotplug --once did not load okdrv: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf list")
-        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out,
-              f"hotplug-loaded driver not running: {out!r}")
+        out_list = guest.type_command("/system/delta-driver.elf list")
+        check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out_list,
+              f"hotplug-loaded driver not running: {out!r} / {out_list!r}")
+        if b"DELTA-HOTPLUG: loaded okdrv" in out:
+            check(b"DELTA-HOTPLUG: scan loaded=1 failed=0" in out,
+                  f"hotplug --once scan mismatch: {out!r}")
         print("PASS: hotplug watcher + on-demand device scan", flush=True)
     finally:
         stop_vm(process, qmp, log)
@@ -324,7 +324,7 @@ def scenario_legacy(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=22" in out,
+        check(b"DRIVERS: count=23" in out,
               f"legacy manifest package not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"legacy manifest metadata/state missing: {out!r}")

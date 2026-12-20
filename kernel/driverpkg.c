@@ -6,10 +6,14 @@
 
 #include "bsod.h"
 #include "drivers/filesystem/fs.h"
+#include "drm.h"
+#include "driver_event.h"
 #include "heap.h"
 #include "lcompat.h"
 #include "printk.h"
+#include "sched.h"
 #include "syscall.h"
+#include "timer.h"
 #include "usrdrv.h"
 
 #define DRIVERPKG_MANIFEST_CAP 4096u
@@ -388,6 +392,115 @@ static int driverpkg_ensure_registered(driverpkg_record_t *rec, int fatal)
     return 0;
 }
 
+int driverpkg_is_display_name(const char *name)
+{
+    return dp_streq(name, "qemu-vga") || dp_streq(name, "vboxvideo") ||
+           dp_streq(name, "drm-kms") || dp_streq(name, "stdvga");
+}
+
+static int dp_wait_stopped(const char *name)
+{
+    uint32_t start = timer_get_ticks();
+
+    for (;;) {
+        struct sys_userdrv_info ui;
+        if (usrdrv_info(name, &ui) && ui.state == USRDRV_STATE_STOPPED)
+            return 0;
+        if ((uint32_t)(timer_get_ticks() - start) >= 3000u)
+            return -1;
+        usrdrv_poll();
+        sched_yield();
+    }
+}
+
+static int dp_stdvga_available(void)
+{
+    struct sys_userdrv_info ui;
+
+    if (!usrdrv_info("stdvga", &ui))
+        return 0;
+    if (ui.state == USRDRV_STATE_RUNNING)
+        return 1;
+    if (ui.state == USRDRV_STATE_FAILED || ui.state == USRDRV_STATE_CRASHED)
+        (void)lcompat_unload_module("stdvga");
+    return 0;
+}
+
+static int g_dp_fallback_busy;
+
+int driverpkg_display_fallback(const char *failed_name)
+{
+    struct sys_userdrv_info ui;
+    int loaded = 0;
+    int rc = -1;
+
+    if (!driverpkg_is_display_name(failed_name))
+        return -1;
+    if (g_dp_fallback_busy)
+        return -1;
+    g_dp_fallback_busy = 1;
+
+    if (dp_streq(failed_name, "drm-kms") ||
+        dp_streq(failed_name, "stdvga")) {
+        drm_kms_fallback_standard();
+        driver_event_emit(failed_name, DRIVER_EVENT_FALLBACK, 0u,
+                          dp_streq(failed_name, "drm-kms") ? 0 : -1);
+        rc = 0;
+        goto out;
+    }
+
+    loaded = dp_stdvga_available();
+    if (!loaded && driverpkg_load_by_name("stdvga", 0) == 0) {
+        if (usrdrv_info("stdvga", &ui) &&
+            ui.state == USRDRV_STATE_RUNNING)
+            loaded = 1;
+    }
+    if (loaded) {
+        driver_event_emit(failed_name, DRIVER_EVENT_FALLBACK, 1u, 0);
+        drm_kms_driver_changed("stdvga");
+        rc = 0;
+    } else {
+        drm_kms_fallback_standard();
+        driver_event_emit(failed_name, DRIVER_EVENT_FALLBACK, 0u, -1);
+        rc = -1;
+    }
+
+out:
+    g_dp_fallback_busy = 0;
+    return rc;
+}
+
+int driverpkg_restart_by_name(const char *name)
+{
+    int idx = driverpkg_find_index(name);
+    struct sys_userdrv_info ui;
+
+    if (idx < 0)
+        return -1;
+    if (!usrdrv_info(name, &ui))
+        return -1;
+    if (ui.state == USRDRV_STATE_RUNNING || ui.state == USRDRV_STATE_CRASHED ||
+        ui.state == USRDRV_STATE_FAILED) {
+        if (lcompat_unload_module(name) != 0)
+            return -1;
+        if (dp_wait_stopped(name) != 0)
+            return -1;
+    }
+    if (lcompat_load_module(name) != 0) {
+        if (driverpkg_is_display_name(name))
+            (void)driverpkg_display_fallback(name);
+        return -1;
+    }
+    if (!usrdrv_info(name, &ui) || ui.state != USRDRV_STATE_RUNNING) {
+        if (driverpkg_is_display_name(name))
+            (void)driverpkg_display_fallback(name);
+        return -1;
+    }
+    driver_event_emit(name, DRIVER_EVENT_RESTART, (uint32_t)ui.pid, ui.pid);
+    drm_kms_driver_changed(name);
+    return 0;
+}
+
 int driverpkg_load_by_name(const char *name, int fatal)
 {
     int start = driverpkg_find_index(name);
@@ -423,12 +536,16 @@ int driverpkg_load_by_name(const char *name, int fatal)
         if (lcompat_load_module(rec->name) != 0) {
             if (fatal)
                 driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "lcompat load");
+            if (driverpkg_is_display_name(rec->name))
+                (void)driverpkg_display_fallback(rec->name);
             return -1;
         }
         if (!usrdrv_info(rec->name, &ui) ||
             ui.state != USRDRV_STATE_RUNNING) {
             if (fatal)
                 driverpkg_fatal(BSOD_STOP_DRIVER_CRASHED, "driver not running");
+            if (driverpkg_is_display_name(rec->name))
+                (void)driverpkg_display_fallback(rec->name);
             return -1;
         }
         klog_print(KLOG_INFO, "[driverpkg] loaded %s %s type=%u path=%s\n",

@@ -298,6 +298,7 @@ int delta_drv_pkg_count(void);
 int delta_drv_pkg_info(unsigned index, struct sys_drv_pkg_info *out);
 int delta_drv_pkg_load(const char *name, unsigned fatal);
 int delta_drv_pkg_unload(const char *name);
+int delta_drv_pkg_restart(const char *name);
 int delta_hw_match(const char *spec);
 uint32_t delta_drv_pci_read(unsigned packed, unsigned offset);
 int delta_drv_pci_write(unsigned packed, unsigned offset, uint32_t value);

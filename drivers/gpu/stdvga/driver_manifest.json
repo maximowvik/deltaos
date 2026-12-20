@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "stdvga",
+  "version": "1.0.0",
+  "binary": "stdvga.drv",
+  "type": "drm_kms",
+  "max_restarts": 1,
+  "description": "Standard VGA fallback display driver"
+}

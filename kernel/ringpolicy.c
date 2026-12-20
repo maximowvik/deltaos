@@ -121,6 +121,7 @@ static int rp_is_driver_syscall(uint32_t nr)
     case SYS_DRV_PKG_INFO:
     case SYS_DRV_PKG_LOAD:
     case SYS_DRV_PKG_UNLOAD:
+    case SYS_DRV_PKG_RESTART:
     case SYS_HW_MATCH:
     case SYS_DRV_USB_CLAIM:
     case SYS_DRV_USB_DEVICE_ADD:

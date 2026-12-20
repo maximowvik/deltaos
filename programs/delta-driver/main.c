@@ -169,6 +169,7 @@ static void drv_policy_defaults(void)
     drv_policy_add("vboxguest", "pci:80ee:cafe", 1);
     drv_policy_add("vboxvideo", "pci:80ee:beef", 1);
     drv_policy_add("drm-kms", "any", 1);
+    drv_policy_add("stdvga", "none", 0);
     drv_policy_add("usb-uhci", "pci-class:0c0300", 1);
     drv_policy_add("usb-ohci", "pci-class:0c0310", 1);
     drv_policy_add("usb-ehci", "pci-class:0c0320", 1);
@@ -577,6 +578,7 @@ static void drv_print_usage(void)
         "  info <name>          package details\n"
         "  load <name> [--force] load if device present\n"
         "  unload <name>        unload package\n"
+        "  restart <name>       hot-restart package driver (fallback if broken)\n"
         "  autoload             load configured packages with devices\n"
         "  hotplug [--once]     monitor/reload drivers on device appear\n"
         "  enable <name>        enable autoload in " DRV_CFG_PATH "\n"
@@ -736,6 +738,36 @@ static int drv_cmd_unload(const char *name, int to_vga, int to_serial)
     return 0;
 }
 
+static int drv_cmd_restart(const char *name, int to_vga, int to_serial)
+{
+    struct sys_drv_pkg_info info;
+    char line[DRV_OUT_CAP];
+    unsigned pos = 0;
+
+    if (!drv_get_info(name, &info)) {
+        drv_out("PKG error: package not found\n", to_vga, to_serial);
+        return 1;
+    }
+    if (delta_drv_pkg_restart(name) != 0) {
+        drv_append(line, sizeof(line), &pos, "PKG restart failed: ");
+        drv_append(line, sizeof(line), &pos, name);
+        drv_append_char(line, sizeof(line), &pos, '\n');
+        drv_out(line, to_vga, to_serial);
+        return 1;
+    }
+    (void)drv_get_info(name, &info);
+    drv_append(line, sizeof(line), &pos, "PKG restarted: ");
+    drv_append(line, sizeof(line), &pos, info.name);
+    drv_append(line, sizeof(line), &pos, " state=");
+    drv_append(line, sizeof(line), &pos, drv_state_name(info.state));
+    drv_append(line, sizeof(line), &pos, " pid=");
+    drv_append_uint(line, sizeof(line), &pos,
+                    (unsigned)(info.pid < 0 ? 0 : info.pid));
+    drv_append_char(line, sizeof(line), &pos, '\n');
+    drv_out(line, to_vga, to_serial);
+    return 0;
+}
+
 static int drv_cmd_autoload(int to_vga, int to_serial)
 {
     unsigned i, order_count;
@@ -866,6 +898,10 @@ static int drv_cmd_hotplug(int once, int to_vga, int to_serial)
             }
             if (info.state == USRDRV_STATE_RUNNING) {
                 present[idx] = 1;
+                continue;
+            }
+            if (info.state == USRDRV_STATE_FAILED) {
+                present[idx] = 0;
                 continue;
             }
             if (!once && present[idx])
@@ -1017,6 +1053,13 @@ static int drv_exec_args(char *args, int to_vga, int to_serial,
             rc = 1;
         } else {
             rc = drv_cmd_unload(arg1, to_vga, to_serial);
+        }
+    } else if (drv_streq(cmd, "restart")) {
+        if (!arg1) {
+            drv_out("PKG error: name required\n", to_vga, to_serial);
+            rc = 1;
+        } else {
+            rc = drv_cmd_restart(arg1, to_vga, to_serial);
         }
     } else if (drv_streq(cmd, "autoload")) {
         rc = drv_cmd_autoload(to_vga, to_serial);

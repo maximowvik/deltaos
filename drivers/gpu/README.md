@@ -20,3 +20,7 @@
 - `drivers/gpu/drm-kms/` — внешний DRM/KMS-сервис `drm-kms` (Bochs VBE
   modeset/page flip, пул VRAM-буферов, IPC-RPC с `kernel/drm_rpc.h`).
   Документация: `Documents/os/4.1.1-drm-kms.md`.
+- `drivers/gpu/stdvga/` — стандартный fallback-драйвер видеоадаптера:
+  используется при исчерпании перезапусков `qemu-vga`/`vboxvideo`
+  (Bochs VBE/активный framebuffer, `SYS_DRV_FB_SET`). Документация:
+  `Documents/os/4.5-meteorit-lock.md`.

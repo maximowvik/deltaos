@@ -1059,6 +1059,12 @@ int delta_drv_pkg_unload(const char *name)
                ? 0 : -1;
 }
 
+int delta_drv_pkg_restart(const char *name)
+{
+    return sys_call1(SYS_DRV_PKG_RESTART, (uint32_t)(uintptr_t)name) == 0
+               ? 0 : -1;
+}
+
 int delta_hw_match(const char *spec)
 {
     return sys_call1(SYS_HW_MATCH, (uint32_t)(uintptr_t)spec);

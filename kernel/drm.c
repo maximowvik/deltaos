@@ -13,6 +13,9 @@
 
 #include "drm.h"
 #include "meteorit_perf.h"
+#include "boot/bootinfo.h"
+#include "drivers/video/vga.h"
+#include "status.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -149,6 +152,59 @@ int drm_kms_ready(void)
         ui.state != USRDRV_STATE_RUNNING)
         return 0;
     return 1;
+}
+
+static int drm_name_is(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    while (*a && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
+void drm_kms_fallback_standard(void)
+{
+    boot_info_t *bi = (boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;
+
+    static int fallback_logged;
+    g_drm_ready = 0;
+    drm_wm_init();
+    if (bi->magic == BOOTINFO_MAGIC &&
+        (bi->fb.addr != 0 || bi->fb_addr_hi != 0) &&
+        bi->fb.width != 0 && bi->fb.height != 0 && bi->fb.pitch != 0 &&
+        (bi->fb.bpp == 8u || bi->fb.bpp == 32u)) {
+        uint64_t addr = (uint64_t)bi->fb.addr |
+                        ((uint64_t)bi->fb_addr_hi << 32);
+        vga_init_framebuffer(addr, bi->fb.pitch, bi->fb.width,
+                             bi->fb.height, bi->fb.bpp, bi->fb_format);
+        status_init();
+    }
+    if (!fallback_logged) {
+        fallback_logged = 1;
+        klog_print(KLOG_WARNING,
+                   "[drm] DRM unavailable: standard VGA framebuffer console active\n");
+    }
+}
+
+void drm_kms_driver_changed(const char *name)
+{
+    static int reinit_busy;
+    struct sys_userdrv_info ui;
+
+    if (!name || reinit_busy)
+        return;
+    if (!(drm_name_is(name, "drm-kms") ||
+          drm_name_is(name, "qemu-vga") ||
+          drm_name_is(name, "vboxvideo") ||
+          drm_name_is(name, "stdvga")))
+        return;
+    reinit_busy = 1;
+    if (usrdrv_info(DRM_RPC_DRIVER_NAME, &ui) &&
+        ui.state == USRDRV_STATE_RUNNING)
+        drm_kms_init();
+    else
+        drm_kms_fallback_standard();
+    reinit_busy = 0;
 }
 
 int drm_kms_info(uint32_t card, struct sys_drm_info *out)

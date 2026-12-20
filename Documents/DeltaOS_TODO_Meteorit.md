@@ -221,15 +221,17 @@ Meteorit (meteoritd: compositor/WM, DGL/MGL OpenGL 1.1, каркас Vulkan/Open
 - [x] **1.1.4** Реализовать генерацию события `DriverEvent` при
   crash-recovery видеодрайверов (`qemu-vga`/`vboxvideo`) с полями
   `driver_name`, `state`, `generation`; доставка через ядро/DeltaIPC.
-  (Очередь и доставка готовы; включение автоперезапуска самих видеодрайверов — этап 3.)
+  Автоперезапуск видеодрайверов (`max_restarts=2`) и hot-restart/fallback
+  на стандартный `stdvga` реализованы.
 
 ### Тесты по этапу 1
 
 - [x] **1.T1** QEMU-тест: сторонний процесс получает отказ на прямой
   `FB_GET/SET/page_flip`; `meteoritd` получает lease и рисует кадр.
-- [ ] **1.T2** Тест crash-recovery: перезапуск `qemu-vga`/`vboxvideo`,
-  проверка `DriverEvent`, отсутствие паники ядра и восстановление lease.
-  (В `test_meteorit_stage1_qemu.py` проверен общий usrdrv crash-recovery; автоперезапуск видеодрайверов — после выноса `meteoritd`.)
+- [x] **1.T2** Тест crash-recovery: горячий перезапуск `qemu-vga`,
+  автоматический restart при сбое и замена сломанного драйвера на
+  стандартный `stdvga`; проверка `DriverEvent`, отсутствие паники ядра
+  и восстановление lease/DRM (`make test-meteorit-video-recovery-qemu`).
 - [x] **1.T3** Документация: `Documents/os/4.5-meteorit-lock.md`,
   обновление индекса документации.
 
