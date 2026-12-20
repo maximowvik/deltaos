@@ -52,6 +52,11 @@ int delta_main(unsigned drive)
     (void)drive;
 
     say("METEORIT-BASELINE: start\n");
+    if (!check(delta_drm_lease_acquire("meteoritd", 0u) > 0,
+               "acquire DRM lease")) {
+        say("METEORIT-BASELINE: FAIL\n");
+        return 1;
+    }
     if (!check(delta_drm_info(0, &di) == 1 && di.width > 0 && di.height > 0,
                "DRM card0 info available")) {
         say("METEORIT-BASELINE: FAIL\n");

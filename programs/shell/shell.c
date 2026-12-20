@@ -391,6 +391,8 @@ int delta_main(unsigned drive)
     int gl;
     (void)drive;
     delta_shell_init();
+    /* Системный shell — переходный владелец DRM-lease (display-сессия). */
+    (void)delta_drm_lease_acquire("meteoritd", 0u);
     gl = shgl_init();
     sh_prompt();
 

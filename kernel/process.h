@@ -110,6 +110,7 @@ void proc_exit_current(int status);
 
 /* Process groups. */
 int proc_getppid(int pid);
+int proc_is_descendant(int pid, int ancestor);
 int proc_setpgid(int caller_pid, int pid, int pgid);
 int proc_getpgid(int pid);
 int proc_group_count(int pgid);

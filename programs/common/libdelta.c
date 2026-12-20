@@ -124,12 +124,12 @@ void vga_clear_screen(void)
 
 void delta_vga_print(const char *s)
 {
-    (void)sys_call1(SYS_WRITE_STRING, (uint32_t)s);
+    (void)sys_call1(SYS_WRITE_STRING, (uint32_t)(uintptr_t)s);
 }
 
 void delta_serial_print(const char *s)
 {
-    (void)sys_call1(SYS_WRITE_SERIAL, (uint32_t)s);
+    (void)sys_call1(SYS_WRITE_SERIAL, (uint32_t)(uintptr_t)s);
 }
 
 int keyboard_poll_key(void)
@@ -145,23 +145,23 @@ int keyboard_wait_key(void)
 int delta_read_dir(const char *path, struct sys_dirent *entries,
                     unsigned max_entries)
 {
-    return sys_call3(SYS_READ_DIR, (uint32_t)path, (uint32_t)entries,
+    return sys_call3(SYS_READ_DIR, (uint32_t)(uintptr_t)path, (uint32_t)(uintptr_t)entries,
                      max_entries);
 }
 
 int delta_mouse_state(struct sys_mouse_info *out)
 {
-    return sys_call1(SYS_MOUSE_STATE, (uint32_t)out);
+    return sys_call1(SYS_MOUSE_STATE, (uint32_t)(uintptr_t)out);
 }
 
 int delta_get_cwd(char *buffer, unsigned capacity)
 {
-    return sys_call2(SYS_GET_CWD, (uint32_t)buffer, capacity);
+    return sys_call2(SYS_GET_CWD, (uint32_t)(uintptr_t)buffer, capacity);
 }
 
 int delta_get_cwd_locator(char *buffer, unsigned capacity)
 {
-    return sys_call2(SYS_GET_CWD_LOCATOR, (uint32_t)buffer, capacity);
+    return sys_call2(SYS_GET_CWD_LOCATOR, (uint32_t)(uintptr_t)buffer, capacity);
 }
 
 void delta_get_cursor(int *x, int *y)
@@ -178,7 +178,7 @@ int delta_shell_init(void)
 
 int delta_shell_cmd(const char *line)
 {
-    return sys_call1(SYS_SHELL_CMD, (uint32_t)line);
+    return sys_call1(SYS_SHELL_CMD, (uint32_t)(uintptr_t)line);
 }
 
 int delta_ui_poll(void)
@@ -193,12 +193,12 @@ int delta_scroll(int lines)
 
 int delta_shell_info(const char *cmd)
 {
-    return sys_call1(SYS_SHELL_INFO, (uint32_t)cmd);
+    return sys_call1(SYS_SHELL_INFO, (uint32_t)(uintptr_t)cmd);
 }
 
 uint32_t delta_screen_snapshot(void *buf, uint32_t capacity)
 {
-    return (uint32_t)sys_call2(SYS_SCREEN_SNAPSHOT, (uint32_t)buf, capacity);
+    return (uint32_t)sys_call2(SYS_SCREEN_SNAPSHOT, (uint32_t)(uintptr_t)buf, capacity);
 }
 
 void delta_vga_shadow_mode(int enable)
@@ -226,17 +226,17 @@ uint32_t block_sector_count(unsigned drive)
 
 void block_model(unsigned drive, char *buffer, unsigned capacity)
 {
-    (void)sys_call3(SYS_BLOCK_MODEL, drive, (uint32_t)buffer, capacity);
+    (void)sys_call3(SYS_BLOCK_MODEL, drive, (uint32_t)(uintptr_t)buffer, capacity);
 }
 
 int block_read(unsigned drive, uint32_t lba, void *buffer)
 {
-    return sys_call3(SYS_BLOCK_READ, drive, lba, (uint32_t)buffer);
+    return sys_call3(SYS_BLOCK_READ, drive, lba, (uint32_t)(uintptr_t)buffer);
 }
 
 int block_write(unsigned drive, uint32_t lba, const void *buffer)
 {
-    return sys_call3(SYS_BLOCK_WRITE, drive, lba, (uint32_t)buffer);
+    return sys_call3(SYS_BLOCK_WRITE, drive, lba, (uint32_t)(uintptr_t)buffer);
 }
 
 int block_phys_read(unsigned drive, uint32_t lba, void *buffer)
@@ -256,13 +256,13 @@ int block_kind(unsigned drive)
 
 void block_name(unsigned drive, char *buffer, unsigned capacity)
 {
-    (void)sys_call3(SYS_BLOCK_NAME, drive, (uint32_t)buffer, capacity);
+    (void)sys_call3(SYS_BLOCK_NAME, drive, (uint32_t)(uintptr_t)buffer, capacity);
 }
 
 void block_part_name(unsigned drive, unsigned part, char *buffer,
                      unsigned capacity)
 {
-    (void)sys_call4(SYS_BLOCK_PART_NAME, drive, part, (uint32_t)buffer,
+    (void)sys_call4(SYS_BLOCK_PART_NAME, drive, part, (uint32_t)(uintptr_t)buffer,
                     capacity);
 }
 
@@ -303,13 +303,13 @@ unsigned fs_get_cur_drive(void)
 int fs_file_read(const char *path, void *buffer, unsigned capacity,
                  unsigned *out_len)
 {
-    return sys_call4(SYS_FILE_READ, (uint32_t)path, (uint32_t)buffer,
-                     capacity, (uint32_t)out_len);
+    return sys_call4(SYS_FILE_READ, (uint32_t)(uintptr_t)path, (uint32_t)(uintptr_t)buffer,
+                     capacity, (uint32_t)(uintptr_t)out_len);
 }
 
 int fs_file_write(const char *path, const void *buffer, unsigned length)
 {
-    return sys_call3(SYS_FILE_WRITE, (uint32_t)path, (uint32_t)buffer, length);
+    return sys_call3(SYS_FILE_WRITE, (uint32_t)(uintptr_t)path, (uint32_t)(uintptr_t)buffer, length);
 }
 
 unsigned keyboard_mods(void)
@@ -319,7 +319,7 @@ unsigned keyboard_mods(void)
 
 unsigned delta_prog_args(char *buffer, unsigned capacity)
 {
-    return (unsigned)sys_call2(SYS_GET_ARGS, (uint32_t)buffer, capacity);
+    return (unsigned)sys_call2(SYS_GET_ARGS, (uint32_t)(uintptr_t)buffer, capacity);
 }
 
 uint32_t delta_time(void)
@@ -329,7 +329,7 @@ uint32_t delta_time(void)
 
 int delta_datetime(struct sys_datetime *out)
 {
-    return sys_call1(SYS_GET_DATETIME, (uint32_t)out);
+    return sys_call1(SYS_GET_DATETIME, (uint32_t)(uintptr_t)out);
 }
 
 int delta_getpid(void)
@@ -359,12 +359,12 @@ int delta_fork(void)
 
 int delta_exec(const char *path)
 {
-    return sys_call1(SYS_EXEC, (uint32_t)path);
+    return sys_call1(SYS_EXEC, (uint32_t)(uintptr_t)path);
 }
 
 int delta_wait(int pid, int *status)
 {
-    return sys_call2(SYS_WAIT, (uint32_t)pid, (uint32_t)status);
+    return sys_call2(SYS_WAIT, (uint32_t)pid, (uint32_t)(uintptr_t)status);
 }
 
 void delta_sleep(unsigned milliseconds)
@@ -395,17 +395,17 @@ void *delta_realloc(void *ptr, unsigned size)
 
 int fs_open(const char *path, int flags)
 {
-    return sys_call2(SYS_OPEN, (uint32_t)path, (uint32_t)flags);
+    return sys_call2(SYS_OPEN, (uint32_t)(uintptr_t)path, (uint32_t)flags);
 }
 
 int fs_read(int fd, void *buffer, unsigned count)
 {
-    return sys_call3(SYS_READ, (uint32_t)fd, (uint32_t)buffer, count);
+    return sys_call3(SYS_READ, (uint32_t)fd, (uint32_t)(uintptr_t)buffer, count);
 }
 
 int fs_write(int fd, const void *buffer, unsigned count)
 {
-    return sys_call3(SYS_WRITE, (uint32_t)fd, (uint32_t)buffer, count);
+    return sys_call3(SYS_WRITE, (uint32_t)fd, (uint32_t)(uintptr_t)buffer, count);
 }
 
 int fs_close(int fd)
@@ -421,8 +421,8 @@ int fs_seek(int fd, int offset, int whence)
 
 int fs_stat(const char *path, unsigned *size, int *is_dir)
 {
-    return sys_call3(SYS_STAT, (uint32_t)path, (uint32_t)size,
-                     (uint32_t)is_dir);
+    return sys_call3(SYS_STAT, (uint32_t)(uintptr_t)path, (uint32_t)(uintptr_t)size,
+                     (uint32_t)(uintptr_t)is_dir);
 }
 
 /* --- POSIX compatibility wrappers (TODO 1.8.1) ------------------------- */
@@ -572,17 +572,17 @@ int delta_is_blockdev(const char *path)
 
 int fs_unlink(const char *path)
 {
-    return sys_call1(SYS_UNLINK, (uint32_t)path);
+    return sys_call1(SYS_UNLINK, (uint32_t)(uintptr_t)path);
 }
 
 int fs_mkdir(const char *path)
 {
-    return sys_call1(SYS_MKDIR, (uint32_t)path);
+    return sys_call1(SYS_MKDIR, (uint32_t)(uintptr_t)path);
 }
 
 int fs_rename(const char *old_path, const char *new_path)
 {
-    return sys_call2(SYS_RENAME, (uint32_t)old_path, (uint32_t)new_path);
+    return sys_call2(SYS_RENAME, (uint32_t)(uintptr_t)old_path, (uint32_t)(uintptr_t)new_path);
 }
 
 void delta_set_cursor(int x, int y)
@@ -615,7 +615,7 @@ void delta_thread_exit(int status)
 
 int delta_thread_join(int tid, int *status)
 {
-    return sys_call2(SYS_THREAD_JOIN, (uint32_t)tid, (uint32_t)status);
+    return sys_call2(SYS_THREAD_JOIN, (uint32_t)tid, (uint32_t)(uintptr_t)status);
 }
 
 int delta_thread_self(void)
@@ -1316,6 +1316,38 @@ int delta_drm_fb_unmap(unsigned card, unsigned id, void *addr)
 int delta_drm_flip(unsigned card, unsigned id, unsigned flags)
 {
     return sys_call3(SYS_DRM_FLIP, card, id, flags) == 0 ? 0 : -1;
+}
+
+int delta_drm_flip_fence(struct sys_drm_flip_req *req)
+{
+    return sys_call1(SYS_DRM_FLIP_FENCE, (uint32_t)(uintptr_t)req) == 0
+               ? 0 : -1;
+}
+
+int delta_drm_lease_acquire(const char *owner, unsigned flags)
+{
+    return (int)sys_call2(SYS_DRM_LEASE_ACQUIRE,
+                          (uint32_t)(uintptr_t)owner, flags);
+}
+
+int delta_drm_lease_release(void)
+{
+    return sys_call1(SYS_DRM_LEASE_RELEASE, 0) == 0 ? 0 : -1;
+}
+
+int delta_drm_lease_info(struct sys_drm_lease_info *out)
+{
+    return sys_call1(SYS_DRM_LEASE_INFO, (uint32_t)(uintptr_t)out);
+}
+
+int delta_drm_fence_info(unsigned id, struct sys_drm_fence_info *out)
+{
+    return sys_call2(SYS_DRM_FENCE_INFO, id, (uint32_t)(uintptr_t)out);
+}
+
+int delta_drv_event_poll(struct sys_driver_event *out)
+{
+    return sys_call1(SYS_DRV_EVENT_POLL, (uint32_t)(uintptr_t)out);
 }
 
 void delta_drm_win_req_default(struct sys_drm_win_req *req, unsigned fb_id)

@@ -649,4 +649,5 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 
 - [4.4. Графическая подсистема Meteorit и OpenGL/MGL](4.4-opengl.md)
 - [4.5. Meteorit — этап 0: диагностика и baseline (METEORIT_PERF)](4.5-meteorit-baseline.md)
+- [4.5. Meteorit — этап 1: эксклюзивный DRM-lease, fence и DriverEvent](4.5-meteorit-lock.md)
 - [TODO: план переработки графической подсистемы Meteorit и DeltaIPC](../DeltaOS_TODO_Meteorit.md)

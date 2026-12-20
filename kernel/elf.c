@@ -248,17 +248,20 @@ int elf_load_into_space(const char *path, vm_space_t *space,
 int elf_load_and_run(const char *path, unsigned int arg)
 {
     int pid;
+    int parent = proc_current_pid();
 
+    if (parent <= 0)
+        parent = PROC_PID_INIT;
     if (!vmem_paging_enabled()) {
         elf_error("paging is required to run programs", path ? path : "?");
         return -1;
     }
-    pid = proc_spawn_elf(path, arg);
+    pid = proc_spawn_elf_from(parent, path, arg);
     if (pid < 0)
         return -1;
     for (;;) {
         int status = 0;
-        int r = proc_wait(PROC_PID_INIT, pid, &status);
+        int r = proc_wait(parent, pid, &status);
         if (r == pid)
             return 0;
         if (r < 0)

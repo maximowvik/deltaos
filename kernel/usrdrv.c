@@ -10,6 +10,7 @@
 #include "bsod.h"
 #include "ringpolicy.h"
 #include "meteorit_perf.h"
+#include "driver_event.h"
 
 typedef struct usrdrv_entry {
     int used;
@@ -299,7 +300,7 @@ int usrdrv_load(const char *name, unsigned arg)
         e->pid = pid;
         usrdrv_irq_restore(flags);
     }
-    meteorit_perf_driver_event(e->name, "load", pid);
+    driver_event_emit(e->name, DRIVER_EVENT_LOAD, (uint32_t)pid, pid);
     return pid;
 }
 
@@ -359,6 +360,33 @@ int usrdrv_set_critical(const char *name, int critical)
     if (!e)
         return -1;
     e->critical = critical ? 1 : 0;
+    return 0;
+}
+
+static int usrdrv_name_is(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    while (*a && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
+int usrdrv_is_display_pid(int pid)
+{
+    unsigned i;
+
+    if (pid <= 0)
+        return 0;
+    for (i = 0; i < USRDRV_MAX; i++) {
+        usrdrv_entry_t *e = &g_usrdrv[i];
+        if (!e->used || e->pid != pid)
+            continue;
+        if (usrdrv_name_is(e->name, "drm-kms") ||
+            usrdrv_name_is(e->name, "qemu-vga") ||
+            usrdrv_name_is(e->name, "vboxvideo"))
+            return 1;
+        return 0;
+    }
     return 0;
 }
 
@@ -439,7 +467,8 @@ void usrdrv_on_process_exit(int pid, int status)
             continue;
         e->state = USRDRV_STATE_CRASHED;
         e->last_status = status;
-        meteorit_perf_driver_event(e->name, "crash", status);
+        driver_event_emit(e->name, DRIVER_EVENT_CRASH,
+                          (uint32_t)status, status);
         if (e->critical && !e->unload_requested)
             bsod_fatal(BSOD_STOP_DRIVER_CRASHED, e->name, 0, 0);
         return;
@@ -473,7 +502,7 @@ void usrdrv_poll(void)
         if (e->unload_requested) {
             e->state = USRDRV_STATE_STOPPED;
             e->unload_requested = 0;
-            meteorit_perf_driver_event(e->name, "unload", 0);
+            driver_event_emit(e->name, DRIVER_EVENT_UNLOAD, 0u, 0);
             continue;
         }
         e->crashes++;
@@ -488,17 +517,18 @@ void usrdrv_poll(void)
                 e->state = USRDRV_STATE_RUNNING;
                 e->pid = newpid;
                 usrdrv_irq_restore(flags);
-                meteorit_perf_driver_event(e->name, "restart", newpid);
+                driver_event_emit(e->name, DRIVER_EVENT_RESTART,
+                                  (uint32_t)newpid, newpid);
             } else {
                 e->state = USRDRV_STATE_FAILED;
                 e->pid = 0;
                 usrdrv_irq_restore(flags);
-                meteorit_perf_driver_event(e->name, "failed", 0);
+                driver_event_emit(e->name, DRIVER_EVENT_FAILED, 0u, 0);
             }
         } else {
             e->state = USRDRV_STATE_FAILED;
             e->pid = 0;
-            meteorit_perf_driver_event(e->name, "failed", 0);
+            driver_event_emit(e->name, DRIVER_EVENT_FAILED, 0u, 0);
         }
     }
 }

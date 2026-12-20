@@ -18,6 +18,8 @@ static int g_host_current_pid = 1;
 #include "ipc.h"
 #include "syscall.h"
 #include "usrdrv.h"
+#include "drm_lease.h"
+#include "drm_fence.h"
 #include "gdt.h"
 #include "ringpolicy.h"
 #include "exceptions.h"
@@ -343,6 +345,8 @@ int proc_exit(int pid, int status)
     }
 #ifndef PROC_HOST_TEST
     usrdrv_on_process_exit(pid, status);
+    drm_lease_on_process_exit(pid);
+    drm_fence_release_pid(pid);
     klog_print(KLOG_INFO, "[prog] pid=%d exit name=%s status=%d\n",
                p->pid, p->name, status);
 #endif
@@ -419,6 +423,23 @@ int proc_getppid(int pid)
     if (!p)
         return -1;
     return p->ppid;
+}
+
+int proc_is_descendant(int pid, int ancestor)
+{
+    int cur = pid;
+    unsigned depth = 0;
+
+    if (pid <= 0 || ancestor <= 0)
+        return 0;
+    while (cur > 0 && depth++ < 64u) {
+        if (cur == ancestor)
+            return 1;
+        cur = proc_getppid(cur);
+        if (cur <= 1)
+            return cur == ancestor;
+    }
+    return 0;
 }
 
 int proc_group_count(int pgid)

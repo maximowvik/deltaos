@@ -234,6 +234,9 @@ LCOMPAT_O      := $(KERNEL_DIR)/lcompat.o
 LCOMPAT_TYPES_O := $(KERNEL_DIR)/lcompat_types.o
 DRM_O          := $(KERNEL_DIR)/drm.o
 DRM_WM_O       := $(KERNEL_DIR)/drm_wm.o
+DRM_LEASE_O    := $(KERNEL_DIR)/drm_lease.o
+DRM_FENCE_O    := $(KERNEL_DIR)/drm_fence.o
+DRIVER_EVENT_O := $(KERNEL_DIR)/driver_event.o
 PERF_O         := $(KERNEL_DIR)/meteorit_perf.o
 INPUT_O        := $(KERNEL_DIR)/input.o
 DRIVERPKG_PARSE_O := $(KERNEL_DIR)/driverpkg_parse.o
@@ -294,7 +297,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/fs_ext.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
-                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
+                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(DRM_LEASE_O) $(DRM_FENCE_O) $(DRIVER_EVENT_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
@@ -462,6 +465,18 @@ $(DRM_WM_O): $(SRC_DIR)/kernel/drm_wm.c $(SRC_DIR)/kernel/drm_wm.h $(SRC_DIR)/ke
 
 $(PERF_O): $(SRC_DIR)/kernel/meteorit_perf.c $(SRC_DIR)/kernel/meteorit_perf.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling meteorit_perf.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DRM_LEASE_O): $(SRC_DIR)/kernel/drm_lease.c $(SRC_DIR)/kernel/drm_lease.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/meteorit_perf.h $(SRC_DIR)/kernel/process.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling drm_lease.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DRM_FENCE_O): $(SRC_DIR)/kernel/drm_fence.c $(SRC_DIR)/kernel/drm_fence.h $(SRC_DIR)/kernel/drm_lease.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling drm_fence.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DRIVER_EVENT_O): $(SRC_DIR)/kernel/driver_event.c $(SRC_DIR)/kernel/driver_event.h $(SRC_DIR)/kernel/drm_lease.h $(SRC_DIR)/kernel/meteorit_perf.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling driver_event.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(DRIVERPKG_PARSE_O): $(SRC_DIR)/kernel/driverpkg_parse.c $(SRC_DIR)/kernel/driverpkg_parse.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)
@@ -773,6 +788,9 @@ test-drm-qemu:
 
 test-meteorit-baseline-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_baseline_qemu.py
+
+test-meteorit-stage1-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_stage1_qemu.py
 
 test-vfs:
 	sh $(SRC_DIR)/tests/run_vfs_test.sh
@@ -1417,8 +1435,9 @@ help:
 	@echo "  test-driverpkg-qemu - QEMU-тест /system/drivers: загрузка *.drv, BSOD и shell без драйверов"
 	@echo "  test-fonts-qemu   - QEMU-тест системы шрифтов: .dfnt Latin/Cyrillic, UTF-8 и рендеринг"
 	@echo "  test-refresh-qemu - QEMU-тест 60 Гц обновления экрана/статуса и настройки refresh"
-	@echo "  test-drm-qemu     - QEMU-тест DRM/KMS: modeset, page flip, VRAM-буферы (4.1.1)
-  test-meteorit-baseline-qemu - Этап 0 Meteorit: METEORIT_PERF baseline и usrdrv restart в QEMU
+	@echo "  test-drm-qemu     - QEMU-тест DRM/KMS: modeset, page flip, VRAM-буферы (4.1.1)"
+	@echo "  test-meteorit-baseline-qemu - Этап 0 Meteorit: METEORIT_PERF baseline и usrdrv restart в QEMU"
+	@echo "  test-meteorit-stage1-qemu - Этап 1 Meteorit: DRM lease, fence и DriverEvent в QEMU"
 	@echo "  test-video-audio-qemu - QEMU-тест внешних qemu-vga (Bochs VBE) и qemu-ac97 (WAV)"
 	@echo "  test-audio-drivers - QEMU-тест intel-hda, es1371 (ES1370) и sb16 с WAV"
 	@echo "  test-vbox-drivers - QEMU/VirtualBox-тест внешних vboxguest (VMMDev) и vboxvideo"

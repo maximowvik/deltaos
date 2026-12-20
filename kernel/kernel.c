@@ -34,6 +34,9 @@
 #include "lcompat.h"
 #include "lcompat_types.h"
 #include "drm.h"
+#include "drm_lease.h"
+#include "drm_fence.h"
+#include "driver_event.h"
 #include "meteorit_perf.h"
 #include "driverpkg.h"
 #include "drivers/filesystem/vfs.h"
@@ -926,6 +929,9 @@ int main(void)
     /* Включаем прерывания (sti) — IDT уже инициализирована, обработчики IRQ готовы. */
     __asm__ volatile("sti");
     meteorit_perf_init(); /* этап 0: baseline-тайминги Meteorit в COM1 */
+    drm_lease_init();     /* этап 1: эксклюзивный DRM-lease и boot/rescue-исключение */
+    drm_fence_init();
+    driver_event_init();
 
     /* Отладочный маркер debugcon: 'I' — обработчики прерываний инициализированы */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'I'), "Nd"((uint16_t)0xE9));
@@ -1018,6 +1024,7 @@ int main(void)
                    info->fb.width, info->fb.height, info->fb.bpp);
     }
     drm_kms_init(); /* 4.1.1: card0, пул VRAM-буферов, modeset/page flip */
+    drm_lease_boot_close(); /* ранняя консоль/загрузчик больше не владеют DRM */
 
     /* The interactive shell is a separate user-space program (programs/
      * /system/shell.elf). Run it as the init process (pid 1) on the boot

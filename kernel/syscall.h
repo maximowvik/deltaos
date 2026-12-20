@@ -229,6 +229,12 @@
 #define SYS_DRM_WIN_COMPOSE_RECT     175 /* (card, frame, const sys_drm_rect *) -> 0/-1 */
 #define SYS_GET_REFRESH_HZ           176 /* () -> display refresh rate, Hz */
 #define SYS_DRM_SET_MODE_AUTO        196 /* (card, width, height, bpp) -> 0/-1; host/auto mode */
+#define SYS_DRM_LEASE_ACQUIRE        197 /* (const char *owner, flags) -> generation/-1 */
+#define SYS_DRM_LEASE_RELEASE        198 /* () -> 0/-1 */
+#define SYS_DRM_LEASE_INFO           199 /* (struct sys_drm_lease_info *) -> 1/0 */
+#define SYS_DRM_FLIP_FENCE           200 /* (struct sys_drm_flip_req *) -> 0/-1 */
+#define SYS_DRM_FENCE_INFO           201 /* (id, struct sys_drm_fence_info *) -> 1/0 */
+#define SYS_DRV_EVENT_POLL           202 /* (struct sys_driver_event *) -> 1/0 */
 
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are
@@ -421,6 +427,18 @@ struct sys_screen_snapshot {
 #define DRM_CAP_MAP_FB               4u
 #define DRM_FB_SCANOUT               1u
 #define DRM_FB_ACTIVE                2u
+
+#define DRM_LEASE_OWNER_MAX          32u
+#define DRM_LEASE_FLAG_STRICT        1u
+#define DRIVER_EVENT_NAME_MAX        32u
+#define DRIVER_EVENT_LOAD            1u
+#define DRIVER_EVENT_CRASH           2u
+#define DRIVER_EVENT_RESTART         3u
+#define DRIVER_EVENT_FAILED          4u
+#define DRIVER_EVENT_UNLOAD          5u
+#define DRIVER_EVENT_LEASE           6u
+#define DRIVER_EVENT_LEASE_REVOKE    7u
+#define DRIVER_EVENT_FRAME_DONE      8u
 
 #define LCOMPAT_MODULE_MAX           20u
 #define LCOMPAT_NAME_MAX             32u
@@ -743,6 +761,43 @@ struct sys_drm_fb_info {
  * (src_x/src_y/src_w/src_h; src_w==0 || src_h==0 means whole fb).
  * Destination rect is (x, y, w, h) in screen pixels; w/h==0 means
  * source w/h. alpha is 0..255, decor_color is 0x00RRGGBB. */
+struct sys_drm_lease_info {
+    uint32_t held;
+    uint32_t generation;
+    int32_t owner_pid;
+    uint32_t flags;
+    char owner[DRM_LEASE_OWNER_MAX];
+};
+
+struct sys_drm_flip_req {
+    uint32_t card;
+    uint32_t fb_id;
+    uint32_t flags;
+    uint32_t fence_id;
+    uint32_t timeout_ms;
+    uint32_t generation;
+    uint32_t reserved;
+    int32_t status;
+};
+
+struct sys_drm_fence_info {
+    uint32_t id;
+    uint32_t signaled;
+    uint32_t generation;
+    uint32_t seq;
+    int32_t owner_pid;
+    uint32_t reserved;
+};
+
+struct sys_driver_event {
+    uint32_t type;
+    uint32_t state;
+    uint32_t generation;
+    int32_t status;
+    uint32_t ts_ms;
+    char driver[DRIVER_EVENT_NAME_MAX];
+};
+
 struct sys_drm_win_req {
     uint32_t fb_id;
     int32_t x;

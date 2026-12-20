@@ -46,6 +46,9 @@
 #include "drivers/acpi/acpi.h"
 #include "drm.h"
 #include "drm_wm.h"
+#include "drm_lease.h"
+#include "drm_fence.h"
+#include "driver_event.h"
 #include "input.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -2338,6 +2341,11 @@ void syscall_dispatch(struct syscall_regs *regs)
             ret = 0;
             break;
         }
+        if (!drm_lease_check(cur_pid) && !usrdrv_is_display_pid(cur_pid)) {
+            drm_lease_trace("deny_fb_get", cur_pid, 0);
+            ret = 0;
+            break;
+        }
         sys_memzero(out, sizeof(*out));
         if (bi->magic == BOOTINFO_MAGIC && bi->fb.width != 0 &&
             bi->fb.height != 0 && bi->fb.pitch != 0 &&
@@ -2368,6 +2376,11 @@ void syscall_dispatch(struct syscall_regs *regs)
             in->pitch < in->width * (in->bpp / 8u) ||
             in->format > 1u ||
             (in->addr_lo == 0 && in->addr_hi == 0)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (!drm_lease_check(cur_pid) && !usrdrv_is_display_pid(cur_pid)) {
+            drm_lease_trace("deny_fb_set", cur_pid, 0);
             ret = (uint32_t)-1;
             break;
         }
@@ -2639,11 +2652,21 @@ void syscall_dispatch(struct syscall_regs *regs)
             ret = (uint32_t)-1;
             break;
         }
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_set_mode", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_kms_set_mode((uint32_t)a1, req) == 0
                   ? 0u : (uint32_t)-1;
         break;
     }
     case SYS_DRM_SET_MODE_AUTO:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_set_mode", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_kms_set_mode_auto((uint32_t)a1, (uint32_t)a2,
                                     (uint32_t)a3, (uint32_t)a4) == 0
                   ? 0u : (uint32_t)-1;
@@ -2676,6 +2699,11 @@ void syscall_dispatch(struct syscall_regs *regs)
     }
     case SYS_DRM_FB_MAP: {
         uint32_t virt = 0;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_fb_map", cur_pid, 0);
+            ret = 0;
+            break;
+        }
         ret = drm_kms_fb_map((uint32_t)a1, (uint32_t)a2, &virt) == 0
                   ? virt : 0u;
         break;
@@ -2685,9 +2713,110 @@ void syscall_dispatch(struct syscall_regs *regs)
                   ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_FLIP:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_flip", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_kms_flip((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
                   ? 0u : (uint32_t)-1;
         break;
+    case SYS_DRM_LEASE_ACQUIRE: {
+        char owner[DRM_LEASE_OWNER_MAX];
+        uint32_t gen = 0;
+        if (copy_user_string(owner, sizeof(owner), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (drm_lease_acquire(owner, cur_pid, (uint32_t)a2, &gen) != 0) {
+            drm_lease_trace("lease_denied", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = gen;
+        break;
+    }
+    case SYS_DRM_LEASE_RELEASE:
+        ret = drm_lease_release(cur_pid) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_LEASE_INFO: {
+        struct sys_drm_lease_info info;
+        if (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1,
+                                         sizeof(info))) {
+            ret = 0;
+            break;
+        }
+        (void)drm_lease_info(&info);
+        ret = copy_to_user((uintptr_t)a1, &info, sizeof(info)) == 0
+                  ? (uint32_t)(info.held ? 1u : 0u) : 0u;
+        break;
+    }
+    case SYS_DRM_FLIP_FENCE: {
+        struct sys_drm_flip_req req;
+        uint32_t gen = drm_lease_generation();
+        uint32_t fence;
+        int rc;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_flip", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1,
+                                         sizeof(req)) ||
+            copy_from_user(&req, (uintptr_t)a1, sizeof(req)) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        req.status = -1;
+        fence = req.fence_id;
+        if (fence == 0u)
+            fence = drm_fence_create(cur_pid, gen);
+        if (fence == 0u) {
+            (void)copy_to_user((uintptr_t)a1, &req, sizeof(req));
+            ret = (uint32_t)-1;
+            break;
+        }
+        rc = drm_kms_flip(req.card, req.fb_id, req.flags);
+        if (rc == 0) {
+            (void)drm_fence_signal(fence, gen);
+            if (drm_fence_wait(fence, gen,
+                               req.timeout_ms ? req.timeout_ms : 1000u) == 0) {
+                req.status = 0;
+                driver_event_emit("display", DRIVER_EVENT_FRAME_DONE,
+                                  fence, (int)fence);
+            }
+        }
+        req.fence_id = fence;
+        req.generation = gen;
+        if (copy_to_user((uintptr_t)a1, &req, sizeof(req)) != 0)
+            ret = (uint32_t)-1;
+        else
+            ret = req.status == 0 ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRM_FENCE_INFO: {
+        struct sys_drm_fence_info info;
+        if (!a2 || !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                         sizeof(info)) ||
+            !drm_fence_info((uint32_t)a1, &info)) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a2, &info, sizeof(info)) == 0
+                  ? 1u : 0u;
+        break;
+    }
+    case SYS_DRV_EVENT_POLL: {
+        struct sys_driver_event ev;
+        if (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1,
+                                         sizeof(ev)) ||
+            !driver_event_poll(&ev)) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a1, &ev, sizeof(ev)) == 0 ? 1u : 0u;
+        break;
+    }
     case SYS_DRM_WIN_CREATE: {
         const struct sys_drm_win_req *req =
             (const struct sys_drm_win_req *)(uintptr_t)a2;
