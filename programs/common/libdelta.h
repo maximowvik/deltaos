@@ -274,6 +274,9 @@ int delta_mq_destroy(int id);
 int delta_spawn(const char *path, unsigned drive);
 int delta_ipc_send(int pid, unsigned type, const void *data, unsigned len);
 int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
+int delta_ipc_recv_from(unsigned type, void *data, unsigned capacity,
+                        int *sender_pid_out);
+int delta_ipc_watch_exit(int enable);
 int delta_create_file(const char *path, unsigned mode);
 int delta_create_directory(const char *path, unsigned mode);
 int delta_create_device(const char *path, unsigned dev, unsigned mode);

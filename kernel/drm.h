@@ -32,5 +32,7 @@ int drm_kms_fb_info(uint32_t card, uint32_t id, struct sys_drm_fb_info *out);
 int drm_kms_fb_map(uint32_t card, uint32_t id, uint32_t *virt_out);
 int drm_kms_fb_unmap(uint32_t card, uint32_t id, uint32_t virt);
 int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags);
+/* Destroy framebuffers owned by a dead process (lifecycle cleanup). */
+int drm_kms_release_owner(int pid);
 
 #endif /* DELTA_DRM_H */

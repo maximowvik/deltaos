@@ -8,9 +8,15 @@
  * Транспорт: delta_ipc_send/recv, типы сообщений MD_IPC_*_TYPE. */
 
 #define MD_IPC_MAGIC       0x4D444950u /* "MDIP" */
+#define MD_IPC_VERSION     3u
+#define MD_IPC_WIRE_SIZE   56u
+#define MD_IPC_MAX_DAMAGE  4u
+#define MD_IPC_DAMAGE_WIRE 8u /* int16 x,y + uint16 w,h */
+#define MD_IPC_MAX_WIRE    (MD_IPC_WIRE_SIZE + MD_IPC_MAX_DAMAGE * MD_IPC_DAMAGE_WIRE)
 #define MD_IPC_REQ_TYPE    0x4D440001u
 #define MD_IPC_RESP_TYPE   0x4D440002u
 #define MD_IPC_EVENT_TYPE  0x4D440003u
+#define MD_IPC_PROC_EXIT_TYPE 0x44455058u /* IPC_MAIL_TYPE_PROC_EXIT */
 
 #define MD_IPC_KIND_REQ    1u
 #define MD_IPC_KIND_RESP   2u
@@ -32,15 +38,22 @@
 #define MD_OP_SET_RESOLUTION  14u
 #define MD_OP_ACQUIRE_DISPLAY 15u
 #define MD_OP_FENCE_WAIT      16u
+#define MD_OP_SET_TITLE       17u
+#define MD_EVENT_SURFACE_LOST 0x0101u
+#define MD_EVENT_FRAME_DONE   0x0102u
 
 typedef struct md_ipc_msg {
     uint32_t magic;
     uint16_t kind;
     uint16_t op;
-    int32_t pid;
+    int32_t pid;          /* client: claimed pid; server: verified sender */
     uint32_t seq;
     int32_t status;
+    uint32_t generation;  /* session generation; 0 only for initial discovery */
+    uint32_t flags;
+    uint32_t damage_count;
     uint32_t v[6];
+    int32_t damage[MD_IPC_MAX_DAMAGE][4]; /* x, y, w, h (local coords) */
 } md_ipc_msg_t;
 
 int md_ipc_init(void);
@@ -48,6 +61,8 @@ unsigned md_ipc_encode(const md_ipc_msg_t *m, void *buf, unsigned cap);
 int md_ipc_decode(const void *buf, unsigned len, md_ipc_msg_t *out);
 int md_ipc_send_msg(int dst_pid, uint32_t type, const md_ipc_msg_t *m);
 int md_ipc_recv_msg(uint32_t type, md_ipc_msg_t *m);
+int md_ipc_recv_msg_from(uint32_t type, md_ipc_msg_t *m, int32_t *sender_out);
+int md_ipc_recv_exit(int32_t *pid_out, int32_t *status_out);
 int md_ipc_call(int dst_pid, uint16_t op, const uint32_t args[6],
                 int32_t *status_out, uint32_t reply[6], uint32_t timeout_ms);
 

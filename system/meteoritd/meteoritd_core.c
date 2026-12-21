@@ -1,3 +1,4 @@
+#include <string.h>
 /* meteoritd_core.c — платформо-независимое ядро композитора meteoritd. */
 
 #include "meteoritd.h"
@@ -215,6 +216,13 @@ void md_set_target(md_compositor_t *c, void *fb, uint32_t pitch,
 uint32_t md_generation(const md_compositor_t *c)
 {
     return c ? c->generation : 0u;
+}
+
+void md_set_generation(md_compositor_t *c, uint32_t generation)
+{
+    if (!c)
+        return;
+    c->generation = generation ? generation : 1u;
 }
 
 void md_advance_generation(md_compositor_t *c)
@@ -473,18 +481,24 @@ int md_surface_create(md_compositor_t *c, int32_t owner_pid,
                       uint32_t width, uint32_t height, uint32_t flags,
                       uint32_t format, uint32_t *id_out)
 {
-    md_surface_t *s = 0;
     uint32_t i;
     int st;
-
-    if (!c || owner_pid <= 0 || width == 0 || width > 4096u ||
-        height == 0 || height > 2160u || format > MD_FMT_ARGB)
+    md_surface_t *s = 0;
+    if (!c || !id_out || owner_pid <= 0 || width == 0u || height == 0u ||
+        width > 8192u || height > 4320u || format > MD_FMT_ARGB ||
+        (flags & ~(MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN |
+                   MD_SURF_DECORATED)))
         return MD_ERR_INVALID;
-    for (i = 0; i < MD_MAX_SURFACES; i++) {
-        if (!c->surfaces[i].used) {
-            s = &c->surfaces[i];
-            break;
+    {
+        uint32_t owned = 0;
+        for (i = 0; i < MD_MAX_SURFACES; i++) {
+            if (!c->surfaces[i].used && !s)
+                s = &c->surfaces[i];
+            if (c->surfaces[i].used && c->surfaces[i].owner_pid == owner_pid)
+                owned++;
         }
+        if (owned >= MD_MAX_SURFACES_PER_CLIENT)
+            return MD_ERR_NO_RESOURCES;
     }
     if (!s)
         return MD_ERR_NO_RESOURCES;
@@ -500,6 +514,7 @@ int md_surface_create(md_compositor_t *c, int32_t owner_pid,
     s->width = width;
     s->height = height;
     s->flags = flags;
+    s->rights = MD_RIGHT_ALL;
     s->visible = 1;
     s->minimized = 0;
     s->z = (int32_t)c->order_count;
@@ -513,7 +528,6 @@ int md_surface_create(md_compositor_t *c, int32_t owner_pid,
     }
     if (id_out)
         *id_out = s->id;
-    md_surface_rect(s);
     {
         md_rect_t r = md_surface_rect(s);
         md_damage_add(c, r);
@@ -858,48 +872,56 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
         for (i = 1u; i < s->pending_count; i++) {
             s->pending_buffer[i - 1u] = s->pending_buffer[i];
             s->pending_seq[i - 1u] = s->pending_seq[i];
+            memcpy(s->pending_damage[i - 1u], s->pending_damage[i],
+                   sizeof(s->pending_damage[i]));
+            s->pending_damage_count[i - 1u] =
+                s->pending_damage_count[i];
         }
         s->pending_count--;
         c->dropped_commits++;
     }
-    s->pending_buffer[s->pending_count] = buffer_index;
-    s->pending_seq[s->pending_count] = commit_seq;
-    s->pending_count++;
-    s->buffers[buffer_index].commit_seq = commit_seq;
-    s->buffers[buffer_index].acquire_fence_id = acquire_fence_id;
-    s->buffers[buffer_index].in_use++;
-    s->last_commit_seq = commit_seq;
-    s->acquire_fence_id = acquire_fence_id;
-
-    first_frame = (s->display_seq == 0u && s->pending_count == 1u);
-    s->pending_damage_count = 0;
     {
-        uint32_t n = damage_count;
-        for (i = 0; i < n; i++) {
-            md_rect_t sr;
-            sr = damage[i];
-            /* damage задаётся в локальных координатах поверхности. */
-            sr.x += s->x;
-            sr.y += s->y;
-            if (sr.w == 0 || sr.h == 0)
-                continue;
-            md_surface_clip_rect(s, &sr);
-            if (md_rect_empty(&sr))
-                continue;
-            if (s->pending_damage_count < MD_MAX_DAMAGE)
-                s->pending_damage[s->pending_damage_count++] = sr;
-            if (s->visible && !s->minimized)
-                md_damage_add(c, sr);
+        uint32_t slot = s->pending_count;
+        s->pending_buffer[slot] = buffer_index;
+        s->pending_seq[slot] = commit_seq;
+        s->pending_count++;
+        s->pending_damage_count[slot] = 0u;
+        s->buffers[buffer_index].commit_seq = commit_seq;
+        s->buffers[buffer_index].acquire_fence_id = acquire_fence_id;
+        s->buffers[buffer_index].in_use++;
+        s->last_commit_seq = commit_seq;
+        s->acquire_fence_id = acquire_fence_id;
+
+        first_frame = (s->display_seq == 0u && s->pending_count == 1u);
+        {
+            uint32_t n = damage_count;
+            for (i = 0; i < n; i++) {
+                md_rect_t sr;
+                sr = damage[i];
+                /* damage задаётся в локальных координатах поверхности. */
+                sr.x += s->x;
+                sr.y += s->y;
+                if (sr.w == 0 || sr.h == 0)
+                    continue;
+                md_surface_clip_rect(s, &sr);
+                if (md_rect_empty(&sr))
+                    continue;
+                if (s->pending_damage_count[slot] < MD_MAX_DAMAGE)
+                    s->pending_damage[slot]
+                        [s->pending_damage_count[slot]++] = sr;
+                if (s->visible && !s->minimized)
+                    md_damage_add(c, sr);
+            }
         }
-    }
-    if (first_frame || damage_count == 0u) {
-        md_rect_t full = md_surface_rect(s);
-        md_surface_clip_rect(s, &full);
-        if (!md_rect_empty(&full)) {
-            s->pending_damage_count = 1u;
-            s->pending_damage[0] = full;
-            if (s->visible && !s->minimized)
-                md_damage_add(c, full);
+        if (first_frame || damage_count == 0u) {
+            md_rect_t full = md_surface_rect(s);
+            md_surface_clip_rect(s, &full);
+            if (!md_rect_empty(&full)) {
+                s->pending_damage_count[slot] = 1u;
+                s->pending_damage[slot][0] = full;
+                if (s->visible && !s->minimized)
+                    md_damage_add(c, full);
+            }
         }
     }
     return MD_OK;
@@ -933,20 +955,37 @@ uint32_t md_dropped_commits(const md_compositor_t *c)
     return c ? c->dropped_commits : 0u;
 }
 
-int md_process_exit(md_compositor_t *c, int32_t pid)
+int md_process_exit_ex(md_compositor_t *c, int32_t pid, uint32_t *lost_ids,
+                       uint32_t max_lost, uint32_t *lost_count)
 {
     uint32_t i;
     int removed = 0;
-    if (!c || pid <= 0)
+    uint32_t n = 0;
+    if (!c || pid <= 0) {
+        if (lost_count)
+            *lost_count = 0;
         return 0;
+    }
     for (i = 0; i < MD_MAX_SURFACES; i++) {
         md_surface_t *s = &c->surfaces[i];
+        uint32_t sid;
         if (!s->used || s->owner_pid != pid)
             continue;
-        if (md_surface_destroy(c, s->id) == MD_OK)
+        sid = s->id;
+        if (md_surface_destroy(c, sid) == MD_OK) {
+            if (lost_ids && n < max_lost)
+                lost_ids[n++] = sid;
             removed++;
+        }
     }
+    if (lost_count)
+        *lost_count = n;
     return removed;
+}
+
+int md_process_exit(md_compositor_t *c, int32_t pid)
+{
+    return md_process_exit_ex(c, pid, 0, 0, 0);
 }
 
 /* --- Композитинг ------------------------------------------------------- */
@@ -1158,10 +1197,34 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
                 dst[i] = raw;
         }
     }
-    for (j = 0; j < c->order_count; j++) {
-        md_surface_t *s = md_surface_find(c, c->order[j]);
-        if (s)
-            md_draw_surface(c, s, r);
+    {
+        uint32_t start = 0u;
+        /* One-level occlusion: opaque unscaled RGB/BGR window covering the
+         * whole damage rect hides everything below it.  Find the topmost
+         * such surface and start bottom-up drawing from it. */
+        for (j = c->order_count; j > 0u; j--) {
+            md_surface_t *s = md_surface_find(c, c->order[j - 1u]);
+            if (!s || !s->visible || s->minimized ||
+                s->current_buffer >= s->buffer_count)
+                continue;
+            if (s->buffers[s->current_buffer].width != s->width ||
+                s->buffers[s->current_buffer].height != s->height)
+                continue;
+            if (s->buffers[s->current_buffer].format != MD_FMT_RGB &&
+                s->buffers[s->current_buffer].format != MD_FMT_BGR)
+                continue;
+            if (s->x <= r.x && s->y <= r.y &&
+                (int64_t)s->x + s->width >= (int64_t)r.x + r.w &&
+                (int64_t)s->y + s->height >= (int64_t)r.y + r.h) {
+                start = j - 1u;
+                break;
+            }
+        }
+        for (j = start; j < c->order_count; j++) {
+            md_surface_t *s = md_surface_find(c, c->order[j]);
+            if (s)
+                md_draw_surface(c, s, r);
+        }
     }
     md_draw_cursor(c, r);
     (void)i;
@@ -1180,14 +1243,21 @@ int md_apply_pending_commits(md_compositor_t *c)
         s->frames_presented++;
         {
             uint32_t k;
+            if (s->visible && !s->minimized) {
+                for (k = 0u; k < s->pending_damage_count[0]; k++)
+                    md_damage_add(c, s->pending_damage[0][k]);
+            }
             for (k = 1u; k < s->pending_count; k++) {
                 s->pending_buffer[k - 1u] = s->pending_buffer[k];
                 s->pending_seq[k - 1u] = s->pending_seq[k];
+                memcpy(s->pending_damage[k - 1u], s->pending_damage[k],
+                       sizeof(s->pending_damage[k]));
+                s->pending_damage_count[k - 1u] =
+                    s->pending_damage_count[k];
             }
+            s->pending_damage_count[s->pending_count - 1u] = 0u;
             s->pending_count--;
         }
-        if (s->visible && !s->minimized)
-            md_damage_add(c, md_surface_rect(s));
         changed++;
     }
     return changed;
@@ -1324,8 +1394,11 @@ int md_pointer_move(md_compositor_t *c, int32_t x, int32_t y,
                     uint32_t buttons, md_input_event_t *ev)
 {
     uint32_t target;
+    int32_t dx, dy;
     if (!c)
         return MD_ERR_INVALID;
+    dx = x - c->pointer_x;
+    dy = y - c->pointer_y;
     c->buttons = buttons;
     /* Обновить позицию курсора (с damage старого и нового места). */
     if (c->cursor.visible)
@@ -1336,11 +1409,9 @@ int md_pointer_move(md_compositor_t *c, int32_t x, int32_t y,
         c->pointer_x = x;
         c->pointer_y = y;
     }
+    (void)dy;
     target = md_route_target(c);
-    md_fill_input(c, ev, target, MD_INPUT_REL, 0u,
-                  (int32_t)(x - c->pointer_x));
-    if (ev)
-        ev->value = 0;
+    md_fill_input(c, ev, target, MD_INPUT_REL, 0u, dx);
     return MD_OK;
 }
 

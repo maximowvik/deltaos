@@ -578,7 +578,7 @@ int delta_main(unsigned drive)
             if (wheel)
                 (void)delta_scroll(wheel);
         }
-        delta_sleep(2);
+        delta_sleep(50);
     }
     return 0;
 }

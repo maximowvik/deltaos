@@ -932,6 +932,19 @@ int delta_ipc_recv(unsigned type, void *data, unsigned capacity)
                      capacity);
 }
 
+int delta_ipc_recv_from(unsigned type, void *data, unsigned capacity,
+                        int *sender_pid_out)
+{
+    return sys_call4(SYS_DELTA_IPC_RECV_FROM, type,
+                     (uint32_t)(uintptr_t)data, capacity,
+                     (uint32_t)(uintptr_t)sender_pid_out);
+}
+
+int delta_ipc_watch_exit(int enable)
+{
+    return sys_call1(SYS_DELTA_IPC_WATCH_EXIT, enable ? 1u : 0u) == 0 ? 0 : -1;
+}
+
 int delta_create_file(const char *path, unsigned mode)
 {
     return sys_call2(SYS_DELTA_CREATE_FILE, (uint32_t)(uintptr_t)path,

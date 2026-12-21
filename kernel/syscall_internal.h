@@ -1,0 +1,117 @@
+#ifndef KERNEL_SYSCALL_INTERNAL_H
+#define KERNEL_SYSCALL_INTERNAL_H
+
+#include "syscall.h"
+#include "sys_fd.h"
+#include "drivers/video/vga.h"
+#include "input/keyboard/ps2.h"
+#include "drivers/filesystem/block.h"
+#include "drivers/filesystem/part.h"
+#include "drivers/filesystem/devfs.h"
+#include "drivers/filesystem/fs.h"
+#include "drivers/filesystem/vfs.h"
+#include "drivers/input/keyboard/keyboard.h"
+#include "drivers/input/mouse/mouse.h"
+#include "elf.h"
+#include "drivers/rtc/rtc.h"
+#include "heap.h"
+#include "keyinput.h"
+#include "sched.h"
+#include "process.h"
+#include "ringpolicy.h"
+#include "vmem.h"
+#include "thread.h"
+#include "ipc.h"
+#include "driver.h"
+#include "usrdrv.h"
+#include "lcompat.h"
+#include "driverpkg.h"
+#include "drivers/bus/pci.h"
+#include "drivers/usb/usb.h"
+#include "timer.h"
+#include "boot/bootinfo.h"
+#include "bsod.h"
+#include "shell.h"
+#include "selftest.h"
+#include "status.h"
+#include "drivers/acpi/acpi.h"
+#include "drm.h"
+#include "drm_wm.h"
+#include "drm_lease.h"
+#include "drm_fence.h"
+#include "driver_event.h"
+#include "input.h"
+#include <stddef.h>
+#include <stdint.h>
+
+extern volatile int syscall_exit_requested;
+extern volatile uint64_t syscall_redirect_esp;
+extern volatile uint64_t syscall_redirect_cr3;
+extern volatile void *syscall_redirect_space;
+
+int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                        int drv_id, struct syscall_regs *regs,
+                        uint64_t *ret_io);
+int syscall_proc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                        int drv_id, struct syscall_regs *regs,
+                        uint64_t *ret_io);
+int syscall_thread_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                        int drv_id, struct syscall_regs *regs,
+                        uint64_t *ret_io);
+int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                        int drv_id, struct syscall_regs *regs,
+                        uint64_t *ret_io);
+int syscall_mem_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                        int drv_id, struct syscall_regs *regs,
+                        uint64_t *ret_io);
+int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                        int drv_id, struct syscall_regs *regs,
+                        uint64_t *ret_io);
+int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                        uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                        int drv_id, struct syscall_regs *regs,
+                        uint64_t *ret_io);
+
+typedef struct {
+    uintptr_t entries;
+    unsigned max_entries;
+    unsigned count;
+    int error;
+} sys_dir_ctx_t;
+extern void sys_read_dir_cb(const char *name, uint32_t size, int is_dir,
+                            void *ctx);
+extern __attribute__((noinline)) int copy_from_user(void *dst, uintptr_t src, uint32_t len);
+extern __attribute__((noinline)) int copy_to_user(uintptr_t dst, const void *src, uint32_t len);
+extern __attribute__((noinline)) int copy_user_string(char *dst, uint32_t cap, uintptr_t src);
+extern __attribute__((noinline)) int is_user_ptr_valid(const void *ptr, uint32_t size);
+extern __attribute__((noinline)) int is_user_ptr_writable(const void *ptr, uint32_t size);
+extern int32_t sys_days_from_civil(int y, unsigned m, unsigned d);
+extern uint32_t sys_drv_io_read(unsigned port, unsigned width);
+extern int sys_drv_io_write(unsigned port, unsigned width, uint32_t value);
+extern int sys_drv_pci_find(unsigned vendor, unsigned device);
+extern int sys_drv_pci_find_class(unsigned class_code, unsigned index);
+extern int sys_drv_pci_valid(unsigned packed, unsigned offset);
+extern int sys_fd_close(int fd);
+extern int sys_fd_open(const char *path, uint32_t flags);
+extern int sys_fd_read(int fd, void *buffer, uint32_t count);
+extern int sys_fd_seek(int fd, int32_t offset, uint32_t whence);
+extern int sys_fd_write(int fd, const void *buffer, uint32_t count);
+extern int sys_hw_match(const char *spec);
+extern int sys_ioctl(int fd, int request, void *arg);
+extern void sys_memzero(void *dst, uint32_t n);
+extern uint32_t sys_mmap(const struct sys_mmap_args *args);
+extern int sys_pipe_create_fds(int fds[2]);
+extern int sys_rtc_epoch(uint32_t *out);
+extern void sys_serial_putc(char c);
+extern void sys_sleep_ms(uint32_t ms);
+extern int sys_stdin_read(char *dst, uint32_t count);
+extern uint32_t sys_strlen(const char *s);
+extern __attribute__((noinline)) int user_write_string(uintptr_t addr, int serial);
+
+#endif /* KERNEL_SYSCALL_INTERNAL_H */

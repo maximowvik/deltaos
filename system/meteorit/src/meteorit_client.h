@@ -8,6 +8,11 @@
  * сообщения через per-process mailbox DeltaIPC. */
 
 #define MCL_IPC_MAGIC       0x4D444950u /* "MDIP" */
+#define MCL_IPC_VERSION     3u
+#define MCL_IPC_WIRE_SIZE   56u
+#define MCL_IPC_MAX_DAMAGE  4u
+#define MCL_IPC_DAMAGE_WIRE 8u
+#define MCL_IPC_MAX_WIRE    (MCL_IPC_WIRE_SIZE + MCL_IPC_MAX_DAMAGE * MCL_IPC_DAMAGE_WIRE)
 #define MCL_IPC_REQ_TYPE    0x4D440001u
 #define MCL_IPC_RESP_TYPE   0x4D440002u
 #define MCL_IPC_EVENT_TYPE  0x4D440003u
@@ -32,11 +37,14 @@
 #define MCL_OP_SET_RESOLUTION  14u
 #define MCL_OP_ACQUIRE_DISPLAY 15u
 #define MCL_OP_FENCE_WAIT      16u
+#define MCL_OP_SET_TITLE       17u
 
 #define MCL_INPUT_KEY   1u
 #define MCL_INPUT_REL   2u
 #define MCL_INPUT_ABS   3u
 #define MCL_INPUT_WHEEL 4u
+#define MCL_EVENT_SURFACE_LOST 0x0101u
+#define MCL_EVENT_FRAME_DONE   0x0102u
 
 #define MCL_OK              0
 #define MCL_ERR_BUS        -1
@@ -44,6 +52,7 @@
 #define MCL_ERR_SERVER     -3
 #define MCL_ERR_BUSY       -4
 #define MCL_ERR_TIMEOUT    -5
+#define MCL_ERR_DENIED     -6
 
 typedef struct mcl_msg {
     uint32_t magic;
@@ -52,7 +61,11 @@ typedef struct mcl_msg {
     int32_t pid;
     uint32_t seq;
     int32_t status;
+    uint32_t generation;
+    uint32_t flags;
+    uint32_t damage_count;
     uint32_t v[6];
+    int32_t damage[MCL_IPC_MAX_DAMAGE][4];
 } mcl_msg_t;
 
 typedef struct mcl_event {
@@ -69,6 +82,9 @@ unsigned mcl_encode(const mcl_msg_t *m, void *buf, unsigned cap);
 int mcl_decode(const void *buf, unsigned len, mcl_msg_t *out);
 int mcl_make_request(mcl_msg_t *m, uint16_t op, int32_t pid,
                      uint32_t seq, const uint32_t args[6]);
+int mcl_make_request_gen(mcl_msg_t *m, uint16_t op, int32_t pid,
+                         uint32_t seq, uint32_t generation,
+                         const uint32_t args[6]);
 int mcl_is_response(const mcl_msg_t *m, uint32_t seq);
 int mcl_map_status(int32_t status);
 int mcl_decode_event(const mcl_msg_t *m, mcl_event_t *out);

@@ -38,7 +38,7 @@ int main(void)
 {
     mcl_msg_t req, dec, resp;
     mcl_event_t ev;
-    uint8_t buf[64];
+    uint8_t buf[MCL_IPC_MAX_WIRE];
     uint32_t args[6] = {10u, 20u, 30u, 40u, 50u, 60u};
     unsigned len;
 
@@ -46,13 +46,31 @@ int main(void)
     check(mcl_make_request(&req, MCL_OP_ATTACH_MEM, 42, 7u, args) == 0,
           "make request");
     len = mcl_encode(&req, buf, sizeof(buf));
-    check(len == 44u, "encoded length");
+    check(len == MCL_IPC_WIRE_SIZE && len == 56u, "encoded length");
     check(mcl_encode(&req, buf, 10u) == 0u, "short buffer rejected");
     check(mcl_decode(buf, len, &dec) == 0, "decode request");
     check(dec.magic == MCL_IPC_MAGIC && dec.kind == MCL_KIND_REQ &&
           dec.op == MCL_OP_ATTACH_MEM && dec.pid == 42 &&
-          dec.seq == 7u, "decoded request fields");
+          dec.seq == 7u && dec.generation == 0u, "decoded request fields");
     check(dec.v[0] == 10u && dec.v[5] == 60u, "decoded args");
+    check(mcl_make_request_gen(&req, MCL_OP_COMMIT, 42, 8u, 0x1234u,
+                               args) == 0 &&
+          mcl_encode(&req, buf, sizeof(buf)) == 56u &&
+          mcl_decode(buf, 56u, &dec) == 0 &&
+          dec.generation == 0x1234u, "request generation roundtrip");
+    req.damage_count = 2u;
+    req.damage[0][0] = -3; req.damage[0][1] = 4;
+    req.damage[0][2] = 100; req.damage[0][3] = 50;
+    req.damage[1][0] = 10; req.damage[1][1] = 20;
+    req.damage[1][2] = 30; req.damage[1][3] = 40;
+    len = mcl_encode(&req, buf, sizeof(buf));
+    check(len == 56u + 16u && mcl_decode(buf, len, &dec) == 0 &&
+          dec.damage_count == 2u && dec.damage[0][0] == -3 &&
+          dec.damage[1][2] == 30, "damage array roundtrip");
+    req.damage_count = 5u;
+    check(mcl_encode(&req, buf, sizeof(buf)) == 0u,
+          "too many damage rects rejected");
+    req.damage_count = 0u;
 
     memset(&resp, 0, sizeof(resp));
     resp.magic = MCL_IPC_MAGIC;
@@ -64,13 +82,15 @@ int main(void)
     resp.v[0] = 3u;
     resp.v[1] = 99u;
     len = mcl_encode(&resp, buf, sizeof(buf));
-    check(len == 44u && mcl_decode(buf, len, &dec) == 0, "decode response");
+    check(len == MCL_IPC_WIRE_SIZE && len == 56u &&
+          mcl_decode(buf, len, &dec) == 0, "decode response");
     check(mcl_is_response(&dec, 7u) == 1, "matching response seq");
     check(mcl_is_response(&dec, 8u) == 0, "mismatched response seq");
     check(mcl_map_status(0) == MCL_OK, "ok status");
     check(mcl_map_status(-4) == MCL_ERR_STALE_GEN, "stale generation mapping");
     check(mcl_map_status(-2) == MCL_ERR_STALE_GEN, "lost surface mapping");
     check(mcl_map_status(-7) == MCL_ERR_BUSY, "busy fence mapping");
+    check(mcl_map_status(-8) == MCL_ERR_DENIED, "denied mapping");
     check(mcl_map_status(-1) == MCL_ERR_SERVER, "server error mapping");
 
     {
@@ -113,6 +133,12 @@ int main(void)
     check(mcl_decode_event(&dec, &ev) == 0 && ev.target_surface == 5u &&
           ev.type == MCL_INPUT_REL && ev.local_x == -3 &&
           ev.local_y == 17 && ev.buttons == 1u, "decode input event");
+    dec.op = MCL_EVENT_FRAME_DONE;
+    dec.v[0] = 9u; dec.v[1] = 41u; dec.v[2] = 1234u; dec.v[3] = 77u;
+    dec.v[4] = 0u; dec.v[5] = 0u;
+    check(mcl_decode_event(&dec, &ev) == 0 && ev.target_surface == 9u &&
+          ev.type == MCL_EVENT_FRAME_DONE && ev.code == 41u &&
+          ev.value == 1234 && ev.local_x == 77, "decode frame_done event");
     dec.kind = MCL_KIND_REQ;
     check(mcl_decode_event(&dec, &ev) != 0, "non-event rejected");
     check(mcl_decode(buf, 10u, &dec) != 0, "short decode rejected");

@@ -13,6 +13,9 @@
 #define ELF_LOAD_LIMIT       0x1FEE000u
 #define ELF_STACK_TOP        0x1FFE000u
 #define ELF_STACK_PAGES      16u
+/* Самая нижняя страница стека не маппится (guard page): переполнение
+ * стека даёт #PF по ELF_STACK_GUARD вместо тихой порчи памяти. */
+#define ELF_STACK_GUARD      (ELF_STACK_TOP - ELF_STACK_PAGES * VM_PAGE_SIZE)
 #define ELF_CTX_PAGE         0x1FFE000u
 #define ELF_VA_END           0x2000000u
 /* Scratch-буфер ELF-загрузчика лежит внутри пользовательского окна и

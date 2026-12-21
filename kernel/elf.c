@@ -22,6 +22,25 @@
 #define ELF_FILE_BUF    ((void *)(uintptr_t)ELF_SCRATCH_BASE)
 #define ELF_FILE_CAP    ELF_SCRATCH_SIZE /* 2 MiB */
 
+/* Защита scratch-буфера от одновременной загрузки двух ELF и очистка
+ * после каждой загрузки (в буфере не остаются байты кода программ). */
+static volatile int elf_buf_locked = 0;
+
+static int elf_buf_acquire(void)
+{
+    return __sync_lock_test_and_set(&elf_buf_locked, 1) == 0 ? 0 : -1;
+}
+
+static void elf_buf_release(void)
+{
+    volatile uint64_t *p =
+        (volatile uint64_t *)(uintptr_t)ELF_FILE_BUF;
+    const uint32_t words = (uint32_t)(ELF_FILE_CAP / sizeof(uint64_t));
+    for (uint32_t i = 0; i < words; i++)
+        p[i] = 0;
+    __sync_lock_release(&elf_buf_locked);
+}
+
 /* Command-line tail forwarded to the user program (the shell parses the
  * "<program.elf> <args>" line). The args are stored per process in
  * kernel/process.c; spawn copies them into the child before it starts. */
@@ -126,8 +145,8 @@ static int elf_copy_to_space(vm_space_t *space, uint64_t vaddr,
     return 0;
 }
 
-int elf_load_into_space(const char *path, vm_space_t *space,
-                        uint64_t *entry_out)
+static int elf_load_into_space_locked(const char *path, vm_space_t *space,
+                                      uint64_t *entry_out)
 {
     elf64_ehdr_t *ehdr;
     unsigned int file_len = 0;
@@ -218,6 +237,10 @@ int elf_load_into_space(const char *path, vm_space_t *space,
 
     for (i = 0; i < ELF_STACK_PAGES; i++) {
         uint32_t va = ELF_STACK_TOP - (i + 1u) * VM_PAGE_SIZE;
+        /* i == ELF_STACK_PAGES-1 — самая нижняя страница (ELF_STACK_GUARD):
+         * оставляем её незамапленной для детекции stack overflow. */
+        if (i + 1u == ELF_STACK_PAGES)
+            continue;
         if (vm_user_ensure_page(space, va,
                                 VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
             elf_error("out of memory mapping stack", path);
@@ -231,6 +254,22 @@ int elf_load_into_space(const char *path, vm_space_t *space,
     }
     *entry_out = ehdr->e_entry;
     return 0;
+}
+
+int elf_load_into_space(const char *path, vm_space_t *space,
+                        uint64_t *entry_out)
+{
+    int ret;
+
+    if (!path || !*path || !space || !entry_out)
+        return -1;
+    if (elf_buf_acquire() != 0) {
+        elf_error("scratch buffer busy", path);
+        return -1;
+    }
+    ret = elf_load_into_space_locked(path, space, entry_out);
+    elf_buf_release();
+    return ret;
 }
 
 int elf_load_and_run(const char *path, unsigned int arg)

@@ -1,6 +1,7 @@
 /* kernel/process.c — таблица процессов, fork/exec/wait/exit и группы. */
 
 #include "process.h"
+#include "sys_fd.h"
 
 #include <stddef.h>
 
@@ -469,9 +470,11 @@ int proc_exit(int pid, int status)
             g_procs[i].ppid = PROC_PID_INIT;
     }
 #ifndef PROC_HOST_TEST
+    sys_fd_cleanup_pid(pid);
     usrdrv_on_process_exit(pid, status);
     drm_lease_on_process_exit(pid);
     drm_fence_release_pid(pid);
+    ipc_mail_notify_process_exit(pid, status);
     klog_print(KLOG_INFO, "[prog] pid=%d exit name=%s status=%d\n",
                p->pid, p->name, status);
 #endif
@@ -1062,6 +1065,7 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
     p->vm = vm;
     p->page_dir = vm->pd_phys;
     p->state = PROC_STATE_READY;
+    (void)sys_fd_fork(parent_pid, pid);
     proc_irq_restore(flags);
     klog_print(KLOG_INFO, "[prog] pid=%d start %s ring=%d (%s)\n",
                pid, path, p->ring, ringpolicy_name(p->ring));
@@ -1214,6 +1218,12 @@ void proc_user_fault_current(uint32_t vector, uint32_t err_code, uint64_t cr2)
     int pid = proc_current_pid();
     int status = 128 + (int)vector;
 
+    if (vector == 14u && cr2 >= (uint64_t)ELF_STACK_GUARD &&
+        cr2 < (uint64_t)ELF_STACK_GUARD + (uint64_t)VM_PAGE_SIZE) {
+        klog_print(KLOG_WARNING,
+                   "[userfault] pid=%d stack-overflow: cr2=0x%llx in user stack guard page\n",
+                   pid, (unsigned long long)cr2);
+    }
     klog_print(KLOG_WARNING,
                "[userfault] pid=%d vector=%u (%s) err=0x%x cr2=0x%llx status=%d\n",
                pid, vector, exception_name(vector), err_code,
@@ -1288,6 +1298,7 @@ int proc_user_fork_current(void *syscall_regs)
     child->page_dir = cvm->pd_phys;
     child->priority = parent->priority;
     child->state = PROC_STATE_READY;
+    (void)sys_fd_fork(ppid, cpid);
     proc_irq_restore(flags);
     return cpid;
 }

@@ -1,11 +1,9 @@
-# 📋 DeltaOS ТОDO Lіѕt — графическая подсистема Meteorit
+# DeltaOS TODO — графическая подсистема Meteorit
 
-**Версия:** 1.0
-**Дата:** 20 декабря 2026
+**Версия:** 1.2 (очистка и единый стиль)
+**Дата:** 21 декабря 2026
 **Автор:** Виктор Максимов
-**Статус:** план переработки и оптимизации (`Meteorit` + `D-Bus / DeltaIPC`)
-
----
+**Статус:** этапы 0–6 завершены, этап 7 в основном завершён, этап 8 в работе; этапы 9–11 — план развития
 
 ## Целевая архитектура
 
@@ -47,527 +45,1100 @@ Meteorit (meteoritd: compositor/WM, DGL/MGL OpenGL 1.1, каркас Vulkan/Open
   `set-resolution`, `damage rects`, double/triple buffering, вынесенный
   слой курсора и синхронизация по `fence` / `commit_seq`.
 
----
+## Текущее состояние
 
-## Текущее состояние (по README и репозиторию)
+### Выполненные этапы 0–7
 
-### Уже реализовано
+- [x] **Этап 0 — Диагностика и baseline.** Инструментирование
+  `meteorit_perf`, хуки в `kernel/drm.c`, `drm_wm.c`, `usrdrv.c`,
+  `lcompat.c` и GPU-драйверах; команда `drmperf`; baseline QEMU и
+  VirtualBox; исправление `task_id` zombie-потоков; документация
+  `Documents/os/4.5-meteorit-baseline.md` и тест
+  `test-meteorit-baseline-qemu`.
+- [x] **Этап 1 — Эксклюзивное владение экраном.** DRM-lease для
+  `meteoritd`, проверка владельца в `SYS_DRM_*`/`SYS_DRV_FB_*`,
+  `fence` при `page_flip`, `DriverEvent`, автоперезапуск и fallback
+  видеодрайверов; документация `4.5-meteorit-lock.md`.
+- [x] **Этап 2 — Шина D-Bus / DeltaIPC.** Реестр сервисов
+  `org.deltaos.*`, control-plane методы, проверки `pid`/`generation`,
+  очистка ресурсов, бинарный конверт DeltaIPC, fast-path сообщения
+  `MEM_ATTACH`/`SURF_COMMIT`/`FRAME_DONE`/`INPUT_EVENT`, backpressure и
+  тестовый control-клиент; документация `4.5-meteorit-ipc.md`.
+- [x] **Этап 3 — Композитор meteoritd.** Вынесенный из библиотек
+  демон, scene graph и z-order, damage rects, double/triple buffering,
+  программный курсор, маршрутизация ввода с implicit grab, атомарный
+  `set-resolution`, удаление прямого scanout из клиентов; документация
+  `4.5-meteoritd.md`.
+- [x] **Этап 4 — Единый Memory/Compute слой.** `DeltaMemObject`,
+  `delta_sync_t`, `cmd_queue_t`, `delta_mem_os.c`, zero-copy
+  parent/child через общую mapping, оптимизация pitch и 64-битной
+  записи пикселей; документация `4.5-meteorit-memory.md`.
+- [x] **Этап 5 — Клиентский SDK libmeteorit.** IPC-ветка `meteorit.c`,
+  обработка `ERR_STALE_GEN`, пересоздание окна при рестарте
+  `meteoritd`, `meteorit_client.c`, обновление `libmeteorit.dlib` и
+  `libGL.dlib`; host-тест SDK и документация `4.5-meteorit-sdk.md`.
+- [x] **Этап 6 — Системные программы и shell.** `shell_gl.c`, общий
+  TUI-рантайм для `mc`/`nano`, `meteorit_tui`, клиентский режим
+  `gltest`/`glcube`, `kernel/rescue.{h,c}` и rescue-флаг, прохождение
+  `test-gl-qemu`, `test-shell-gl-qemu`, `test-iso-qemu`; документация
+  `4.5-meteorit-clients.md` и `PROGRAMS.md`.
+- [x] **Этап 7 — GPU-бэкенды (в основном).** ABI `gpu_driver.h` с
+  caps, расширение `lcompat` DRM/KMS, каркасы `Vulkan`/`OpenCL` на
+  `DeltaMemObject`, `virtio-gpu` как задел, стресс-тесты QEMU и
+  VirtualBox; документация `4.5-meteorit-gpu.md`.
+  - [ ] **7.1.4** Остаются стресс-прогоны на целевом железе и
+    расширенный VirtualBox-стресс.
 
-- [x] **M.1** Ядро и драйверы: HAL/devfs (`kernel/hal.{h,c}`),
-  user-space драйверы (`kernel/usrdrv.{h,c}`, sandbox, crash recovery),
-  совместимость с Linux (`kernel/lcompat*.{h,c}`: DRM/KMS
-  `mode_set/page_flip/dpms`, `input EV_KEY/REL/ABS`).
-- [x] **M.2** Видеодрайверы: `qemu-vga` (Bochs VBE `1024x768x32`,
-  `SYS_DRV_FB_GET/SET`), `vboxvideo` (PCI `80EE:BEEF`,
-  `VMMDevReq_GetDisplayChangeRequest2`, `delta_drm_set_mode_auto()`).
-- [x] **M.3** Meteorit (`/system/src/meteorit`):
-  `include/meteorit/meteorit.h`, `mgl.h`, `GL/gl.h`, `glu.h`, `dgl.h`;
-  `src/meteorit.c`, `mgl.c`, `dgl.c` (целочисленная растеризация
-  `Q16.16`, вершинный конвейер на `SSE`, 2D-запись 64-битными парами
-  пикселей), `glu.c`.
-- [x] **M.4** Сборка `libmeteorit.dlib` и `libGL.dlib`, автоподхват
-  разрешения из `card0` с fallback `1368x768`, заголовки `mesa/`
-  (эталон API без сборки полного Mesa 24.3.4 в freestanding-окружении).
-- [x] **M.5** Ввод и IPC: PS/2 и USB HID клавиатура, PS/2 мышь с
-  колесом, `DeltaIPC` (бинарный протокол, `shm`, D-Bus адаптер),
-  `mmap/munmap`.
-- [x] **M.6** Клиенты и тесты: `shell`, `mc`, `nano`, `testmenu.elf`
-  (`gltest`, `glcube`), цели `make test-gl-qemu`,
-  `make test-shell-gl-qemu`, `make test-iso-qemu`.
+### Исходные разрывы (аудит от 21.12.2026)
 
-### Основные проблемы и причины мерцания
+Этапы 8–11 закрывают дефекты, зафиксированные в аудите. Детальные ссылки
+на строки удалены как устаревшие; ID сохранены для трассировки.
 
-1. **Конфликт владельцев буфера:** смешение прямого scanout/`page_flip`
-   (например, в `glcube`), оконного пути (`meteorit_context_swap` →
-   `meteorit_window_present`) и обновлений `shgl_tick()` / ранней
-   консоли.
-2. **Неатомарный `set-resolution` / modeset:** риск гонок при
-   освобождении старого DRM-FB и выделении нового в `qemu-vga` и
-   `vboxvideo`.
-3. **Отсутствие жёсткой синхронизации и `damage rects`:** лишние
-   копирования всего экрана `1024x768x32` / `1368x768x32`, отсутствие
-   `FRAME_DONE`/fence и возможные расхождения по `pitch` (stride).
-4. **Атрибуты маппинга BAR0/MMIO:** возможные просадки
-   производительности и артефакты при прямой записи без `backbuffer` и
-   правильного write-combining в `long mode`.
-
----
-
-## Архитектура D-Bus / DeltaIPC
-
-### Пространство имён сервисов
-
-| Сервис | Владелец | Назначение |
+| ID | Область | Суть |
 | :--- | :--- | :--- |
-| `org.deltaos.Kernel` | Ядро / `usrdrv` | Эксклюзивный DRM-lease для `meteoritd`, статус драйверов, события падения/перезапуска (`DriverEvent`) |
-| `org.deltaos.Display` | `meteoritd` (control) | Режимы экрана, `SetResolution`, `GetOutputs`, `Dpms`, сигнал `OutputChanged` |
-| `org.deltaos.Meteorit` | `meteoritd` (control) | Жизненный цикл окон (`CreateSurface`/`DestroySurface`), фокус, z-order, права доступа к `DeltaMemObject` |
-| `org.deltaos.Compute` | `meteoritd` / compute | Пулы `DeltaMemObject`, очереди команд (`MGL`/Vulkan/OpenCL), синхронизация `fence` |
-
-### Control-plane методы и сигналы
-
-- `Display.SetResolution(w, h, refresh_mhz, flags) -> status, mode_id`
-- `Display.GetOutputs() -> outputs[]` (`connector`, `w`, `h`, `pitch`, `format`)
-- `Meteorit.CreateSurface(desc) -> surface_id, bus_channel_id`
-- `Meteorit.DestroySurface(surface_id)`
-- `Meteorit.RequestFocus(surface_id)`
-- `Kernel.DriverEvent(driver_name, state, generation)`
-
-### Fast-path сообщения (бинарный конверт DeltaIPC)
-
-Единый заголовок: `magic`, `version`, `msg_type`, `flags`, `sender_pid`,
-`seq`, `payload_len`.
-
-- `MSG_MEM_ATTACH`: привязка `mem_id` (`size`, `pitch`, `format`,
-  `domain_mask`) к `surface_id`.
-- `MSG_SURF_COMMIT`: `surface_id`, `commit_seq`, `acquire_fence_id`,
-  `damage_count`, массив `rect{x, y, w, h}`.
-- `MSG_FRAME_DONE`: `surface_id`, `commit_seq`, `release_fence_id`,
-  `present_ts_ns`.
-- `MSG_INPUT_EVENT`: `target_surface_id`, `type`
-  (`KEY`/`REL`/`ABS`/`WHEEL`), `code`, `value`, `local_x`, `local_y`,
-  `ts_ns`.
-
-### Безопасность, владение памятью и устойчивость
-
-- **Поколения (`generation`):** монотонный `gen_id` у `meteoritd` и
-  DRM-lease. При перезапуске композитора старые `mem_id`/`fence`
-  отклоняются с `ERR_STALE_GEN`, клиент пересоздаёт поверхности.
-- **Запрет raw-указателей:** в IPC передаются только ID/хендлы
-  объектов с проверкой `pid` и прав на стороне ядра/шины.
-- **Backpressure и квоты:** при переполнении очереди коммитов (нет
-  свободного буфера в triple-buffer) шина/SDK ограничивает частоту или
-  отбрасывает промежуточный кадр.
-- **Очистка при падении клиента:** ядро/шина шлёт `SurfaceLost(pid)` в
-  `meteoritd`, тот удаляет поверхность, освобождает `mem_id` и
-  пересчитывает `damage`.
-
----
-
-## Этап 0: Диагностика и замеры (Baseline)
-
-### 0.1 Инструментирование и baseline
-
-- [x] **0.1.1** Добавить тайминги в `COM1` для операций `SURF_COMMIT`,
-  композитинга (`compose`), `memcpy` в MMIO и `page_flip`:
-  - [x] Точки замера в `kernel/drm.c`, `kernel/drm_wm.c`,
-    `kernel/usrdrv.c`, `kernel/lcompat.c`;
-  - [x] Точки замера в `drivers/gpu/qemu-vga` и `drivers/gpu/vboxvideo`;
-  - [x] Единый формат лога `METEORIT_PERF` с длительностью в микросекундах;
-  - [x] Счётчики FPS, времени кадра, числа commit/flip/копирований.
-- [x] **0.1.2** Измерить baseline в QEMU (`qemu-vga`) и VirtualBox
-  (`vboxvideo`): FPS, время кадра, задержку `SURF_COMMIT`, время
-  композитинга, стоимость `page_flip`.
-- [x] **0.1.3** Проверить и задокументировать отсутствие паник ядра при
-  перезапуске `usrdrv`, `qemu-vga` и `vboxvideo` (сценарии загрузки,
-  выгрузки и crash recovery).
-
-### Тесты по этапу 0
-
-- [x] **0.T1** QEMU-прогон `qemu-vga` с логами `METEORIT_PERF` и фиксацией
-  baseline в отчёте.
-- [x] **0.T2** VirtualBox-прогон `vboxvideo` с фиксацией baseline и
-  проверкой `VMMDevReq_GetDisplayChangeRequest2`.
-- [x] **0.T3** Документация: `Documents/os/4.5-meteorit-baseline.md`,
-  обновление `Documents/os/README.md` и `Documents/DeltaOS_TODO_Meteorit.md`.
-
-### 0.2 Реализованные компоненты этапа 0
-
-- [x] **0.2.1** Модуль `kernel/meteorit_perf.{h,c}`: TSC→мкс, счётчики
-  `surf_commit/compose/mmio_copy/page_flip`, кадровые метрики FPS,
-  ограничение частоты событий COM1, отчёт `op=summary`/`op=report`.
-- [x] **0.2.2** Хуки: `kernel/drm.c` (flip), `kernel/drm_wm.c`
-  (commit/compose/mmio), `kernel/usrdrv.c` (load/crash/restart/failed),
-  `kernel/lcompat.c` (module load/unload), `drivers/gpu/qemu-vga` и
-  `drivers/gpu/vboxvideo` (`driver_init`).
-- [x] **0.2.3** Диагностическая команда `drmperf` в `kernel/shell.c` и
-  `/programs/debug/testmenu.elf drmperf`; тестовая программа
-  `programs/meteorit-baseline-test` и цель
-  `make test-meteorit-baseline-qemu`.
-- [x] **0.2.4** Исправлена привязка переиспользуемых scheduler-слотов
-  `task_id` в `kernel/thread.c` (старый zombie-поток больше не
-  перехватывает `proc_current_pid()` нового драйвера).
-
-### 0.3 Документация и тесты этапа 0
-
-- [x] **0.3.1** `Documents/os/4.5-meteorit-baseline.md` содержит формат
-  логирования, точки замера, пример baseline QEMU/VirtualBox и проверку
-  рестарта `usrdrv`.
-- [x] **0.3.2** `tests/test_meteorit_baseline_qemu.py` проверяет QEMU
-  `qemu-vga` и VirtualBox `vboxvideo`, ненулевые счётчики, кадровые
-  метрики, события `crash/restart/failed` и отсутствие паник.
-
----
-
-## Этап 1: Жёсткий lock в ядре (Эксклюзивное владение)
-
-### 1.1 Единственный владелец экрана
-
-- [x] **1.1.1** Модифицировать `kernel/usrdrv.c` и `kernel/lcompat.c`:
-  запретить системные вызовы прямого доступа к framebuffer
-  (`FB_GET`/`FB_SET`/`page_flip` и прямые DRM-FB map) для всех
-  процессов, кроме `meteoritd`.
-  - [x] Ввести владельца/`lease_id` для DRM-выхода и таблицу разрешений;
-  - [x] Возвращать `EPERM`/`EACCES` для неавторизованных процессов;
-  - [x] Сохранить разрешённый доступ для загрузчика/ранней консоли и
-    rescue-режима.
-- [x] **1.1.2** Реализовать эксклюзивный DRM-lease для `meteoritd` через
-  сервис `org.deltaos.Kernel`: выдача, обновление `generation`, отзыв
-  при завершении владельца, повторная выдача после рестарта.
-- [x] **1.1.3** Добавить обработку `fence` при `page_flip` на уровне ядра:
-  - [x] `fence_id` в запросе flip и `acquire/release`-семаника;
-  - [x] ожидание с таймаутом и диагностикой времени ожидания;
-  - [x] уведомление о завершении кадра (`FRAME_DONE`).
-- [x] **1.1.4** Реализовать генерацию события `DriverEvent` при
-  crash-recovery видеодрайверов (`qemu-vga`/`vboxvideo`) с полями
-  `driver_name`, `state`, `generation`; доставка через ядро/DeltaIPC.
-  Автоперезапуск видеодрайверов (`max_restarts=2`) и hot-restart/fallback
-  на стандартный `stdvga` реализованы.
-
-### Тесты по этапу 1
-
-- [x] **1.T1** QEMU-тест: сторонний процесс получает отказ на прямой
-  `FB_GET/SET/page_flip`; `meteoritd` получает lease и рисует кадр.
-- [x] **1.T2** Тест crash-recovery: горячий перезапуск `qemu-vga`,
-  автоматический restart при сбое и замена сломанного драйвера на
-  стандартный `stdvga`; проверка `DriverEvent`, отсутствие паники ядра
-  и восстановление lease/DRM (`make test-meteorit-video-recovery-qemu`).
-- [x] **1.T3** Документация: `Documents/os/4.5-meteorit-lock.md`,
-  обновление индекса документации.
-
----
-
-## Этап 2: Шина D-Bus / DeltaIPC (Control & Data Plane)
-
-### 2.1 Control-plane и сервисы
-
-- [x] **2.1.1** Зарегистрировать пространства имён сервисов:
-  `org.deltaos.Kernel`, `org.deltaos.Display`, `org.deltaos.Meteorit`,
-  `org.deltaos.Compute`; добавить реестр владельцев и маршрутизацию.
-- [x] **2.1.2** Реализовать control-plane методы:
-  - [x] `Display.SetResolution`, `Display.GetOutputs`, `Display.Dpms`,
-    сигнал `OutputChanged`;
-  - [x] `Meteorit.CreateSurface`, `Meteorit.DestroySurface`,
-    `Meteorit.RequestFocus`;
-  - [x] `Kernel.DriverEvent`.
-- [x] **2.1.3** Внедрить проверки безопасности: ACL на сервисы и
-  поверхности, валидацию `pid`/sender, проверку `generation`
-  (возврат `ERR_STALE_GEN` для устаревших хендлов).
-- [x] **2.1.4** Реализовать очистку ресурсов (`SurfaceLost`) при
-  аварийном завершении клиента: сигнал от ядра/шины в `meteoritd`,
-  удаление поверхностей, `mem_id` и пересчёт `damage`.
-
-### 2.2 Fast-path и бинарный DeltaIPC
-
-- [x] **2.2.1** Зафиксировать бинарный конверт DeltaIPC: `magic`,
-  `version`, `msg_type`, `flags`, `sender_pid`, `seq`, `payload_len`;
-  сериализация/десериализация с проверкой границ.
-- [x] **2.2.2** Реализовать сообщения:
-  - [x] `MSG_MEM_ATTACH` (`mem_id`, `size`, `pitch`, `format`,
-    `domain_mask`, `surface_id`);
-  - [x] `MSG_SURF_COMMIT` (`surface_id`, `commit_seq`,
-    `acquire_fence_id`, массив damage rects);
-  - [x] `MSG_FRAME_DONE` (`surface_id`, `commit_seq`,
-    `release_fence_id`, `present_ts_ns`);
-  - [x] `MSG_INPUT_EVENT` (`KEY`/`REL`/`ABS`/`WHEEL`, `code`, `value`,
-    `local_x`, `local_y`, `ts_ns`).
-- [x] **2.2.3** Реализовать backpressure и квоты на очередь коммитов
-  (защита от переполнения при triple-buffer, ограничение частоты или
-  сброс промежуточного кадра).
-- [x] **2.2.4** Добавить тестовый control-клиент и эмулятор клиента
-  поверхности для проверки контрактов без композитора.
-
-### Тесты по этапу 2
-
-- [x] **2.T1** Host-тест: сериализация/десериализация всех сообщений,
-  ACL, `pid`/`generation`, `ERR_STALE_GEN`, лимиты очереди коммитов.
-- [x] **2.T2** QEMU-тест: `Display.SetResolution` через
-  `org.deltaos.Display`, `OutputChanged`, создание/уничтожение
-  поверхности, `SurfaceLost` при убийстве клиента.
-- [x] **2.T3** Документация: `Documents/os/4.5-meteorit-ipc.md`,
-  обновление `Documents/DeltaOS_TODO_Meteorit.md`.
-  (Реализована библиотека/эмулятор шины; интеграция с отдельным
-  `meteoritd` и реальным DRM-сервисом — этап 3.)
-
----
-
-## Этап 3: Композитор meteoritd (Системный процесс)
-
-### 3.1 Демон и композитинг
-
-- [x] **3.1.1** Вынести логику композитинга из библиотек
-  `libmeteorit.dlib`/`libGL.dlib` в отдельный демон `meteoritd` в
-  `system/meteoritd/`; добавить сервис `etc/services/meteoritd.link` и
-  запуск через `deltaInit`. (Ядро сцены/композитинга создано в
-  `system/meteoritd/`, сервис запускается deltaInit в пассивном режиме до
-  перевода клиентов на этапах 5–6.)
-- [x] **3.1.2** Реализовать Scene Graph и управление Z-order окон:
-  - [x] дерево поверхностей/слоёв и порядок наложения;
-  - [x] перемещение окна, изменение размера, сворачивание/закрытие;
-  - [x] фокус и активная поверхность (`RequestFocus`).
-- [x] **3.1.3** Внедрить объединение damage rects для минимизации
-  перерисовки; перерисовывать только изменившиеся области.
-- [x] **3.1.4** Реализовать double/triple buffering для поверхностей и
-  синхронизацию `commit_seq` / `acquire_fence` / `release_fence`;
-  backpressure при отсутствии свободного буфера.
-- [x] **3.1.5** Вынести курсор в отдельный слой (программный слой в
-  compositor; задел под аппаратный курсор и SVG-курсоры портируемых
-  библиотек).
-- [x] **3.1.6** Реализовать маршрутизацию ввода с implicit grab:
-  - [x] доставка `KEY`/`REL`/`ABS`/`WHEEL` целевой поверхности;
-  - [x] захват мыши при перетаскивании, освобождение при отпускании;
-  - [x] локальные координаты `local_x`/`local_y`.
-- [x] **3.1.7** Обеспечить атомарный `set-resolution` без мерцания и
-  tearing: подготовка нового FB, атомарное переключение, освобождение
-  старого FB после завершения кадра, синхронизация с драйвером.
-- [x] **3.1.8** Убрать смешение `DGL`/`MGL`, оконной логики и
-  `page_flip`: клиентские библиотеки больше не управляют scanout.
-  (Закрыто: DRM-fallback удалён из `system/meteorit/src/meteorit.c`,
-  `shell`/`shell_gl.c` работает через окно `meteoritd`
-  (`meteorit_window_create/present`, `meteorit_poll_event`), при внешнем
-  клиенте окно shell уничтожается/пересоздаётся, прямых DRM-вызовов в
-  shell/glcube/gltest нет.)
-
-### Тесты по этапу 3
-
-- [x] **3.T1** QEMU-тест композитора: два окна, Z-order, damage rects,
-  перекрытие, перемещение, фокус и `implicit grab`
-  (`make test-meteoritd-qemu`, host `make meteoritd-test`).
-- [x] **3.T2** Тест modeset: многократная смена разрешений
-  (`800x600`, `1024x768`, `1280x1024`, `1368x768`) во время активной
-  отрисовки — без чёрного экрана и tearing.
-- [x] **3.T3** Документация: `Documents/os/4.5-meteoritd.md`,
-  обновление индекса и `Documents/os/4.4-opengl.md`.
-
----
-
-## Этап 4: Единый Memory/Compute слой
-
-### 4.1 DeltaMemObject и синхронизация
-
-- [x] **4.1.1** Ввести структуры `delta_mem_t`, `delta_sync_t`,
-  `cmd_queue_t` в IPC-путь (`meteoritd`) и заголовки SDK
-  (`system/meteorit/delta_mem.h`); определить `mem_id`, `size`, `pitch`,
-  `format`, домен кэширования (`domain_mask`) и `fence`-поля.
-  (Отдельная kernel-таблица объектов памяти — в следующем шаге 4.1.5.)
-- [x] **4.1.2** Реализовать единый объект `DeltaMemObject` (дескриптор
-  буфера с `mem_id`, `pitch`, формат, домен кэширования, fence) с
-  созданием/уничтожением/attach и проверкой прав.
-- [x] **4.1.3** Отвязать `system/meteorit/src/dgl.c` и `mgl.c` от
-  прямого доступа к scanout и оконной логике; они рисуют в переданный
-  буфер/объект памяти (DGL/MGL уже surface-only, добавлен учёт
-  выровненного pitch).
-- [x] **4.1.4** Оптимизировать `pitch` и 64-бит/SSE fast-path записи
-  пикселей в `dgl.c`; замерить время отрисовки в QEMU (`draw_us` в
-  `test-mem`).
-- [x] **4.1.5** Обеспечить сквозной проход `DeltaMemObject` без
-  копирования: compute-задача → `surface` → `meteoritd` (zero-copy).
-  (Kernel shared memory увеличен до `IPC_SHM_MAX_PAGES=1024` (4 МиБ) с
-  динамической таблицей физических страниц; добавлены
-  `delta_mem_os.c` (`dmem_os_create/import/release`), per-process
-  аргументы программ для `delta_spawn`, QEMU-тест `memipc`:
-  300×240, 75 страниц, parent/child zero-copy через общую mapping;
-  `make test-memipc-qemu`.)
-
-### Тесты по этапу 4
-
-- [x] **4.T1** Host-тест: жизненный цикл `DeltaMemObject`, `pitch`
-  (включая выравнивание), домены кэширования, fence и `cmd_queue_t`
-  (`make test-meteorit-memory`).
-- [x] **4.T2** QEMU-тест: отрисовка в `DeltaMemObject`, передача в
-  `meteoritd`, проверка zero-copy и отсутствия порчи памяти
-  (`make test-meteoritd-qemu`, `test-mem`).
-- [x] **4.T3** Документация: `Documents/os/4.5-meteorit-memory.md`,
-  обновление `Documents/os/4.4-opengl.md`.
-
----
-
-## Этап 5: Новый клиентский SDK libmeteorit
-
-### 5.1 Клиент IPC + shm + fence
-
-- [x] **5.1.1** Переписать `system/meteorit/src/meteorit.c` и `mgl.c`
-  как тонкие клиенты шины DeltaIPC: `CreateSurface`, `MEM_ATTACH`,
-  `SURF_COMMIT`, ожидание `FRAME_DONE`, обработка `INPUT_EVENT`.
-  (`meteorit_client.c`, `/system/services/meteoritd/pid`, IPC-ветка
-  `meteorit.c` с fallback; `mgl.c` получил `mglCreateContextWindow`/
-  `mglAttachWindow`, `mglSwapBuffers` отправляет SURF_COMMIT.)
-- [x] **5.1.2** Сохранить заголовки `GL/gl.h` и `mesa/` как эталон API
-  для совместимости; сохранить существующие вызовы `meteorit_*`.
-- [x] **5.1.3** Убрать прямой scanout из `testmenu.elf`/`glcube` и
-  перевести его в обычный клиентский режим через `MSG_SURF_COMMIT`.
-  (`gltest` создаёт MGL-окно, `glcube` рисует в полноэкранное окно
-  Meteorit; прямой DRM-FB/page_flip из glcube убран.)
-- [x] **5.1.4** Реализовать обработку `ERR_STALE_GEN` в SDK:
-  автоматическое пересоздание поверхностей/хендлов при рестарте
-  `meteoritd`. (`-4/-2` маппятся в `MCL_ERR_STALE_GEN`,
-  `meteorit_window_present` перечитывает PID, пересоздаёт surface/attach
-  и повторяет commit; проверено `test-meteorit-client-qemu`.)
-- [x] **5.1.5** Обновить сборку `libmeteorit.dlib`/`libGL.dlib` и формат
-  `docs` по публичному API клиента. (Сборка `meteorit_client.o` в
-  libmeteorit и программах; добавлен `Documents/os/4.5-meteorit-sdk.md`.)
-
-### Тесты по этапу 5
-
-- [x] **5.T1** QEMU-тест: окно с MGL рисует через `SURF_COMMIT`,
-  получает ввод через `INPUT_EVENT`, переживает рестарт `meteoritd`
-  (пересоздание после `ERR_STALE_GEN`). (`make
-  test-meteorit-client-qemu`; MGL-окно дополнительно проверяется в
-  `make test-gl-qemu`.)
-- [x] **5.T2** Host-тест SDK: сериализация запросов, fence-ожидания,
-  обработка ошибок шины и `ERR_STALE_GEN`. (`tests/test_meteorit_sdk.c`,
-  `make test-meteorit-sdk`: кодирование/декодирование, события ввода,
-  `STALE_GEN`, `BUSY`, `mcl_wait_fence` с BUSY-опросами, таймаутом и
-  ошибками шины/устаревшей генерации.)
-- [x] **5.T3** Документация: `Documents/PROGRAMS.md`,
-  `Documents/os/4.4-opengl.md`, `Documents/os/4.5-meteorit-sdk.md`.
-  (Добавлены клиентский режим, IPC-окно, fence-wait и тесты этапа 5.)
-
----
-
-## Этап 6: Переписывание системных программ и shell
-
-### 6.1 Перевод пользовательской среды
-
-- [x] **6.1.1** Адаптировать `shell` для работы через новый
-  `libmeteorit` (рендеринг через композитор; ввод через
-  `MSG_INPUT_EVENT`). (Закрыто в 3.1.8: `shell_gl.c` создаёт окно
-  Meteorit, рисует в его shm-поверхность и читает `INPUT_EVENT` через
-  `meteorit_poll_event`; при запуске внешних программ окно
-  уничтожается/пересоздаётся.)
-- [x] **6.1.2** Адаптировать `mc` и `nano` для работы в оконном режиме
-  с получением ввода через `MSG_INPUT_EVENT`. (Реализованы общий
-  TUI-рантайм `programs/common/meteorit_tui.{h,c}`, оконный рендер и
-  ввод/мышь для `mc`/`nano`; `make test-nano` и
-  `python3 tests/test_mc_qemu.py` — PASS; см.
-  `Documents/os/4.5-meteorit-clients.md`.)
-- [x] **6.1.3** Обновить `testmenu.elf` (`gltest`, `glcube`) для
-  использования нового SDK и оконного режима. (Закрыто: `gltest`
-  проверяет клиентское окно `MGLContext` через `meteorit_window_create`/
-  `mglSwapBuffers`; `glcube` работает через окно `meteoritd`; прямых
-  scanout-вызовов в графических путях нет. `drmtest` оставлен
-  диагностическим тестом DRM API.)
-- [x] **6.1.4** Ограничить аварийный вывод (fallback tty) только портом
-  `COM1` или специальным rescue-флагом ядра; убрать прямые обходы
-  композитора в штатном режиме. (Добавлены `kernel/rescue.{h,c}` и
-  boot-флаг `rescue`/`delta.rescue`; без него fallback-консоль ядра при
-  недоступном DRM уходит в COM1, VGA-вывод отключён; штатные клиенты
-  работают через окна Meteorit/TUI-рантайм.)
-- [x] **6.1.5** Обеспечить прохождение целей `make test-gl-qemu`,
-  `make test-shell-gl-qemu`, `make test-iso-qemu`. (`test-gl-qemu`,
-  `test-shell-gl-qemu` и `test-iso-qemu` — PASS. Причина прежнего
-  double-fault на ISO: `cmpq` по 32-битному `syscall_exit_requested` в
-  `kernel/syscall_asm.S` захватывал соседний `iso_cache_valid`, который
-  на ISO становится 1 после чтения CD; заменено на `cmpl`.)
-
-### Тесты по этапу 6
-
-- [x] **6.T1** `make test-gl-qemu`: gltest/glcube через композитор,
-  screendump подтверждает кадр; отсутствие прямого scanout. (PASS;
-  интерактивная анимация glcube проверяется опросом кадров.)
-- [x] **6.T2** `make test-shell-gl-qemu`: shell, прокрутка, ввод и
-  переключение фокуса; `make test-iso-qemu` с ISO-образом.
-  (`test-shell-gl-qemu` — PASS; `test-iso-qemu` — PASS: загрузка cd-only
-  и cd-hdd, shell, `/programs/debug`, testmenu `deltafstest`/`posixtest`
-  с CD; исправлен `cmpq`/`cmpl` в `kernel/syscall_asm.S`.)
-- [x] **6.T3** Документация: `Documents/PROGRAMS.md`,
-  `Documents/os/4.5-meteorit-clients.md`. (Создан
-  `Documents/os/4.5-meteorit-clients.md`; добавлен раздел в
-  `Documents/PROGRAMS.md`.)
-
----
-
-## Этап 7: Расширение GPU-бэкендов
-
-### 7.1 Драйверы и API
-
-- [x] **7.1.1** Унифицировать интерфейсы драйверов в `drivers/gpu/`
-  (`qemu-vga`, `vboxvideo`): общий контракт DRM/KMS и lease/fence.
-  (Добавлен `drivers/gpu/gpu_driver.h` ABI 1 с `gpu_driver_desc_t` и caps;
-  `DRM_CAP_LEASE/FENCE` в `sys_drm_info`; контракт применён к `qemu-vga`,
-  `vboxvideo`, `stdvga`, `drm-kms`, `virtio-gpu`.)
-- [x] **7.1.2** Добавить задел под драйвер `virtio-gpu` и расширение
-  `lcompat` DRM/KMS. (Пакет `drivers/gpu/virtio-gpu` для PCI `1AF4:1050`,
-  автоподгрузка в `etc/drivers.conf`; `linuxk_drm_extend`/caps/fence/
-  atomic_commit/properties, host-тест 124 checks PASS.)
-- [x] **7.1.3** Расширить каркасы `Vulkan` и `OpenCL` поверх единого
-  `DeltaMemObject` (очереди команд, fences, `org.deltaos.Compute`).
-  (`delta_compute.h/vulkan.h/opencl.h`, `compute.c` в `libmeteorit.dlib`;
-  `meteorit_bus` `MBUS_MSG_COMPUTE_SUBMIT/DONE` и методы `Submit`,
-  `WaitFence`, `GetInfo`; `test-meteorit-compute` PASS.)
-- [ ] **7.1.4** Провести стресс-тесты на целевом железе и в
-  гипервизорах (QEMU, VirtualBox), зафиксировать результаты.
-  (QEMU-часть выполнена: `make test-gpu-stress-qemu` — PASS (4 цикла
-  `drmtest stress`, hot-restart `qemu-vga`, ввод, восстановление
-  `1280x1024x32`), `make test-drm-qemu` — PASS; ранее
-  `test-video-audio-qemu`, `test-vbox-drivers` (QEMU + VirtualBox),
-  `test-meteorit-video-recovery-qemu` — PASS. Остались стресс-прогоны
-  на целевом железе и расширенный VirtualBox-стресс.)
-
-### Тесты по этапу 7
-
-- [x] **7.T1** QEMU/VirtualBox: регрессия `qemu-vga` и `vboxvideo`,
-  стресс-тесты modeset, flip, ввода и рестарта драйверов.
-  (`test-drm-qemu` — PASS: `drmtest hold` исправлен, внешний VRAM-буфер
-  сохраняется после возврата из testmenu; `test-gpu-stress-qemu` —
-  PASS (`DRM STRESS: cycles=4 flips=... PASS`, 2 hot-restart
-  `qemu-vga`, ввод shell, финальный `drmtest stress`); ранее
-  `test-video-audio-qemu`, `test-vbox-drivers` (QEMU + VirtualBox) и
-  `test-meteorit-video-recovery-qemu` — PASS.)
-- [x] **7.T2** Host-тест/сборка кадров Vulkan/OpenCL-заделов на
-  `DeltaMemObject`. (`make test-meteorit-compute` и
-  `make test-gpu-contract` — PASS.)
-- [x] **7.T3** Документация: `Documents/os/4.5-meteorit-gpu.md`,
-  обновление индекса. (Создан документ; ссылки добавлены в
-  `Documents/os/README.md`, `drivers/gpu/README.md`,
-  `system/meteorit/README.md`.)
-
----
-
-## План тестирования и критерии приёмки
-
-### Мерцание и modeset
-
-- [ ] Многократная смена разрешений (`800x600`, `1024x768`,
-  `1280x1024`, `1368x768`) и VMMDev display change в `vboxvideo` во
-  время активной отрисовки проходит без чёрного экрана и tearing.
-- [ ] Атомарный `set-resolution` не освобождает старый FB до завершения
-  кадра и не допускает промежуточного пустого scanout.
-
-### Ввод и фокус
-
-- [ ] Корректное движение курсора и отрисовка без шлейфов.
-- [ ] `implicit grab` при зажатой кнопке мыши и освобождение при
-  отпускании.
-- [ ] Прокрутка колесом в `mc` и `shell`.
-- [ ] Бесшовное переключение фокуса между окнами через
-  `RequestFocus`/`INPUT_EVENT`.
-
-### Отказоустойчивость (`testmenu.elf`)
-
-- [ ] Принудительное убийство клиента во время `MSG_SURF_COMMIT`:
-  корректная очистка `surface` и `mem_id` (`SurfaceLost`).
-- [ ] Перезапуск `meteoritd`: клиенты получают `ERR_STALE_GEN` и
-  восстанавливают окна.
-- [ ] Перезапуск `qemu-vga`/`vboxvideo` в `usrdrv`: корректная
-  обработка `DriverEvent` без падения ядра.
-
-### Регрессии сборки
-
-- [ ] `make test-gl-qemu` с `screendump`.
-- [ ] `make test-shell-gl-qemu`.
-- [ ] `make test-iso-qemu`.
-- [ ] Отсутствие прямого `FB_GET/FB_SET/page_flip` из клиентских
-  процессов в штатном режиме (кроме `meteoritd`).
-
----
-
-## Что сознательно не делаем на текущем этапе
+| F-01–F-03 | Протокол, доступ, жизненный цикл | `generation` не проверялся, `pid` брался из сообщения без ACL, ресурсы клиента не освобождались при `proc_exit`. |
+| F-04–F-06 | Кадр и композитор | Один `shm`-буфер вместо swapchain, фиктивные fences, полный rect вместо damage, лишние копирования front→back и полный clear. |
+| F-07–F-11 | DRM/KMS и драйверы | Неатомарный modeset, синхронный flip без vblank, ограниченный пул FB/VRAM, маппинг без cache-атрибутов, синхронный RPC, нереалистичные caps `virtio-gpu`. |
+| F-12–F-15 | WM, ввод, композитор, SDK | Нет декораций и WM-событий, битый относительный ввод и двойной курсор, медленный пиксельный композитор, один буфер без resize/title, глобальный `g_ipc_display`. |
+| F-16–F-17 | DGL/MGL и compute | Только программный OpenGL 1.1 без оптимизаций, локальный `dmem`/`compute` без реального межпроцессного исполнения. |
+| F-18–F-20 | Транспорт, тесты, легаси | Несколько параллельных стеков (`meteoritd`, `drm_wm`, `deltaway`, `mbus`), недостаточное покрытие конкурентных сценариев, дубли легаси-кода. |
+
+### Вне текущего объёма
 
 - Не собираем полный `Mesa 24.3.4` в freestanding-окружении DeltaOS
-  (из-за отсутствия libc/POSIX/pthread/dlopen/LLVM). `mesa/` остаётся
-  эталоном API и заделом под будущий Gallium/softpipe.
+  (нет libc/POSIX/pthread/dlopen/LLVM). `mesa/` остаётся эталоном API
+  и заделом под будущий Gallium/softpipe.
 - Не смешиваем `DGL`/`MGL` (растеризацию в буфер) с логикой оконного
   менеджера и `page_flip`.
 - Не пропускаем тяжёлые пиксельные буферы через D-Bus — только через
   `shm` / `DeltaMemObject`.
+
+## Этап 8 — Стабилизация и исправление дефектов (P0/P1)
+
+Цель: устранить функциональные разрывы, из-за которых текущий стек нельзя
+считать надёжной оконной системой. Пункты упорядочены по зависимостям.
+
+### 8.1 Протокол, идентичность, ACL, жизненный цикл
+
+**Статус (21.12.2026):** реализованы generation и проверка
+отправителя/ACL, lifecycle-очистка, протокол v3 (56 байт + до 4 damage,
+максимум 88), `SET_TITLE`, событие `FRAME_DONE`, валидация и host-тесты.
+Открыто: квота частоты коммитов/очереди событий, тест коллизии ID после
+рестарта и QEMU-тест убийства клиента во время серии `COMMIT`.
+
+- [ ] **8.1.1** Ввести `session_generation` и поле `generation` в каждом
+  запросе/ответе; проверять его для поверхностей, `mem_id`, fence и
+  событий; возвращать `ERR_STALE_GEN` при несовпадении. При старте
+  `meteoritd` генерировать новое значение (монотонный счётчик +
+  boot/startup nonce, а не сброс в 1), вызывать `md_advance_generation()`
+  и публиковать в `GET_INFO`/`PING`.
+  - [ ] Не полагаться на «поверхность не найдена» как признак stale gen.
+  - [ ] Тест рестарта: старый `surface_id`/`mem_id` даёт `STALE_GEN`,
+    даже если новый клиент создал поверхность с тем же числовым ID.
+- [ ] **8.1.2** Проверять личность отправителя на стороне ядра/шины, а
+  не доверять полю `pid`. Использовать проверенный `sender_pid`,
+  сверять с `owner_pid` для всех операций (`DESTROY`, `ATTACH_MEM`,
+  `COMMIT`, `MOVE`, `RESIZE`, `MINIMIZE`, `FOCUS`, `RAISE`, `LOWER`,
+  `FRAME_DONE`, `FENCE_WAIT`), ввести права
+  `READ/WRITE/DISPLAY/COMPUTE` и ACL по поверхности/памяти. Отказ —
+  `MD_ERR_DENIED`/`MCL_ERR_DENIED`.
+- [ ] **8.1.3** Реализовать `SurfaceLost(pid, surface_id)` и
+  гарантированную очистку при завершении клиента: подписка на
+  `proc_exit`, вызов `md_process_exit()`, освобождение
+  `DeltaMemObject`/`shm`/очередей, пересчёт damage, рассылка события
+  заинтересованным клиентам. QEMU-тест: убийство клиента во время
+  серии `COMMIT` → ресурсы освобождены, сервер жив, новый клиент
+  занимает слот.
+- [ ] **8.1.4** Валидировать все поля запросов: размеры/координаты
+  (переполнения `x+w`, 16-битные packed-поля, отрицательные значения),
+  `damage_count`, `buffer_index`, `mem_id`, размеры `shm`, `format`,
+  `pitch`, лимиты `MD_MAX_*`, права; добавить fuzz/host-тест на
+  некорректные последовательности, в том числе после restart.
+- [ ] **8.1.5** Ввести квоты на клиента: число поверхностей, буферов,
+  damage rects, размер памяти, частота коммитов, очередь событий;
+  детерминированный backpressure (`MD_ERR_QUEUE_FULL`/`BUSY`) вместо
+  тихого сброса кадров; счётчики `dropped_commits`,
+  `evicted_surfaces`.
+- [x] **8.1.6** Перейти от 44-байтного `md_ipc_msg` к расширяемому
+  формату: версия протокола, заголовок с длиной payload, массив damage
+  rects, ID fence, generation, флаги; сохранить компактный быстрый путь
+  для горячих сообщений (или перенести data-plane на shm-кольцо/
+  `deltaway` в рамках этапа 10). Не смешивать 6-словный `v[6]` с
+  массивами.
+
+### 8.2 Swapchain, commit, fences, события кадров
+
+- [ ] **8.2.1** Реализовать в SDK настоящий swapchain из 2–3
+  `DeltaMemObject`/`shm`-буферов (создание набора при создании окна,
+  выбор свободного буфера с acquire-fence, возврат буфера по
+  release-fence). `MeteoritWindow` хранит `buffers[]`, текущий back buffer,
+  `acquire_fence`, `release_fence`, `frame_id`; `meteorit_window_present`
+  отправляет только commit, не блокируясь на отрисовку/скан.
+  - [ ] Убрать `MCL_OP_FRAME_DONE` сразу после `COMMIT`; release-fence
+    выдаётся сервером после фактического scanout/vblank (см. 8.3/8.4).
+  - [ ] При отсутствии свободного буфера — корректный backpressure/ожидание
+    с таймаутом, а не немедленный фиктивный fence.
+- [ ] **8.2.2** Реализовать acquire-fence: клиент передаёт fence
+  завершения своей отрисовки (CPU/GPU), сервер обязан дождаться его
+  (или отклонить/отложить commit), а не просто сохранять число. Для
+  CPU-клиентов поддержать «fence уже signaled» и опциональный
+  `fence_id = 0`; для GPU — timeline/event из этапа 10.
+- [ ] **8.2.3** Добавить событие `FRAME_CALLBACK`/`frame_done` клиенту с
+  `commit_seq`, `present_ts_ns`, `refresh_period_ns`; клиент запрашивает
+  его на `wl_surface.frame`-подобной основе и планирует следующий кадр по
+  vsync, а не в busy-loop. В `meteorit_window_present(win, frame)` начать
+  реально использовать `frame` (монотонный номер) и возвращать ошибку
+  при нарушении порядка.
+- [ ] **8.2.4** Исправить damage end-to-end:
+  - `md_surface_commit` сохраняет damage конкретного коммита вместе с
+    `pending`-буфером/seq;
+  - `md_apply_pending_commits` добавляет в композит именно damage
+    применённого кадра (плюс full только для первого кадра/после
+    resize/modeset), а не полный rect поверхности;
+  - `md_surface_move/resize/minimize/raise/lower/destroy/focus` добавляют
+    damage старого и нового положения, пересечения окон;
+  - `MD_OP_COMMIT` передаёт до `MD_MAX_DAMAGE` прямоугольников (после
+    8.1.6) либо один ограниченный с явной семантикой;
+  - добавить объединение прямоугольников без раздувания до bounding box
+    (гибрид: merge только пересекающиеся/соседние, лимит → full).
+- [ ] **8.2.5** Реализовать buffer age / retained damage для двойной/
+  тройной буферизации: не копировать предыдущий damage front→back каждый
+  кадр, а хранить для каждого буфера возраст и перерисовывать области с
+  `age > N`; для `buffer_age < 2` использовать накопленный damage; при
+  невозможности — full frame с явным счётчиком. Удалить лишний вызов
+  `md_apply_pending_commits` из `md_compose`.
+- [ ] **8.2.6** Устранить дублирующий full-clear: очищать только damage
+  области, не заливая весь экран, если `damage_full == 0`; для областей,
+  полностью перекрытых непрозрачными поверхностями, применять occlusion
+  culling (не менее одного уровня: непрозрачный прямоугольник обрывает
+  обход нижних окон).
+- [ ] **8.2.7** Сделать `meteorit_window_set_rect` согласованным: при
+  изменении размеров пересоздавать swapchain/буферы (или выделять новый
+  размер), обновлять `surface.width/height/pitch`, отправлять
+  `RESIZE` + `ATTACH_MEM` атомарно, не допуская чтения старого буфера по
+  новым размерам. `meteorit_window_set_title` должен отправлять
+  `MD_OP_SET_TITLE` (и сервер должен хранить/передавать title в
+  декорации/панель).
+
+### 8.3 Ядро DRM/KMS, атомарный modeset, GEM-подобные объекты
+
+- [ ] **8.3.1** Сделать modeset атомарным на уровне драйвера/ядра:
+  подготовить новый FB/BO для нового режима **без отключения VBE и без
+  обнуления пула FB**, затем одним RPC/операцией переключить режим и
+  scanout, после подтверждения (flip completion/vblank) освободить старый
+  FB. При неудаче — откат к старому режиму без потери старых объектов.
+  - [ ] `drm-kms`: хранить генерацию пула/режима и не переиспользовать
+    id до подтверждения завершения старого FB; убрать эвристику
+    `old_id != new_id` в `meteoritd` после введения поколений/хэндлов.
+  - [ ] `drm_apply_mode`: убрать `ENABLE=0` как обязательный шаг или
+    выполнять его только при реальной смене; проверять `VBE_DISPI` и
+    поддерживаемые драйвером режимы; не терять `current_fb`, если
+    режим совпадает.
+- [ ] **8.3.2** Ввести объект буфера (`delta_bo_t` / GEM-подобный):
+  `handle`, `size`, `width/height/pitch/format`, `offset` в VRAM или
+  размещение в системной памяти (для будущего dmabuf/TTM), `domain`
+  (CPU/GPU/DISPLAY), `owner_pid`, `refcount`, `flags` (scanout, cursor,
+  render, shareable), `mmap` offset/размер, `fence`/`resv`. Поддержать
+  буферы **меньше экрана** (cursor 64×64, offscreen, render target,
+  тилинга/выравнивания) и несколько форматов (минимум XRGB8888,
+  ARGB8888, RGB565, XBGR8888; единый `DELTA_FMT_*`).
+  - [ ] `drm_kms_fb_create` не должен требовать `width == screen_w` и
+    `format == screen_format`; проверять только допустимость для scanout
+    (при flip), а не для создания offscreen-объекта.
+  - [ ] Переименовать/формализовать форматы: один канонический enum
+    `DELTA_PIXEL_FORMAT_*` с явным указанием порядка байт в памяти
+    (`..._XRGB8888_LE` и т.п.), заменить противоречивые комментарии
+    `MD_FMT_RGB/BGR` и `meteorit_surface.format`; добавить unit-тесты
+    преобразования пикселей.
+- [ ] **8.3.3** Реализовать управление памятью VRAM: аллокатор с
+  разбиением/слиянием свободных блоков, учёт `owner_pid`, лимиты и
+  освобождение всех объектов процесса при `proc_exit`; выгрузка/эвикция
+  неиспользуемых буферов; лимит `DRM_MAX_FBS` увеличить или сделать
+  динамическим; не допускать утечку при `fb_destroy` текущего FB
+  (откладывать освобождение до успешного flip) и при горячем рестарте
+  драйвера.
+- [ ] **8.3.4** Исправить маппинг FB в user-space:
+  - отслеживать маппинги в структуре объекта/процесса, а не в глобальном
+    кольцевом массиве на 64 записи; освобождать при `proc_exit` и
+    `fb_destroy`;
+  - для scanout/CPU-доступа к VRAM использовать правильные cache-атрибуты
+    (write-combining/uncached, `PAT`/`MTRR` при наличии), проверить
+    производительность на реальном железе; предусмотреть безопасный
+    fallback без WB-когерентности;
+  - проверять переполнения `size`, выравнивание, границы VRAM.
+- [ ] **8.3.5** Реальные fence/vblank:
+  - завести в драйвере/ядре событие завершения flip (IRQ vblank/таймер
+    VGA retrace/очередь завершения программного flip) и сигналить
+    fence только по факту завершения, а не сразу после записи регистра;
+  - реализовать timeline fence (`seq`, `signaled_seq`) с ожиданием через
+    sleep/wait-queue, а не `sched_yield()` busy-loop; таймауты и
+    диагностика;
+  - `DRM_RPC_OP_SYNC` должен выполнять реальную синхронизацию/ожидание
+    либо быть удалён; `SYS_DRM_FLIP_FENCE` не должен сам немедленно
+    сигналить созданный fence.
+- [ ] **8.3.6** Сделать RPC к `drm-kms` асинхронным и/или кэшируемым:
+  - кэшировать `drm_info` в ядре/драйвере и инвалидировать по событию
+    изменения режима/драйвера, убрать периодический `delta_drm_info()`
+    из горячего цикла `meteoritd` (`programs/meteoritd/main.c`);
+  - заменить 64-байтные чанки и polling-цикл на разделяемое кольцо
+    запросов/ответов или асинхронные запросы с completion; батчить
+    `FB_INFO`/`FLIP`; поднять лимит сообщения/использовать shm для
+    структур;
+  - обрабатывать запросы драйвером по прерыванию/событию, а не 4 штуки
+    за опрос; не блокировать сервис на 2000 `yield` в ответе;
+  - ввести приоритеты: события ввода/завершения кадров важнее
+    регистрации/информационных запросов.
+- [ ] **8.3.7** Привести драйверы к единому контракту:
+  - `qemu-vga`/`vboxvideo`/`stdvga` не должны дублировать VBE-программирование
+    и режимные ограничения; вынести общий код/операции в
+    `drivers/gpu/drm-kms` или общий helper; согласовать max-режимы с
+    `drm-kms` и `gpu_driver_desc_t`;
+  - `virtio-gpu` не должен объявлять неподдерживаемые caps, пока нет
+    реальной реализации (или реализовать минимум: VirtIO queue, resource
+    create/map/transfer, 2D fill/copy, scanout/flip, cursor — см. 9.5.3–9.5.4);
+  - `vboxvideo`: заменить опрос `g_vmm_poll_count & 1023` на событие/IRQ
+    или короткий периодический таймер без 1024-кратной задержки; при
+    `VMMDevReq_GetDisplayChangeRequest2` генерировать `OutputChanged`;
+  - ввести `gpu_driver_ops_t` (vtable) с версией ABI вместо только
+    дескриптора caps, чтобы драйверы реализовывали одинаковые операции
+    modeset/flip/fb_create/event_poll без копипасты.
+
+### 8.4 Композитор: корректность ввода, курсор, фокус, окна
+
+- [ ] **8.4.1** Исправить `md_pointer_move`: вычислять относительную
+  дельту до обновления `pointer_x/y`; отправлять корректные `REL`
+  события (dx, dy), сохранять `ABS` с валидацией; не выдавать
+  `value=0` для всех движений. Добавить тест на положительную/отрицательную
+  дельту и захват.
+- [ ] **8.4.2** Полноценный ввод:
+  - передавать `EV_KEY` press **и** release, модификаторы отдельно от
+    keycode; реализовать автоповтор по таймеру в композиторе/клиенте,
+    не терять release при смене фокуса;
+  - вынести раскладку/клавиатурный state machine из клиента в
+    композитор/библиотеку: keymap US/РУС, dead keys/AltGr, генерация
+    ASCII/Unicode/UTF-8, события `TEXT`/`KEY`; устранить жёсткую
+    US-раскладку из `system/meteorit/src/meteorit.c`;
+  - настоящие монотонные временные метки (timer/tick → ns), батчинг
+    событий ввода, увеличенная очередь; читать все доступные события, а
+    не только 8 за 2 мс;
+  - фокус/raise по клику мыши (согласно политике WM), события
+    `FocusIn/FocusOut`, `PointerEnter/Leave`, захват клавиатуры/мыши;
+  - touch/ABS, multi-seat (переиспользовать `dinput`), горячие
+    клавиши/переключение окон.
+- [ ] **8.4.3** Единый курсор:
+  - убрать клиентскую отрисовку курсора из `shell_gl.c`, `meteorit_tui.c`,
+    `glcube.c` и `glcursor.h` (или оставить только для legacy/offscreen
+    тестов без композитора);
+  - поддержать набор курсоров (bitmap + альфа + hot-spot, SVG/DFNT/
+    XCursor-совместимый формат), `md_cursor_set_shape` с реальной
+    загрузкой формы и fallback;
+  - вынести курсор в отдельный слой/аппаратный plane, обновлять только
+    его damage; реализовать software-alpha blend и отключение VGA
+    hardware overlay в штатном режиме.
+- [ ] **8.4.4** Декорации и базовый WM:
+  - отрисовывать title bar/рамку/кнопки по `MD_SURF_DECORATED` с
+    шрифтом/иконками; хранить `title`, `app_id`, кнопки, hit-test;
+  - события `ConfigureNotify` (x,y,w,h, состояние),
+    `CloseRequest`, `FocusIn/Out`, `PropertyNotify(title)` клиенту;
+  - политика фокуса/стека: click-to-focus, raise on focus, alt-tab,
+    сворачивание/разворачивание, move/resize мышью за title/границы,
+    resize-согласование (клиент подтверждает новый размер и присылает
+    новый буфер), закрытие по кнопке/Alt+F4;
+  - поддержать типы окон: normal/dialog/popup/menu/override-redirect/
+    fullscreen/maximized/minimized, transient/parent, рабочие столы
+    (позже), запрет перекрытия панелью; задел под панель задач/док.
+- [ ] **8.4.5** Событийный цикл композитора:
+  - заменить `delta_sleep(2); delta_yield();` и опрос 8 IPC-запросов на
+    блокирующее ожидание событий (IPC wakeup/pipe/timer/input) с таймером
+    ближайшего дедлайна (vblank/анимация/автоповтор);
+  - обрабатывать ввод с минимальной задержкой, не завязывая его на
+    `delta_sleep(2)`; отделить «событийный» и «кадровый» циклы, не
+    композитить на каждый MOVE/FOCUS, а батчить изменения до кадра;
+  - не блокировать клиента на рендер/скан: commit ставит задачу, ответ
+    приходит сразу (или после принятия), present выполняется в кадровом
+    такте/vblank; `md_server_present` вызывать из цикла, а не из
+    обработчика каждого IPC-запроса.
+- [ ] **8.4.6** Инструментировать активный путь `meteoritd` (сейчас
+  `METEORIT_PERF` пишется в основном легаси `drm_wm.c`): добавить замеры
+  времени `IPC handling`, `commit parse`, `apply pending`, `compose`
+  (clear/draw/blend/scale/cursor), `copy back→front`, `flip`, ожидания,
+  число damage rects/пикселей, dropped commits, fps, input→present
+  latency; вывод в COM1 с ограничением частоты и доступ через команду/API.
+
+### 8.5 Клиенты, совместимость, чистка
+
+- [ ] **8.5.1** Привести `meteorit.c` к новому контракту: несколько
+  окон на дисплей (без глобального `g_ipc_display` для событий —
+  привязка событий к окну/display), отдельные очереди событий, ожидание
+  frame callback, отсутствие фиктивных fence, корректный resize/title,
+  `delta_shm` через `DeltaMemObject`, явные ошибки вместо `-1`.
+- [ ] **8.5.2** Убрать легаси-зависимости из shell: `shgl_can_resume_after_external`
+  не должен проверять `current_fb`/владеть FB; `shgl_set_resolution`
+  вызывает `Display.SetResolution` и обрабатывает `OutputChanged`;
+  `shgl_recover_mode` не должен уничтожать/создавать окно без события
+  композитора; заменить глобальный `delta_vga_shadow_mode` на штатную
+  консоль/клиентский рендер.
+- [ ] **8.5.3** Вынести общий `meteorit_tui` на новые события/оконный
+  менеджер, поддержать перевод строки UTF-8/кириллицу (сейчас
+  `meteorit_tui_put_cell` принимает 1 байт и `ch` — `uint8_t` в коде
+  выше; проверить фактическую загрузку `cyrillic.dfnt` и отображение
+  кириллицы в TUI), корректные release/повтор клавиш, ресайз окна
+  (пересчёт cols/rows и пересоздание буфера).
+- [ ] **8.5.4** Перевести `glcube`/`gltest`/`mc`/`nano`/X11-шим на
+  новый SDK; `glcube` не должен делать offscreen-буфер + software
+  scale + лишние копии, если может рисовать в буфер окна напрямую.
+- [ ] **8.5.5** Документация: синхронизировать `Documents/os/4.5-meteorit-*.md`
+  с фактическим кодом; отметить, что triple buffering/damage/SurfaceLost/
+  D-Bus control plane/atomic modeset/SSE vertex pipeline реализованы пока
+  частично или только в библиотеках/тестах; обновить `README.md`,
+  `PROGRAMS.md`, `system/meteorit/README.md`, `drivers/gpu/README.md`.
+
+### Тесты этапа 8
+
+Обязательны к приёмке:
+
+- [ ] **8.T1** Host-тест протокола/ACL: подмена `pid`, чужие `surface_id`,
+  `mem_id`, все операции `MD_OP_*`, `generation`/`STALE_GEN`, границы
+  damage/буферов/размеров, fuzz-последовательности.
+- [ ] **8.T2** QEMU-тест жизненного цикла: 2+ клиента одновременно,
+  создание/уничтожение/миграция окон, падение клиента во время COMMIT,
+  `SurfaceLost`, освобождение `shm`/VRAM, повторный вход.
+- [ ] **8.T3** QEMU-тест swapchain/fences/damage: клиент с 2–3 буферами,
+  acquire/release синхронизация, частичный damage в углу большого окна
+  (проверить, что компоновщик не перерисовывает весь экран по счётчикам
+  `METEORIT_PERF`), buffer age, отсутствие tearing/артефактов.
+- [ ] **8.T4** QEMU/VirtualBox-тест modeset под нагрузкой: 800×600 ↔
+  1024×768 ↔ 1280×1024 ↔ 1368×768 ↔ 1600×900 (в пределах max драйвера)
+  при активной анимации и вводе; проверять отсутствие чёрных кадров,
+  падений, утечек `fb_count`/`vram_used`, сохранность клиентских окон.
+- [ ] **8.T5** QEMU-тест ввода/курсора: движение с ненулевой дельтой,
+  press/release клавиш, key repeat, смена фокуса, click-to-focus,
+  один курсор (screendump/проверка отсутствия двойного изображения),
+  touch/ABS (если устройство есть), горячий ввод под нагрузкой.
+- [ ] **8.T6** QEMU-тест `meteoritd` restart: клиент переживает рестарт,
+  получает stale gen/пересоздаёт окно, старые ресурсы не блокируют новые;
+  `DriverEvent` и fallback видео работают.
+- [ ] **8.T7** Регрессии: `make test-meteoritd-qemu`, `test-meteorit-client-qemu`,
+  `test-gl-qemu`, `test-shell-gl-qemu`, `test-drm-qemu`,
+  `test-meteorit-baseline-qemu`, `test-gpu-stress-qemu`, `test-iso-qemu`;
+  отсутствие новых предупреждений сборки.
+
+## Этап 9 — Производительность и инструментирование
+
+Цель: сначала измерить активный путь (`meteoritd` + SDK + `dgl`), затем
+снизить число копирований, синхронизаций и межпроцессных обменов; оптимизировать
+CPU-путь для QEMU/VirtualBox и подготовить почву для GPU-ускорения.
+
+### 9.1 Baseline и система метрик активного контура
+
+- [ ] **9.1.1** Расширить `meteorit_perf` (или ввести `meteorit_profile`)
+  для пользовательского пространства: метки этапов
+  `client_draw_us`, `client_present_call_us`, `ipc_queue_wait_us`,
+  `server_commit_handle_us`, `apply_pending_us`, `compose_us`,
+  `clear_us`, `draw_surfaces_us`, `cursor_us`, `copy_back_us`,
+  `flip_rpc_us`, `vblank_wait_us`, `fence_wait_us`, `input_to_present_us`.
+  Формат `METEORIT_PERF op=...` сохранить; при отсутствии COM1/в QEMU
+  писать компактную сводку по запросу (команда/API `drmperf`).
+- [ ] **9.1.2** Ввести счётчики: `frames_presented`, `frames_dropped`,
+  `commits`, `damage_rects`, `damage_area_px`, `pixels_cleared`,
+  `pixels_blended`, `pixels_copied`, `bytes_copied_front_back`,
+  `ipc_messages`, `ipc_roundtrips`, `flip_latency`, `fps`, `frame_time_p95`.
+  Считать их в `md_compositor_t` и SDK; отдавать через `GET_INFO`/`GET_STATS`.
+- [ ] **9.1.3** Зафиксировать baseline в QEMU TCG, QEMU KVM (если
+  доступен), VirtualBox и, при наличии, на целевом железе для сценариев:
+  1) shell scroll/ввод, 2) `mc`/`nano` TUI, 3) `glcube` 256×192 на окне
+  640×480 и полноэкранном, 4) два перекрывающихся окна с частичным damage,
+  5) режимы 800×600/1024×768/1280×1024/1368×768.
+  Записать числа в новый `Documents/os/4.5-meteorit-performance.md`.
+- [ ] **9.1.4** Ввести perf-гейт в CI/QEMU-тест: например, относительно
+  зафиксированного baseline проверять деградацию не более X% по времени
+  кадра/латентности; для функциональных тестов — верхние границы времени
+  ответа RPC (после оптимизаций 9.4). Не сравнивать абсолютные значения
+  TCG с KVM без поправки.
+
+### 9.2 Композитор и пиксельный конвейер
+
+- [ ] **9.2.1** Убрать лишние копирования кадра:
+  - клиент рисует в выделенный swapchain-буфер; сервер читает его
+    zero-copy (уже есть `pixels` в `md_buffer_t`) и пишет только один раз
+    в scanout-буфер;
+  - при fullscreen/непрозрачном одиночном окне использовать direct
+    scanout (переключить CRTC на буфер клиента без промежуточного compose),
+    если формат/размер/pitch совместимы и нет оверлеев;
+  - в `md_server_present` устранить обязательное копирование front→back
+    (см. 8.2.5) и полный clear; для повреждённых областей не копировать
+    неповреждённые пиксели;
+  - в DGL не делать отдельный back buffer, если клиент выбирает
+    direct-to-swapchain (см. 9.3).
+- [ ] **9.2.2** Векторизовать композитор (SSE2 — минимальный уровень,
+  AVX2 — при поддержке CPUID):
+  - `memcpy`/`fill`/clear с выравниванием, `movntdq` для write-only
+    областей (осторожно с WC/scanout);
+  - быстрый путь непрозрачного копирования для всех совместимых форматов
+    (без OR-маски на каждом пикселе, учитывать выравнивание и pitch);
+  - масштабирование nearest-neighbor без делений в цикле: фиксированная
+    точка/таблица шагов, целочисленные инкременты, сборка 4/8 пикселей
+    сразу; для `SCALE_FIT` считать коэффициенты один раз;
+  - blending: alpha 0/255 fast-path, `(src*a + dst*(255-a) + 127)/255`
+    через таблицу/`pmulhuw`, processing 4–8 пикселей; отдельная
+    функция для `BLEND_ADD`;
+  - конвертация форматов RGB/BGR/ARGB — векторный shuffle (`pshufb`/SSE2
+    unpack) вместо попиксельного цикла;
+  - курсор — предсобранный `ARGB`-спрайт с альфой и hot-spot, копирование
+    только по его прямоугольнику, отрисовка в отдельный overlay/plane
+    без пересборки всего кадра; убрать `volatile` из горячих указателей
+    там, где он не нужен.
+- [ ] **9.2.3** Damage и окклюзия:
+  - хранить damage как набор непересекающихся областей с ограничением
+    (например, до 8–16), объединять только пересекающиеся/соседние;
+    не превращать в bounding box при разрозненных областях;
+  - для каждого damage-прямоугольника обходить поверхности сверху вниз,
+    останавливаться на полностью непрозрачной поверхности (occlusion),
+    нижние окна не рисовать;
+  - отдельно обрабатывать передвижение окна: копирование неповреждённых
+    пикселей из сохранённой области/буфера вместо полной перерисовки;
+  - damage от курсора не должен вызывать перерисовку окон под ним сверх
+    его прямоугольника (курсорный слой рисуется последним).
+- [ ] **9.2.4** Кэширование и предвычисления в композиторе:
+  - кэшировать `drm_kms_fb_info` в `md_buffer_t` (не дергать RPC на
+    каждый кадр); инвалидировать по `drm_kms_driver_changed`/смене режима;
+  - убрать периодический `delta_drm_info()` из цикла (заменить событием
+    hotplug/OutputChanged);
+  - кэшировать параметры шрифта/атласа, не пересобирать glyph-битмапы при
+    каждой строке; предвычислять `alpha_ref`, форматы, strides;
+  - для `md_draw_surface` вынести проверки caps/форматов/масштаба за
+    пределы пиксельного цикла, разбить на специализированные функции:
+    `copy_noscope`, `copy_scale_nn`, `blend_alpha`, `blend_add`,
+    `argb_over`.
+- [ ] **9.2.5** Уменьшить межпроцессные задержки отображения:
+  - не композитить в обработчике каждого `COMMIT`/`MOVE` синхронно;
+    ставить dirty-флаг и выполнять один кадр за проход цикла/vblank;
+  - батчить несколько `MOVE/RESIZE/FOCUS/COMMIT` от одного клиента в
+    один кадр; коалесцировать повреждения;
+  - для интерактивного ввода обрабатывать события до композита, чтобы
+    курсор/фокус отражались в ближайшем кадре.
+
+### 9.3 DGL/MGL: программный рендер и TUI
+
+- [ ] **9.3.1** Ускорить математику и вершинный конвейер:
+  - заменить `dgl_sqrtf` (24 итерации Ньютона) на `sqrtss`/RSQRT или
+    быстрый SSE-скрипт; `sin/cos` — таблицы/полином с разумной точностью;
+    `powf_approx` — предвычисление/ступенчатая функция для shininess;
+  - матричные преобразования вершин — SSE2 (4 float одновременно),
+    кэшировать итоговую `MVP`-матрицу (`proj*mv`) на вершину/примитив,
+    не умножать две матрицы на каждую вершину;
+  - lighting: вычислять нормаль/направление один раз на примитив при
+    плоской заливке, для Gouraud — оптимизировать нормализацию и
+    исключить лишние ветвления; ограничить число активных источников по
+    факту.
+- [ ] **9.3.2** Оптимизировать растеризатор:
+  - перейти от проверки barycentric на каждом пикселе к scanline/edge
+    spans: для каждого треугольника вычислять границы пересечений по
+    строкам (или использовать edge functions с инкрементами и early
+    reject); убрать `i128`-деление в пиксельном цикле — предвычислять
+    `1/q` один раз на вершину/атрибут или использовать интерполяцию
+    `u/w, v/w, 1/w` (perspective-correct) с делением только на пиксель,
+    но через быстрый reciprocal/таблицу; ещё лучше — предвычислять
+    шаги и использовать 32-битную арифметику с фиксированной точкой;
+  - кэшировать `alpha_ref`, указатель draw surface, stride, base,
+    маски/форматы вне цикла; развернуть `dgl_put_pixel` в
+    специализированные inline-варианты (без depth/blend, depth only,
+    blend alpha, texture replace/modulate);
+  - depth: хранить 16/24 бит (по `depth_bits`) или 32 бит без лишних
+    преобразований; early-z до текстурирования/blending; scissor clip
+    прямоугольника до bbox;
+  - текстуры: nearest и bilinear без ветвления по фильтру на каждом
+    пикселе; быстрый путь для power-of-two и clamp/repeat; внутренние
+    RGBA/BGRA/565 форматы без обязательного преобразования в u32;
+    предвычислять шаги `u,v` по строке (DDA) и не вычислять
+    `(attr*uq)/q` дважды на пиксел; `mipmap`-цепочка и LOD.
+- [ ] **9.3.3** Текст и 2D:
+  - `dglDrawCellsGL`: быстрый путь для ASCII/DFNT-глифов (lookup
+    таблицы, копирование span с альфой через SSE2, цвет по
+    палитре), не обходить битмап по одному биту для каждого глифа;
+    кэшировать цвет/фон по строке; использовать 32-битные маски/таблицы
+    для glyph-строк;
+  - `dgl2dFillRect/Clear/Gradient/Blit/BlitAlpha`: SSE2, `movntdq` для
+    больших заливок, отказ от деления в `dgl_lerp_color` (фиксированная
+    точка/инкремент), векторная конвертация RGB↔BGR;
+  - убрать клиентские полные копирования: `dglSwapBuffers` должен либо
+    переключать указатель (если буферы — swapchain), либо поддерживать
+    damage-список и копировать только изменённое; dbl-buffer в DGL не
+    должен дублировать буфер окна вместе с композитором.
+- [ ] **9.3.4** Убрать лишние преобразования `glTexImage2D`:
+  хранить пиксели в исходном/каноническом формате (RGBA8/BGRA8/565/8-bit
+  alpha/luminance), конвертировать при загрузке векторно (SSE2), не
+  раздувать ALPHA-атлас до 32 бит без необходимости; `glTexSubImage2D`
+  с проверкой границ; `glCopyTexImage2D` без двух временных копий;
+  `glReadPixels` пакетно; `glDrawPixels` через блиттер.
+- [ ] **9.3.5** Оптимизировать клиентов:
+  - `glcube`: рендерить в буфер окна/swapchain в нативном разрешении
+    (или использовать целочисленный nearest без деления; при
+    необходимости — предвычисленный LUT/SSE2); убрать `glcursor`;
+    использовать frame callback/vsync;
+  - `shell_gl`: убрать `glBegin/glEnd` для заливки фона (использовать
+    `dgl2dFillRect`/`Clear`), обновлять только строки/области damage,
+    не перерисовывать весь экран при прокрутке; кэшировать строки
+    cell→glyph; не вызывать `meteorit_get_display_info` в горячем цикле;
+  - `meteorit_tui`: не перерисовывать все dirty rows на каждый вызов
+    при наличии лишь изменения курсора; разбивать damage по строкам,
+    кэшировать background-спаны, использовать SSE2-заливку; учесть,
+    что сейчас TUI создаёт полный `shm` без swapchain (см. 8.2).
+- [ ] **9.3.6** Вынести общие CPU-примитивы в отдельный модуль
+  (`system/meteorit/src/blitter.c/h` или `meteorit_blit`): fill, copy,
+  copy-alpha, blit-scale, format-convert, glyph-mask; покрыть host-тестами
+  (эталонные пиксели + случайные размеры/pitch/смещения/форматы) и
+  использовать и в DGL, и в `meteoritd`, и в TUI.
+
+### 9.4 IPC, события, планирование кадров
+
+- [ ] **9.4.1** Перейти на асинхронный/пакетный транспорт:
+  - заменить синхронный вызов `md_ipc_call` (отправка + ожидание с
+    `delta_sleep(2)`) на запрос с `seq` + неблокирующий приём ответов и
+    ожидание по событию; для горячих операций (`COMMIT`) не ждать
+    ответа, а получать `FRAME_DONE`/frame callback событием;
+  - батчить сообщения (несколько commit/move/damage/input в одном
+    конверте), увеличить лимит полезной нагрузки/перейти на shm-кольцо
+    для data-plane.
+- [ ] **9.4.2** Убрать polling:
+  - `meteoritd` — блокирующее ожидание (mailbox wakeup/событие/timer)
+    вместо `delta_sleep(2)`+опрос 8 сообщений;
+  - `md_ipc_call` клиента — ожидание ответа по событию/pipe вместо
+    `delta_sleep(2)`; таймауты без busy-yield;
+  - драйвер `drm-kms` — обработка запросов по прерыванию/уведомлению
+    ящика, а не 4 запроса на очередной опрос; `usrdrv` — не тратить
+    кванты на пустой polling;
+  - `vboxvideo` — таймер/IRQ вместо каждых 1024 вызовов.
+- [ ] **9.4.3** Планирование кадров и vblank:
+  - ввести кадровый такт `meteoritd` (60 Гц по умолчанию, настраиваемый
+    по refresh), пробуждение по vblank/timer; на каждом такте один
+    композит и один flip, если есть изменения; без изменений — спать;
+  - frame callback клиентам за N мс до/после vblank; ограничение
+    «не более одного commit на кадр»; сброс/коалесценция промежуточных
+    кадров с уведомлением о dropped frame;
+  - синхронизировать `acquire_fence` клиента с началом композита,
+    `release_fence` — с завершением flip/vblank.
+- [ ] **9.4.4** Приоритезация и честность:
+  - ввод и `FLIP`/vblank события — высокий приоритет; control-plane
+    (создание/инфо/ресайз) — низкий, батчить;
+  - квоты на частоту commit и размер damage/очередей, чтобы один клиент
+    не мог занять композитор; backpressure с явным счётчиком.
+- [ ] **9.4.5** Оптимизировать syscall/IPC-обмены графики:
+  - сверить, сколько сисколлов/копий делает один кадр клиента
+    (`meteorit_window_present` → 2 IPC + 2 ответа + ожидания);
+    снизить до 1 сообщения на кадр + событие завершения;
+  - `delta_drm_info`/`SYS_DRM_INFO` в клиентах не вызывать в цикле;
+    `SYS_SCREEN_SNAPSHOT` для shell — заменить на получение клеток из
+    разделяемой памяти/локального рендера, если возможно, или
+    сериализовать только dirty-строки;
+  - не использовать `delta_sleep` как синхронизацию.
+
+### 9.5 Память, VRAM и GPU-ускорение
+
+- [ ] **9.5.1** Реализовать бюджет и пулы памяти: VRAM/системные
+  страницы, объекты буферов из 8.3.2, лимиты на процесс, освобождение
+  при exit; избегать фрагментации; выровнять pitch на 256 байт и
+  учитывать на всех уровнях; проверить, что `fb_create` не тратит
+  полный экран на курсор/off screen.
+- [ ] **9.5.2** Оптимизировать память текстур/контекстов DGL:
+  учитывать `width*height` и формат, ограничить 64 текстуры/пул,
+  освобождать depth при отключении depth test/пересоздании контекста,
+  переиспользовать буферы/depth между кадрами, считать память в
+  `dgl_stats`; отключать хранение `bits[ATLAS]` после загрузки атласа,
+  если оно не нужно.
+- [ ] **9.5.3** Довести `virtio-gpu` до реального 2D-бэкенда:
+  инициализация VirtIO queue, feature negotiation (`VIRTIO_GPU_F_VIRGL`
+  опционально), команды `RESOURCE_CREATE_2D`, `RESOURCE_UNREF`,
+  `TRANSFER_TO_HOST_2D`, `SET_SCANOUT`, `RESOURCE_FLUSH`,
+  `SET_SCANOUT`, cursor plane; маппинг ресурса в shm/VRAM; использовать
+  как ускоритель fill/copy/blit композитора и как источник scanout;
+  при отсутствии команды/устройства — честный fallback на software и
+  caps без ложных обещаний.
+- [ ] **9.5.4** Аппаратные плоскости и ускорение видеодрайверов:
+  - cursor plane (BO 64×64 ARGB + hotspot), primary plane с page flip,
+    overlay plane (если есть) для видео/курсора;
+  - для QEMU Bochs/VBE — использовать VBE display offset/page flip +
+    hardware cursor, если доступен, и/или VGA 2D-ускоритель (через
+    port I/O только для команд, не для пикселей);
+  - для vboxvideo — VMMDev/VBoxVideo 2D команды (если доступны) и
+    событие изменения размера; абстрагировать `gpu_driver_ops_t`:
+    `fill`, `copy`, `blit_locked`, `cursor_set`, `flip`, `vblank_wait`.
+- [ ] **9.5.5** Кэширование и память CPU:
+  - для scanout-областей проверить/включить write-combining; для
+    текстур/буферов чтения — обычный WB; при отсутствии контроля
+    кэша на реальном железе использовать явные flush/invalidate и
+    документировать ограничения;
+  - устранить `volatile` в горячих циклах (он запрещает векторную
+    оптимизацию), использовать барьеры/специальные типы только там, где
+    действительно MMIO/общие данные;
+  - проверить cache line false sharing между client/server, если они
+    работают на разных ядрах (после SMP).
+
+### 9.6 Целевые ориентиры производительности (уточнить после baseline 9.1)
+
+- [ ] **9.6.1** Полный кадр 1280×1024×32: clear+compose+flip в QEMU TCG
+  не хуже baseline (зафиксировать), в идеале сократить время
+  компоновки в 2–4 раза за счёт SSE2, удаления лишних копий и clear;
+  shell scroll — без полной перерисовки, только damage-строки.
+- [ ] **9.6.2** Частичный damage (например, 64×64 в углу): стоимость
+  композиции должна быть пропорциональна площади damage (проверять
+  счётчиком `pixels_*`), а не полному экрану; `copy_front_back` — 0
+  или только площадь damage.
+- [ ] **9.6.3** IPC `COMMIT` без ожидания ответа: p95 обработки на
+  сервере — минимальная (цель < 1 мс на TCG после оптимизаций, измерить
+  отдельно); полный кадр `glcube` 256×192 — целевой рост FPS не менее
+  чем в 2 раза от baseline (после устранения двойного копирования,
+  SSE2-масштабирования и frame pacing).
+- [ ] **9.6.4** Ввод: задержка input→present не более одного кадра при
+  60 Гц (16.7 мс) в KVM/на железе; в QEMU TCG — минимально возможная
+  без `delta_sleep(2)` в горячем пути; отсутствие потери/удвоения
+  событий при всплеске.
+- [ ] **9.6.5** Память: отсутствие утечек VRAM/shm/depth/текстур после
+  100 циклов создания/уничтожения окон и 1000 кадров; `vram_used`
+  возвращается к исходному; `g_drm_maps` не переполняется.
+
+## Этап 10 — Архитектура зрелых графических подсистем
+
+Ориентиры: **WinAPI** (объектная оконная модель, сообщения, GDI,
+DWM-композиция, DPI, clipboard/IME), **Xorg** (ресурсы сервера, протокол,
+расширения, сеть/локальный транспорт), **Wayland** (композитор владеет
+выводом, клиент владеет поверхностью и буфером, xdg-shell, shm/dmabuf,
+seat, frame callbacks, явная синхронизация), **Metal** (явный GPU API:
+device/queue/command buffer/encoder/pipeline/resources/fences, единая
+модель памяти).
+
+Важно: цель — **не скопировать конкретный API целиком**, а заимствовать
+проверенные архитектурные принципы и дать совместимые слои там, где это
+нужно для приложений. Приоритет по умолчанию:
+
+1. Единый kernel DRM/KMS-слой и compositor-сервер (`meteoritd`);
+2. Нативный API `libmeteorit` с семантикой зрелой оконной системы
+   (WinAPI-класс) для новых приложений и TUI/shell;
+3. Wayland-протокол поверх того же compositor (уже есть задел `deltaway`);
+4. Явный GPU/compute API (Metal/Vulkan-класс) с реальным исполнением;
+5. X11-совместимость — только через отдельный мост/шим, не как основа
+   штатного стека.
+
+### 10.1 Целевая слоистая архитектура
+
+```text
+Приложения
+  ├─ нативные Meteorit-приложения (WinAPI-подобный API / UI toolkit)
+  ├─ Wayland-клиенты (GTK4, wl_shm/dmabuf, xdg-shell)
+  ├─ TUI/shell/mc/nano (meteorit_tui / libmeteorit)
+  └─ legacy X11/Xlib (шим или XWayland-подобный мост)
+
+Клиентские SDK
+  ├─ libmeteorit: Display, Window, Event/Message, Surface, Swapchain, Input
+  ├─ libmeteorit_ui: окна-контролы, меню, диалоги, DPI, clipboard, IME
+  ├─ MGL/DGL: программный OpenGL 1.1 и 2D-растеризатор (legacy/soft backend)
+  ├─ libmeteorit_gpu: Metal-подобный API (resource/queue/command/fence)
+  ├─ wl-client (deltaway client side) + Wayland-совместимый wire
+  └─ X11 compat shim / X11 protocol gateway (опционально)
+
+Системные сервисы
+  ├─ meteoritd: scene graph, WM, frame scheduler, input router, seat/focus,
+  │  clipboard/IME, ACL/квоты, screencast/screenshot, Wayland frontend,
+  │  опционально X11 gateway, GPU/compute scheduler
+  ├─ DeltaMemObject registry (глобальные handle/права/домены/учёт памяти)
+  └─ драйверы GPU: userspace drm-kms/virtio-gpu/qemu-vga/vboxvideo, IRQ/event
+
+Ядро DRM/KMS (тонкий, но реальный core)
+  ├─ device/connector/CRTC/plane/cursor plane, atomic commit, vblank/IRQ
+  ├─ BO/GEM-подобные объекты, handle/generation, mmap/cache, dmabuf/PRIME
+  ├─ lease/master, fence/timeline, event queue, ownership/quota/cleanup
+  └─ gpu_driver_ops_t ABI (без копипасты Bochs VBE в каждом драйвере)
+```
+
+- [ ] **10.1.1** Зафиксировать границы слоёв и ABI-версии:
+  - kernel ↔ userspace: syscalls/ioctl-подобные структуры с версией,
+    handle/generation, правами, временем жизни; никаких сырых
+    пользовательских указателей в структурах драйвера (копирование
+    `copy_from_user`/`copy_to_user` в ядре, как уже сделано в
+    `kernel/syscall_drm.c`);
+  - клиент ↔ `meteoritd`: версионированный протокол (Wayland wire или
+    собственный бинарный с явной схемой), без 6-словного `v[6]` для
+    расширяемых данных;
+  - `libmeteorit` ↔ backend: стабильные C-заголовки и таблица версий,
+    ошибки в едином `enum`, никаких глобальных `g_dgl_ctx`/`g_ipc_display`
+    в многопоточном/многодисплейном API.
+- [ ] **10.1.2** Реестр объектов `DeltaMemObject` сделать реальным
+  системным сервисом (в ядре или `meteoritd`):
+  - глобальные `mem_id`/handle с generation, owner, rights, size, pitch,
+    format, domain, placement (VRAM/system), refcount, fence;
+  - операции create/import/export/destroy/attach/map; экспорт в
+    Wayland `wl_buffer`/dmabuf и во внутренний `md_buffer_t`;
+  - учёт памяти по процессу, очистка при exit, запрет доступа без прав;
+  - интеграция с FRM/KMS BO (этап 8.3.2), `delta_mem.c` заменить/связать
+    с этим реестром, а не держать отдельную таблицу в каждом процессе.
+- [ ] **10.1.3** Определить единый набор форматов/цветовых пространств:
+  `DELTA_FMT_XRGB8888_LE`, `ARGB8888_LE`, `XBGR8888_LE`, `RGB565_LE`,
+  `A8`, `RGB8`, `RGBA8888`, YUV/NV12 (для будущего видео), с явными
+  правилами конверсии и альфа-канала. Убрать путаницу MD_FMT_RGB/BGR,
+  DGL `format=1` и комментариев в `meteorit.h`.
+
+### 10.2 WinAPI-подобный нативный оконный API (Desktop/Meteorit UI)
+
+Цель: дать приложениям привычную объектную модель зрелой оконной ОС,
+не копируя бинарный Win32 ABI и не таща GDI/Registry legacy. API
+проектируется как C-совместимый слой в `system/meteorit/include/meteorit/`.
+
+- [ ] **10.2.1** Модель сессии и окон:
+  - `MeteoritSession`/`MeteoritDesktop` (аналог оконной станции/desktop),
+    `MeteoritWindowHandle` — 64-битный handle с generation, а не голый
+    `uint32_t` id;
+  - окно имеет класс/тип (`normal/dialog/popup/menu/tooltip/override-
+    redirect`), расширенные стили (decorated, resizable, maximizable,
+    minimizable, fullscreen, always-on-top, skip-taskbar), parent/owner,
+    app_id, title, иконку, DPI;
+  - API: `meteorit_window_create_ex`, `destroy`, `show/hide`,
+    `set_geometry`, `set_title/app_id/icon`, `set_minmax`, `set_parent`,
+    `request_close`; асинхронные события `CREATE/DESTROY/CONFIGURE/
+    CLOSE_REQUEST/FOCUS_IN/FOCUS_OUT/PAINT/INPUT/DPI_CHANGED/THEME_CHANGED`.
+- [ ] **10.2.2** Оконные сообщения и очередь событий (аналог message
+  loop/PeekMessage/GetMessage/SendMessage):
+  - типизированный `MeteoritMessage` с `window`, `msg`, `wparam/lparam`,
+    `time`, `point`; очередь на поток/поток GUI (GUI thread affinity);
+  - `meteorit_message_post/send`, `peek/get/dispatch/translate`,
+    `invalidate_rect/begin_paint/end_paint`, `set_timer/kill_timer`,
+    `send_message` с синхронным ответом и таймаутом;
+  - обработка `WM_PAINT`-подобного `MSG_PAINT` с damage-прямоугольником
+    от композитора; автоматическая коалесценция invalidate;
+  - `meteorit_def_window_proc` для move/resize/close/focus/Alt-Tab и
+    хуков; modal loops/dialogs; горячие клавиши/акселераторы.
+  - Реализовать на базе push-событий 8.2/8.4 и клиентской очереди,
+    а не на синхронных `MeteoritEvent`-опросах.
+- [ ] **10.2.3** GDI-подобный 2D-слой (`MeteoritDC`/`MeteoritSurface2D`):
+  - объекты рисования: кисть, перо, шрифт, bitmap/image, регион
+    (clip), путь, матрица преобразования; handle-таблица с временем жизни;
+  - функции: `fill_rect`, `draw_rect`, `line`, `polyline`, `polygon`,
+    `path_fill/stroke`, `blit`, `stretch_blt`, `alpha_blt`, `text_out`
+    (UTF-8/UTF-16, измерение текста, перенос строки), `set_clip`,
+    `set_transform`, `save/restore state`;
+  - двойная буферизация (`create_compatible_dc`/offscreen surface +
+    `flush`/`present`), damage-отслеживание для GDI-операций, чтобы
+    композитор не перерисовывал всё;
+  - аппаратный бэкенд через `libmeteorit_gpu` (10.5) и программный
+    fallback через общий blitter (9.3.6); гарантировать корректность
+    пиксельных тестов на обоих бэкендах;
+  - текст: шрифты DFNT/TrueType-задел (свой минимальный растеризатор или
+    FreeType при появлении libc/port), кэш глифов, hinting, Unicode,
+    кириллица/UTF-8, fallback-шрифт, DPI-масштабирование.
+- [ ] **10.2.4** DWM-композиция и оконный менеджер:
+  - тени/скругления/полупрозрачность/анимации открытия/закрытия/фокуса
+    на стороне `meteoritd` (не клиента), с damage и vblank pacing;
+  - per-monitor DPI awareness, масштабирование содержимого/растровое
+    масштабирование fallback, события `DPI_CHANGED`;
+  - политика фокуса/стека/рабочих столов, панель задач/док/трей как
+    отдельные системные окна; Alt+Tab, перетаскивание, snap;
+  - hit-test прозрачных областей, курсоры приложений, иконки, меню.
+- [ ] **10.2.5** Clipboard, drag-and-drop, IME и доступность:
+  - selection/clipboard data-plane через shm/буферы с MIME-типами
+    (`text/plain;charset=utf-8`, `image/png`, `text/html`), события
+    владельцу/получателю, таймауты;
+  - IME/text-input протокол (preedit/commit, IME-кандидаты, позиция
+    курсора), подключение к Wayland text-input-v3 в 10.3;
+  - drag-and-drop между окнами с drag-icon и сменой курсора;
+  - базовая доступность: дерево окон/контролов, имя/роль/состояние,
+    события фокуса/выбора (задел под AT-SPI/UI Automation-модель).
+- [ ] **10.2.6** Минимальный UI-toolkit поверх API (для shell/mc/nano/
+  установщика и тестов):
+  - базовые контролы: окно/панель/кнопка/текст/поле ввода/список/
+    скроллбар/меню/диалог/вкладка; тема/шрифт/DPI; layout-менеджер;
+  - перенести `meteorit_tui` на этот слой (с сохранением TUI-режима для
+    COM1/rescue), а wallpaper/панель/диалоги — на нативные окна;
+  - screenshot/export окна, автоматизация тестов (инъекция ввода,
+    проверка пикселей/дерева).
+
+### 10.3 Wayland: из задела `deltaway` в реальный протокол
+
+В репозитории уже есть существенный задел: `programs/common/deltaway.c`
+(3325 строк), `deltaway.h` (586 строк), `deltaway_drm.c`, `dinput.c`,
+host-тест `tests/test_wayland.c`, QEMU-тест `test-wayland-qemu`. Проблема:
+он не подключён к `meteoritd` и не имеет полноценного транспорта/fd-модели.
+План — сделать Wayland основным **клиентским совместимым** протоколом
+(или как минимум вторым после нативного API), используя один compositor
+и один scene graph.
+
+- [ ] **10.3.1** Транспорт и файловые дескрипторы:
+  - реализовать локальный transport для Wayland: `AF_UNIX`-подобные
+    сокеты/копейки DeltaOS (или абстракцию `wl_transport` поверх
+    DeltaIPC endpoints) с `SOCK_STREAM`, очередью событий и
+    `SCM_RIGHTS`-эквивалентом для передачи shm/dmabuf/sync-fd
+    (дескриптор объекта ядра/процесса: dup/close, проверка прав);
+  - если POSIX-сокеты отсутствуют (сеть/сокеты ещё фаза 3), сначала
+    поднять in-process/DeltaIPC транспорт с handshake и версионированием,
+    затем добавить реальный `AF_UNIX`/fd passing в libc/syscall;
+  - `wl_display`/`wl_client_state_t` уже transport-agnostic — привязать
+    к реальным очередям, не к in-memory loopback из тестов.
+- [ ] **10.3.2** Интеграция с compositor:
+  - `meteoritd` принимает Wayland-клиентов (встроенный wl frontend или
+    отдельный `meteorit-wl` процесс, разделяющий scene graph/`DeltaMemObject`
+    через сервис), создаёт `md_surface_t` из `wl_surface`;
+  - `wl_surface.attach/commit` → `md_surface_commit` с damage/buffer/seq;
+    `xdg_surface.ack_configure`/`xdg_toplevel.configure` ← от WM;
+    `wl_surface.frame` ← frame callback из 8.2.3/vblank;
+    `wl_buffer.release` ← release-fence после scanout;
+  - server-side decorations (`zxdg_decoration_manager_v1`) и CSD;
+    политика WM (move/resize/maximize/fullscreen/minimize/close,
+    focus stack) — общая с нативным API 10.2.4, а не отдельная.
+- [ ] **10.3.3** Протоколы и расширения (по приоритету):
+  1. `wl_core` + `wl_shm` + `wl_compositor/xdg_wm_base/xdg_surface/
+     xdg_toplevel/xdg_popup` + `wl_output` + `wl_seat`/pointer/keyboard/
+     touch + `wl_region` + `wl_subcompositor`/subsurface;
+  2. `linux-dmabuf`/`zwp_linux_dmabuf_v1` + `PRIME` на базе
+     `DeltaMemObject`/BO (zero-copy GPU-буферы, формат-модификаторы);
+  3. `zxdg_output_v1`, `wp_viewporter`, `wp_fractional_scale_v1`,
+     `wp_presentation_time`, `wp_single_pixel_buffer`, `wp_content_type`;
+  4. `wl_data_device`/`primary_selection` (clipboard/DnD), `text-input`
+     (IME), `virtual_keyboard`/`input_method`, `idle_inhibit`;
+  5. `pointer_constraints`/`relative_pointer`, `tablet`, `touch` (multi-
+     touch), `multi-seat` (`dinput` seats), `session_lock` (экран блокировки);
+  6. `ext_screencopy`/`wlr-screencopy`-подобный экспорт кадров,
+     `foreign_toplevel` для панели/переключателя окон, `wl_fixes`.
+  - Для каждого расширения: XML-описание/проверка опкодов и событий,
+    host-тест wire-кодека и состояния, QEMU-тест с клиентом.
+- [ ] **10.3.4** Клавиатура/раскладка:
+  - стандартный Wayland `wl_keyboard.keymap` (xkbcommon-совместимый
+    формат `xkb_v1`), модификаторы, repeat_info, key press/release;
+  - без xkbcommon в freestanding-окружении — собственная таблица
+    keymap/state machine (US/РУС/AltGr/Shift/Caps), генерация UTF-8
+    `TEXT` в нативном API и Wayland; предусмотреть задел под перенос
+    xkbcommon/keymap-парсер после появления libc;
+  - единый ввод для нативного API/Wayland/X11-моста (не дублировать
+    разбор evdev в `meteoritd`/`dinput`).
+- [ ] **10.3.5** Совместимость и приложения:
+  - портировать/проверить реальный Wayland-клиент (простой GTK4 или
+    собственная тестовая программа с `wl_shm`, затем `linux-dmabuf`);
+  - зафиксировать версию протокола и ABI в `deltaway.h`;
+    сохранить `MeteoritWindow`/`libmeteorit` как нативный слой поверх
+    того же ядра, предоставить мост «нативный API ↔ Wayland-подобные
+    concepts» (например, `meteorit_window` как xdg_toplevel внутри);
+  - Xfce4/GTK4: GTK4 Wayland backend требует libwayland-client/libxkbcommon/
+    EGL/GLES/Vulkan — оценить минимальный набор; сначала простые
+    GTK-подобные тесты, затем фреймворк.
+
+### 10.4 Xorg/X11: честная стратегия совместимости
+
+Сейчас `system/compat/x11/src/x11_meteorit.c` — это **Xlib-шим** (396
+строк): 8 окон, 16 GC, 64 события, только базовые Xlib-функции; он не
+реализует X11 wire protocol, XCB, расширения, свойства/менеджер окон,
+клиповый clipboard, XRender и т.д. Xfce4/GTK4 через него не запустятся
+как полноценные X11-приложения.
+
+- [ ] **10.4.1** Зафиксировать цель X11 в зависимости от продуктового
+  приоритета:
+  - **Минимум (рекомендуется на ближайший этап):** оставить X11-шим
+    только для простых legacy-программ/примеров, явно пометить его как
+    неполный и не заявлять X11-совместимость; расширить Xlib-функции
+    по мере реальных нужд (рисование, события, свойства, заголовки,
+    `XStoreName`, `XSetWMHints`, `XSelectInput`), добавить XCB-шим при
+    необходимости;
+  - **Полный вариант (позже, при необходимости запускать X11-софт):**
+    rootless X11-протокольный gateway/«XWayland-подобный» процесс:
+    X11 core protocol + `MIT-SHM`, `RENDER`, `Composite`, `XRandR`,
+    `XInput2`, `XTEST`, `XFixes`, `Present`, `DRI3`/`PRESENT` (через
+    `DeltaMemObject`/dmabuf), WM hints/EWMH; транслировать X-окна в
+    `md_surface_t`/Wayland surface, ввод из seats, курсоры XCursor,
+    selections/PropertyNotify.
+- [ ] **10.4.2** Если выбран полный вариант: разбить на этапы:
+  1. транспорт X11 (Unix socket/TCP или DeltaIPC endpoint), handshake,
+     auth (MIT-MAGIC-COOKIE-1);
+  2. ресурсы/атомы/свойства/окна/пиксмапы/GC/шрифты, события/маски;
+  3. графические запросы (PolyFillRectangle/PolyLine/ImageText/GetImage/
+     CopyArea/PutImage/CreatePixmap), SHM, RENDER;
+  4. ввод/фокус/WM hints/EWMH/XRandR/XInput2/XTEST;
+  5. DRI3/Present через GPU-слой; тесты с эталонными X11-клиентами
+     (`xeyes`/`xclock`/`xwd`-подобные, тестовый набор).
+- [ ] **10.4.3** Разделить кодовую базу: `system/compat/x11` —
+  только шим/утилиты, X11-сервер — отдельный `system/services/x11/` (или
+  `meteoritd` gateway) без смешения с Wayland-клиентом; документировать
+  различия в README и не путать с «X11 поддержан».
+
+### 10.5 Metal-подобный GPU/compute API (`libmeteorit_gpu`)
+
+Текущие `compute.c`/`vulkan.h`/`opencl.h` — только скелеты, `drain`
+ничего не исполняет, а `DeltaMemObject` не глобальный. Для взрослого
+GPU-слоя нужен явный API в духе Metal (проще Vulkan для freestanding,
+но с теми же ключевыми идеями), а не только фиксированный OpenGL 1.1.
+
+- [ ] **10.5.1** Спроектировать публичный API (черновик `meteorit/gpu.h`):
+  - `mgpu_device_t` (перечисление устройств, caps, memory heaps/limits,
+    queues, features, unified memory или discrete VRAM);
+  - `mgpu_queue_t` (graphics/compute/transfer, приоритеты, family);
+  - `mgpu_command_buffer_t` + encoders: `render_encoder`,
+    `compute_encoder`, `blit_encoder`; `begin/end/commit/present`;
+  - ресурсы: `mgpu_buffer_t`, `mgpu_texture_t` (2D/3D/array/cubemap,
+    mip levels, pixel format, usage, storage mode, placement),
+    `mgpu_heap_t`/aliasing, `mgpu_sampler_t`, `mgpu_descriptor_set_t`;
+  - состояния: `mgpu_render_pipeline_t` (vertex/fragment, blend, depth/
+    stencil, raster state, vertex layout), `mgpu_compute_pipeline_t`,
+    `mgpu_shader_t` (свой IR/SPIR-V-подобный байткод), `mgpu_render_pass_t`
+    (attachments, load/store, resolve);
+  - синхронизация: `mgpu_fence_t` (timeline/semaphore), event/wait,
+    `mgpu_wait_fence`, acquire/release для композитора, вложенность
+    command buffer, completion callback/event;
+  - ошибки/валидация: коды ошибок, debug layer, маркеры кадра,
+    capture/replay, лимиты и квоты.
+- [ ] **10.5.2** Реализация backend-слоя:
+  - `mgpu_backend_t` (vtable): device enumeration, resource create/map/
+    import/export, queue submit, fence wait/signal, present;
+  - **backend 0 (software):** реальное исполнение fill/copy/blit/clear
+    и простых compute-ядер на CPU (SIMD, пул рабочих потоков после SMP),
+    шейдерный интерпретатор/компилятор минимального подмножества;
+    этот же backend — эталон корректности;
+  - **backend 1 (2D/3D accel):** `virtio-gpu` (VirtIO queues, resource/
+    transfer/scanout, 2D fill/copy/blit; Virgl/3D — по мере
+    необходимости), затем драйверы реального железа через `gpu_driver_ops_t`;
+  - **backend 2 (legacy MGL/DGL):** обёртка/совместимость: MGL 1.1
+    может остаться программным рендером или постепенно эмулироваться
+    поверх `mgpu` (draw calls → command encoder); не тащить
+    immediate-mode в новый backend.
+- [ ] **10.5.3** Синхронизация и память:
+  - `mgpu` ресурсы = `DeltaMemObject`/kernel BO; экспорт/импорт между
+    процессами и Wayland dmabuf; домены кэширования CPU/GPU/DISPLAY;
+  - timeline fences вместо фиктивных `drm_fence`/`md_frame_done`;
+    ожидание через sleep/wait event, а не busy-yield; поддержка
+    acquire/release в swapchain/композиторе;
+  - residency/eviction, учёт VRAM, лимиты на процесс, безопасное
+    освобождение после завершения GPU-работы; восстановление после
+    hang/timeout (GPU reset, kill context) — задел.
+- [ ] **10.5.4** Compute-сервис `org.deltaos.Compute`:
+  - реальный сервис/очередь в `meteoritd` (или отдельном процессе),
+    принимающий command buffers/задачи от клиентов через версионированный
+    протокол; исполнение на CPU/GPU backend; fence по завершении;
+    права на `mem_id`; квоты; телеметрия;
+  - переписать `compute.c` как тонкий клиент API (а не локальную
+    пустышку); Vulkan/OpenCL-совместимые фасады оставить только если
+    действительно реализуется нужное подмножество, иначе явно
+    пометить их experimental/stub и не рекламировать.
+- [ ] **10.5.5** Инструменты разработчика:
+  - shader/IR компилятор/валидатор, дамп command buffer, трассировка
+    кадров, профилировщик GPU/CPU, golden-image тесты (software vs
+    accel), fuzz-тесты на некорректные ресурсы/команды/форматы;
+  - документация API, примеры (triangle/cube offscreen, compute fill,
+    zero-copy present в окно), миграция `glcube` на `mgpu` как
+    демонстрация.
+
+### 10.6 Сравнение с ориентирами и что заимствуем
+
+| Аспект | WinAPI | Xorg | Wayland | Metal | Meteorit: что делаем |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Владелец вывода | DWM/ядро, приложение рисует в HDC/swapchain | X сервер владеет экраном | Композитор владеет экраном; клиент — буфер | Приложение рисует в drawable, система презентует | `meteoritd` — единственный владелец DRM/scanout; клиент — swapchain |
+| Объектная модель | HWND/HDC/HPEN/... handle + сообщения | Window/Pixmap/GC/Atom, серверные ID | wl_surface/wl_buffer/xdg_toplevel + XDG | MTLDevice/Queue/CommandBuffer/Resource | Handle с generation + scene graph + ресурсы `DeltaMemObject` |
+| Ввод | Очередь сообщений потока, WM_* | События XEvent с масками/фокусом | wl_seat/pointer/keyboard/touch, seat events | Не входит (UI-level) | Единый input router/seats, push-очередь, WinAPI-сообщения + Wayland события |
+| Рисование | GDI (retained DC), DWM | GC-запросы, Render/Composite | Клиент рисует в буфер (OpenGL/Vulkan/CPU) | Encoders/pipelines/shaders | GDI-подобный 2D слой + `mgpu` + MGL/DGL legacy |
+| Композитинг | DWM (тени/анимации/DPI) | Composite extension (опционально) | Обязателен композитор; damage + frame callbacks | CAMetalLayer/Drawable + present | Damage/buffer age/vblank, серверные декорации, DPI, анимации |
+| Синхронизация | В основном неявная, D3D fences | События/семафоры, Present | implicit/explicit sync, wl_buffer release, frame callback | Явные fences/timeline/events | Явные timeline-fences + acquire/release в commit/swapchain |
+| GPU/Compute | Direct3D/DXGI/DirectCompute | DRI/GLX/RENDER | EGL/Vulkan + dmabuf | Metal API + unified/discrete memory | `libmeteorit_gpu` (Metal-класс) + backend software/virtio-gpu |
+| Совместимость | Бинарный Win32 ABI (огромный) | X11 protocol + XCB | Wayland protocol + xdg-shell | Apple-специфичный | Нативный API + Wayland (deltaway) + опциональный X11-мост/шим |
+| Безопасность/изоляция | UIPI/desktop/session, integrity levels | X11 слабо изолирован (MIT-SHM/XI) | ACL на сокет, seat, xdg | entitlement/IOMMU/MTL validation | PID/ACL/квоты/проверка handle, права `DeltaMemObject`, sandbox |
+| Многомонитор/DPI | per-monitor DPI, virtual desktop | RandR/Xinerama | wl_output/xdg_output/fractional scale | Display link/size | Output/connector/CRTC/plane в DRM, wl_output/xdg-output, DPI |
+| Расширяемость | Огромный API/COM | Расширения X | Протоколы/расширения Wayland | Extensions/feature sets | Версионированные ABI, capability bits, отдельные frontends |
+
+Что **не копируем**: бинарную совместимость Win32 и огромный GDI/COM-
+поверхностный слой; монолитный Xorg/DDX и запуск X-сервера как
+единственного пути; проприетарную привязку Metal; композитор без
+политики безопасности/квот; старый `drm_wm` в ядре как второй источник
+истины.
+
+---
+
+## Этап 11 — Консолидация и миграция
+
+- [ ] **11.1** **M0 — Стабилизация (P0):** закрыть F-01…F-10, F-12…F-14,
+  F-16 (CPU-часть) и F-20 из аудита: generation/ACL/cleanup, swapchain/
+  fences/damage/buffer age, атомарный modeset, реальные vblank/fence,
+  BO/GEM-минимум, исправление ввода/курсора, SSE2-композитор и
+  `meteorit_perf` активного пути. Критерий: зелёные тесты 8.T1–8.T7 и
+  отсутствие регрессий производительности.
+- [ ] **11.2** **M1 — Единый транспорт и протокол:** выбрать основу
+  (Wayland wire `deltaway` для клиентов + внутренний быстрый канал для
+  нативных/shell или единый расширенный протокол), подключить
+  `meteoritd` к реальному транспорту с fd/объектами и push-событиями;
+  убрать самодельный `v[6]`-протокол из штатного контура или оставить
+  его тонким внутренним слоем. Закрыть 8.1.6, 10.3.1–10.3.2.
+- [ ] **11.3** **M2 — DRM/KMS core и память:** завершить BO/GEM-объекты,
+  atomic KMS, planes/cursor, vblank/fence, квоты/очистку, кэш-атрибуты,
+  асинхронный RPC/события, реальный `virtio-gpu` 2D; перевести
+  `meteoritd`/SDK на `DeltaMemObject`; закрыть 8.3.*, 9.5.*, 10.1.2.
+- [ ] **11.4** **M3 — Нативный Desktop API и WM:** реализовать
+  10.2.* (сессия/окна/сообщения/GDI-2D/DPI/clipboard/IME/контролы),
+  перевести shell/TUI/mc/nano/glcube/X11-шим на новый API; включить
+  декорации, фокус, управление окнами, панель/меню; закрыть 8.4.*,
+  8.5.*, 10.2.*.
+- [ ] **11.5** **M4 — GPU/compute:** `libmeteorit_gpu` + backend 0/1,
+  реальный compute-сервис, `virtio-gpu`/2D-ускоритель, миграция
+  `glcube`/DGL-тяжёлых сцен; закрыть 9.5.3–9.5.4, 10.5.*.
+- [ ] **11.6** **M5 — Совместимость и приложения:** production Wayland
+  server (10.3.3–10.3.5), проверка GTK4/Xfce4-минимума; при
+  необходимости — X11 gateway (10.4); документация и примеры.
+- [ ] **11.7** **Чистка и удаление дублей (после M0/M1, без passthrough
+  legacy):**
+  - вынести `kernel/drm_wm.c` и `SYS_DRM_WIN_*` в отдельный
+    `CONFIG_LEGACY_DRM_WM`/тестовый модуль или удалить, после того как
+    `meteorit-baseline-test`/`test-drm-qemu` переведены на новый путь;
+  - удалить/объединить `programs/compositor` с `meteoritd` (или оставить
+    только как тестовый harness Wayland без установки в `/system`);
+  - удалить клиентские `glcursor.h`-отрисовки после введения единого
+    курсора;
+  - заменить дублирующий разбор evdev в `meteoritd` на общий `dinput`/
+    input router;
+  - вынести общий VBE/режимный код GPU-драйверов в один helper;
+  - пометить `compute.c`/Vulkan/OpenCL как experimental до реальной
+    реализации либо переписать на `libmeteorit_gpu`;
+  - синхронизировать все документы и README с фактическим состоянием
+    (этапы 0–7: что реализовано в библиотеке/тесте, а что в рабочем
+    сервисе).
+- [ ] **11.8** **Риски и совместимость:** сохранить временные
+  compatibility-обёртки для существующих клиентов (`meteorit_*`,
+  `mgl*`, `shell_gl`, `meteorit_tui`, тесты), переводить их поэтапно;
+  для каждого M-этапа — отдельная ветка/серия коммитов, зелёные
+  `make test-*`, perf-сравнение с baseline; не включать одновременно
+  два владельца DRM/scanout и два курсора.
+
+---
+
+## Сводка приоритетов (этапы 8–11)
+
+| Приоритет | Задачи | Ожидаемый эффект |
+| :---: | :--- | :--- |
+| **P0** | F-01/F-02/F-03 (generation, ACL, cleanup), F-04/F-05/F-06 (swapchain, fences, damage/buffer age), F-07/F-08 (atomic modeset, реальный vblank/fence), F-13 (ввод/курсор), F-14/F-16 CPU-ускорение, F-10 (RPC без polling) | Устраняет потерю данных/безопасность/фиктивную синхронизацию; кратно снижает стоимость кадра и латентность |
+| **P0/P1** | F-09/F-11 (BO/GEM, VRAM, cache/WC, режимы/hotplug), F-12 (декорации/базовый WM), F-15 (SDK resize/title/DeltaMemObject), 8.5 (shell/TUI/клиенты), 8.T1–8.T7 | Делает стек пригодным для нескольких реальных приложений и надёжного восстановления |
+| **P1** | 9.1–9.4 (профилирование, SSE2-композитор/DGL, событийный цикл, frame pacing), 10.1–10.3 (единый DRM core, нативный WinAPI-класс API, Wayland-транспорт/протоколы), 10.5 начальный (`libmeteorit_gpu` + software backend) | Взрослая архитектура и предсказуемая производительность; возможность запускать Wayland/GTK-приложения |
+| **P1/P2** | 10.5 backend virtio-gpu/2D, реальный compute-сервис, 10.4 X11 gateway (если нужен legacy X11), 11.7 чистка | GPU-ускорение и совместимость; снижение сопровождения |
+| **P2** | Шейдерный компилятор/SPIR-V-подмножество, мультимониторы/рабочие столы, accessibility/AT-SPI-задел, screencast, HDR/цветовые пространства, аппаратное декодирование видео | Долгосрочное развитие платформы |
+
+## Критерии приёмки (этапы 8–11)
+
+- [ ] **AC-1** Нет прямых `FB_GET/SET/page_flip/FB_MAP` из клиентов,
+  кроме `meteoritd`; `SYS_DRM_WIN_*` либо удалены, либо явно
+  `legacy`-конфиг и не используются в штатной сборке.
+- [ ] **AC-2** Два и более клиента одновременно создают/двигают/закрывают
+  окна; чужой клиент не может изменить чужую поверхность/память (ACL
+  тест); падение клиента освобождает память/поверхности; старые handle
+  после рестарта отклоняются.
+- [ ] **AC-3** Частичный damage не приводит к полной перерисовке:
+  счётчики `pixels_*`/`compose_us` масштабируются с площадью damage;
+  `copy_front_back` отсутствует или ограничен damage.
+- [ ] **AC-4** Modeset под активной отрисовкой не даёт чёрного кадра,
+  tearing, утечки `fb_count`/`vram_used`; старые FB освобождаются после
+  подтверждённого flip.
+- [ ] **AC-5** Acquire/release fence имеют реальное временное поведение:
+  коммит с незавершённым acquire-fence не попадает в scanout; release
+  приходит после vblank/flip; `FRAME_DONE`/frame callback приходит
+  асинхронно.
+- [ ] **AC-6** Ввод: движения мыши с ненулевой дельтой, press+release
+  клавиш, автоповтор, смена фокуса/клик-фокус, одна отрисовка курсора,
+  задержка input→present в пределах одного кадра (в KVM/железе).
+- [ ] **AC-7** `make test-meteoritd-qemu`, `test-meteorit-client-qemu`,
+  `test-drm-qemu`, `test-gpu-stress-qemu`, `test-gl-qemu`,
+  `test-shell-gl-qemu`, `test-iso-qemu`, `test-wayland`,
+  `test-wayland-qemu`, `test-meteorit-baseline-qemu`, `test-meteorit-memory`,
+  `test-meteorit-compute`, `test-meteorit-sdk`, `test-gpu-contract` —
+  PASS; новые тесты этапов 8–10 включены в `Makefile`/CI.
+- [ ] **AC-8** Документация `Documents/os/4.5-meteorit-*.md`,
+  `Documents/DeltaOS_TODO_Meteorit.md`, `Documents/DeltaOS_TODO.md`
+  отражают фактическое состояние, не выдают тестовые библиотеки за
+  работающий сервис и не содержат устаревших заявлений о triple
+  buffering/SSE-вершинном конвейере/атомарном modeset без кода.

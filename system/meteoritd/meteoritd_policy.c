@@ -1,0 +1,171 @@
+#include "meteoritd_policy.h"
+
+#include "system/meteoritd/meteoritd_ipc.h"
+
+int md_policy_generation_allowed(uint16_t op, uint32_t req_gen,
+                                 uint32_t server_gen)
+{
+    if (server_gen == 0u)
+        return 0;
+    if (op == MD_OP_PING || op == MD_OP_GET_INFO)
+        return 1;
+    return req_gen != 0u && req_gen == server_gen;
+}
+
+static uint32_t md_policy_right_for_op(uint16_t op)
+{
+    switch (op) {
+    case MD_OP_ATTACH_MEM:
+    case MD_OP_COMMIT:
+    case MD_OP_DESTROY_SURFACE:
+    case MD_OP_MOVE:
+    case MD_OP_RESIZE:
+    case MD_OP_MINIMIZE:
+    case MD_OP_FOCUS:
+    case MD_OP_RAISE:
+    case MD_OP_LOWER:
+    case MD_OP_SET_TITLE:
+        return MD_RIGHT_WRITE;
+    case MD_OP_FRAME_DONE:
+        return MD_RIGHT_DISPLAY;
+    case MD_OP_FENCE_WAIT:
+        return MD_RIGHT_READ;
+    default:
+        return 0u;
+    }
+}
+
+int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
+                        uint16_t op, uint32_t surface_id,
+                        int32_t claimed_pid)
+{
+    const md_surface_t *s;
+    uint32_t need;
+
+    if (sender_pid <= 0)
+        return MD_ERR_DENIED;
+    if (claimed_pid > 0 && claimed_pid != sender_pid)
+        return MD_ERR_DENIED;
+    switch (op) {
+    case MD_OP_PING:
+    case MD_OP_GET_INFO:
+    case MD_OP_ACQUIRE_DISPLAY:
+    case MD_OP_CREATE_SURFACE:
+    case MD_OP_SET_RESOLUTION:
+        return MD_OK;
+    case MD_OP_DESTROY_SURFACE:
+    case MD_OP_ATTACH_MEM:
+    case MD_OP_COMMIT:
+    case MD_OP_FRAME_DONE:
+    case MD_OP_FENCE_WAIT:
+    case MD_OP_FOCUS:
+    case MD_OP_MOVE:
+    case MD_OP_RESIZE:
+    case MD_OP_MINIMIZE:
+    case MD_OP_RAISE:
+    case MD_OP_LOWER:
+    case MD_OP_SET_TITLE:
+        s = md_surface_get_const(c, surface_id);
+        if (!s)
+            return MD_ERR_NOT_FOUND;
+        if (s->owner_pid != sender_pid)
+            return MD_ERR_DENIED;
+        if (s->generation != c->generation)
+            return MD_ERR_STALE_GEN;
+        need = md_policy_right_for_op(op);
+        if (need != 0u && (s->rights & need) != need)
+            return MD_ERR_DENIED;
+        return MD_OK;
+    default:
+        return MD_ERR_UNSUPPORTED;
+    }
+}
+
+static int md_policy_size_ok(uint32_t w, uint32_t h)
+{
+    return w > 0u && h > 0u && w <= 8192u && h <= 4320u &&
+           (uint64_t)w * h <= (uint64_t)MD_MAX_BUFFER_BYTES / 4u;
+}
+
+int md_policy_validate_request(const md_ipc_msg_t *req)
+{
+    uint32_t i;
+    if (!req)
+        return MD_ERR_INVALID;
+    if (req->magic != MD_IPC_MAGIC ||
+        req->damage_count > MD_IPC_MAX_DAMAGE)
+        return MD_ERR_INVALID;
+    if (req->flags != 0u)
+        return MD_ERR_INVALID;
+    switch (req->op) {
+    case MD_OP_PING:
+    case MD_OP_GET_INFO:
+    case MD_OP_ACQUIRE_DISPLAY:
+        return MD_OK;
+    case MD_OP_CREATE_SURFACE:
+        if (!md_policy_size_ok(req->v[0], req->v[1]))
+            return MD_ERR_INVALID;
+        if (req->v[2] & ~(MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN |
+                          MD_SURF_DECORATED))
+            return MD_ERR_INVALID;
+        if (req->v[3] > MD_FMT_ARGB)
+            return MD_ERR_INVALID;
+        return MD_OK;
+    case MD_OP_DESTROY_SURFACE:
+    case MD_OP_FOCUS:
+    case MD_OP_RAISE:
+    case MD_OP_LOWER:
+    case MD_OP_FRAME_DONE:
+        return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_SET_TITLE:
+        return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_ATTACH_MEM:
+        if (req->v[0] == 0u || req->v[1] == 0u || req->v[2] == 0u ||
+            req->v[2] > MD_MAX_BUFFER_BYTES)
+            return MD_ERR_INVALID;
+        if (req->v[3] != 0u &&
+            (req->v[3] < 4u || (req->v[3] & 3u) != 0u ||
+             req->v[3] > MD_MAX_BUFFER_BYTES))
+            return MD_ERR_INVALID;
+        if (req->v[4] > MD_FMT_ARGB)
+            return MD_ERR_INVALID;
+        return MD_OK;
+    case MD_OP_COMMIT:
+        if (req->v[0] == 0u || req->v[1] == 0u ||
+            req->v[3] >= MD_MAX_BUFFERS)
+            return MD_ERR_INVALID;
+        for (i = 0; i < req->damage_count; i++) {
+            int32_t x = req->damage[i][0], y = req->damage[i][1];
+            int32_t w = req->damage[i][2], h = req->damage[i][3];
+            if (w < 0 || h < 0 || w > 16384 || h > 16384)
+                return MD_ERR_INVALID;
+            if ((int64_t)x + (int64_t)w > 0x7FFFFFFFLL ||
+                (int64_t)y + (int64_t)h > 0x7FFFFFFFLL ||
+                (int64_t)x + (int64_t)w < -0x7FFFFFFFLL ||
+                (int64_t)y + (int64_t)h < -0x7FFFFFFFLL)
+                return MD_ERR_INVALID;
+        }
+        return MD_OK;
+    case MD_OP_FENCE_WAIT:
+        return (req->v[0] != 0u && req->v[1] != 0u) ? MD_OK
+                                                       : MD_ERR_INVALID;
+    case MD_OP_MOVE:
+        if (req->v[0] == 0u)
+            return MD_ERR_INVALID;
+        if ((int32_t)req->v[1] < -1048576 || (int32_t)req->v[1] > 1048576 ||
+            (int32_t)req->v[2] < -1048576 || (int32_t)req->v[2] > 1048576)
+            return MD_ERR_INVALID;
+        return MD_OK;
+    case MD_OP_RESIZE:
+        return (req->v[0] != 0u && md_policy_size_ok(req->v[1], req->v[2]))
+                   ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_MINIMIZE:
+        return (req->v[0] != 0u && req->v[1] <= 1u) ? MD_OK
+                                                       : MD_ERR_INVALID;
+    case MD_OP_SET_RESOLUTION:
+        return md_policy_size_ok(req->v[0], req->v[1]) ? MD_OK
+                                                        : MD_ERR_INVALID;
+    default:
+        return MD_ERR_UNSUPPORTED;
+    }
+}

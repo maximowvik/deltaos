@@ -17,8 +17,9 @@ static void mcl_put32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-int mcl_make_request(mcl_msg_t *m, uint16_t op, int32_t pid,
-                     uint32_t seq, const uint32_t args[6])
+int mcl_make_request_gen(mcl_msg_t *m, uint16_t op, int32_t pid,
+                         uint32_t seq, uint32_t generation,
+                         const uint32_t args[6])
 {
     unsigned i;
     if (!m)
@@ -29,17 +30,32 @@ int mcl_make_request(mcl_msg_t *m, uint16_t op, int32_t pid,
     m->pid = pid;
     m->seq = seq;
     m->status = 0;
+    m->generation = generation;
+    m->flags = 0u;
+    m->damage_count = 0u;
     for (i = 0; i < 6u; i++)
         m->v[i] = args ? args[i] : 0u;
     return 0;
 }
 
+int mcl_make_request(mcl_msg_t *m, uint16_t op, int32_t pid,
+                     uint32_t seq, const uint32_t args[6])
+{
+    return mcl_make_request_gen(m, op, pid, seq, 0u, args);
+}
+
 unsigned mcl_encode(const mcl_msg_t *m, void *buf, unsigned cap)
 {
     uint8_t *p = (uint8_t *)buf;
-    unsigned i;
-    const unsigned need = 44u;
-    if (!m || !buf || cap < need || m->magic != MCL_IPC_MAGIC)
+    unsigned i, need;
+    uint32_t dc;
+    if (!m || !buf || m->magic != MCL_IPC_MAGIC)
+        return 0;
+    dc = m->damage_count;
+    if (dc > MCL_IPC_MAX_DAMAGE)
+        return 0;
+    need = MCL_IPC_WIRE_SIZE + dc * MCL_IPC_DAMAGE_WIRE;
+    if (cap < need)
         return 0;
     mcl_put32(p + 0, m->magic);
     p[4] = (uint8_t)(m->kind & 0xFFu);
@@ -49,8 +65,22 @@ unsigned mcl_encode(const mcl_msg_t *m, void *buf, unsigned cap)
     mcl_put32(p + 8, (uint32_t)m->pid);
     mcl_put32(p + 12, m->seq);
     mcl_put32(p + 16, (uint32_t)m->status);
+    mcl_put32(p + 20, m->generation);
+    mcl_put32(p + 24, m->flags);
+    mcl_put32(p + 28, dc);
     for (i = 0; i < 6u; i++)
-        mcl_put32(p + 20u + i * 4u, m->v[i]);
+        mcl_put32(p + 32u + i * 4u, m->v[i]);
+    for (i = 0; i < dc; i++) {
+        uint8_t *d = p + MCL_IPC_WIRE_SIZE + i * MCL_IPC_DAMAGE_WIRE;
+        uint16_t ux = (uint16_t)(int16_t)m->damage[i][0];
+        uint16_t uy = (uint16_t)(int16_t)m->damage[i][1];
+        uint16_t uw = (uint16_t)(m->damage[i][2] & 0xFFFF);
+        uint16_t uh = (uint16_t)(m->damage[i][3] & 0xFFFF);
+        d[0] = (uint8_t)ux; d[1] = (uint8_t)(ux >> 8);
+        d[2] = (uint8_t)uy; d[3] = (uint8_t)(uy >> 8);
+        d[4] = (uint8_t)uw; d[5] = (uint8_t)(uw >> 8);
+        d[6] = (uint8_t)uh; d[7] = (uint8_t)(uh >> 8);
+    }
     return need;
 }
 
@@ -58,7 +88,7 @@ int mcl_decode(const void *buf, unsigned len, mcl_msg_t *out)
 {
     const uint8_t *p = (const uint8_t *)buf;
     unsigned i;
-    if (!buf || !out || len < 44u)
+    if (!buf || !out || len < MCL_IPC_WIRE_SIZE)
         return -1;
     if (mcl_get32(p + 0) != MCL_IPC_MAGIC)
         return -1;
@@ -70,8 +100,21 @@ int mcl_decode(const void *buf, unsigned len, mcl_msg_t *out)
     out->pid = (int32_t)mcl_get32(p + 8);
     out->seq = mcl_get32(p + 12);
     out->status = (int32_t)mcl_get32(p + 16);
+    out->generation = mcl_get32(p + 20);
+    out->flags = mcl_get32(p + 24);
+    out->damage_count = mcl_get32(p + 28);
+    if (out->damage_count > MCL_IPC_MAX_DAMAGE ||
+        len < MCL_IPC_WIRE_SIZE + out->damage_count * MCL_IPC_DAMAGE_WIRE)
+        return -1;
     for (i = 0; i < 6u; i++)
-        out->v[i] = mcl_get32(p + 20u + i * 4u);
+        out->v[i] = mcl_get32(p + 32u + i * 4u);
+    for (i = 0; i < out->damage_count; i++) {
+        const uint8_t *d = p + MCL_IPC_WIRE_SIZE + i * MCL_IPC_DAMAGE_WIRE;
+        out->damage[i][0] = (int16_t)((uint16_t)d[0] | ((uint16_t)d[1] << 8));
+        out->damage[i][1] = (int16_t)((uint16_t)d[2] | ((uint16_t)d[3] << 8));
+        out->damage[i][2] = (uint32_t)d[4] | ((uint32_t)d[5] << 8);
+        out->damage[i][3] = (uint32_t)d[6] | ((uint32_t)d[7] << 8);
+    }
     return 0;
 }
 
@@ -89,6 +132,8 @@ int mcl_map_status(int32_t status)
         return MCL_ERR_STALE_GEN;
     if (status == -7) /* MD_ERR_BUSY */
         return MCL_ERR_BUSY;
+    if (status == -8) /* MD_ERR_DENIED */
+        return MCL_ERR_DENIED;
     return MCL_ERR_SERVER;
 }
 

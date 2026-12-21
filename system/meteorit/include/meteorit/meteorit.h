@@ -22,6 +22,7 @@ extern "C" {
 #define METEORIT_VERSION_STRING "Meteorit 1.0"
 #define METEORIT_ERR_STALE_GEN (-2)
 #define METEORIT_ERR_TIMEOUT   (-3)
+#define METEORIT_ERR_DENIED    (-4)
 
 /* Разрешение по умолчанию, если графический драйвер не инициализирован.
  * При инициализированном драйвере Meteorit автоматически берёт доступное
@@ -43,6 +44,8 @@ extern "C" {
 #define METEORIT_EVENT_MOUSE_MOVE   2u
 #define METEORIT_EVENT_MOUSE_BUTTON 3u
 #define METEORIT_EVENT_MOUSE_WHEEL  4u
+#define METEORIT_EVENT_SURFACE_LOST 5u
+#define METEORIT_EVENT_FRAME_DONE   6u
 
 typedef struct meteorit_display MeteoritDisplay;
 typedef struct meteorit_window MeteoritWindow;
@@ -92,6 +95,10 @@ typedef struct meteorit_event {
     int x, y;              /* METEORIT_EVENT_MOUSE_* */
     unsigned buttons;
     int wheel;             /* METEORIT_EVENT_MOUSE_WHEEL */
+    unsigned surface_id;   /* SURFACE_LOST / FRAME_DONE */
+    int owner_pid;         /* METEORIT_EVENT_SURFACE_LOST */
+    uint32_t commit_seq;   /* METEORIT_EVENT_FRAME_DONE */
+    uint32_t present_ms;   /* METEORIT_EVENT_FRAME_DONE */
 } MeteoritEvent;
 
 const char *meteorit_version(void);

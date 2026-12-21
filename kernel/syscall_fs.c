@@ -1,0 +1,644 @@
+#include "syscall_internal.h"
+
+int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid, int drv_id, struct syscall_regs *regs, uint64_t *ret_io)
+{
+    uint64_t ret = *ret_io;
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    (void)cur_pid; (void)drv_id; (void)regs;
+    switch (nr) {
+    case SYS_PUT_CELL:
+        vga_put_cell((int)a1, (int)a2, (char)a3,
+                     (unsigned short)a4, (unsigned short)a5);
+        ret = 0;
+        break;
+    case SYS_PUT_CELL_CP:
+        vga_put_cell_cp((int)a1, (int)a2, (unsigned)a3,
+                        (unsigned short)a4, (unsigned short)a5);
+        ret = 0;
+        break;
+    case SYS_SCREEN_COLS:
+        ret = vga_screen_cols();
+        break;
+    case SYS_SCREEN_ROWS:
+        ret = vga_screen_rows();
+        break;
+    case SYS_POLL_KEY:
+        ret = (uint32_t)keyboard_poll_key();
+        break;
+    case SYS_CLEAR_SCREEN:
+        clear_screen();
+        ret = 0;
+        break;
+    case SYS_CURSOR_VISIBILITY:
+        vga_cursor_set_visibility((int)a1);
+        ret = 0;
+        break;
+    case SYS_WRITE_STRING:
+        ret = user_write_string((uintptr_t)a1, 0) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_WRITE_SERIAL:
+        ret = user_write_string((uintptr_t)a1, 1) == 0 ? 0u : (uint32_t)-1;
+        break;
+    case SYS_BLOCK_READ: {
+        uint8_t tmp[512];
+        if (!block_read(a1, a2, tmp)) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a3, tmp, sizeof(tmp)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_BLOCK_WRITE: {
+        uint8_t tmp[512];
+        if (copy_from_user(tmp, (uintptr_t)a3, sizeof(tmp)) != 0) {
+            ret = 0;
+            break;
+        }
+        ret = block_write(a1, a2, tmp) ? 1 : 0;
+        break;
+    }
+    case SYS_BLOCK_PRESENT:
+        ret = block_present(a1) ? 1 : 0;
+        break;
+    case SYS_BLOCK_SECTOR_COUNT:
+        ret = block_sector_count(a1);
+        break;
+    case SYS_BLOCK_MODEL: {
+        char tmp[128];
+        uint32_t cap = a3 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a3;
+        uint32_t n;
+        block_model(a1, tmp, cap);
+        n = sys_strlen(tmp) + 1u;
+        if (n > cap) n = cap;
+        if (cap && copy_to_user((uintptr_t)a2, tmp, n) != 0)
+            ret = (uint32_t)-1;
+        else
+            ret = 0;
+        break;
+    }
+    case SYS_BLOCK_KIND:
+        ret = (uint32_t)block_kind(a1);
+        break;
+    case SYS_BLOCK_NAME: {
+        char tmp[128];
+        uint32_t cap = a3 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a3;
+        uint32_t n;
+        block_name(a1, tmp, cap);
+        n = sys_strlen(tmp) + 1u;
+        if (n > cap) n = cap;
+        if (cap && copy_to_user((uintptr_t)a2, tmp, n) != 0)
+            ret = (uint32_t)-1;
+        else
+            ret = 0;
+        break;
+    }
+    case SYS_BLOCK_PART_NAME: {
+        char tmp[128];
+        uint32_t cap = a4 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a4;
+        uint32_t n;
+        block_part_name(a1, a2, tmp, cap);
+        n = sys_strlen(tmp) + 1u;
+        if (n > cap) n = cap;
+        if (cap && copy_to_user((uintptr_t)a3, tmp, n) != 0)
+            ret = (uint32_t)-1;
+        else
+            ret = 0;
+        break;
+    }
+    case SYS_FS_INVALIDATE:
+        fs_invalidate_drive(a1);
+        ret = 0;
+        break;
+    case SYS_GET_CUR_DRIVE:
+        ret = fs_get_cur_drive();
+        break;
+    case SYS_DRIVE_FOR_LETTER:
+        ret = (uint32_t)block_drive_for_letter((char)a1);
+        break;
+    case SYS_BLOCK_LETTER:
+        ret = (uint32_t)(uint8_t)block_letter(a1);
+        break;
+    case SYS_FILE_READ: {
+        unsigned len = 0;
+        uint32_t cap = (uint32_t)a3;
+        char path[FS_PATH_CAP];
+        if (a4 && !is_user_ptr_writable((void *)(uintptr_t)a4, sizeof(unsigned))) {
+            ret = 0;
+            break;
+        }
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            a3 > 0xFFFFFFFFu || !a2 || cap == 0 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, cap)) {
+            if (a4) {
+                unsigned zero = 0;
+                (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
+            }
+            ret = 0;
+            break;
+        }
+        ret = fs_read_file_full(path, (void *)(uintptr_t)a2, cap, &len) ? 1 : 0;
+        if (a4 && copy_to_user((uintptr_t)a4, &len, sizeof(len)) != 0)
+            ret = 0;
+        break;
+    }
+    case SYS_FILE_WRITE: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            a3 > 0xFFFFFFFFu ||
+            (a3 && !is_user_ptr_valid((const void *)(uintptr_t)a2, (uint32_t)a3))) {
+            ret = 0;
+            break;
+        }
+        ret = fs_write_file_full(path, (const void *)(uintptr_t)a2,
+                                 (uint32_t)a3) ? 1 : 0;
+        break;
+    }
+    case SYS_GET_MODS:
+        /* Modifiers latched with the last SYS_POLL_KEY result, not the
+         * live state: the key may already be released by now. */
+        ret = keyboard_key_mods();
+        break;
+    case SYS_GET_TIME: {
+        uint32_t epoch = 0;
+        ret = sys_rtc_epoch(&epoch) ? epoch : 0;
+        break;
+    }
+    case SYS_GET_DATETIME: {
+        struct sys_datetime out;
+        rtc_datetime_t dt;
+        if (!a1 || !rtc_read_datetime(&dt) ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(out))) {
+            ret = 0;
+        } else {
+            int32_t days = sys_days_from_civil((int)dt.year, dt.month, dt.day);
+            out.year = dt.year;
+            out.month = dt.month;
+            out.day = dt.day;
+            out.hour = dt.hour;
+            out.minute = dt.minute;
+            out.second = dt.second;
+            out.weekday = (uint8_t)(((days + 4) % 7 + 7) % 7);
+            ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
+        }
+        break;
+    }
+    case SYS_OPEN: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)sys_fd_open(path, a2);
+        break;
+    }
+    case SYS_READ: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_writable((void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (a1 == 0) {
+            char tmp[8];
+            uint32_t want = count < sizeof(tmp) ? count : (uint32_t)sizeof(tmp);
+            int n = sys_stdin_read(tmp, want);
+            if (n > 0 && copy_to_user((uintptr_t)a2, tmp, (uint32_t)n) != 0)
+                n = -1;
+            ret = (uint32_t)n;
+        } else {
+            ret = (uint32_t)sys_fd_read((int)a1, (void *)(uintptr_t)a2, count);
+        }
+        break;
+    }
+    case SYS_WRITE: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_valid((const void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (a1 == 1 || a1 == 2) {
+            uint8_t tmp[128];
+            uint32_t off = 0;
+            int bad = 0;
+            while (off < count) {
+                uint32_t chunk = count - off;
+                if (chunk > sizeof(tmp)) chunk = (uint32_t)sizeof(tmp);
+                if (copy_from_user(tmp, (uintptr_t)a2 + off, chunk) != 0) {
+                    bad = 1;
+                    break;
+                }
+                for (uint32_t i = 0; i < chunk; ++i) {
+                    if (a1 == 1)
+                        print_char((char)tmp[i], COLOR_DEFAULT, COLOR_DEFAULT);
+                    else
+                        sys_serial_putc((char)tmp[i]);
+                }
+                off += chunk;
+            }
+            ret = bad ? (uint32_t)-1 : count;
+        } else {
+            ret = (uint32_t)sys_fd_write((int)a1, (const void *)(uintptr_t)a2, count);
+        }
+        break;
+    }
+    case SYS_CLOSE:
+        ret = (uint32_t)sys_fd_close((int)a1);
+        break;
+    case SYS_LSEEK:
+        ret = (uint32_t)sys_fd_seek((int)a1, (int32_t)a2, a3);
+        break;
+    case SYS_STAT: {
+        uint32_t size = 0;
+        int is_dir = 0;
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_stat_path(path, &size, &is_dir) ? 1 : 0;
+        if (ret && a2) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(size)) ||
+                copy_to_user((uintptr_t)a2, &size, sizeof(size)) != 0) {
+                ret = 0;
+                break;
+            }
+        }
+        if (ret && a3) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a3, sizeof(is_dir)) ||
+                copy_to_user((uintptr_t)a3, &is_dir, sizeof(is_dir)) != 0)
+                ret = 0;
+        }
+        break;
+    }
+    case SYS_UNLINK: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_unlink_path(path) ? 1 : 0;
+        break;
+    }
+    case SYS_MKDIR: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_mkdir_path(path) ? 1 : 0;
+        break;
+    }
+    case SYS_RENAME: {
+        char oldp[FS_PATH_CAP], newp[FS_PATH_CAP];
+        if (copy_user_string(oldp, sizeof(oldp), (uintptr_t)a1) < 0 ||
+            copy_user_string(newp, sizeof(newp), (uintptr_t)a2) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = fs_rename_path(oldp, newp) ? 1 : 0;
+        break;
+    }
+    case SYS_SET_CURSOR:
+        vga_update_cursor((int)a1, (int)a2);
+        ret = 0;
+        break;
+    case SYS_SCREEN_SAVE:
+        vga_screen_save();
+        ret = 0;
+        break;
+    case SYS_SCREEN_RESTORE:
+        vga_screen_restore();
+        ret = 0;
+        break;
+    case SYS_WAIT_KEY: {
+        int k;
+        do {
+            k = keyboard_poll_key();
+        } while (k == 0);
+        ret = (uint32_t)k;
+        break;
+    }
+    case SYS_READ_DIR: {
+        sys_dir_ctx_t ctx;
+        char path[FS_PATH_CAP];
+        uint64_t bytes;
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            !a2 || a3 == 0 || a3 > 0xFFFFFFFFu) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        bytes = (uint64_t)a3 * sizeof(struct sys_dirent);
+        if (bytes > 0xFFFFFFFFu ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, (uint32_t)bytes)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ctx.entries = (uintptr_t)a2;
+        ctx.max_entries = (uint32_t)a3;
+        ctx.count = 0;
+        ctx.error = 0;
+        ret = (fs_list_dir(path, sys_read_dir_cb, &ctx) && !ctx.error)
+                  ? (uint32_t)ctx.count : (uint32_t)-1;
+        break;
+    }
+    case SYS_MOUSE_STATE: {
+        struct sys_mouse_info out;
+        int mx = 0, my = 0;
+        unsigned buttons = 0;
+        if (!a1 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(out))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        mouse_get_state(&mx, &my, &buttons);
+        out.x = mx;
+        out.y = my;
+        out.buttons = buttons;
+        out.packets = mouse_packet_count();
+        ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_GET_CWD: {
+        const char *cwd = fs_get_cur_dir();
+        char empty = '\0';
+        uint32_t n, cap;
+        if (!cwd) cwd = &empty;
+        if (!a1 || a2 == 0 || a2 > 0xFFFFFFFFu) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        cap = (uint32_t)a2;
+        n = sys_strlen(cwd);
+        if (n + 1u > cap)
+            n = cap - 1u;
+        if (!is_user_ptr_writable((void *)(uintptr_t)a1, n + 1u) ||
+            copy_to_user((uintptr_t)a1, cwd, n) != 0 ||
+            copy_to_user((uintptr_t)a1 + n, "\0", 1) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = n;
+        break;
+    }
+    case SYS_GET_CWD_LOCATOR: {
+        char tmp[FS_PATH_CAP];
+        uint32_t cap, n;
+        if (!a1 || a2 == 0 || a2 > 0xFFFFFFFFu) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        cap = (uint32_t)a2;
+        if (cap > sizeof(tmp))
+            cap = (uint32_t)sizeof(tmp);
+        fs_format_cur_locator(tmp, cap);
+        n = sys_strlen(tmp);
+        if (n + 1u > cap)
+            n = cap - 1u;
+        tmp[n] = '\0';
+        if (!is_user_ptr_writable((void *)(uintptr_t)a1, n + 1u) ||
+            copy_to_user((uintptr_t)a1, tmp, n + 1u) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = n;
+        break;
+    }
+    case SYS_GET_CURSOR: {
+        int cx = 0, cy = 0;
+        vga_get_cursor(&cx, &cy);
+        ret = ((uint32_t)(uint16_t)cx) |
+              ((uint32_t)(uint16_t)cy << 16);
+        break;
+    }
+    case SYS_SHELL_INIT:
+        shell_boot();
+        ret = 0;
+        break;
+    case SYS_SHELL_CMD: {
+        char cmd[512];
+        if (copy_user_string(cmd, sizeof(cmd), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        shell_run_command(cmd);
+        ret = 0;
+        break;
+    }
+    case SYS_SHELL_INFO: {
+        char cmd[512];
+        if (copy_user_string(cmd, sizeof(cmd), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = shell_info_execute(cmd) ? 1u : 0u;
+        break;
+    }
+    case SYS_UI_POLL:
+        mouse_poll();
+        status_poll();
+        ret = (uint32_t)mouse_take_wheel();
+        break;
+    case SYS_VGA_SHADOW_MODE:
+        vga_set_shadow_mode((int)a1);
+        ret = 0;
+        break;
+    case SYS_SCREEN_SNAPSHOT: {
+        uint32_t cap = (uint32_t)a2;
+        if (cap > 131072u)
+            cap = 131072u;
+        if (a1 && cap > 0 && !is_user_ptr_writable((void *)(uintptr_t)a1, cap)) {
+            ret = 0;
+            break;
+        }
+        ret = vga_screen_snapshot((void *)(uintptr_t)a1, cap);
+        break;
+    }
+    case SYS_SCROLL:
+        ret = (uint32_t)vga_scrollback((int)a1);
+        break;
+    case SYS_DELTA_STAT: {
+        char path[FS_PATH_CAP];
+        object_info_t out;
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            !a2 || !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(out))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (!vfs_stat(path, &out)) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_DELTA_GET_TYPE: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)vfs_get_type(path);
+        break;
+    }
+    case SYS_DELTA_DEVICE_OPEN: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_device_open(name, (int)a2);
+        break;
+    }
+    case SYS_DELTA_DEVICE_READ: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_writable((void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_device_read((int)a1, (void *)(uintptr_t)a2, count);
+        break;
+    }
+    case SYS_DELTA_DEVICE_WRITE: {
+        uint32_t count = (uint32_t)a3;
+        if (a3 > 0xFFFFFFFFu ||
+            (count && !is_user_ptr_valid((const void *)(uintptr_t)a2, count))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_device_write((int)a1,
+                                           (const void *)(uintptr_t)a2, count);
+        break;
+    }
+    case SYS_DELTA_DEVICE_IOCTL:
+        if (a3 && !is_user_ptr_valid((const void *)(uintptr_t)a3, 1)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_device_ioctl((int)a1, (int)a2,
+                                           (void *)(uintptr_t)a3);
+        break;
+    case SYS_DELTA_DEVICE_CLOSE:
+        ret = (uint32_t)devfs_device_close((int)a1);
+        break;
+    case SYS_DELTA_BLOCKDEV_OPEN: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_blockdev_open(name);
+        break;
+    }
+    case SYS_DELTA_BLOCKDEV_READ: {
+        uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
+        uint64_t bytes = (uint64_t)a3 * 512u;
+        if (a3 > 0xFFFFFFFFu || bytes > 0xFFFFFFFFu ||
+            (bytes && !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                            (uint32_t)bytes))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_blockdev_read((int)a1,
+                                            (void *)(uintptr_t)a2,
+                                            (uint32_t)a3, off);
+        break;
+    }
+    case SYS_DELTA_BLOCKDEV_WRITE: {
+        uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
+        uint64_t bytes = (uint64_t)a3 * 512u;
+        if (a3 > 0xFFFFFFFFu || bytes > 0xFFFFFFFFu ||
+            (bytes && !is_user_ptr_valid((const void *)(uintptr_t)a2,
+                                         (uint32_t)bytes))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_blockdev_write((int)a1,
+                                             (const void *)(uintptr_t)a2,
+                                             (uint32_t)a3, off);
+        break;
+    }
+    case SYS_DELTA_BLOCKDEV_FLUSH:
+        ret = (uint32_t)devfs_blockdev_flush((int)a1);
+        break;
+    case SYS_DELTA_BLOCKDEV_CLOSE:
+        ret = (uint32_t)devfs_blockdev_close((int)a1);
+        break;
+    case SYS_DELTA_BLOCKDEV_INFO: {
+        blockdev_info_t info;
+        if (!a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(info))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)devfs_blockdev_info((int)a1, &info);
+        if (ret &&
+            copy_to_user((uintptr_t)a2, &info, sizeof(info)) != 0)
+            ret = (uint32_t)-1;
+        break;
+    }
+    case SYS_DELTA_CREATE_FILE: {
+        char path[FS_PATH_CAP];
+        uint32_t size = 0;
+        int is_dir = 0;
+        char dummy = 0;
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            fs_stat_path(path, &size, &is_dir)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = fs_write_file_full(path, &dummy, 0) ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DELTA_CREATE_DIRECTORY: {
+        char path[FS_PATH_CAP];
+        uint32_t size = 0;
+        int is_dir = 0;
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
+            fs_stat_path(path, &size, &is_dir)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = fs_mkdir_path(path) ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DELTA_CREATE_DEVICE: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = devfs_create_device(name, a2, a3, 0) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DELTA_CREATE_BLOCKDEV: {
+        char name[FS_PATH_CAP];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = devfs_create_blockdev(name, a2, a3, 0) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_BSOD:
+        bsod_fatal(a1, 0, 0, 0);
+        ret = 0;
+        break;
+    case SYS_SELFTEST:
+        ret = (uint32_t)selftest_run(a1);
+        break;
+    case SYS_GET_UPTIME_MS:
+        ret = (uint64_t)timer_get_ticks();
+        break;
+    case SYS_GET_REFRESH_HZ:
+        ret = (uint32_t)status_refresh_hz();
+        break;
+    default:
+        return 0;
+    }
+    *ret_io = ret;
+    return 1;
+}

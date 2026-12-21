@@ -1,5 +1,6 @@
 system/meteoritd/meteoritd_core.c
 system/meteoritd/meteoritd_ipc.c
+system/meteoritd/meteoritd_policy.c
 system/meteorit/delta_mem.c
 system/meteorit/delta_mem_os.c
 system/meteorit/src/dgl.c

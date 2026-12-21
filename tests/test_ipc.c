@@ -115,7 +115,7 @@ static int test_mq(void)
           memcmp(msg.data, "two", 3) == 0, "mq recv by type");
     CHECK(ipc_mq_recv(id, 0, &msg) == 1 && msg.type == 1 &&
           memcmp(msg.data, "one", 3) == 0, "mq recv remaining");
-    CHECK(ipc_mq_send(id, 1, "0123456789012345678901234567890123456789012345678901234567890123456789", 70) == -1,
+    CHECK(ipc_mq_send(id, 1, "x", IPC_MSG_MAX + 1u) == -1,
           "mq oversize rejected");
     (void)buf;
     CHECK(ipc_mq_destroy(id) == 0, "mq destroy");
@@ -130,20 +130,31 @@ static int test_mq(void)
 static int test_mailbox(void)
 {
     ipc_msg_t msg;
+    int32_t sender = -1;
+    int32_t exit_payload[2] = { 42, 7 };
     ipc_init();
     CHECK(ipc_mail_recv(7, 0, &msg) == -1, "mailbox absent");
     CHECK(ipc_mail_send(0, 1, "x", 1) == -1, "mailbox bad pid");
     CHECK(ipc_mail_send(7, 1, "one", 3) == 0, "mailbox send");
-    CHECK(ipc_mail_send(7, 2, "two", 3) == 0, "mailbox send second");
-    CHECK(ipc_mail_send(7, 1, "0123456789012345678901234567890123456789012345678901234567890123456789", 70) == -1,
+    CHECK(ipc_mail_send_ex(7, 2, "two", 3, 42) == 0, "mailbox send ex");
+    CHECK(ipc_mail_send(7, 1, "x", IPC_MSG_MAX + 1u) == -1,
           "mailbox oversize rejected");
-    CHECK(ipc_mail_recv(7, 2, &msg) == 1 && msg.type == 2 && msg.len == 3 &&
-          memcmp(msg.data, "two", 3) == 0, "mailbox recv by type");
+    CHECK(ipc_mail_recv_from(7, 2, &msg, &sender) == 1 && msg.type == 2 &&
+          msg.len == 3 && sender == 42 && memcmp(msg.data, "two", 3) == 0,
+          "mailbox recv from preserves sender");
     CHECK(ipc_mail_recv(7, 0, &msg) == 1 && msg.type == 1 &&
           memcmp(msg.data, "one", 3) == 0, "mailbox recv remaining");
     CHECK(ipc_mail_recv(7, 0, &msg) == 0, "mailbox empty");
+    CHECK(ipc_mail_watch_exit(9) == 0, "exit watcher register");
+    ipc_mail_notify_process_exit(42, 7);
+    CHECK(ipc_mail_recv_from(9, IPC_MAIL_TYPE_PROC_EXIT, &msg, &sender) == 1 &&
+          msg.len == sizeof(exit_payload) && sender == 0 &&
+          memcmp(msg.data, exit_payload, sizeof(exit_payload)) == 0,
+          "process exit notification delivered");
+    CHECK(ipc_mail_watch_exit(0) == 0, "exit watcher clear");
     ipc_mail_process_exit(7);
     CHECK(ipc_mail_recv(7, 0, &msg) == -1, "mailbox exit cleanup");
+    ipc_init();
     return 0;
 }
 

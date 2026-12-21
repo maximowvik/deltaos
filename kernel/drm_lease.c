@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 
+#include "drm.h"
 #include "meteorit_perf.h"
 #include "process.h"
 
@@ -135,6 +136,9 @@ void drm_lease_on_process_exit(int pid)
 {
     if (!g_lease.held || pid <= 0 || g_lease.owner_pid != pid)
         return;
+    /* Release display buffers owned by the dead compositor before the
+     * lease is revoked so the next instance can allocate VRAM. */
+    (void)drm_kms_release_owner(pid);
     drm_lease_trace("lease_revoke", pid, (int)g_lease.generation);
     lease_clear_owner();
     g_lease.generation++;

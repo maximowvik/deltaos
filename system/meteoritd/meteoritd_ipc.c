@@ -26,8 +26,15 @@ unsigned md_ipc_encode(const md_ipc_msg_t *m, void *buf, unsigned cap)
 {
     uint8_t *p = (uint8_t *)buf;
     unsigned i;
-    const unsigned need = 8u + 4u + 4u + 4u + 4u * 6u; /* 44 */
-    if (!m || !buf || cap < need || m->magic != MD_IPC_MAGIC)
+    unsigned need;
+    uint32_t dc;
+    if (!m || !buf || m->magic != MD_IPC_MAGIC)
+        return 0;
+    dc = m->damage_count;
+    if (dc > MD_IPC_MAX_DAMAGE)
+        return 0;
+    need = MD_IPC_WIRE_SIZE + dc * MD_IPC_DAMAGE_WIRE;
+    if (cap < need)
         return 0;
     ipc_put32(p + 0, m->magic);
     p[4] = (uint8_t)(m->kind & 0xFFu);
@@ -37,8 +44,22 @@ unsigned md_ipc_encode(const md_ipc_msg_t *m, void *buf, unsigned cap)
     ipc_put32(p + 8, (uint32_t)m->pid);
     ipc_put32(p + 12, m->seq);
     ipc_put32(p + 16, (uint32_t)m->status);
+    ipc_put32(p + 20, m->generation);
+    ipc_put32(p + 24, m->flags);
+    ipc_put32(p + 28, dc);
     for (i = 0; i < 6u; i++)
-        ipc_put32(p + 20u + i * 4u, m->v[i]);
+        ipc_put32(p + 32u + i * 4u, m->v[i]);
+    for (i = 0; i < dc; i++) {
+        uint8_t *d = p + MD_IPC_WIRE_SIZE + i * MD_IPC_DAMAGE_WIRE;
+        uint16_t ux = (uint16_t)(int16_t)m->damage[i][0];
+        uint16_t uy = (uint16_t)(int16_t)m->damage[i][1];
+        uint16_t uw = (uint16_t)(m->damage[i][2] & 0xFFFF);
+        uint16_t uh = (uint16_t)(m->damage[i][3] & 0xFFFF);
+        d[0] = (uint8_t)ux; d[1] = (uint8_t)(ux >> 8);
+        d[2] = (uint8_t)uy; d[3] = (uint8_t)(uy >> 8);
+        d[4] = (uint8_t)uw; d[5] = (uint8_t)(uw >> 8);
+        d[6] = (uint8_t)uh; d[7] = (uint8_t)(uh >> 8);
+    }
     return need;
 }
 
@@ -46,7 +67,7 @@ int md_ipc_decode(const void *buf, unsigned len, md_ipc_msg_t *out)
 {
     const uint8_t *p = (const uint8_t *)buf;
     unsigned i;
-    if (!buf || !out || len < 44u)
+    if (!buf || !out || len < MD_IPC_WIRE_SIZE)
         return -1;
     out->magic = ipc_get32(p + 0);
     if (out->magic != MD_IPC_MAGIC)
@@ -58,8 +79,21 @@ int md_ipc_decode(const void *buf, unsigned len, md_ipc_msg_t *out)
     out->pid = (int32_t)ipc_get32(p + 8);
     out->seq = ipc_get32(p + 12);
     out->status = (int32_t)ipc_get32(p + 16);
+    out->generation = ipc_get32(p + 20);
+    out->flags = ipc_get32(p + 24);
+    out->damage_count = ipc_get32(p + 28);
+    if (out->damage_count > MD_IPC_MAX_DAMAGE ||
+        len < MD_IPC_WIRE_SIZE + out->damage_count * MD_IPC_DAMAGE_WIRE)
+        return -1;
     for (i = 0; i < 6u; i++)
-        out->v[i] = ipc_get32(p + 20u + i * 4u);
+        out->v[i] = ipc_get32(p + 32u + i * 4u);
+    for (i = 0; i < out->damage_count; i++) {
+        const uint8_t *d = p + MD_IPC_WIRE_SIZE + i * MD_IPC_DAMAGE_WIRE;
+        out->damage[i][0] = (int16_t)((uint16_t)d[0] | ((uint16_t)d[1] << 8));
+        out->damage[i][1] = (int16_t)((uint16_t)d[2] | ((uint16_t)d[3] << 8));
+        out->damage[i][2] = (uint32_t)d[4] | ((uint32_t)d[5] << 8);
+        out->damage[i][3] = (uint32_t)d[6] | ((uint32_t)d[7] << 8);
+    }
     return 0;
 }
 
@@ -70,7 +104,7 @@ int md_ipc_init(void)
 
 int md_ipc_send_msg(int dst_pid, uint32_t type, const md_ipc_msg_t *m)
 {
-    uint8_t buf[64];
+    uint8_t buf[MD_IPC_MAX_WIRE];
     unsigned len;
     if (dst_pid <= 0 || !m)
         return -1;
@@ -89,21 +123,50 @@ int md_ipc_send_msg(int dst_pid, uint32_t type, const md_ipc_msg_t *m)
 
 int md_ipc_recv_msg(uint32_t type, md_ipc_msg_t *m)
 {
-    uint8_t buf[64];
+    return md_ipc_recv_msg_from(type, m, 0);
+}
+
+int md_ipc_recv_msg_from(uint32_t type, md_ipc_msg_t *m, int32_t *sender_out)
+{
+    uint8_t buf[MD_IPC_MAX_WIRE];
     if (!m)
         return -1;
 #ifndef METEORITD_HOST_TEST
     {
-    int n = delta_ipc_recv(type, buf, (unsigned)sizeof(buf));
-    if (n < 44)
-        return -1;
-    if (md_ipc_decode(buf, (unsigned)n, m) != 0)
-        return -1;
-    return 0;
+        int sender = 0;
+        int n = delta_ipc_recv_from(type, buf, (unsigned)sizeof(buf), &sender);
+        if (n < (int)MD_IPC_WIRE_SIZE)
+            return -1;
+        if (md_ipc_decode(buf, (unsigned)n, m) != 0)
+            return -1;
+        if (sender_out)
+            *sender_out = sender;
+        return 0;
     }
 #else
     (void)type;
     (void)buf;
+    (void)sender_out;
+    return -1;
+#endif
+}
+
+int md_ipc_recv_exit(int32_t *pid_out, int32_t *status_out)
+{
+#ifndef METEORITD_HOST_TEST
+    int32_t payload[2];
+    int n = delta_ipc_recv(MD_IPC_PROC_EXIT_TYPE, payload,
+                           (unsigned)sizeof(payload));
+    if (n < (int)sizeof(payload))
+        return -1;
+    if (pid_out)
+        *pid_out = payload[0];
+    if (status_out)
+        *status_out = payload[1];
+    return 0;
+#else
+    (void)pid_out;
+    (void)status_out;
     return -1;
 #endif
 }
@@ -123,6 +186,7 @@ int md_ipc_call(int dst_pid, uint16_t op, const uint32_t args[6],
     req.pid = delta_getpid();
     req.seq = (uint32_t)(delta_getpid() * 16 + (int)op);
     req.status = 0;
+    req.generation = 0u;
     for (i = 0; i < 6u; i++)
         req.v[i] = args ? args[i] : 0u;
     if (md_ipc_send_msg(dst_pid, MD_IPC_REQ_TYPE, &req) != 0)

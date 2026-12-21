@@ -459,3 +459,34 @@ int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
     drm_wm_invalidate_card();
     return 0;
 }
+
+int drm_kms_release_owner(int pid)
+{
+    uint32_t id;
+    int removed = 0;
+
+    if (pid <= 0 || !drm_kms_ready())
+        return 0;
+    /* If an owned FB is on scanout, first return scanout to console FB 1
+     * so that it can be destroyed and VRAM is released for the next
+     * compositor instance. */
+    for (id = 2u; id < DRM_MAX_FBS; id++) {
+        struct sys_drm_fb_info fi;
+        if (drm_kms_fb_info(0, id, &fi) && fi.owner == (uint32_t)pid &&
+            (fi.flags & DRM_FB_ACTIVE)) {
+            /* Console FB is always fb id 1 (DRM_CONSOLE_FB_ID). */
+            (void)drm_kms_flip(0, 1u, 0);
+            break;
+        }
+    }
+    for (id = 2u; id < DRM_MAX_FBS; id++) {
+        struct sys_drm_fb_info fi;
+        if (!drm_kms_fb_info(0, id, &fi))
+            continue;
+        if (fi.owner != (uint32_t)pid)
+            continue;
+        if (drm_kms_fb_destroy(0, id) == 0)
+            removed++;
+    }
+    return removed;
+}

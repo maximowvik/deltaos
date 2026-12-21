@@ -6,6 +6,7 @@
 #define METEORITD_HOST_TEST 1
 #include "system/meteoritd/meteoritd.h"
 #include "system/meteoritd/meteoritd_ipc.h"
+#include "system/meteoritd/meteoritd_policy.h"
 
 #define CHECK(cond, msg) do { \
     if (!(cond)) { \
@@ -256,7 +257,7 @@ static int test_modeset(void)
 static int test_ipc_codec(void)
 {
     md_ipc_msg_t m, out;
-    uint8_t buf[64];
+    uint8_t buf[MD_IPC_MAX_WIRE];
     unsigned len;
     memset(&m, 0, sizeof(m));
     m.magic = MD_IPC_MAGIC;
@@ -265,19 +266,198 @@ static int test_ipc_codec(void)
     m.pid = 42;
     m.seq = 7;
     m.status = -3;
+    m.generation = 0x12345678u;
+    m.damage_count = 1u;
+    m.damage[0][0] = -2; m.damage[0][1] = 3;
+    m.damage[0][2] = 10; m.damage[0][3] = 11;
     m.v[0] = 5; m.v[1] = 2; m.v[2] = 9; m.v[3] = 1; m.v[4] = 0x00100010u;
     len = md_ipc_encode(&m, buf, sizeof(buf));
-    CHECK(len > 0, "ipc encode");
+    CHECK(len == MD_IPC_WIRE_SIZE + MD_IPC_DAMAGE_WIRE, "ipc encode");
     CHECK(md_ipc_decode(buf, len, &out) == 0, "ipc decode");
     CHECK(out.magic == MD_IPC_MAGIC && out.kind == MD_IPC_KIND_REQ &&
           out.op == MD_OP_COMMIT && out.pid == 42 && out.seq == 7 &&
-          out.status == -3 && out.v[0] == 5 && out.v[4] == 0x00100010u,
+          out.status == -3 && out.generation == 0x12345678u &&
+          out.damage_count == 1u && out.damage[0][0] == -2 &&
+          out.v[0] == 5 && out.v[4] == 0x00100010u,
           "ipc roundtrip fields");
     buf[0] ^= 0xFFu;
     CHECK(md_ipc_decode(buf, len, &out) != 0, "bad ipc magic rejected");
     CHECK(md_ipc_encode(&m, buf, 10) == 0, "short ipc buffer rejected");
     m.magic = 1234;
     CHECK(md_ipc_encode(&m, buf, sizeof(buf)) == 0, "bad magic encode");
+    return 0;
+}
+
+static int test_policy_acl_lifecycle(void)
+{
+    md_compositor_t c;
+    md_buffer_t b;
+    uint32_t a = 0, b_id = 0, lost[MD_MAX_SURFACES];
+    uint32_t lost_count = 0;
+
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFF112233u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    md_set_generation(&c, 0xABC00001u);
+    CHECK(md_generation(&c) == 0xABC00001u, "set generation");
+    CHECK(md_policy_generation_allowed(MD_OP_PING, 0, 0xABC00001u),
+          "ping allowed with zero gen");
+    CHECK(md_policy_generation_allowed(MD_OP_GET_INFO, 0, 0xABC00001u),
+          "info allowed with zero gen");
+    CHECK(!md_policy_generation_allowed(MD_OP_COMMIT, 0, 0xABC00001u),
+          "commit requires generation");
+    CHECK(!md_policy_generation_allowed(MD_OP_COMMIT, 0xABC00000u, 0xABC00001u),
+          "old generation rejected");
+    CHECK(md_policy_generation_allowed(MD_OP_COMMIT, 0xABC00001u, 0xABC00001u),
+          "current generation accepted");
+    CHECK(md_surface_create(&c, 11, 32, 32, 0, MD_FMT_RGB, &a) == MD_OK,
+          "create owner A");
+    CHECK(md_surface_create(&c, 12, 32, 32, 0, MD_FMT_RGB, &b_id) == MD_OK,
+          "create owner B");
+    CHECK(md_policy_authorize(&c, 11, MD_OP_COMMIT, a, 11) == MD_OK,
+          "owner commit allowed");
+    CHECK(md_policy_authorize(&c, 12, MD_OP_COMMIT, a, 12) == MD_ERR_DENIED,
+          "foreign surface commit denied");
+    CHECK(md_policy_authorize(&c, 12, MD_OP_DESTROY_SURFACE, a, 12) ==
+          MD_ERR_DENIED, "foreign destroy denied");
+    CHECK(md_policy_authorize(&c, 12, MD_OP_COMMIT, a, 11) == MD_ERR_DENIED,
+          "spoofed pid denied");
+    CHECK(md_policy_authorize(&c, 12, MD_OP_PING, 0, 12) == MD_OK,
+          "public ping allowed");
+    CHECK(md_policy_authorize(&c, 12, MD_OP_COMMIT, 999, 12) ==
+          MD_ERR_NOT_FOUND, "missing surface rejected");
+    memset(&b, 0, sizeof(b));
+    b.pixels = g_px0; b.width = 32; b.height = 32; b.pitch = 128;
+    b.format = MD_FMT_RGB; b.size = 4096;
+    CHECK(attach_commit(&c, a, &b, 1, 0, 0) == MD_OK, "owner commit works");
+    CHECK(md_process_exit_ex(&c, 11, lost, MD_MAX_SURFACES, &lost_count) == 1 &&
+          lost_count == 1 && lost[0] == a && !md_surface_exists(&c, a),
+          "process exit reports lost surface");
+    CHECK(md_surface_exists(&c, b_id), "other owner surface survives");
+    CHECK(md_process_exit_ex(&c, 12, lost, MD_MAX_SURFACES, &lost_count) == 1 &&
+          lost_count == 1 && lost[0] == b_id,
+          "second owner cleanup");
+    return 0;
+}
+
+static int test_policy_rights_and_validation(void)
+{
+    md_compositor_t c;
+    uint32_t id = 0;
+    md_ipc_msg_t m;
+
+    memset(g_fb, 0, sizeof(g_fb));
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    md_set_generation(&c, 0xABC00002u);
+    CHECK(md_surface_create(&c, 21, 32, 32, 0, MD_FMT_RGB, &id) == MD_OK,
+          "create rights surface");
+    CHECK(md_policy_authorize(&c, 21, MD_OP_SET_TITLE, id, 21) == MD_OK,
+          "set title allowed with all rights");
+    md_surface_get(&c, id)->rights = MD_RIGHT_READ;
+    CHECK(md_policy_authorize(&c, 21, MD_OP_FENCE_WAIT, id, 21) == MD_OK,
+          "read right allows fence wait");
+    CHECK(md_policy_authorize(&c, 21, MD_OP_COMMIT, id, 21) == MD_ERR_DENIED,
+          "write right required for commit");
+    CHECK(md_policy_authorize(&c, 21, MD_OP_FRAME_DONE, id, 21) ==
+          MD_ERR_DENIED, "display right required for frame_done");
+    md_surface_get(&c, id)->rights = MD_RIGHT_WRITE;
+    CHECK(md_policy_authorize(&c, 21, MD_OP_COMMIT, id, 21) == MD_OK,
+          "write right allows commit");
+    md_surface_get(&c, id)->rights = MD_RIGHT_ALL;
+
+    memset(&m, 0, sizeof(m));
+    m.magic = MD_IPC_MAGIC;
+    m.kind = MD_IPC_KIND_REQ;
+    m.op = MD_OP_CREATE_SURFACE;
+    m.pid = 21;
+    m.generation = 0xABC00002u;
+    m.v[0] = 0; m.v[1] = 32; m.v[2] = 0; m.v[3] = 0;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "zero width rejected");
+    m.v[0] = 8193;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "too wide rejected");
+    m.v[0] = 32; m.v[2] = 0x80000000u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "unknown surface flags rejected");
+    m.v[2] = 0; m.v[3] = MD_FMT_ARGB + 1u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "unknown format rejected");
+    m.op = MD_OP_COMMIT;
+    m.v[0] = id; m.v[1] = 1; m.v[3] = MD_MAX_BUFFERS;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "buffer index out of range rejected");
+    m.v[3] = 0; m.damage_count = MD_IPC_MAX_DAMAGE + 1u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "too many damage rects rejected");
+    m.damage_count = 1u;
+    m.damage[0][0] = 0x7FFFFFF0; m.damage[0][1] = 0;
+    m.damage[0][2] = 100; m.damage[0][3] = 1;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "damage x+w overflow rejected");
+    m.damage[0][0] = 0; m.damage[0][1] = 0;
+    m.damage[0][2] = 10; m.damage[0][3] = 10;
+    CHECK(md_policy_validate_request(&m) == MD_OK,
+          "valid commit accepted");
+    m.flags = 1u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "unknown protocol flags rejected");
+    m.flags = 0u;
+    m.magic = 0u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "bad protocol magic rejected");
+
+    {
+        uint32_t ids[MD_MAX_SURFACES_PER_CLIENT];
+        uint32_t k;
+        for (k = 0u; k < MD_MAX_SURFACES_PER_CLIENT; k++) {
+            CHECK(md_surface_create(&c, 22, 16, 16, 0, MD_FMT_RGB,
+                                    &ids[k]) == MD_OK,
+                  "per-client surface quota create");
+        }
+        CHECK(md_surface_create(&c, 22, 16, 16, 0, MD_FMT_RGB,
+                                &id) == MD_ERR_NO_RESOURCES,
+              "per-client surface quota exceeded");
+        for (k = 0u; k < MD_MAX_SURFACES_PER_CLIENT; k++)
+            CHECK(md_surface_destroy(&c, ids[k]) == MD_OK,
+                  "quota cleanup");
+    }
+    return 0;
+}
+
+static int test_policy_fuzz_invalid_sequences(void)
+{
+    uint32_t seed = 0xC0FFEE01u;
+    unsigned i;
+    for (i = 0u; i < 512u; i++) {
+        md_ipc_msg_t m;
+        uint8_t buf[MD_IPC_MAX_WIRE + 8u];
+        int st;
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        memset(&m, 0, sizeof(m));
+        memset(buf, 0, sizeof(buf));
+        m.magic = (seed & 7u) ? MD_IPC_MAGIC : (seed ^ 0x1234u);
+        m.kind = (uint16_t)(seed & 3u);
+        m.op = (uint16_t)(seed >> 4);
+        m.pid = (int32_t)(seed >> 8);
+        m.generation = seed * 2654435761u;
+        m.flags = (seed >> 3) & 0xFFu;
+        m.damage_count = (seed >> 11) & 0x1Fu;
+        m.v[0] = seed ^ 0xA5A5A5A5u;
+        m.v[1] = (seed << 1) | 1u;
+        m.v[2] = (seed << 2) | 3u;
+        m.v[3] = (seed << 3) | 7u;
+        m.damage[0][0] = (int32_t)seed;
+        m.damage[0][1] = (int32_t)(seed ^ 0xFFFFu);
+        m.damage[0][2] = (int32_t)(seed >> 7);
+        m.damage[0][3] = (int32_t)(seed >> 9);
+        st = md_policy_validate_request(&m);
+        CHECK(st == MD_OK || st == MD_ERR_INVALID ||
+              st == MD_ERR_UNSUPPORTED,
+              "fuzz validator returns bounded status");
+        (void)md_ipc_encode(&m, buf, sizeof(buf));
+        (void)md_ipc_decode(buf, (unsigned)(i % sizeof(buf)), &m);
+    }
     return 0;
 }
 
@@ -290,6 +470,12 @@ int main(void)
     if (test_modeset() != 0)
         return 1;
     if (test_ipc_codec() != 0)
+        return 1;
+    if (test_policy_acl_lifecycle() != 0)
+        return 1;
+    if (test_policy_rights_and_validation() != 0)
+        return 1;
+    if (test_policy_fuzz_invalid_sequences() != 0)
         return 1;
     printf("METEORITD TEST: PASS\n");
     return 0;

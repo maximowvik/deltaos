@@ -38,6 +38,7 @@ static void ipc_yield(void)
 #include "heap.h"
 #include "sched.h"
 #include "physmem.h"
+#include "process.h"
 
 static uint64_t *ipc_shm_alloc_phys(uint32_t pages)
 {
@@ -192,6 +193,27 @@ int ipc_pipe_close_write(int id)
     return 0;
 }
 
+int ipc_pipe_dup(int id, int pipe_dir)
+{
+    ipc_pipe_t *p = pipe_lookup(id);
+
+    if (!p)
+        return -1;
+    if (pipe_dir == 1) {
+        if (p->readers >= 0x7FFFFFFF)
+            return -1;
+        p->readers++;
+        return 0;
+    }
+    if (pipe_dir == 2) {
+        if (p->writers >= 0x7FFFFFFF)
+            return -1;
+        p->writers++;
+        return 0;
+    }
+    return -1;
+}
+
 /* --- Signals ----------------------------------------------------------- */
 
 typedef struct ipc_sig_proc {
@@ -251,6 +273,17 @@ int ipc_signal_send(int pid, int sig)
     return 0;
 }
 
+int ipc_signal_get_handler(int pid, int sig, uint32_t *handler_out)
+{
+    ipc_sig_proc_t *p;
+    if (pid <= 0 || sig <= 0 || sig >= IPC_NSIG)
+        return -1;
+    p = sig_lookup(pid, 0);
+    if (handler_out)
+        *handler_out = p ? p->handlers[sig] : IPC_SIG_DFL;
+    return 0;
+}
+
 int ipc_signal_take(int pid, int *sig_out, uint32_t *handler_out)
 {
     ipc_sig_proc_t *p = sig_lookup(pid, 0);
@@ -280,6 +313,11 @@ void ipc_signal_deliver(int pid)
         if (handler > IPC_SIG_IGN) {
             void (*fn)(int) = (void (*)(int))(uintptr_t)handler;
             fn(sig);
+        } else if (handler == IPC_SIG_DFL &&
+                   (sig == IPC_SIGTERM || sig == 9) && pid > 1) {
+            proc_exit_current(128 + sig);
+            sched_exit_current();
+            return;
         }
 #else
         (void)sig;
@@ -586,6 +624,7 @@ int ipc_mq_send(int id, uint32_t type, const void *data, uint32_t len)
     m = &q->msgs[q->count];
     m->type = type;
     m->len = len;
+    m->sender_pid = 0;
     for (i = 0; i < len; i++)
         m->data[i] = src[i];
     for (; i < IPC_MSG_MAX; i++)
@@ -639,6 +678,17 @@ void ipc_mq_process_exit(int pid)
 
 /* --- Per-process mailboxes (TODO 1.8.2) -------------------------------- */
 
+static int32_t g_mail_exit_watcher;
+
+static int32_t mail_current_pid(void)
+{
+#ifdef IPC_HOST_TEST
+    return 0;
+#else
+    return (int32_t)proc_current_pid();
+#endif
+}
+
 static ipc_mail_t *mail_find(int pid, int create)
 {
     int free_idx = -1;
@@ -658,7 +708,8 @@ static ipc_mail_t *mail_find(int pid, int create)
     return &g_mails[free_idx];
 }
 
-int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len)
+int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
+                     uint32_t len, int32_t sender_pid)
 {
     ipc_mail_t *m;
     ipc_msg_t *slot;
@@ -673,6 +724,7 @@ int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len)
     slot = &m->msgs[m->count];
     slot->type = type;
     slot->len = len;
+    slot->sender_pid = sender_pid;
     for (i = 0; i < len; i++)
         slot->data[i] = src[i];
     for (; i < IPC_MSG_MAX; i++)
@@ -681,7 +733,13 @@ int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len)
     return 0;
 }
 
-int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out)
+int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len)
+{
+    return ipc_mail_send_ex(dst_pid, type, data, len, mail_current_pid());
+}
+
+int ipc_mail_recv_from(int pid, uint32_t type, ipc_msg_t *out,
+                       int32_t *sender_pid_out)
 {
     ipc_mail_t *m = mail_find(pid, 0);
     uint32_t i, j;
@@ -698,10 +756,47 @@ int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out)
     if (found < 0)
         return 0;
     *out = m->msgs[found];
+    if (sender_pid_out)
+        *sender_pid_out = m->msgs[found].sender_pid;
     for (j = (uint32_t)found; j + 1 < m->count; j++)
         m->msgs[j] = m->msgs[j + 1];
     m->count--;
     return 1;
+}
+
+int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out)
+{
+    return ipc_mail_recv_from(pid, type, out, 0);
+}
+
+int ipc_mail_watch_exit(int watcher_pid)
+{
+    if (watcher_pid <= 0) {
+        g_mail_exit_watcher = 0;
+        return 0;
+    }
+    if (g_mail_exit_watcher != 0 && g_mail_exit_watcher != watcher_pid)
+        return -1;
+    g_mail_exit_watcher = watcher_pid;
+    return 0;
+}
+
+void ipc_mail_notify_process_exit(int32_t pid, int32_t status)
+{
+    int32_t payload[2];
+
+    if (pid <= 0)
+        return;
+    if (g_mail_exit_watcher == pid) {
+        g_mail_exit_watcher = 0;
+        return;
+    }
+    if (g_mail_exit_watcher > 0) {
+        payload[0] = pid;
+        payload[1] = status;
+        (void)ipc_mail_send_ex(g_mail_exit_watcher, IPC_MAIL_TYPE_PROC_EXIT,
+                               payload, sizeof(payload), 0);
+    }
 }
 
 void ipc_mail_process_exit(int pid)
@@ -712,6 +807,8 @@ void ipc_mail_process_exit(int pid)
         m->pid = 0;
         m->count = 0;
     }
+    if (g_mail_exit_watcher == pid)
+        g_mail_exit_watcher = 0;
 }
 
 /* --- Общая инициализация/очистка --------------------------------------- */
@@ -743,6 +840,7 @@ void ipc_init(void)
         g_mails[i].pid = 0;
         g_mails[i].count = 0;
     }
+    g_mail_exit_watcher = 0;
 }
 
 void ipc_process_exit(int pid)

@@ -16,9 +16,19 @@
  * per-process mailbox DeltaIPC. */
 
 #define MD_MAX_SURFACES     16u
+#define MD_MAX_SURFACES_PER_CLIENT 8u
 #define MD_MAX_DAMAGE       16u
 #define MD_MAX_BUFFERS      3u
 #define MD_MAX_PENDING      2u
+#define MD_MAX_BUFFER_BYTES (32u * 1024u * 1024u)
+
+/* Права на поверхности/память (ACL). Владелец по умолчанию имеет все. */
+#define MD_RIGHT_READ       0x0001u
+#define MD_RIGHT_WRITE      0x0002u
+#define MD_RIGHT_DISPLAY    0x0004u
+#define MD_RIGHT_COMPUTE    0x0008u
+#define MD_RIGHT_ALL        (MD_RIGHT_READ | MD_RIGHT_WRITE | \
+                             MD_RIGHT_DISPLAY | MD_RIGHT_COMPUTE)
 
 #define MD_OK               0
 #define MD_ERR_INVALID     -1
@@ -28,6 +38,7 @@
 #define MD_ERR_QUEUE_FULL  -5
 #define MD_ERR_UNSUPPORTED -6
 #define MD_ERR_BUSY        -7
+#define MD_ERR_DENIED      -8
 
 /* Форматы пикселей буферов/экрана. */
 #define MD_FMT_RGB          0u  /* 0x00RRGGBB, little-endian B,G,R,X */
@@ -76,6 +87,7 @@ typedef struct md_surface {
     uint32_t width;
     uint32_t height;
     uint32_t flags;
+    uint32_t rights;       /* MD_RIGHT_* ACL владельца/поверхности */
     int32_t z;
     int visible;
     int minimized;
@@ -97,8 +109,8 @@ typedef struct md_surface {
     uint32_t pending_seq[MD_MAX_PENDING];
     uint32_t pending_count;
 
-    md_rect_t pending_damage[MD_MAX_DAMAGE];
-    uint32_t pending_damage_count;
+    md_rect_t pending_damage[MD_MAX_PENDING][MD_MAX_DAMAGE];
+    uint32_t pending_damage_count[MD_MAX_PENDING];
 } md_surface_t;
 
 typedef struct md_cursor {
@@ -181,6 +193,7 @@ void md_set_target(md_compositor_t *c, void *fb, uint32_t pitch,
                    uint32_t format);
 uint32_t md_generation(const md_compositor_t *c);
 void md_advance_generation(md_compositor_t *c);
+void md_set_generation(md_compositor_t *c, uint32_t generation);
 
 /* --- Scene graph / z-order / focus ------------------------------------ */
 
@@ -221,6 +234,8 @@ int md_frame_done(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
 uint32_t md_next_fence_id(md_compositor_t *c);
 uint32_t md_dropped_commits(const md_compositor_t *c);
 int md_process_exit(md_compositor_t *c, int32_t pid);
+int md_process_exit_ex(md_compositor_t *c, int32_t pid, uint32_t *lost_ids,
+                       uint32_t max_lost, uint32_t *lost_count);
 
 /* --- Damage rects ------------------------------------------------------ */
 

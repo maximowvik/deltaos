@@ -237,6 +237,8 @@
 #define SYS_DRV_EVENT_POLL           202 /* (struct sys_driver_event *) -> 1/0 */
 #define SYS_DRV_PKG_RESTART          203 /* (name) -> 0/-1; hot restart package driver */
 #define SYS_FIND_PROCESS             204 /* (const char *name) -> pid / 0; find live user process by basename */
+#define SYS_DELTA_IPC_RECV_FROM      205 /* (type, data, capacity, int32_t *sender) -> len / -1 */
+#define SYS_DELTA_IPC_WATCH_EXIT     206 /* (enable) -> 0 / -1; receive IPC_MAIL_TYPE_PROC_EXIT */
 
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are
