@@ -957,7 +957,7 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
         s->last_commit_seq = commit_seq;
         s->acquire_fence_id = acquire_fence_id;
 
-        first_frame = (s->display_seq == 0u && s->pending_count == 1u);
+        first_frame = (s->display_seq == 0u);
         {
             uint32_t n = damage_count;
             for (i = 0; i < n; i++) {
@@ -974,18 +974,17 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
                 if (s->pending_damage_count[slot] < MD_MAX_DAMAGE)
                     s->pending_damage[slot]
                         [s->pending_damage_count[slot]++] = sr;
-                if (s->visible && !s->minimized)
-                    md_damage_add(c, sr);
             }
         }
+        /* Полный кадр только для первого кадра (в т.ч. после resize) или
+         * явного COMмита без damage; частичный damage сохраняется как есть
+         * и попадёт в композит в md_apply_pending_commits(). */
         if (first_frame || damage_count == 0u) {
             md_rect_t full = md_surface_rect(s);
             md_surface_clip_rect(s, &full);
             if (!md_rect_empty(&full)) {
                 s->pending_damage_count[slot] = 1u;
                 s->pending_damage[slot][0] = full;
-                if (s->visible && !s->minimized)
-                    md_damage_add(c, full);
             }
         }
     }
@@ -1244,10 +1243,34 @@ static void md_draw_cursor(md_compositor_t *c, md_rect_t clip)
 static void md_draw_rect(md_compositor_t *c, md_rect_t r)
 {
     uint32_t i, j;
+    uint32_t start = 0u;
+    int occluded = 0;
     md_rect_t screen = {0, 0, c->width, c->height};
     if (!c->fb || !md_rect_intersect(&r, &screen, &r))
         return;
-    {
+    /* One-level occlusion: непрозрачное масштабированное 1:1 RGB/BGR-окно,
+     * покрывающее весь damage rect, скрывает всё под собой. Начинаем
+     * обход с него и не заливаем фон/нижние окна. */
+    for (j = c->order_count; j > 0u; j--) {
+        md_surface_t *s = md_surface_find(c, c->order[j - 1u]);
+        if (!s || !s->visible || s->minimized ||
+            s->current_buffer >= s->buffer_count)
+            continue;
+        if (s->buffers[s->current_buffer].width != s->width ||
+            s->buffers[s->current_buffer].height != s->height)
+            continue;
+        if (s->buffers[s->current_buffer].format != MD_FMT_RGB &&
+            s->buffers[s->current_buffer].format != MD_FMT_BGR)
+            continue;
+        if (s->x <= r.x && s->y <= r.y &&
+            (int64_t)s->x + s->width >= (int64_t)r.x + r.w &&
+            (int64_t)s->y + s->height >= (int64_t)r.y + r.h) {
+            start = j - 1u;
+            occluded = 1;
+            break;
+        }
+    }
+    if (!occluded) {
         uint32_t bg = c->background;
         uint32_t raw = (c->format == MD_FMT_BGR) ?
             (0xFF000000u | ((bg & 0xFFu) << 16) |
@@ -1273,37 +1296,18 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
                 dst[i] = raw;
         }
     }
-    {
-        uint32_t start = 0u;
-        /* One-level occlusion: opaque unscaled RGB/BGR window covering the
-         * whole damage rect hides everything below it.  Find the topmost
-         * such surface and start bottom-up drawing from it. */
-        for (j = c->order_count; j > 0u; j--) {
-            md_surface_t *s = md_surface_find(c, c->order[j - 1u]);
-            if (!s || !s->visible || s->minimized ||
-                s->current_buffer >= s->buffer_count)
-                continue;
-            if (s->buffers[s->current_buffer].width != s->width ||
-                s->buffers[s->current_buffer].height != s->height)
-                continue;
-            if (s->buffers[s->current_buffer].format != MD_FMT_RGB &&
-                s->buffers[s->current_buffer].format != MD_FMT_BGR)
-                continue;
-            if (s->x <= r.x && s->y <= r.y &&
-                (int64_t)s->x + s->width >= (int64_t)r.x + r.w &&
-                (int64_t)s->y + s->height >= (int64_t)r.y + r.h) {
-                start = j - 1u;
-                break;
-            }
-        }
-        for (j = start; j < c->order_count; j++) {
-            md_surface_t *s = md_surface_find(c, c->order[j]);
-            if (s)
-                md_draw_surface(c, s, r);
-        }
+    for (j = start; j < c->order_count; j++) {
+        md_surface_t *s = md_surface_find(c, c->order[j]);
+        if (s)
+            md_draw_surface(c, s, r);
     }
     md_draw_cursor(c, r);
     (void)i;
+}
+
+uint32_t md_full_frame_fallbacks(const md_compositor_t *c)
+{
+    return c ? c->full_frame_fallbacks : 0u;
 }
 
 int md_apply_pending_commits(md_compositor_t *c)
@@ -1359,7 +1363,6 @@ int md_compose_rect(md_compositor_t *c, md_rect_t rect)
     screen = (md_rect_t){0, 0, c->width, c->height};
     if (!md_rect_intersect(&rect, &screen, &clipped))
         return MD_OK;
-    (void)md_apply_pending_commits(c);
     md_draw_rect(c, clipped);
     c->last_compose_rects = 1u;
     c->composed_rects++;
@@ -1373,7 +1376,6 @@ int md_compose(md_compositor_t *c)
     uint32_t i, n;
     if (!c || !c->fb)
         return MD_ERR_INVALID;
-    (void)md_apply_pending_commits(c);
     if (c->damage_full) {
         md_rect_t full = {0, 0, c->width, c->height};
         md_draw_rect(c, full);
@@ -1602,6 +1604,7 @@ int md_selftest(void *scratch, uint32_t scratch_size)
         return -6;
     md_surface_move(&c, a, 4, 4);
     md_surface_move(&c, b, 12, 12);
+    (void)md_apply_pending_commits(&c);
     (void)md_compose(&c);
     if (md_surface_get(&c, a)->display_seq != 1u ||
         md_surface_get(&c, b)->display_seq != 1u)
@@ -1619,6 +1622,7 @@ int md_selftest(void *scratch, uint32_t scratch_size)
     /* Z-order: верхняя b получает ввод в точке перекрытия. */
     md_surface_move(&c, a, 0, 0);
     md_surface_move(&c, b, 8, 8);
+    (void)md_apply_pending_commits(&c);
     (void)md_compose(&c);
     if (md_surface_at(&c, 10, 10) != b)
         return -11;

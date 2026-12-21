@@ -30,9 +30,15 @@ static uint32_t g_fb_id_b;
 static void *g_fb_map_b;
 static int g_fb_double;
 static int g_fb_front;
-static md_rect_t g_prev_dmg[MD_MAX_DAMAGE];
-static uint32_t g_prev_dmg_count;
-static int g_prev_full;
+/* Retained damage двойной буферизации: damage, накопленный для каждого
+ * выходного FB-буфера, пока он не был текущим front. Позволяет
+ * перерисовывать только его область вместо побайтового копирования
+ * предыдущего damage front→back. */
+static md_rect_t g_ret_dmg[2][MD_MAX_DAMAGE];
+static uint32_t g_ret_count[2];
+static int g_ret_full[2];
+static int g_fb_valid[2];
+static uint32_t g_fb_age[2];
 static uint32_t g_lease_gen;
 static uint32_t g_prev_fb;
 static uint32_t g_card_w;
@@ -145,6 +151,49 @@ static uint32_t md_fmt_from_drm(uint32_t fmt)
     return fmt == 1u ? MD_FMT_BGR : MD_FMT_RGB;
 }
 
+static void md_retained_reset(void)
+{
+    int b;
+    for (b = 0; b < 2; b++) {
+        g_ret_count[b] = 0u;
+        g_ret_full[b] = 0;
+        g_fb_valid[b] = 0;
+        g_fb_age[b] = 0u;
+    }
+}
+
+static void md_retained_add(int fb, md_rect_t r)
+{
+    uint32_t k;
+    if (r.w == 0u || r.h == 0u)
+        return;
+    if (g_ret_full[fb])
+        return;
+    for (k = 0u; k < g_ret_count[fb]; k++) {
+        md_rect_t *a = &g_ret_dmg[fb][k];
+        int32_t x0 = a->x < r.x ? a->x : r.x;
+        int32_t y0 = a->y < r.y ? a->y : r.y;
+        int32_t ax1 = a->x + (int32_t)a->w;
+        int32_t ay1 = a->y + (int32_t)a->h;
+        int32_t bx1 = r.x + (int32_t)r.w;
+        int32_t by1 = r.y + (int32_t)r.h;
+        int32_t x1 = ax1 > bx1 ? ax1 : bx1;
+        int32_t y1 = ay1 > by1 ? ay1 : by1;
+        if (a->x < bx1 && r.x < ax1 && a->y < by1 && r.y < ay1) {
+            a->x = x0; a->y = y0;
+            a->w = (uint32_t)(x1 - x0);
+            a->h = (uint32_t)(y1 - y0);
+            return;
+        }
+    }
+    if (g_ret_count[fb] >= MD_MAX_DAMAGE) {
+        g_ret_full[fb] = 1;
+        g_ret_count[fb] = 0u;
+        return;
+    }
+    g_ret_dmg[fb][g_ret_count[fb]++] = r;
+}
+
 static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
                        uint32_t *out_format)
 {
@@ -180,8 +229,7 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
             goto fail;
     }
     g_fb_front = 0;
-    g_prev_dmg_count = 0;
-    g_prev_full = 1;
+    md_retained_reset();
     g_card_w = info.width;
     g_card_h = info.height;
     g_card_pitch = fi.pitch;
@@ -240,8 +288,7 @@ static void md_drm_close(void)
     }
     g_drm_active = 0;
     g_fb_front = 0;
-    g_prev_dmg_count = 0;
-    g_prev_full = 0;
+    md_retained_reset();
 }
 
 static int md_drm_flip_to(uint32_t fb_id)
@@ -267,46 +314,22 @@ static int md_drm_flip(void)
     return md_drm_flip_to(g_fb_front ? g_fb_id_b : g_fb_id);
 }
 
-static void md_copy_fb_rect(void *dst, const void *src, const md_rect_t *r)
-{
-    int32_t x0, y0, x1, y1, x, y;
-
-    if (!dst || !src || !r || g_comp.width == 0 || g_comp.height == 0)
-        return;
-    x0 = r->x;
-    y0 = r->y;
-    x1 = x0 + (int32_t)r->w;
-    y1 = y0 + (int32_t)r->h;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > (int32_t)g_comp.width) x1 = (int32_t)g_comp.width;
-    if (y1 > (int32_t)g_comp.height) y1 = (int32_t)g_comp.height;
-    if (x1 <= x0 || y1 <= y0)
-        return;
-    for (y = y0; y < y1; y++) {
-        uint32_t *d = (uint32_t *)((uint8_t *)dst +
-                                   (uint64_t)(uint32_t)y * g_card_pitch) + x0;
-        const uint32_t *s = (const uint32_t *)((const uint8_t *)src +
-                                   (uint64_t)(uint32_t)y * g_card_pitch) + x0;
-        for (x = x0; x < x1; x++)
-            *d++ = *s++;
-    }
-}
-
-/* Кадр композитора в режиме double buffering: копируем в back-буфер
- * прошлый damage из front, рисуем новый damage в back и переключаем
- * scanout только после полной отрисовки. Так scanout никогда не
- * модифицируется во время сканирования (без tearing/мерцания). */
+/* Кадр композитора в режиме double buffering (retained damage): не
+ * копируем пиксели front→back, а храним для каждого FB накопленный
+ * damage с прошлого показа и перерисовываем только его области из
+ * scene graph (плюс новый damage). При неинициализированном/устаревшем
+ * буфере — полный кадр с явным счётчиком full_frame_fallbacks. */
 static int md_server_present(void)
 {
     md_rect_t cur[MD_MAX_DAMAGE];
     uint32_t cur_count = 0, i, dcount;
-    int full, back;
+    int full, back, other, fallback_full = 0;
     uint32_t back_id;
-    void *front_map, *back_map;
+    void *back_map;
 
     if (!g_drm_active || !g_comp.fb)
         return 0;
+    (void)md_apply_pending_commits(&g_comp);
     if (!g_fb_double || !g_fb_map_b) {
         if (md_compose(&g_comp) == 1) {
             md_drm_flip();
@@ -314,7 +337,6 @@ static int md_server_present(void)
         }
         return 0;
     }
-    (void)md_apply_pending_commits(&g_comp);
     full = md_damage_full(&g_comp);
     dcount = md_damage_count(&g_comp);
     if (!full && dcount == 0u)
@@ -328,31 +350,50 @@ static int md_server_present(void)
         }
     }
     back = 1 - g_fb_front;
+    other = 1 - back;
     back_id = back ? g_fb_id_b : g_fb_id;
-    front_map = g_fb_front ? g_fb_map_b : g_fb_map;
     back_map = back ? g_fb_map_b : g_fb_map;
+
     if (!full) {
-        if (g_prev_full) {
-            md_rect_t all = {0, 0, g_comp.width, g_comp.height};
-            md_copy_fb_rect(back_map, front_map, &all);
-        } else {
-            for (i = 0; i < g_prev_dmg_count; i++)
-                md_copy_fb_rect(back_map, front_map, &g_prev_dmg[i]);
+        if (!g_fb_valid[back] || g_ret_full[back] ||
+            g_fb_age[back] > 2u ||
+            g_ret_count[back] + cur_count > MD_MAX_DAMAGE) {
+            fallback_full = 1;
         }
+    }
+    if (fallback_full) {
+        g_comp.full_frame_fallbacks++;
+        md_damage_reset(&g_comp);
+        g_comp.damage_full = 1;
+    } else if (!full) {
+        for (i = 0; i < g_ret_count[back]; i++)
+            (void)md_damage_add(&g_comp, g_ret_dmg[back][i]);
+        g_ret_count[back] = 0u;
     }
     md_set_target(&g_comp, back_map, g_card_pitch, g_card_format);
     if (md_compose(&g_comp) != 1)
         return 0;
     md_drm_flip_to(back_id);
     g_fb_front = back;
-    if (full) {
-        g_prev_full = 1;
-        g_prev_dmg_count = 0;
+    g_ret_count[back] = 0u;
+    g_ret_full[back] = 0;
+    g_fb_valid[back] = 1;
+    g_fb_age[back] = 0u;
+    g_fb_age[other]++;
+    if (full || fallback_full) {
+        if (!g_fb_valid[other]) {
+            g_ret_full[other] = 1;
+            g_ret_count[other] = 0u;
+        } else if (full) {
+            g_ret_full[other] = 1;
+            g_ret_count[other] = 0u;
+        } else {
+            for (i = 0; i < cur_count; i++)
+                md_retained_add(other, cur[i]);
+        }
     } else {
-        g_prev_full = 0;
-        g_prev_dmg_count = cur_count;
         for (i = 0; i < cur_count; i++)
-            g_prev_dmg[i] = cur[i];
+            md_retained_add(other, cur[i]);
     }
     return 1;
 }
@@ -505,6 +546,7 @@ static int md_run_scene(int with_drm, int verbose)
         }
         md_pointer_move(&g_comp, 130, 100, 0u, &ev);
     }
+    (void)md_apply_pending_commits(&g_comp);
     if (with_drm) {
         if (md_compose(&g_comp) != 1) {
             md_log("METEORITD SCENE: FAIL compose\n");
@@ -515,6 +557,7 @@ static int md_run_scene(int with_drm, int verbose)
         /* Переместим окно, соберём damage и отрисуем ещё кадр. */
         md_surface_move(&g_comp, 2u, 150, 104);
         md_damage_add(&g_comp, (md_rect_t){140, 100, 260, 180});
+        (void)md_apply_pending_commits(&g_comp);
         if (md_compose(&g_comp) != 1)
             md_log("METEORITD SCENE: FAIL compose2\n");
         md_drm_flip();
@@ -522,6 +565,7 @@ static int md_run_scene(int with_drm, int verbose)
         if (verbose)
             md_log("METEORITD SCENE: PASS windows=3 zorder=ok damage=ok focus=ok grab=ok\n");
     } else {
+        (void)md_apply_pending_commits(&g_comp);
         md_compose(&g_comp);
         if (verbose)
             md_log("METEORITD SCENE: PASS windows=3 zorder=ok damage=ok focus=ok grab=ok offscreen\n");
@@ -558,6 +602,7 @@ static int md_test_modeset(void)
         md_drm_close();
         return -1;
     }
+    (void)md_apply_pending_commits(&g_comp);
     md_compose(&g_comp);
     md_drm_flip();
 
@@ -803,6 +848,7 @@ static int md_run_mem_test(void)
     }
     if (md_surface_commit(&g_comp, sid, 1u, 0u, (uint32_t)idx, 0, 0u) !=
             MD_OK ||
+        md_apply_pending_commits(&g_comp) != 1 ||
         md_compose(&g_comp) != 1) {
         md_log("METEORITD MEM: FAIL compose\n");
         md_drm_close();
@@ -916,8 +962,7 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     g_fb_id_b = new_id_b;
     g_fb_map_b = new_map_b;
     g_fb_front = 0;
-    g_prev_full = 1;
-    g_prev_dmg_count = 0;
+    md_retained_reset();
     g_card_w = info.width;
     g_card_h = info.height;
     g_card_pitch = fi.pitch;
@@ -1273,9 +1318,13 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         st = md_surface_move(&g_comp, req->v[0], (int32_t)req->v[1],
                              (int32_t)req->v[2]);
         break;
-    case MD_OP_RESIZE:
+    case MD_OP_RESIZE: {
+        md_surface_t *rs = md_surface_get(&g_comp, req->v[0]);
+        if (rs)
+            md_detach_surface_buffers(rs);
         st = md_surface_resize(&g_comp, req->v[0], req->v[1], req->v[2]);
         break;
+    }
     case MD_OP_MINIMIZE:
         st = md_surface_minimize(&g_comp, req->v[0], req->v[1] ? 1 : 0);
         break;

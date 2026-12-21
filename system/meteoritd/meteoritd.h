@@ -175,6 +175,7 @@ typedef struct md_compositor {
     uint32_t dropped_commits;
     uint32_t dropped_events;
     uint32_t evicted_surfaces;
+    uint32_t full_frame_fallbacks; /* retained damage → full frame fallback */
     uint32_t composed_frames;
     uint32_t composed_rects;
     uint32_t last_compose_rects;
@@ -247,6 +248,7 @@ uint32_t md_buffer_age(const md_compositor_t *c, uint32_t id,
 uint32_t md_dropped_commits(const md_compositor_t *c);
 uint32_t md_dropped_events(const md_compositor_t *c);
 uint32_t md_evicted_surfaces(const md_compositor_t *c);
+uint32_t md_full_frame_fallbacks(const md_compositor_t *c);
 int md_process_exit(md_compositor_t *c, int32_t pid);
 int md_process_exit_ex(md_compositor_t *c, int32_t pid, uint32_t *lost_ids,
                        uint32_t max_lost, uint32_t *lost_count);

@@ -71,6 +71,7 @@ static int test_scene_zorder_damage(void)
     CHECK(md_surface_at(&c, 24, 24) == b, "top surface B at overlap");
     CHECK(md_surface_at(&c, 5, 5) == a, "surface A outside overlap");
     CHECK(md_surface_at(&c, 100, 100) == 0, "empty desktop");
+    CHECK(md_apply_pending_commits(&c) == 2, "apply pending surfaces");
     CHECK(md_compose(&c) == 1, "first compose draws");
     /* Пиксели после композитинга (B поверх A в (24,24), A левее). */
     CHECK((g_fb[24 * 128 + 24] & 0xFFFFFFu) == 0x00FF00u, "pixel B green at overlap");
@@ -82,12 +83,14 @@ static int test_scene_zorder_damage(void)
     dmg[0] = (md_rect_t){0, 0, 10, 10};
     dmg[1] = (md_rect_t){20, 20, 10, 10};
     CHECK(attach_commit(&c, a, &b0, 2, dmg, 2) == MD_OK, "commit with damage");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply damage frame");
     CHECK(md_damage_count(&c) == 2, "two separate damage rects");
     /* Пересекающийся прямоугольник объединяется. */
     md_damage_reset(&c);
     dmg[0] = (md_rect_t){0, 0, 10, 10};
     dmg[1] = (md_rect_t){5, 5, 10, 10};
     CHECK(attach_commit(&c, a, &b0, 3, dmg, 2) == MD_OK, "overlap damage");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply overlap frame");
     CHECK(md_damage_count(&c) == 1, "overlap merged into one rect");
     CHECK(md_damage_get(&c, 0, &out) == MD_OK && out.w == 15 && out.h == 15,
           "merged damage bounds");
@@ -165,12 +168,15 @@ static int test_buffers_backpressure_grab_cursor(void)
     CHECK(md_surface_commit(&c, id, 3, 0, 2, 0, 0) == MD_ERR_QUEUE_FULL,
           "third queued commit rejected deterministically");
     CHECK(md_dropped_commits(&c) == 1, "rejected commit counted");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply first pending");
     CHECK(md_compose(&c) == 1, "compose");
     CHECK(md_surface_get(&c, id)->display_seq == 1, "next frame is seq 1");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply second pending");
     CHECK(md_compose(&c) == 1, "compose second");
     CHECK(md_surface_get(&c, id)->display_seq == 2, "then seq 2");
     CHECK(md_surface_commit(&c, id, 3, 0, 2, 0, 0) == MD_OK,
           "commit accepted after pending drained");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply third pending");
     CHECK(md_compose(&c) == 1, "compose third");
     CHECK(md_surface_get(&c, id)->display_seq == 3, "then seq 3");
     {
@@ -240,6 +246,7 @@ static int test_modeset(void)
     b.pixels = g_px0; b.width = 32; b.height = 32; b.pitch = 128;
     b.format = MD_FMT_RGB; b.size = 4096;
     CHECK(attach_commit(&c, id, &b, 1, 0, 0) == MD_OK, "commit");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply old mode");
     CHECK(md_compose(&c) == 1, "compose old mode");
     CHECK(md_modeset_prepare(&c, 64, 64, 64 * 4, MD_FMT_RGB, fb2) == MD_OK,
           "modeset prepare");
