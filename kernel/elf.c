@@ -23,28 +23,16 @@
 #define ELF_FILE_CAP    0x200000u /* 2 MiB */
 
 /* Command-line tail forwarded to the user program (the shell parses the
- * "<program.elf> <args>" line). The current contract keeps `arg` as the
- * physical drive number passed in EBX; any remaining words after the
- * program name that are not a device argument are stored here and made
- * available to the program via SYS_GET_ARGS. Only one program runs at a
- * time, so a single static buffer is enough. */
-#define ELF_ARGS_CAP 128
-static char elf_args[ELF_ARGS_CAP];
-
+ * "<program.elf> <args>" line). The args are stored per process in
+ * kernel/process.c; spawn copies them into the child before it starts. */
 void elf_set_prog_args(const char *s)
 {
-    unsigned i = 0;
-    if (!s) s = "";
-    while (s[i] && i + 1 < ELF_ARGS_CAP) {
-        elf_args[i] = s[i];
-        ++i;
-    }
-    elf_args[i] = '\0';
+    (void)proc_set_prog_args(proc_current_pid(), s);
 }
 
 const char *elf_get_prog_args(void)
 {
-    return elf_args;
+    return proc_get_prog_args(proc_current_pid());
 }
 
 void elf_reserve_memory(void)

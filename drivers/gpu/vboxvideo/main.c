@@ -1,4 +1,5 @@
 #include "driver_entry.h"
+#include "gpu/gpu_driver.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -21,6 +22,16 @@
 #define VBOXVIDEO_MAX_HEIGHT       1200u
 #define VBOXVIDEO_DEFAULT_WIDTH    1280u
 #define VBOXVIDEO_DEFAULT_HEIGHT   1024u
+
+static const gpu_driver_desc_t g_vboxvideo_gpu_desc = {
+    GPU_DRIVER_ABI_VERSION, "vboxvideo", "1.0.0", "drm_kms",
+    VBOXVIDEO_VENDOR, VBOXVIDEO_DEVICE,
+    VBOXVIDEO_MAX_WIDTH, VBOXVIDEO_MAX_HEIGHT,
+    GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
+    GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
+    GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_HOTPLUG |
+    GPU_DRIVER_CAP_MMIO | GPU_DRIVER_CAP_VBE
+};
 
 #define VBOXGUEST_VENDOR            0x80EEu
 #define VBOXGUEST_DEVICE            0xCAFEu
@@ -258,6 +269,8 @@ static int vboxvideo_init(unsigned arg)
     char *p;
 
     (void)arg;
+    if (!gpu_driver_desc_valid(&g_vboxvideo_gpu_desc))
+        return 1;
     pci = delta_drv_pci_find(VBOXVIDEO_VENDOR, VBOXVIDEO_DEVICE);
     if (pci < 0) {
         delta_serial_print("VBOXVIDEO: device not present\n");
@@ -371,6 +384,10 @@ static int vboxvideo_init(unsigned arg)
     p = append_hex32(p, (uint32_t)fb_phys);
     p = append_str(p, " vram=0x");
     p = append_hex32(p, vram);
+    p = append_str(p, " abi=");
+    p = append_uint(p, g_vboxvideo_gpu_desc.abi_version);
+    p = append_str(p, " caps=0x");
+    p = append_hex32(p, g_vboxvideo_gpu_desc.caps);
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);

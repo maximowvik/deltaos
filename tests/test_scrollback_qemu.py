@@ -69,27 +69,38 @@ def run(directory):
                 guest.type_command("help")
 
             base = console_region(guest.screenshot())
+
+            def wait_until_changed(old, timeout=15.0):
+                until = time.monotonic() + timeout * SCALE
+                cur = console_region(guest.screenshot())
+                while cur == old and time.monotonic() < until:
+                    time.sleep(0.1 * SCALE)
+                    cur = console_region(guest.screenshot())
+                return cur
+
             guest.key("pgup")
-            time.sleep(0.25 * SCALE)
-            up1 = console_region(guest.screenshot())
+            up1 = wait_until_changed(base)
             check(up1 != base, "PageUp did not scroll the console view")
 
             guest.key("pgup")
-            time.sleep(0.25 * SCALE)
-            up2 = console_region(guest.screenshot())
+            up2 = wait_until_changed(up1)
             check(up2 != up1, "second PageUp did not scroll further")
 
             for _ in range(4):
                 guest.key("pgdn")
-                time.sleep(0.12 * SCALE)
+                time.sleep(0.08 * SCALE)
+            until = time.monotonic() + 15.0 * SCALE
             back = console_region(guest.screenshot())
+            while back != base and time.monotonic() < until:
+                time.sleep(0.1 * SCALE)
+                back = console_region(guest.screenshot())
             check(back == base,
                   "PageDown did not restore the live console view")
 
             # Typing while scrolled returns to the live view so the command
             # output and new prompt are visible.
             guest.key("pgup")
-            time.sleep(0.2 * SCALE)
+            wait_until_changed(base)
             out = guest.type_command("date +%F")
             check(b"2026-12-15\n" in out,
                   f"command while scrolled did not execute: {out!r}")

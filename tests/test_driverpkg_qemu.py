@@ -6,7 +6,7 @@ Scenarios:
     built-in kernel drivers only;
   * valid package: qemu-vga + okdrv (разрешён в /etc/drivers.conf) loaded
     at boot; отсутствующие устройства пропускаются; okdrv виден через
-    `drivers` (count=22) и /system/delta-driver.elf;
+    `drivers` (count=23) и /system/delta-driver.elf;
   * legacy package: manifest.json (без driver_manifest.json) загружается
     как fallback;
   * dependency package: depdrv (deps: [okdrv]) загружается после okdrv,
@@ -157,7 +157,7 @@ def scenario_valid(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=23" in out,
+        check(b"DRIVERS: count=24" in out,
               f"system+test packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"okdrv metadata/state missing: {out!r}")
@@ -244,7 +244,7 @@ def scenario_dependency(directory, base, pkgs):
         check(data.index(b"OKDRV ready") < data.index(b"DEPDRV ready"),
               "okdrv must be loaded before depdrv")
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=24" in out,
+        check(b"DRIVERS: count=25" in out,
               f"dependency packages not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out and
               b"depdrv 1.0.0 type=0 state=RUNNING" in out,
@@ -324,7 +324,7 @@ def scenario_legacy(directory, base, pkgs):
         guest.wait_for(rb"OKDRV ready", seconds=90)
         guest.wait_for(PROMPT, seconds=90)
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=23" in out,
+        check(b"DRIVERS: count=24" in out,
               f"legacy manifest package not reported: {out!r}")
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"legacy manifest metadata/state missing: {out!r}")

@@ -403,6 +403,7 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_YIELD:
     case SYS_WRITE_SERIAL:
     case SYS_GET_ARGS:
+    case SYS_FILE_READ:
     case SYS_DELTA_IPC_SEND:
     case SYS_DELTA_IPC_RECV:
     case SYS_DRV_PCI_FIND:

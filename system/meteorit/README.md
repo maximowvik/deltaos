@@ -138,3 +138,14 @@ freestanding ОС без libc/POSIX/pthread/dlopen и без LLVM, тогда к
   `screendump`.
 * `make test-shell-gl-qemu` — OpenGL-рендер shell через Meteorit/DRM.
 * `make test-iso-qemu` — наличие и доступность `/system/meteorit` в ISO.
+
+## Compute-каркасы (этап 7)
+
+- `include/meteorit/delta_compute.h`, `include/meteorit/vulkan.h`,
+  `include/meteorit/opencl.h`, `src/compute.c` — DeltaCompute поверх
+  `DeltaMemObject`: буферы, очередь `cmd_queue`, fences; Vulkan и OpenCL
+  каркасы используют единые объекты памяти.
+- Шина `programs/common/meteorit_bus.*` содержит fast-path
+  `MBUS_MSG_COMPUTE_SUBMIT/DONE` и control-plane `org.deltaos.Compute`
+  (`Submit`, `WaitFence`, `GetInfo`).
+- Host-тест: `make test-meteorit-compute`.

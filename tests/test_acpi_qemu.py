@@ -98,7 +98,7 @@ def run(directory):
             out = guest.type_command("/programs/debug/testmenu.elf drivers")
             check(b"acpi 1.0.0" in out and b"state=RUNNING" in out,
                   f"external acpi driver not RUNNING: {out!r}")
-            check(b"DRIVERS: count=22" in out,
+            check(b"DRIVERS: count=23" in out,
                   f"system package count mismatch: {out!r}")
             dmesg = guest.type_command("/programs/debug/testmenu.elf dmesg")
             check(b"external driver claimed" in dmesg,

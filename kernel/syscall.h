@@ -426,6 +426,8 @@ struct sys_screen_snapshot {
 #define DRM_CAP_MODESET              1u
 #define DRM_CAP_PAGE_FLIP            2u
 #define DRM_CAP_MAP_FB               4u
+#define DRM_CAP_LEASE                8u
+#define DRM_CAP_FENCE                16u
 #define DRM_FB_SCANOUT               1u
 #define DRM_FB_ACTIVE                2u
 

@@ -140,9 +140,14 @@ uint32_t input_keycode_from_delta(int key)
     if (key <= 0)
         return 0;
     if (key >= 'a' && key <= 'z')
-        return INPUT_KEY_A + (uint32_t)(key - 'a');
-    if (key >= 'A' && key <= 'Z')
-        return INPUT_KEY_A + (uint32_t)(key - 'A');
+        key = key - 'a' + 'A';
+    if (key >= 'A' && key <= 'Z') {
+        static const uint8_t letter_codes[26] = {
+            30u, 48u, 46u, 32u, 18u, 33u, 34u, 35u, 23u, 36u, 37u, 38u, 50u,
+            49u, 24u, 25u, 16u, 19u, 31u, 20u, 22u, 47u, 17u, 45u, 21u, 44u
+        };
+        return letter_codes[key - 'A'];
+    }
     if (key >= '1' && key <= '9')
         return INPUT_KEY_1 + (uint32_t)(key - '1');
     if (key == '0')

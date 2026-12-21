@@ -12,6 +12,7 @@
  *     операция, требующая привилегий ядра. */
 
 #include "drm.h"
+#include "rescue.h"
 #include "meteorit_perf.h"
 #include "boot/bootinfo.h"
 #include "drivers/video/vga.h"
@@ -132,6 +133,7 @@ void drm_kms_init(void)
         return;
     }
     g_drm_ready = 1;
+    vga_set_fallback_com1(0);
     {
         struct sys_drm_info info;
         if (drm_kms_info(0, &info))
@@ -169,20 +171,29 @@ void drm_kms_fallback_standard(void)
     static int fallback_logged;
     g_drm_ready = 0;
     drm_wm_init();
-    if (bi->magic == BOOTINFO_MAGIC &&
-        (bi->fb.addr != 0 || bi->fb_addr_hi != 0) &&
-        bi->fb.width != 0 && bi->fb.height != 0 && bi->fb.pitch != 0 &&
-        (bi->fb.bpp == 8u || bi->fb.bpp == 32u)) {
-        uint64_t addr = (uint64_t)bi->fb.addr |
-                        ((uint64_t)bi->fb_addr_hi << 32);
-        vga_init_framebuffer(addr, bi->fb.pitch, bi->fb.width,
-                             bi->fb.height, bi->fb.bpp, bi->fb_format);
-        status_init();
+    if (rescue_enabled()) {
+        vga_set_fallback_com1(0);
+        if (bi->magic == BOOTINFO_MAGIC &&
+            (bi->fb.addr != 0 || bi->fb_addr_hi != 0) &&
+            bi->fb.width != 0 && bi->fb.height != 0 && bi->fb.pitch != 0 &&
+            (bi->fb.bpp == 8u || bi->fb.bpp == 32u)) {
+            uint64_t addr = (uint64_t)bi->fb.addr |
+                            ((uint64_t)bi->fb_addr_hi << 32);
+            vga_init_framebuffer(addr, bi->fb.pitch, bi->fb.width,
+                                 bi->fb.height, bi->fb.bpp, bi->fb_format);
+            status_init();
+        }
+    } else {
+        vga_set_fallback_com1(1);
     }
     if (!fallback_logged) {
         fallback_logged = 1;
-        klog_print(KLOG_WARNING,
-                   "[drm] DRM unavailable: standard VGA framebuffer console active\n");
+        if (rescue_enabled())
+            klog_print(KLOG_WARNING,
+                       "[drm] DRM unavailable: rescue VGA framebuffer console active\n");
+        else
+            klog_print(KLOG_WARNING,
+                       "[drm] DRM unavailable: fallback output routed to COM1 (boot rescue for local tty)\n");
     }
 }
 

@@ -14,3 +14,7 @@ programs/nano/vendor/nano/src/search.c
 programs/nano/vendor/nano/src/text.c
 programs/nano/vendor/nano/src/utils.c
 programs/nano/vendor/nano/src/winio.c
+programs/common/meteorit_tui.c
+system/meteorit/src/dgl.c
+system/meteorit/src/meteorit.c
+system/meteorit/src/meteorit_client.c

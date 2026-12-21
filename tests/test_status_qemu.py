@@ -87,17 +87,44 @@ class Guest:
         self.pos = 0
         self.screenshot_number = 0
 
+    @staticmethod
+    def _strip_perf_lines(raw):
+        """Return serial text without METEORIT_PERF diagnostics and a map
+        from visible byte offsets to raw offsets. Diagnostics may be
+        interleaved inside a shell line, so the marker is removed anywhere."""
+        marker = b"METEORIT_PERF"
+        out = bytearray()
+        ends = []
+        i = 0
+        n = len(raw)
+        while i < n:
+            if raw.startswith(marker, i):
+                nl = raw.find(b"\n", i)
+                if nl < 0:
+                    break
+                i = nl + 1
+                continue
+            tail = raw[i:]
+            if len(tail) < len(marker) and marker.startswith(tail):
+                break
+            out.append(raw[i])
+            ends.append(i + 1)
+            i += 1
+        return bytes(out), ends
+
     def wait_for(self, pattern, seconds=20):
         until = deadline(seconds)
+        data = b""
         while time.monotonic() < until:
             if self.process.poll() is not None:
                 raise RuntimeError(f"QEMU exited ({self.process.returncode})")
             data = self.serial.read_bytes() if self.serial.exists() else b""
-            match = re.search(pattern, data[self.pos:])
+            visible, ends = self._strip_perf_lines(data[self.pos:])
+            match = re.search(pattern, visible)
             if match:
-                start = self.pos
-                self.pos += match.end()
-                return data[start:self.pos]
+                if match.end() > 0:
+                    self.pos += ends[match.end() - 1]
+                return visible[:match.end()]
             time.sleep(0.05)
         tail = data[max(0, self.pos - 100):][-1000:]
         raise TimeoutError(f"serial wait for {pattern!r} timed out; tail={tail!r}")

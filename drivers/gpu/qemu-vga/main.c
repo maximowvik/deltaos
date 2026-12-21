@@ -1,4 +1,5 @@
 #include "driver_entry.h"
+#include "gpu/gpu_driver.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -18,6 +19,16 @@
 /* Максимальный режим, поддерживаемый системой (DRM mode list / консоль). */
 #define QEMU_VGA_MAX_WIDTH         1280u
 #define QEMU_VGA_MAX_HEIGHT        1024u
+
+static const gpu_driver_desc_t g_qemu_vga_gpu_desc = {
+    GPU_DRIVER_ABI_VERSION, "qemu-vga", "1.0.0", "drm_kms",
+    QEMU_VGA_VENDOR, QEMU_VGA_DEVICE,
+    QEMU_VGA_MAX_WIDTH, QEMU_VGA_MAX_HEIGHT,
+    GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
+    GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
+    GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
+    GPU_DRIVER_CAP_VBE
+};
 
 static unsigned vbe_read(unsigned index)
 {
@@ -93,6 +104,8 @@ static int qemu_vga_init(unsigned arg)
     char *p;
 
     (void)arg;
+    if (!gpu_driver_desc_valid(&g_qemu_vga_gpu_desc))
+        return 1;
     pci = delta_drv_pci_find(QEMU_VGA_VENDOR, QEMU_VGA_DEVICE);
     if (pci < 0) {
         delta_serial_print("QEMU-VGA: device not present\n");
@@ -190,6 +203,10 @@ static int qemu_vga_init(unsigned arg)
     p = append_str(p, mapped ? " map=ok" : " map=fail");
     if (bpp == 32u)
         p = append_str(p, tested ? " write=ok" : " write=fail");
+    p = append_str(p, " abi=");
+    p = append_uint(p, g_qemu_vga_gpu_desc.abi_version);
+    p = append_str(p, " caps=0x");
+    p = append_hex32(p, g_qemu_vga_gpu_desc.caps);
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);

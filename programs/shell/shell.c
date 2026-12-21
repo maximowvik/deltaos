@@ -6,6 +6,7 @@
  * kernel backend through SYS_SHELL_INIT / SYS_SHELL_CMD so every existing
  * command keeps working. The mouse wheel scrolls the console history. */
 #include "libdelta.h"
+#include "meteorit/meteorit.h"
 #include "shell_gl.h"
 
 #define SHELL_CMD_MAX 128
@@ -391,24 +392,33 @@ int delta_main(unsigned drive)
     int gl;
     (void)drive;
     delta_shell_init();
-    /* Системный shell — переходный владелец DRM-lease (display-сессия). */
-    (void)delta_drm_lease_acquire("meteoritd", 0u);
     gl = shgl_init();
     sh_prompt();
 
     for (;;) {
-        int key = keyboard_poll_key();
-        int wheel;
-        if (key) {
-            sh_handle_key(key);
-            if (gl) shgl_invalidate();
+        if (gl) {
+            MeteoritEvent ev;
+            while (meteorit_poll_event(&ev)) {
+                if (ev.type == METEORIT_EVENT_KEY) {
+                    sh_handle_key(ev.key);
+                    shgl_invalidate();
+                } else if (ev.type == METEORIT_EVENT_MOUSE_WHEEL) {
+                    if (ev.wheel) shgl_scroll_add(ev.wheel);
+                } else if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
+                           ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
+                    shgl_mouse_event(ev.x, ev.y);
+                }
+            }
+            shgl_tick();
+        } else {
+            int key = keyboard_poll_key();
+            int wheel;
+            if (key)
+                sh_handle_key(key);
+            wheel = delta_ui_poll();
+            if (wheel)
+                (void)delta_scroll(wheel);
         }
-        wheel = delta_ui_poll();
-        if (wheel) {
-            if (gl) shgl_scroll_add(wheel);
-            else (void)delta_scroll(wheel);
-        }
-        if (gl) shgl_tick();
         delta_yield();
     }
     return 0;

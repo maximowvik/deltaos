@@ -236,6 +236,140 @@ static void check_drm(void)
     CHECK(linuxk_drm_unregister("card0") < 0, "double drm unregister");
 }
 
+typedef struct fake_drm_ext {
+    int signals;
+    int waits;
+    int commits;
+    int set_props;
+    int get_props;
+    uint32_t last_fence;
+    uint32_t last_flags;
+    uint32_t last_prop;
+    uint32_t last_value;
+    uint32_t last_timeout;
+    uint32_t brightness;
+} fake_drm_ext_t;
+
+static int fde_fence_signal(void *ctx, uint32_t fence_id)
+{
+    fake_drm_ext_t *f = (fake_drm_ext_t *)ctx;
+    if (!f || fence_id == 0u)
+        return -1;
+    f->signals++;
+    f->last_fence = fence_id;
+    return 0;
+}
+
+static int fde_fence_wait(void *ctx, uint32_t fence_id, uint32_t timeout_ms)
+{
+    fake_drm_ext_t *f = (fake_drm_ext_t *)ctx;
+    if (!f || fence_id == 0u)
+        return -1;
+    f->waits++;
+    f->last_fence = fence_id;
+    f->last_timeout = timeout_ms;
+    return 0;
+}
+
+static int fde_atomic_commit(void *ctx, uint32_t fb_addr, uint32_t flags)
+{
+    fake_drm_ext_t *f = (fake_drm_ext_t *)ctx;
+    if (!f || fb_addr == 0u)
+        return -1;
+    f->commits++;
+    f->last_flags = flags;
+    return 0;
+}
+
+static int fde_set_property(void *ctx, uint32_t prop, uint32_t value)
+{
+    fake_drm_ext_t *f = (fake_drm_ext_t *)ctx;
+    if (!f)
+        return -1;
+    f->set_props++;
+    f->last_prop = prop;
+    f->last_value = value;
+    if (prop == LINUXK_DRM_PROP_BRIGHTNESS)
+        f->brightness = value;
+    return 0;
+}
+
+static int fde_get_property(void *ctx, uint32_t prop, uint32_t *value)
+{
+    fake_drm_ext_t *f = (fake_drm_ext_t *)ctx;
+    if (!f || !value)
+        return -1;
+    f->get_props++;
+    f->last_prop = prop;
+    if (prop == LINUXK_DRM_PROP_BRIGHTNESS)
+        *value = f->brightness;
+    return 0;
+}
+
+static const linuxk_drm_ext_ops_t fde_ops = {
+    fde_fence_signal, fde_fence_wait, fde_atomic_commit,
+    fde_set_property, fde_get_property
+};
+
+static void check_drm_ext(void)
+{
+    fake_drm_t fake;
+    fake_drm_ext_t ex;
+    linuxk_drm_desc_t desc;
+    uint32_t value = 0;
+
+    memset(&fake, 0, sizeof(fake));
+    memset(&ex, 0, sizeof(ex));
+    desc.name = "card0";
+    desc.driver = "ext-drm";
+    desc.max_width = 1920;
+    desc.max_height = 1080;
+    desc.width = 1024;
+    desc.height = 768;
+    desc.bpp = 32;
+    desc.ops = &fd_ops;
+    desc.ctx = &fake;
+    CHECK(linuxk_drm_register(&desc) > 0, "register ext drm device");
+    CHECK(linuxk_drm_caps("card0") == 0u, "drm caps zero before extend");
+    CHECK(linuxk_drm_fence_signal("card0", 1) < 0,
+          "fence signal rejected without extension");
+    CHECK(linuxk_drm_extend("card0", LINUXK_DRM_CAP_ALL, &fde_ops, &ex) == 0,
+          "extend drm device");
+    CHECK(linuxk_drm_caps("card0") == LINUXK_DRM_CAP_ALL,
+          "drm caps after extend");
+    CHECK(linuxk_drm_extend("missing", LINUXK_DRM_CAP_FENCE, &fde_ops, &ex) < 0,
+          "extend missing drm rejected");
+    CHECK(linuxk_drm_fence_signal("card0", 7) == 0 && ex.signals == 1 &&
+          ex.last_fence == 7u, "drm fence_signal extension");
+    CHECK(linuxk_drm_fence_wait("card0", 8, 500) == 0 && ex.waits == 1 &&
+          ex.last_fence == 8u && ex.last_timeout == 500u,
+          "drm fence_wait extension");
+    CHECK(linuxk_drm_fence_signal("card0", 0) < 0,
+          "drm fence id zero rejected");
+    CHECK(linuxk_drm_atomic_commit("card0", 0x200000, 3) == 0 &&
+          ex.commits == 1 && ex.last_flags == 3u,
+          "drm atomic_commit extension");
+    CHECK(linuxk_drm_atomic_commit("card0", 0, 0) < 0,
+          "drm atomic_commit null fb rejected");
+    CHECK(linuxk_drm_set_property("card0", LINUXK_DRM_PROP_DPMS, 0) == 0 &&
+          linuxk_drm_get_property("card0", LINUXK_DRM_PROP_DPMS, &value) == 0 &&
+          value == 0u, "drm property DPMS");
+    CHECK(linuxk_drm_set_property("card0", LINUXK_DRM_PROP_BRIGHTNESS, 77) == 0 &&
+          ex.set_props == 1 && ex.last_prop == LINUXK_DRM_PROP_BRIGHTNESS &&
+          ex.last_value == 77u, "drm property brightness set");
+    CHECK(linuxk_drm_get_property("card0", LINUXK_DRM_PROP_BRIGHTNESS, &value) == 0 &&
+          value == 77u && ex.get_props == 1,
+          "drm property brightness get");
+    CHECK(linuxk_drm_set_property("card0", LINUXK_DRM_PROP_FENCE_TIMEOUT, 250) == 0 &&
+          linuxk_drm_get_property("card0", LINUXK_DRM_PROP_FENCE_TIMEOUT, &value) == 0 &&
+          value == 250u, "drm property fence timeout");
+    CHECK(linuxk_drm_set_property("card0", 99, 1) < 0,
+          "drm unknown property rejected");
+    CHECK(linuxk_drm_unregister("card0") == 0 &&
+          linuxk_drm_caps("card0") == 0u,
+          "unregister extended drm device clears caps");
+}
+
 /* --- ALSA mock ---------------------------------------------------------- */
 
 typedef struct fake_alsa {
@@ -599,6 +733,7 @@ int main(void)
     CHECK(lcompat_types_ready() == 1, "lcompat_types_ready");
     check_input();
     check_drm();
+    check_drm_ext();
     check_alsa();
     check_netdev();
 

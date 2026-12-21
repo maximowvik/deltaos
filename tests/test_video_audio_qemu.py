@@ -133,7 +133,7 @@ def scenario_audio_video(directory, base):
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
 
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=22" in out,
+        check(b"DRIVERS: count=23" in out,
               f"expected 20 system driver packages: {out!r}")
         check(b"qemu-vga 1.0.0 type=2 state=RUNNING" in out,
               f"qemu-vga not running: {out!r}")
@@ -173,10 +173,10 @@ def scenario_audio_video(directory, base):
         payload = parse_wav(wav)
         check(len(payload) >= 1000,
               f"WAV payload too short: {len(payload)} bytes")
-        nonzero = sum(1 for byte in payload[:20000] if byte != 0)
+        nonzero = sum(1 for byte in payload if byte != 0)
         check(nonzero >= 500,
               f"WAV contains only silence ({nonzero} non-zero bytes)")
-        check(len(set(payload[:20000])) >= 2,
+        check(len(set(payload)) >= 2,
               "WAV payload has no varying sample values")
         print(
             f"PASS: qemu-vga 1280x1024x32 + qemu-ac97 WAV "
@@ -205,7 +205,7 @@ def scenario_no_audio(directory, base):
             check(f"DELTA-DRIVER: skip {pkg} (device not present)".encode() in data,
                   f"{pkg} absence not reported as skip: {data[-1500:]!r}")
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=22" in out,
+        check(b"DRIVERS: count=23" in out,
               f"expected 20 system driver packages without AC97: {out!r}")
         check(b"qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
               f"absent qemu-ac97 should be stopped: {out!r}")

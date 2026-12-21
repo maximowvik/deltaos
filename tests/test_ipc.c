@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "kernel/ipc.h"
@@ -53,9 +54,12 @@ static int test_signals(void)
 
 static int test_shm(void)
 {
-    uint32_t size = 0, pages = 0, phys[IPC_SHM_MAX_PAGES];
+    uint32_t size = 0, pages = 0;
+    uint64_t *phys = (uint64_t *)malloc(IPC_SHM_MAX_PAGES * sizeof(uint64_t));
     int id = ipc_shm_create(0x1111, 8192);
     int id2;
+    if (!phys)
+        return 1;
 
     CHECK(id > 0, "shm create");
     CHECK(ipc_shm_get_info(id, &size, &pages, phys) == 0 &&
@@ -78,6 +82,14 @@ static int test_shm(void)
           "shm remove attach 8");
     CHECK(ipc_shm_get_info(id, &size, &pages, phys) == -1,
           "shm freed after last detach");
+    /* Большой shm > старых 64 КиБ (IPC_SHM_MAX_PAGES увеличен). */
+    id = ipc_shm_create(0x2223, 160u * 1024u);
+    CHECK(id > 0 && ipc_shm_get_info(id, &size, &pages, 0) == 0 &&
+          size == 160u * 1024u && pages == 40u, "large shm create");
+    CHECK(ipc_shm_get_page(id, 0, &phys[0]) == 0 && phys[0] != 0 &&
+          ipc_shm_get_page(id, 39, &phys[39]) == 0 && phys[39] != 0 &&
+          ipc_shm_get_page(id, 40, &phys[40]) == -1, "shm page access");
+    CHECK(ipc_shm_destroy(id) == 0, "large shm destroy");
     id = ipc_shm_create(0x2222, 4096);
     CHECK(id > 0, "shm recreate");
     CHECK(ipc_shm_add_attach(id, 9, 0x7E0000u) == 0, "shm attach 9");
@@ -85,6 +97,7 @@ static int test_shm(void)
     CHECK(ipc_shm_find_attach(9, 0x7E0000u, &id2, &pages) == -1,
           "shm process exit detaches");
     CHECK(ipc_shm_destroy(id) == 0, "shm destroy after process exit");
+    free(phys);
     return 0;
 }
 

@@ -104,7 +104,7 @@ def run(directory):
 
             for _ in range(10):
                 guest.key("up")
-                time.sleep(0.05 * SCALE)
+                time.sleep(1.0 * SCALE)
             out = finish_line()
             check(b"Unknown command: c2" in out,
                   f"history did not keep the last 10 commands: {out!r}")

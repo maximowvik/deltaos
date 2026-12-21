@@ -5,6 +5,18 @@
 #include <stddef.h>
 
 #ifdef IPC_HOST_TEST
+#include <stdlib.h>
+
+static uint64_t *ipc_shm_alloc_phys(uint32_t pages)
+{
+    return (uint64_t *)calloc(pages, sizeof(uint64_t));
+}
+
+static void ipc_shm_free_phys(uint64_t *phys)
+{
+    free(phys);
+}
+
 static uint32_t g_host_next_phys = 0x100000u;
 
 static uint64_t ipc_alloc_page(void)
@@ -23,8 +35,19 @@ static void ipc_yield(void)
 {
 }
 #else
+#include "heap.h"
 #include "sched.h"
 #include "physmem.h"
+
+static uint64_t *ipc_shm_alloc_phys(uint32_t pages)
+{
+    return (uint64_t *)kzalloc(pages * (uint32_t)sizeof(uint64_t));
+}
+
+static void ipc_shm_free_phys(uint64_t *phys)
+{
+    kfree(phys);
+}
 
 static uint64_t ipc_alloc_page(void)
 {
@@ -274,7 +297,7 @@ typedef struct ipc_shm {
     uint32_t pages;
     int attach_count;
     int deleted;
-    uint64_t phys[IPC_SHM_MAX_PAGES];
+    uint64_t *phys;
 } ipc_shm_t;
 
 typedef struct ipc_shm_attach {
@@ -300,11 +323,15 @@ static ipc_shm_t *shm_lookup(int id)
 static void shm_free_segment(ipc_shm_t *s)
 {
     uint32_t i;
-    for (i = 0; i < s->pages; i++)
-        if (s->phys[i])
-            ipc_free_page(s->phys[i]);
-    for (i = 0; i < IPC_SHM_MAX_PAGES; i++)
-        s->phys[i] = 0;
+    if (!s)
+        return;
+    if (s->phys) {
+        for (i = 0; i < s->pages; i++)
+            if (s->phys[i])
+                ipc_free_page(s->phys[i]);
+        ipc_shm_free_phys(s->phys);
+    }
+    s->phys = 0;
     s->used = 0;
     s->deleted = 0;
     s->pages = 0;
@@ -340,17 +367,21 @@ int ipc_shm_create(uint32_t key, uint32_t size)
     if (slot < 0)
         return -1;
     s = &g_shms[slot];
+    pages = (size + 4095u) / 4096u;
+    if (pages == 0u || pages > IPC_SHM_MAX_PAGES)
+        return -1;
+    s->phys = ipc_shm_alloc_phys(pages);
+    if (!s->phys)
+        return -1;
     s->used = 1;
     s->key = key;
     s->size = size;
-    s->pages = (size + 4095u) / 4096u;
+    s->pages = pages;
     s->attach_count = 0;
     s->deleted = 0;
-    for (i = 0; i < IPC_SHM_MAX_PAGES; i++)
-        s->phys[i] = 0;
-    for (pages = 0; pages < s->pages; pages++) {
-        s->phys[pages] = ipc_alloc_page();
-        if (!s->phys[pages]) {
+    for (i = 0; i < pages; i++) {
+        s->phys[i] = ipc_alloc_page();
+        if (!s->phys[i]) {
             shm_free_segment(s);
             return -1;
         }
@@ -374,6 +405,15 @@ int ipc_shm_get_info(int id, uint32_t *size_out, uint32_t *pages_out,
         for (i = 0; i < s->pages; i++)
             phys_out[i] = s->phys[i];
     }
+    return 0;
+}
+
+int ipc_shm_get_page(int id, uint32_t index, uint64_t *phys_out)
+{
+    ipc_shm_t *s = shm_lookup(id);
+    if (!s || !phys_out || index >= s->pages || !s->phys)
+        return -1;
+    *phys_out = s->phys[index];
     return 0;
 }
 

@@ -614,7 +614,7 @@ static __attribute__((noinline)) int user_write_string(uintptr_t addr, int seria
         c = *(const char *)(uintptr_t)phys;
         if (c == '\0')
             return 0;
-        if (serial)
+        if (serial || vga_fallback_com1())
             sys_serial_putc(c);
         else
             print_char(c, COLOR_DEFAULT, COLOR_DEFAULT);
@@ -1068,7 +1068,9 @@ void syscall_dispatch(struct syscall_regs *regs)
 
     switch ((uint32_t)regs->eax) {
     case SYS_EXIT: {
-        int is_user = proc_current_is_user();
+        const uint64_t *raw = (const uint64_t *)(const void *)regs;
+        int cpl = regs ? (int)(raw[17] & 3u) : 0;
+        int is_user = proc_current_is_user() || cpl == 3;
         thread_mark_current_exit((int)a1);
         proc_exit_current((int)a1);
         if (is_user) {
@@ -1700,12 +1702,24 @@ void syscall_dispatch(struct syscall_regs *regs)
         int id = (int)a1;
         int pid = proc_current_pid();
         uint32_t size = 0, pages = 0, virt = 0;
-        uint64_t phys[IPC_SHM_MAX_PAGES];
-        if (ipc_shm_get_info(id, &size, &pages, phys) != 0 ||
+        uint64_t *phys = 0;
+        if (ipc_shm_get_info(id, &size, &pages, 0) != 0 ||
+            pages == 0 || pages > IPC_SHM_MAX_PAGES) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        phys = (uint64_t *)kmalloc(pages * (uint32_t)sizeof(uint64_t));
+        if (!phys ||
+            ipc_shm_get_info(id, &size, &pages, phys) != 0 ||
             pages == 0 || pages > IPC_SHM_MAX_PAGES ||
             proc_user_map_shared(pid, phys, pages, &virt) != 0) {
+            if (phys)
+                kfree(phys);
             ret = (uint32_t)-1;
-        } else if (ipc_shm_add_attach(id, pid, virt) != 0) {
+            break;
+        }
+        kfree(phys);
+        if (ipc_shm_add_attach(id, pid, virt) != 0) {
             (void)proc_user_unmap_shared(pid, virt, pages);
             ret = (uint32_t)-1;
         } else {

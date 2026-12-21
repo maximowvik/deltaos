@@ -835,29 +835,53 @@ static int run_wmrestore(void)
     return 0;
 }
 
+static int drmtest_lease_acquire(int *acquired)
+{
+    struct sys_drm_lease_info li;
+
+    *acquired = 0;
+    if (delta_drm_lease_info(&li) == 1 && li.held)
+        return 0;
+    if (delta_drm_lease_acquire("meteoritd", 0u) > 0) {
+        *acquired = 1;
+        return 0;
+    }
+    return -1;
+}
+
 int test_drm_run(unsigned drive)
 {
     char args[64];
     char *p;
+    int acquired = 0;
+    int rc;
 
     (void)drive;
     fails = 0;
     args[0] = '\0';
     delta_prog_args(args, sizeof(args));
+    if (drmtest_lease_acquire(&acquired) != 0) {
+        say("FAIL: acquire DRM lease\n");
+        return 1;
+    }
     p = args;
     while (*p == ' ' || *p == '\t')
         p++;
     if (str_eq(p, "hold"))
-        return run_hold();
-    if (str_eq(p, "small"))
-        return run_small();
-    if (str_eq(p, "restore"))
-        return restore_console_state();
-    if (str_eq(p, "wm"))
-        return run_wm();
-    if (str_eq(p, "wmfull"))
-        return run_wmfull();
-    if (str_eq(p, "wmrestore"))
-        return run_wmrestore();
-    return run_full();
+        rc = run_hold();
+    else if (str_eq(p, "small"))
+        rc = run_small();
+    else if (str_eq(p, "restore"))
+        rc = restore_console_state();
+    else if (str_eq(p, "wm"))
+        rc = run_wm();
+    else if (str_eq(p, "wmfull"))
+        rc = run_wmfull();
+    else if (str_eq(p, "wmrestore"))
+        rc = run_wmrestore();
+    else
+        rc = run_full();
+    if (acquired)
+        (void)delta_drm_lease_release();
+    return rc;
 }

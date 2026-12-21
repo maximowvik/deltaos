@@ -100,7 +100,7 @@ def run(directory):
             # live console view exactly. На 1280x1024 полная перерисовка под
             # TCG занимает заметное время, поэтому ждём завершения анимации.
             guest.key("pgup")
-            until = time.monotonic() + 3.0 * SCALE
+            until = time.monotonic() + 10.0 * SCALE
             up = console_region(guest.screenshot())
             while up == console and time.monotonic() < until:
                 time.sleep(0.1 * SCALE)
@@ -108,7 +108,7 @@ def run(directory):
             check(up != console, "PageUp did not scroll the GL shell view")
 
             guest.key("pgdn")
-            until = time.monotonic() + 3.0 * SCALE
+            until = time.monotonic() + 10.0 * SCALE
             back = console_region(guest.screenshot())
             while back != console and time.monotonic() < until:
                 time.sleep(0.1 * SCALE)

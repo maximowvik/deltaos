@@ -7,6 +7,7 @@
 #include <string.h>
 
 extern int nano_main(int argc, char **argv);
+extern void meteorit_tui_shutdown(void);
 extern unsigned delta_prog_args(char *buffer, unsigned capacity);
 
 #define MAX_ARGS 32
@@ -34,5 +35,9 @@ int delta_main(unsigned drive) {
         if (*p) *p++ = '\0';
     }
     argv[argc] = NULL;
-    return nano_main(argc, argv);
+    {
+        int rc = nano_main(argc, argv);
+        meteorit_tui_shutdown();
+        return rc;
+    }
 }

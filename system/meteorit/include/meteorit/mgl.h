@@ -12,6 +12,7 @@
 #include "GL/gl.h"
 #include "GL/glu.h"
 #include "GL/dgl.h"
+#include "meteorit/meteorit.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,12 @@ MGLContext *mglCreateContext(int width, int height, int depth_bits,
                              int double_buffer);
 MGLContext *mglCreateContextSurface(const MGLSurface *surface,
                                     int depth_bits, int double_buffer);
+/* Клиентский режим: контекст рисует в поверхность окна Meteorit, а
+ * mglSwapBuffers отправляет SURF_COMMIT через DeltaIPC. */
+MGLContext *mglCreateContextWindow(MeteoritWindow *window,
+                                   int depth_bits, int double_buffer);
+int mglAttachWindow(MGLContext *context, MeteoritWindow *window);
+MeteoritWindow *mglGetWindow(MGLContext *context);
 void mglDestroyContext(MGLContext *context);
 void mglMakeCurrent(MGLContext *context);
 MGLContext *mglGetCurrentContext(void);

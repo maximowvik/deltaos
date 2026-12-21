@@ -637,6 +637,13 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-vbox-drivers` | `tests/test_vbox_drivers.py` | QEMU без устройств VirtualBox (`vboxguest`/`vboxvideo` → `device not present`) и реальная VirtualBox VM: маркеры `VBOXGUEST ready` и `VBOXVIDEO ready ... set=ok mode=1280x1024 bpp=32` |
 | `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxmodtest` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
 | `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxtypetest` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
+| `make meteoritd-test` | `tests/test_meteoritd.c` | host: ядро meteoritd — scene graph/z-order, damage rects, triple buffering, fence/backpressure, курсор, implicit grab, атомарный modeset, IPC-кодек |
+| `make test-meteorit-memory` | `tests/test_meteorit_memory.c` | host: DeltaMemObject — pitch/выравнивание, жизненный цикл, домены/права, fence/sync, cmd_queue и backpressure |
+| `make test-meteorit-compute` | `tests/test_compute_skeleton.c` | host: Vulkan/OpenCL-заделы на DeltaMemObject, очереди/fence, `org.deltaos.Compute` |
+| `make test-gpu-contract` | `tests/test_gpu_contract.c` | host: общий ABI/caps GPU-драйверов и DRM lease/fence caps |
+| `make test-meteoritd-qemu` | `tests/test_meteoritd_qemu.py` | QEMU: сервис meteoritd через deltaInit, DRM-сцена окон/курсора, page flip, modeset 800x600..1368x768 и возврат 1280x1024 |
+| `make test-meteorit-ipc` | `tests/test_meteorit_ipc.c` | host: конверт DeltaIPC, fast-path сообщения, ACL/generation, очередь коммитов и SurfaceLost |
+| `make test-meteorit-ipc-qemu` | `tests/test_meteorit_ipc_qemu.py` | QEMU: `org.deltaos.*`, control/data plane, `SurfaceLost` при завершении клиента |
 | `make test-drm-qemu` | `tests/test_drm_qemu.py` | QEMU: DRM/KMS card0 — режимы и caps, пул VRAM-буферов, прямой map-доступ, modeset 800x600→1280x1024 по screendump, page flip зелёного VRAM-буфера и возврат консоли |
 | `make test-scrollback-qemu` | `tests/test_scrollback_qemu.py` | QEMU: прокрутка истории консоли PgUp/PgDn (общий `vga_scrollback` с колесом мыши) и возврат к живому виду |
 
@@ -650,4 +657,9 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 - [4.4. Графическая подсистема Meteorit и OpenGL/MGL](4.4-opengl.md)
 - [4.5. Meteorit — этап 0: диагностика и baseline (METEORIT_PERF)](4.5-meteorit-baseline.md)
 - [4.5. Meteorit — этап 1: эксклюзивный DRM-lease, fence и DriverEvent](4.5-meteorit-lock.md)
+- [4.5. Meteorit — этап 2: шина D-Bus / DeltaIPC](4.5-meteorit-ipc.md)
+- [4.5. Meteorit — этап 3: композитор meteoritd](4.5-meteoritd.md)
+- [4.5. Meteorit — этап 4: DeltaMemObject и слой памяти](4.5-meteorit-memory.md)
+- [4.5. Meteorit — этап 5: клиентский SDK libmeteorit](4.5-meteorit-sdk.md)
+- [4.5. Meteorit — этап 7: расширение GPU-бэкендов](4.5-meteorit-gpu.md)
 - [TODO: план переработки графической подсистемы Meteorit и DeltaIPC](../DeltaOS_TODO_Meteorit.md)

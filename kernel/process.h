@@ -73,6 +73,9 @@ void proc_init(void);
 /* Current process of the running scheduler task (pid=1 fallback). */
 int proc_current_pid(void);
 int proc_last_exit_status(void);
+/* Аргументы текущего/заданного процесса (SYS_GET_ARGS/SYS_SET_PROG_ARGS). */
+int proc_set_prog_args(int pid, const char *s);
+const char *proc_get_prog_args(int pid);
 
 /* Table inspection. */
 int proc_count(void);

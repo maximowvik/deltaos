@@ -1,1 +1,3 @@
 system/meteorit/src/dgl.c
+system/meteorit/src/meteorit.c
+system/meteorit/src/meteorit_client.c

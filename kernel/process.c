@@ -7,8 +7,13 @@
 #include "ringpolicy.h"
 
 #ifdef PROC_HOST_TEST
+#include <stdlib.h>
+#define PROC_ARGS_ALLOC malloc
+#define PROC_ARGS_FREE free
 static int g_host_current_pid = 1;
 #else
+#define PROC_ARGS_ALLOC kmalloc
+#define PROC_ARGS_FREE kfree
 #include "sched.h"
 #include "vmem.h"
 #include "heap.h"
@@ -46,6 +51,14 @@ static process_t g_procs[PROC_MAX];
 static int g_next_pid = 2;
 static int g_last_exit_status;
 
+typedef struct proc_args_node {
+    int pid;
+    char *args;
+    struct proc_args_node *next;
+} proc_args_node_t;
+
+static proc_args_node_t *g_prog_args;
+
 static void proc_copy_name(char *dst, const char *src)
 {
     unsigned i = 0;
@@ -61,15 +74,35 @@ static void proc_copy_name(char *dst, const char *src)
     dst[i] = '\0';
 }
 
+#ifndef PROC_HOST_TEST
 static int proc_streq(const char *a, const char *b)
 {
     if (!a || !b) return 0;
     while (*a && *b && *a == *b) { a++; b++; }
     return *a == '\0' && *b == '\0';
 }
+#endif
+
+static void proc_args_remove(int pid)
+{
+    proc_args_node_t **pp = &g_prog_args;
+    while (*pp) {
+        proc_args_node_t *n = *pp;
+        if (n->pid == pid) {
+            *pp = n->next;
+            if (n->args)
+                PROC_ARGS_FREE(n->args);
+            PROC_ARGS_FREE(n);
+            return;
+        }
+        pp = &n->next;
+    }
+}
 
 static void proc_clear_slot(process_t *p)
 {
+    if (p)
+        proc_args_remove(p->pid);
     p->pid = 0;
     p->ppid = 0;
     p->pgid = 0;
@@ -199,6 +232,60 @@ void proc_init(void)
     proc_copy_name(g_procs[0].name, "init");
 }
 
+int proc_set_prog_args(int pid, const char *s)
+{
+    process_t *p = proc_find_mut(pid);
+    proc_args_node_t *n;
+    char *copy;
+    unsigned len = 0, i;
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return -1;
+    if (!s)
+        s = "";
+    while (s[len] && len + 1u < 128u)
+        len++;
+    if (len == 0u) {
+        proc_args_remove(pid);
+        return 0;
+    }
+    for (n = g_prog_args; n; n = n->next)
+        if (n->pid == pid)
+            break;
+    copy = (char *)PROC_ARGS_ALLOC(len + 1u);
+    if (!copy)
+        return -1;
+    for (i = 0; i < len; i++)
+        copy[i] = s[i];
+    copy[len] = '\0';
+    if (!n) {
+        n = (proc_args_node_t *)PROC_ARGS_ALLOC(sizeof(*n));
+        if (!n) {
+            PROC_ARGS_FREE(copy);
+            return -1;
+        }
+        n->pid = pid;
+        n->args = 0;
+        n->next = g_prog_args;
+        g_prog_args = n;
+    }
+    if (n->args)
+        PROC_ARGS_FREE(n->args);
+    n->args = copy;
+    return 0;
+}
+
+const char *proc_get_prog_args(int pid)
+{
+    proc_args_node_t *n;
+    if (pid <= 0)
+        return "";
+    for (n = g_prog_args; n; n = n->next)
+        if (n->pid == pid)
+            return n->args ? n->args : "";
+    return "";
+}
+
 int proc_current_pid(void)
 {
 #ifdef PROC_HOST_TEST
@@ -309,6 +396,10 @@ int proc_fork(int parent_pid)
     child->heap_count = parent->heap_count;
     for (int i = 0; i < PROC_USER_HEAP_MAX; i++)
         child->heap[i] = parent->heap[i];
+    if (proc_set_prog_args(pid, proc_get_prog_args(parent_pid)) != 0) {
+        proc_clear_slot(child);
+        return -1;
+    }
     return pid;
 }
 

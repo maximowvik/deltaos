@@ -67,9 +67,9 @@ def scenario(directory):
 
             def launch_nano(fname=""):
                 type_raw(f"./nano.elf {fname}".rstrip())
-                # after Enter, the shell executes ./nano.elf; wait a moment
-                # for nano to own the screen (no prompt echo in TUI mode).
-                time.sleep(1.0 * SCALE)
+                # after Enter, the shell executes ./nano.elf; wait for the
+                # Meteorit TUI window to be created and painted (TCG is slow).
+                time.sleep(6.0 * SCALE)
 
             # From the volume root ./nano.elf must resolve via the
             # /programs fallback without printing a misleading
@@ -201,7 +201,7 @@ def scenario(directory):
             # Backspace redraws the cell it clears (nano updates lines
             # incrementally, without a full refresh).
             tui_text("hello")
-            time.sleep(0.4 * SCALE)
+            time.sleep(1.0 * SCALE)
 
             def check_edit_state(tag, expect_cursor):
                 shot = guest.screenshot()
@@ -236,7 +236,7 @@ def scenario(directory):
             check(all(ink(x, 1) > 5 for x in range(5)),
                   "typed text is not visible in the edit window")
             guest.key("backspace")
-            time.sleep(0.5 * SCALE)
+            time.sleep(0.8 * SCALE)
             ink = check_edit_state("after backspace", 4)
             check(ink(5, 1) == 0,
                   "backspace left the deleted glyph on screen")
@@ -244,12 +244,12 @@ def scenario(directory):
             # Arrow keys move the cursor: Left before the final "l", type y,
             # then Right to the end and type x => "helylx".
             guest.key("left")
-            time.sleep(0.3 * SCALE)
+            time.sleep(0.5 * SCALE)
             tui_text("y")
             guest.key("right")
-            time.sleep(0.3 * SCALE)
+            time.sleep(0.5 * SCALE)
             tui_text("x")
-            time.sleep(0.3 * SCALE)
+            time.sleep(0.8 * SCALE)
 
             guest.key("ret")
             time.sleep(0.2 * SCALE)

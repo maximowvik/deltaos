@@ -23,6 +23,7 @@
 #include <fcntl.h>
 
 extern void delta_exit(void);
+extern void meteorit_tui_shutdown(void);
 int errno = 0;
 char **environ = NULL;
 
@@ -126,11 +127,12 @@ void exit(int status) {
     int i;
     (void)status;
     for (i = atexit_n - 1; i >= 0; i--) atexit_fns[i]();
+    meteorit_tui_shutdown();
     delta_exit();
     for (;;) { }
 }
-void _exit(int status) { (void)status; delta_exit(); for (;;) { } }
-void abort(void) { delta_exit(); for (;;) { } }
+void _exit(int status) { (void)status; meteorit_tui_shutdown(); delta_exit(); for (;;) { } }
+void abort(void) { meteorit_tui_shutdown(); delta_exit(); for (;;) { } }
 
 #define MAX_ENV 32
 static char *env_items[MAX_ENV];

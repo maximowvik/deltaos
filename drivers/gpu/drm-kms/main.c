@@ -8,6 +8,7 @@
  * пространство клиента через proc_user_map_phys_current(). */
 
 #include "driver_entry.h"
+#include "gpu/gpu_driver.h"
 #include "libdelta.h"
 #include "kernel/drm_rpc.h"
 #include "boot/bootinfo.h"
@@ -19,6 +20,14 @@
 #define DRM_PAGE_SIZE       4096u
 #define DRM_CONSOLE_FB_ID   1u
 #define DRM_MAX_MODES       10u
+
+static const gpu_driver_desc_t g_drm_kms_gpu_desc = {
+    GPU_DRIVER_ABI_VERSION, "drm-kms", "1.0.0", "drm_kms",
+    0u, 0u, DRM_MAX_WIDTH, DRM_MAX_HEIGHT,
+    GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
+    GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
+    GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_FB_POOL
+};
 
 #define DRM_VBE_INDEX_PORT  0x1CEu
 #define DRM_VBE_DATA_PORT   0x1CFu
@@ -383,7 +392,7 @@ static int32_t drm_op_info(struct sys_drm_info *out)
     out->mode_count = DRM_MAX_MODES;
     out->mode_sets = g_drm.mode_sets;
     out->page_flips = g_drm.page_flips;
-    out->caps = DRM_CAP_MAP_FB |
+    out->caps = DRM_CAP_MAP_FB | DRM_CAP_LEASE | DRM_CAP_FENCE |
                 (g_drm.bga ? (DRM_CAP_MODESET | DRM_CAP_PAGE_FLIP) : 0u);
     drm_copy_text(out->name, sizeof(out->name), DRM_CARD_NAME);
     drm_copy_text(out->driver, sizeof(out->driver), g_drm.driver);
@@ -662,6 +671,8 @@ static void drm_handle_request(const drm_rpc_request_t *req)
 static int drm_kms_driver_init(unsigned arg)
 {
     (void)arg;
+    if (!gpu_driver_desc_valid(&g_drm_kms_gpu_desc))
+        return 1;
     delta_serial_print("DRM-KMS: external driver ready\n");
     return 0;
 }

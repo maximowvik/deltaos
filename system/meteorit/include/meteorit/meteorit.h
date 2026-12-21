@@ -20,6 +20,8 @@ extern "C" {
 #define METEORIT_VERSION_MAJOR 1u
 #define METEORIT_VERSION_MINOR 0u
 #define METEORIT_VERSION_STRING "Meteorit 1.0"
+#define METEORIT_ERR_STALE_GEN (-2)
+#define METEORIT_ERR_TIMEOUT   (-3)
 
 /* Разрешение по умолчанию, если графический драйвер не инициализирован.
  * При инициализированном драйвере Meteorit автоматически берёт доступное
@@ -86,6 +88,7 @@ typedef struct meteorit_window_desc {
 typedef struct meteorit_event {
     unsigned type;
     int key;               /* METEORIT_EVENT_KEY: код клавиши */
+    unsigned mods;         /* METEORIT_EVENT_KEY: MOD_CTRL|MOD_SHIFT|MOD_CAPS */
     int x, y;              /* METEORIT_EVENT_MOUSE_* */
     unsigned buttons;
     int wheel;             /* METEORIT_EVENT_MOUSE_WHEEL */
@@ -111,6 +114,9 @@ int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
 int meteorit_window_set_title(MeteoritWindow *window, const char *title);
 MeteoritSurface *meteorit_window_surface(MeteoritWindow *window);
 int meteorit_window_present(MeteoritWindow *window, unsigned frame);
+/* Последний release-fence и ожидание его завершения (явный опрос). */
+uint32_t meteorit_window_fence(MeteoritWindow *window);
+int meteorit_window_wait_fence(MeteoritWindow *window, unsigned timeout_ms);
 
 /* Контекст 2D/3D над поверхностью окна или пользовательским буфером. */
 MeteoritContext *meteorit_context_create(MeteoritSurface *surface,

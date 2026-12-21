@@ -6,6 +6,7 @@
  * стандартный Bochs VBE 1280x1024x32 (fallback 1024x768x32). */
 
 #include "driver_entry.h"
+#include "gpu/gpu_driver.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -19,6 +20,15 @@
 #define VBE_DISPI_INDEX_VIRT_WIDTH 6u
 #define VBE_DISPI_ENABLED          0x01u
 #define VBE_DISPI_LFB_ENABLED      0x40u
+
+static const gpu_driver_desc_t g_stdvga_gpu_desc = {
+    GPU_DRIVER_ABI_VERSION, "stdvga", "1.0.0", "drm_kms",
+    0u, 0u, 1280u, 1024u,
+    GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
+    GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
+    GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
+    GPU_DRIVER_CAP_VBE
+};
 
 static unsigned vbe_read(unsigned index)
 {
@@ -83,6 +93,8 @@ static int stdvga_init(unsigned arg)
     (void)arg;
 
     (void)vbe_read(VBE_DISPI_INDEX_ID);
+    if (!gpu_driver_desc_valid(&g_stdvga_gpu_desc))
+        return 1;
     active = delta_drv_fb_get(&info);
     if (active) {
         fb_phys = (uint64_t)info.addr_lo | ((uint64_t)info.addr_hi << 32);
@@ -157,7 +169,17 @@ static int stdvga_init(unsigned arg)
     p = append_uint(p, height);
     p = append_str(p, " bpp=");
     p = append_uint(p, bpp);
-    p = append_str(p, mapped ? " map=ok\n" : " map=fail\n");
+    p = append_str(p, mapped ? " map=ok" : " map=fail");
+    p = append_str(p, " abi=");
+    p = append_uint(p, g_stdvga_gpu_desc.abi_version);
+    p = append_str(p, " caps=0x");
+    {
+        static const char digits[] = "0123456789ABCDEF";
+        int shift;
+        for (shift = 28; shift >= 0; shift -= 4)
+            *p++ = digits[(g_stdvga_gpu_desc.caps >> shift) & 0xFu];
+    }
+    p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);
     return (active || set_ok || mapped) ? 0 : 1;

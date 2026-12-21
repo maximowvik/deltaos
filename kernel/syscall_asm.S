@@ -25,7 +25,7 @@ syscall_entry:
 
 	cmpq	$0, syscall_redirect_esp(%rip)
 	jne	.Lsyscall_redirect
-	cmpq	$0, syscall_exit_requested(%rip)
+	cmpl	$0, syscall_exit_requested(%rip)
 	je	.Lsyscall_return
 	movl	$0, syscall_exit_requested(%rip)
 	jmp	elf_kernel_resume

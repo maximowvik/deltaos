@@ -33,7 +33,7 @@
   `smptest`, `proctest`, `kthreadtest`, `deltafstest`, `deltaipctest`,
   `deltatest`, `devtest`, `inputtest`, `iptest`, `posixtest`, `syscalltest`,
   `threads`, `userfork`, `vfstest`, `lxmodtest`, `lxtypetest`, `usrdrvtest`,
-  `drmtest`, `waylandtest`, `evdevtest`, `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`,
+  `drmtest`, `waylandtest`, `evdevtest`, `gltest`, `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`,
   `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drm`, `drivers`, `usb`,
   `mouse`, `refresh [hz]`, `fault [div0|gp|pf]`; `0`/`q` — выход), а
   `./testmenu.elf <test|диагностика>` выполняет один пункт и возвращает
@@ -46,7 +46,18 @@
   При загрузке ядро до перехода в графический режим выполняет монохромный
   boot-самотест подсистем (`[done] load ...`, `[skip] ...`, `[fail] ...`,
   итог `BOOT SELF-TEST: PASS/FAIL`) в VGA/COM1; shell очищает экран перед
-  своим баннером. QEMU-тест единого меню — `make test-testmenu-qemu`.
+  своим баннером. QEMU-тест единого меню — `make test-testmenu-qemu`;
+- `programs/glcube/` — демонстрация OpenGL 1.1 (2D-фон + вращающийся
+  освещённый текстурированный куб): в клиентском режиме этапа 5 создаёт
+  полноэкранное окно Meteorit через `meteorit_init`/`meteorit_window_create`,
+  блитит кадр в поверхность окна и отправляет `SURF_COMMIT`
+  (`meteorit_window_present`); интерактивный режим читает ввод через
+  `meteorit_poll_event` (`INPUT_EVENT`), `Esc` завершает программу.
+  Прямой DRM-FB/page_flip из glcube убран; `extra_sources.txt` подключает
+  `meteorit.c`, `meteorit_client.c`, `dgl.c`, `glu.c`;
+- `programs/meteorit-client-test/` — QEMU-тестовый клиент этапа 5: IPC-окно,
+  получение `INPUT_EVENT`, переживание рестарта `meteoritd` с
+  пересозданием surface; запускается тестом `make test-meteorit-client-qemu`.
 
 ---
 
@@ -339,7 +350,11 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 (`shell_main`). Колесико PS/2-мыши (IntelliMouse, 4-байтные пакеты)
 прокручивает историю консоли: `SYS_UI_POLL` отдаёт накопленную дельту, а
 `vga_scrollback()` (`SYS_SCROLL`) перерисовывает framebuffer. В shell также
-работают PgUp/PgDn (та же функция прокрутки).
+работают PgUp/PgDn (та же функция прокрутки). Интерактивный shell использует
+клиентское окно Meteorit (`meteorit_window_create/present`), ввод приходит
+через `meteorit_poll_event`; при запуске внешней программы окно shell
+временно уничтожается (`shgl_suspend`) и пересоздаётся после возврата
+(`shgl_resume`).
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Kernel-API процессов (`proc_fork`/`proc_exec`/`proc_start`/`proc_wait`/
@@ -362,6 +377,18 @@ Wayland: `programs/common/deltaway.h` (wire-кодек, `wl_server_t`/
 `deltaway_drm.c` (интеграция DRM WM, SHM→FB и ввод) — см.
 `Documents/os/4.2.1-wayland-core.md` и
 `Documents/os/4.2.2-wayland-extensions.md`.
+Meteorit SDK (`/system/meteorit/include/meteorit/{meteorit,mgl}.h`,
+`system/meteorit/src/{meteorit.c,meteorit_client.c,mgl.c}`): клиентский
+режим этапа 5 через DeltaIPC — `meteorit_init` находит PID в
+`/system/meteoritd/pid`, `window_create` выделяет kernel shm и отправляет
+`ACQUIRE_DISPLAY`/`CREATE_SURFACE`/`ATTACH_MEM`/`FOCUS`, `window_present` —
+`COMMIT`/`FRAME_DONE`; `window_fence`/`window_wait_fence` опрашивают
+`FENCE_WAIT` (`OK/BUSY/TIMEOUT/STALE_GEN`), `poll_event` принимает
+`INPUT_EVENT`, при рестарте `meteoritd` выполняется пересоздание surface.
+MGL: `mglCreateContextWindow`/`mglAttachWindow`, `mglSwapBuffers` отправляет
+`SURF_COMMIT`; заголовки `GL/*.h` и `mesa/` сохранены как эталон API.
+Подробности — `Documents/os/4.5-meteorit-sdk.md`; тесты —
+`make test-meteorit-sdk`, `make test-meteorit-client-qemu`, `make test-gl-qemu`.
 Input: `kernel/input.h` (`input_device_*`, `input_read`, `input_inject`),
 `programs/common/dinput.h` (keymap EN/RU, IME, `dinput_router_t` и
 multi-seat), `programs/common/libdelta.h` (`delta_input_*`), syscall
@@ -905,3 +932,18 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 
 См. также: [README.md](../README.md) (сборка и запуск ОС целиком),
 `kernel/syscall.h` (номера сисколлов), `programs/common/libdelta.h` (API).
+
+## Meteorit: оконные консольные клиенты (этап 6)
+
+`mc` и `nano` используют общий TUI-рантайм
+`programs/common/meteorit_tui.{h,c}`: полноэкранное окно Meteorit,
+посимвольная сетка, построчный dirty-рендер, клавиатура и мышь через
+`METEORIT_EVENT_*`, жёлтый курсор ввода и SVG-указатель мыши. При
+недоступности `meteoritd` программы возвращаются на legacy VGA/PS2-путь.
+`shell` рисуется через собственное окно Meteorit (`shell_gl.c`,
+теневой режим VGA-сетки). Аварийный fallback-вывод ядра при
+недоступном DRM направляется в COM1; локальная VGA/framebuffer-консоль
+включается только rescue-флагом (`rescue` / `delta.rescue` в boot
+cmdline). Подробности и результаты тестов — в
+`Documents/os/4.5-meteorit-clients.md`.
+

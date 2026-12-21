@@ -1,0 +1,82 @@
+#ifndef METEORIT_CLIENT_H
+#define METEORIT_CLIENT_H
+
+#include <stdint.h>
+
+/* Внутренний компактный транспорт клиента meteoritd (этап 5).
+ * Формат совместим с system/meteoritd/meteoritd_ipc.h: 44/48-байтные
+ * сообщения через per-process mailbox DeltaIPC. */
+
+#define MCL_IPC_MAGIC       0x4D444950u /* "MDIP" */
+#define MCL_IPC_REQ_TYPE    0x4D440001u
+#define MCL_IPC_RESP_TYPE   0x4D440002u
+#define MCL_IPC_EVENT_TYPE  0x4D440003u
+
+#define MCL_KIND_REQ    1u
+#define MCL_KIND_RESP   2u
+#define MCL_KIND_EVENT  3u
+
+#define MCL_OP_PING            1u
+#define MCL_OP_GET_INFO        2u
+#define MCL_OP_CREATE_SURFACE  3u
+#define MCL_OP_DESTROY_SURFACE 4u
+#define MCL_OP_ATTACH_MEM      5u
+#define MCL_OP_COMMIT          6u
+#define MCL_OP_FRAME_DONE      7u
+#define MCL_OP_FOCUS           8u
+#define MCL_OP_MOVE            9u
+#define MCL_OP_RESIZE          10u
+#define MCL_OP_MINIMIZE        11u
+#define MCL_OP_RAISE           12u
+#define MCL_OP_LOWER           13u
+#define MCL_OP_SET_RESOLUTION  14u
+#define MCL_OP_ACQUIRE_DISPLAY 15u
+#define MCL_OP_FENCE_WAIT      16u
+
+#define MCL_INPUT_KEY   1u
+#define MCL_INPUT_REL   2u
+#define MCL_INPUT_ABS   3u
+#define MCL_INPUT_WHEEL 4u
+
+#define MCL_OK              0
+#define MCL_ERR_BUS        -1
+#define MCL_ERR_STALE_GEN  -2
+#define MCL_ERR_SERVER     -3
+#define MCL_ERR_BUSY       -4
+#define MCL_ERR_TIMEOUT    -5
+
+typedef struct mcl_msg {
+    uint32_t magic;
+    uint16_t kind;
+    uint16_t op;
+    int32_t pid;
+    uint32_t seq;
+    int32_t status;
+    uint32_t v[6];
+} mcl_msg_t;
+
+typedef struct mcl_event {
+    uint32_t target_surface;
+    uint32_t type;
+    uint32_t code;
+    int32_t value;
+    int32_t local_x;
+    int32_t local_y;
+    uint32_t buttons;
+} mcl_event_t;
+
+unsigned mcl_encode(const mcl_msg_t *m, void *buf, unsigned cap);
+int mcl_decode(const void *buf, unsigned len, mcl_msg_t *out);
+int mcl_make_request(mcl_msg_t *m, uint16_t op, int32_t pid,
+                     uint32_t seq, const uint32_t args[6]);
+int mcl_is_response(const mcl_msg_t *m, uint32_t seq);
+int mcl_map_status(int32_t status);
+int mcl_decode_event(const mcl_msg_t *m, mcl_event_t *out);
+
+typedef int (*mcl_fence_poll_fn)(void *ctx);
+typedef void (*mcl_sleep_fn)(void *ctx, unsigned ms);
+/* Ожидание fence: poll возвращает MCL_OK / MCL_ERR_BUSY / ошибку. */
+int mcl_wait_fence(unsigned timeout_ms, unsigned poll_ms,
+                   mcl_fence_poll_fn poll, mcl_sleep_fn sleep, void *ctx);
+
+#endif /* METEORIT_CLIENT_H */

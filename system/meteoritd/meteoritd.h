@@ -1,0 +1,263 @@
+#ifndef DELTA_METEORITD_H
+#define DELTA_METEORITD_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* meteoritd — системный композитор DeltaOS (этап 3 Meteorit).
+ *
+ * Ядро композитинга не зависит от ОС и тестируется на хосте:
+ * scene graph поверхностей, z-order, объединение damage rects,
+ * double/triple buffering, курсорный слой, маршрутизация ввода с
+ * implicit grab и атомарный modeset.
+ *
+ * Протокол управления/данных между клиентами и демоном описан в
+ * meteoritd_ipc.h и переносит сообщения mbus (этап 2) через
+ * per-process mailbox DeltaIPC. */
+
+#define MD_MAX_SURFACES     16u
+#define MD_MAX_DAMAGE       16u
+#define MD_MAX_BUFFERS      3u
+#define MD_MAX_PENDING      2u
+
+#define MD_OK               0
+#define MD_ERR_INVALID     -1
+#define MD_ERR_NOT_FOUND   -2
+#define MD_ERR_NO_RESOURCES -3
+#define MD_ERR_STALE_GEN   -4
+#define MD_ERR_QUEUE_FULL  -5
+#define MD_ERR_UNSUPPORTED -6
+#define MD_ERR_BUSY        -7
+
+/* Форматы пикселей буферов/экрана. */
+#define MD_FMT_RGB          0u  /* 0x00RRGGBB, little-endian B,G,R,X */
+#define MD_FMT_BGR          1u  /* 0x00BBGGRR, little-endian R,G,B,X */
+#define MD_FMT_ARGB         2u  /* 0xAARRGGBB (альфа учитывается) */
+
+/* Типы ввода совпадают с MBUS_INPUT_*. */
+#define MD_INPUT_KEY        1u
+#define MD_INPUT_REL        2u
+#define MD_INPUT_ABS        3u
+#define MD_INPUT_WHEEL      4u
+
+/* Флаги поверхности. */
+#define MD_SURF_FOCUSABLE   0x0001u
+#define MD_SURF_FULLSCREEN  0x0002u
+#define MD_SURF_DECORATED   0x0004u
+
+typedef struct md_rect {
+    int32_t x;
+    int32_t y;
+    uint32_t w;
+    uint32_t h;
+} md_rect_t;
+
+typedef struct md_buffer {
+    void *pixels;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t format;
+    uint32_t size;
+    uint32_t mem_id;
+    uint32_t acquire_fence_id;
+    uint32_t release_fence_id;
+    uint32_t commit_seq;
+    uint32_t in_use;
+} md_buffer_t;
+
+typedef struct md_surface {
+    int used;
+    uint32_t id;
+    int32_t owner_pid;
+    uint32_t generation;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t flags;
+    int32_t z;
+    int visible;
+    int minimized;
+    int focus;
+    char title[32];
+
+    md_buffer_t buffers[MD_MAX_BUFFERS];
+    uint32_t buffer_count;
+    uint32_t current_buffer;   /* индекс последнего показанного буфера */
+    uint32_t display_seq;      /* commit_seq последнего показанного кадра */
+    uint32_t last_commit_seq;  /* последний принятый commit_seq */
+    uint32_t acquire_fence_id;
+    uint32_t release_fence_id;
+    uint32_t release_seq;
+    uint32_t frames_presented;
+
+    /* Очередь коммитов (double/triple buffering + backpressure). */
+    uint32_t pending_buffer[MD_MAX_PENDING];
+    uint32_t pending_seq[MD_MAX_PENDING];
+    uint32_t pending_count;
+
+    md_rect_t pending_damage[MD_MAX_DAMAGE];
+    uint32_t pending_damage_count;
+} md_surface_t;
+
+typedef struct md_cursor {
+    int visible;
+    int32_t x;
+    int32_t y;
+    int32_t hot_x;
+    int32_t hot_y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t shape;
+    uint32_t color;
+    uint32_t outline;
+    uint8_t bitmap[20][16];
+} md_cursor_t;
+
+typedef struct md_input_event {
+    uint32_t target_surface_id;
+    uint32_t type;
+    uint32_t code;
+    int32_t value;
+    int32_t local_x;
+    int32_t local_y;
+    int32_t screen_x;
+    int32_t screen_y;
+    uint32_t buttons;
+    uint64_t ts_ns;
+} md_input_event_t;
+
+typedef struct md_compositor {
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t format;
+    void *fb;
+    uint32_t background;
+    uint32_t generation;
+    uint32_t next_surface_id;
+    uint32_t next_fence_id;
+    uint32_t frame_seq;
+
+    md_surface_t surfaces[MD_MAX_SURFACES];
+    uint32_t order[MD_MAX_SURFACES];
+    uint32_t order_count;
+    uint32_t focus_surface;
+    uint32_t grab_surface;
+    uint32_t buttons;
+    int32_t pointer_x;
+    int32_t pointer_y;
+
+    md_cursor_t cursor;
+    md_rect_t damage[MD_MAX_DAMAGE];
+    uint32_t damage_count;
+    int damage_full;
+    uint32_t damage_serial;
+
+    uint32_t dropped_commits;
+    uint32_t composed_frames;
+    uint32_t composed_rects;
+    uint32_t last_compose_rects;
+
+    /* Подготовленный, но ещё не применённый режим (атомарный modeset). */
+    int modeset_pending;
+    uint32_t new_width;
+    uint32_t new_height;
+    uint32_t new_pitch;
+    uint32_t new_format;
+    void *new_fb;
+} md_compositor_t;
+
+void md_zero(void *dst, uint32_t n);
+void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
+             uint32_t pitch, uint32_t format, void *fb);
+void md_set_background(md_compositor_t *c, uint32_t color);
+void md_set_output(md_compositor_t *c, uint32_t width, uint32_t height,
+                   uint32_t pitch, uint32_t format, void *fb);
+uint32_t md_generation(const md_compositor_t *c);
+void md_advance_generation(md_compositor_t *c);
+
+/* --- Scene graph / z-order / focus ------------------------------------ */
+
+int md_surface_create(md_compositor_t *c, int32_t owner_pid,
+                      uint32_t width, uint32_t height, uint32_t flags,
+                      uint32_t format, uint32_t *id_out);
+int md_surface_destroy(md_compositor_t *c, uint32_t id);
+int md_surface_exists(const md_compositor_t *c, uint32_t id);
+md_surface_t *md_surface_get(md_compositor_t *c, uint32_t id);
+const md_surface_t *md_surface_get_const(const md_compositor_t *c, uint32_t id);
+uint32_t md_surface_at(const md_compositor_t *c, int32_t x, int32_t y);
+
+int md_surface_move(md_compositor_t *c, uint32_t id, int32_t x, int32_t y);
+int md_surface_resize(md_compositor_t *c, uint32_t id, uint32_t w, uint32_t h);
+int md_surface_minimize(md_compositor_t *c, uint32_t id, int minimized);
+int md_surface_set_visible(md_compositor_t *c, uint32_t id, int visible);
+int md_surface_set_flags(md_compositor_t *c, uint32_t id, uint32_t flags);
+int md_surface_set_title(md_compositor_t *c, uint32_t id, const char *title);
+int md_surface_raise(md_compositor_t *c, uint32_t id);
+int md_surface_lower(md_compositor_t *c, uint32_t id);
+int md_surface_raise_to_top(md_compositor_t *c, uint32_t id);
+int md_surface_lower_to_bottom(md_compositor_t *c, uint32_t id);
+int md_surface_place_above(md_compositor_t *c, uint32_t id, uint32_t ref);
+int md_surface_place_below(md_compositor_t *c, uint32_t id, uint32_t ref);
+int md_focus(md_compositor_t *c, uint32_t id);
+uint32_t md_focused(const md_compositor_t *c);
+uint32_t md_surface_z(const md_compositor_t *c, uint32_t id);
+
+/* --- Буферы, коммиты, fence и backpressure ----------------------------- */
+
+int md_surface_attach_buffer(md_compositor_t *c, uint32_t id,
+                             const md_buffer_t *buf);
+int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
+                      uint32_t acquire_fence_id, uint32_t buffer_index,
+                      const md_rect_t *damage, uint32_t damage_count);
+int md_frame_done(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
+                  uint32_t *release_fence_out);
+uint32_t md_next_fence_id(md_compositor_t *c);
+uint32_t md_dropped_commits(const md_compositor_t *c);
+int md_process_exit(md_compositor_t *c, int32_t pid);
+
+/* --- Damage rects ------------------------------------------------------ */
+
+void md_damage_reset(md_compositor_t *c);
+int md_damage_add(md_compositor_t *c, md_rect_t rect);
+uint32_t md_damage_count(const md_compositor_t *c);
+int md_damage_full(const md_compositor_t *c);
+int md_damage_get(const md_compositor_t *c, uint32_t index, md_rect_t *out);
+int md_damage_union(md_compositor_t *c);
+
+/* --- Курсор ------------------------------------------------------------ */
+
+void md_cursor_init(md_cursor_t *cur);
+void md_cursor_set_visible(md_compositor_t *c, int visible);
+void md_cursor_set_position(md_compositor_t *c, int32_t x, int32_t y);
+void md_cursor_set_shape(md_compositor_t *c, uint32_t shape);
+void md_cursor_rect(const md_cursor_t *cur, md_rect_t *out);
+
+/* --- Композитинг и атомарный modeset ---------------------------------- */
+
+int md_compose(md_compositor_t *c);
+int md_compose_rect(md_compositor_t *c, md_rect_t rect);
+int md_modeset_prepare(md_compositor_t *c, uint32_t width, uint32_t height,
+                       uint32_t pitch, uint32_t format, void *fb);
+int md_modeset_commit(md_compositor_t *c);
+void md_modeset_release(md_compositor_t *c);
+int md_modeset_pending(const md_compositor_t *c);
+
+/* --- Маршрутизация ввода и implicit grab ------------------------------ */
+
+int md_pointer_move(md_compositor_t *c, int32_t x, int32_t y,
+                    uint32_t buttons, md_input_event_t *ev);
+int md_pointer_button(md_compositor_t *c, uint32_t button, int pressed,
+                      md_input_event_t *ev);
+int md_pointer_wheel(md_compositor_t *c, int32_t delta,
+                     md_input_event_t *ev);
+int md_key_event(md_compositor_t *c, uint32_t key, uint32_t mods,
+                 md_input_event_t *ev);
+uint32_t md_grab_surface(const md_compositor_t *c);
+
+/* Встроенный self-test ядра композитора; 0 — успех. */
+int md_selftest(void *scratch, uint32_t scratch_size);
+
+#endif /* DELTA_METEORITD_H */

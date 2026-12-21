@@ -1,5 +1,6 @@
 #include "driver_entry.h"
 #include "libdelta.h"
+#include "drivers/audio/startup_sound.h"
 
 #define HDA_CLASS_CODE ((0x04u << 16) | (0x03u << 8) | 0x00u)
 #define HDA_MAX_CONTROLLERS 8u
@@ -118,6 +119,8 @@ static unsigned hda_rirb_wp;
 static unsigned hda_codec;
 static unsigned hda_afg;
 static struct hda_widget hda_widgets[HDA_MAX_WIDGETS];
+static uint8_t g_startup_buf[AUDIO_STARTUP_MAX_WAV];
+static audio_startup_wav_t g_startup;
 
 static void put_le32(unsigned char *p, uint32_t v)
 {
@@ -640,37 +643,77 @@ static int hda_setup_stream(unsigned *pos_out)
     }
     pcm = (int16_t *)(void *)(dma + HDA_PAGE_BYTES);
     frames = entries * (HDA_PAGE_BYTES / 4u);
-    for (i = 0; i < frames; i++) {
-        int16_t sample = (((i / 54u) & 1u) != 0) ? 10000 : -10000;
-        pcm[i * 2u] = sample;
-        pcm[i * 2u + 1u] = sample;
-    }
 
     gcap = hda_r16(HDA_REG_GCAP);
     iss = (gcap >> 8) & 0xFu;
     sd = 0x80u + iss * 0x20u;
     if (sd + 0x20u > 0x200u)
         return -1;
-
-    hda_w32(sd + HDA_SD_CTL, HDA_SD_CTL_RESET);
-    for (i = 0; i < 100000u; i++) {
-        if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RESET) == 0)
-            break;
-    }
-    hda_w32(sd + HDA_SD_CBL, total);
-    hda_w16(sd + HDA_SD_LVI, (uint16_t)(entries - 1u));
-    hda_w16(sd + HDA_SD_FORMAT, HDA_STREAM_FORMAT_48K_16_STEREO);
-    hda_w32(sd + HDA_SD_BDLPL, dma_phys);
-    hda_w32(sd + HDA_SD_BDLPU, 0);
     tag_ctl = (HDA_STREAM_TAG << HDA_SD_TAG_SHIFT) | HDA_SD_CTL_RUN;
-    hda_w32(sd + HDA_SD_CTL, tag_ctl);
 
-    delta_sleep(20);
+    {
+        int have_sound = audio_startup_load(&g_startup, g_startup_buf,
+                                            sizeof(g_startup_buf));
+        audio_startup_log("intel-hda", have_sound);
+        if (have_sound) {
+            unsigned audio_total = audio_startup_total_frames(&g_startup,
+                                                              48000u);
+            unsigned start = 0, last_pos = 0;
+            while (start < audio_total) {
+                unsigned chunk = audio_total - start;
+                unsigned j;
+                if (chunk > frames)
+                    chunk = frames;
+                audio_startup_render(&g_startup, start, chunk, 48000u, pcm);
+                for (j = chunk; j < frames; j++) {
+                    pcm[j * 2u] = 0;
+                    pcm[j * 2u + 1u] = 0;
+                }
+                hda_w32(sd + HDA_SD_CTL, HDA_SD_CTL_RESET);
+                for (i = 0; i < 100000u; i++) {
+                    if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RESET) == 0)
+                        break;
+                }
+                hda_w32(sd + HDA_SD_CBL, total);
+                hda_w16(sd + HDA_SD_LVI, (uint16_t)(entries - 1u));
+                hda_w16(sd + HDA_SD_FORMAT, HDA_STREAM_FORMAT_48K_16_STEREO);
+                hda_w32(sd + HDA_SD_BDLPL, dma_phys);
+                hda_w32(sd + HDA_SD_BDLPU, 0);
+                hda_w32(sd + HDA_SD_CTL, tag_ctl);
+                delta_sleep((chunk * 1000u) / 48000u + 10u);
+                if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RUN) == 0)
+                    return -1;
+                last_pos = hda_r32(sd + HDA_SD_LPIB);
+                hda_w32(sd + HDA_SD_CTL, 0);
+                start += chunk;
+            }
+            *pos_out = last_pos;
+            return 0;
+        }
 
-    if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RUN) == 0)
-        return -1;
-    *pos_out = hda_r32(sd + HDA_SD_LPIB);
-    return 0;
+        /* Нет системного звука — стандартный beep-тон. */
+        for (i = 0; i < frames; i++) {
+            int16_t sample = (((i / 54u) & 1u) != 0) ? 10000 : -10000;
+            pcm[i * 2u] = sample;
+            pcm[i * 2u + 1u] = sample;
+        }
+        hda_w32(sd + HDA_SD_CTL, HDA_SD_CTL_RESET);
+        for (i = 0; i < 100000u; i++) {
+            if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RESET) == 0)
+                break;
+        }
+        hda_w32(sd + HDA_SD_CBL, total);
+        hda_w16(sd + HDA_SD_LVI, (uint16_t)(entries - 1u));
+        hda_w16(sd + HDA_SD_FORMAT, HDA_STREAM_FORMAT_48K_16_STEREO);
+        hda_w32(sd + HDA_SD_BDLPL, dma_phys);
+        hda_w32(sd + HDA_SD_BDLPU, 0);
+        hda_w32(sd + HDA_SD_CTL, tag_ctl);
+        delta_sleep(20);
+        if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RUN) == 0)
+            return -1;
+        *pos_out = hda_r32(sd + HDA_SD_LPIB);
+        return 0;
+    }
 }
 
 static int hda_try_controller(unsigned pci, unsigned *codec_out,

@@ -155,9 +155,14 @@ def run(directory):
         guest.wait_for(rb"GLCUBE: frame=1280x1024 mode=interactive", seconds=30)
         time.sleep(0.5 * SCALE)
         _, _, spin_a = screenshot_any(guest)
-        time.sleep(0.4 * SCALE)
-        _, _, spin_b = screenshot_any(guest)
-        changed = sum(1 for a, b in zip(spin_a, spin_b) if a != b)
+        changed = 0
+        until = time.monotonic() + 10.0 * SCALE
+        while time.monotonic() < until:
+            time.sleep(0.4 * SCALE)
+            _, _, spin_b = screenshot_any(guest)
+            changed = sum(1 for a, b in zip(spin_a, spin_b) if a != b)
+            if changed > 100000:
+                break
         check(changed > 100000, f"interactive glcube is not animating: {changed}")
         guest.key("esc")
         guest.wait_for(re.escape(PROMPT), seconds=30)

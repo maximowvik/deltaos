@@ -86,7 +86,9 @@ def mouse_click(guest, qmp, dx, dy, expected):
     qmp.command("input-send-event", {"events": [
         {"type": "btn", "data": {"down": False, "button": "left"}},
     ]})
-    return guest.wait_for(expected, seconds=10)
+    res = guest.wait_for(expected, seconds=10)
+    time.sleep(0.2 * SCALE)
+    return res
 
 
 def run(directory):

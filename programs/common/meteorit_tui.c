@@ -1,0 +1,503 @@
+/* programs/common/meteorit_tui.c — клиентский оконный TUI-рантайм Meteorit. */
+
+#include "meteorit_tui.h"
+#include "libdelta.h"
+#include "meteorit/meteorit.h"
+#include "GL/gl.h"
+#include "GL/dgl.h"
+#include "glcursor.h"
+
+#define TUI_MAX_COLS 160
+#define TUI_MAX_ROWS 60
+#define TUI_KEYQ 32
+
+static MeteoritDisplay *tui_dpy;
+static MeteoritWindow *tui_win;
+static MeteoritSurface *tui_surf;
+static unsigned tui_format;
+static DGLContext *tui_ctx;
+static DGLFont *tui_font;
+static int tui_active;
+static int tui_dirty;
+static int tui_cols;
+static int tui_rows;
+static int tui_cw;
+static int tui_ch;
+static int tui_w;
+static int tui_h;
+static dgl_cell_t *tui_cells;
+static unsigned char tui_row_dirty[TUI_MAX_ROWS];
+static int tui_cursor_x;
+static int tui_cursor_y;
+static int tui_cursor_visible;
+static int tui_keys[TUI_KEYQ];
+static unsigned tui_key_mods[TUI_KEYQ];
+static unsigned tui_qhead;
+static unsigned tui_qtail;
+static unsigned tui_qcount;
+static unsigned tui_last_mods;
+static int tui_mouse_x;
+static int tui_mouse_y;
+static unsigned tui_mouse_buttons;
+static unsigned tui_mouse_report_buttons;
+static int tui_mouse_click_pending;
+static int tui_mouse_seen;
+
+static void tui_zero(void *p, unsigned n)
+{
+    unsigned char *b = (unsigned char *)p;
+    while (n--)
+        *b++ = 0;
+}
+
+static void tui_copy_str(char *dst, unsigned cap, const char *src)
+{
+    unsigned i = 0;
+    if (!dst || !cap)
+        return;
+    while (src && src[i] && i + 1u < cap) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void tui_setup_gl(void)
+{
+    glViewport(0, 0, tui_w, tui_h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0, tui_w, tui_h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_FOG);
+    glDisable(GL_ALPHA_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glColorMask(1, 1, 1, 1);
+    glDepthMask(0);
+}
+
+static uint32_t tui_bg_color(unsigned short bg)
+{
+    return dglFontPaletteGet((uint32_t)bg & 255u);
+}
+
+static uint32_t tui_pack_rgb(uint32_t rgb)
+{
+    unsigned r = (rgb >> 16) & 255u;
+    unsigned g = (rgb >> 8) & 255u;
+    unsigned b = rgb & 255u;
+    if (tui_format == 1u)
+        return r | (g << 8) | (b << 16);
+    return (r << 16) | (g << 8) | b;
+}
+
+static void tui_fill_rect(int x0, int y0, int x1, int y1, uint32_t raw)
+{
+    uint32_t *pixels;
+    unsigned stride;
+    int x, y;
+    if (!tui_surf || !tui_surf->pixels || x1 <= x0 || y1 <= y0)
+        return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > tui_surf->width) x1 = tui_surf->width;
+    if (y1 > tui_surf->height) y1 = tui_surf->height;
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    pixels = (uint32_t *)tui_surf->pixels;
+    stride = tui_surf->pitch / 4u;
+    for (y = y0; y < y1; y++) {
+        uint32_t *row = pixels + (unsigned long long)y * stride;
+        if ((((unsigned long long)row) & 7ull) == 0ull && (x0 & 1) == 0) {
+            unsigned long long pair = (unsigned long long)raw |
+                                      ((unsigned long long)raw << 32);
+            unsigned long long *p64 = (unsigned long long *)row;
+            for (x = x0; x + 1 < x1; x += 2)
+                p64[x >> 1] = pair;
+            if (x < x1)
+                row[x] = raw;
+        } else {
+            for (x = x0; x < x1; x++)
+                row[x] = raw;
+        }
+    }
+}
+
+static void tui_render(void)
+{
+    int r, x;
+    if (!tui_active || !tui_surf || !tui_surf->pixels || !tui_font ||
+        !tui_cells)
+        return;
+    if (!tui_dirty)
+        return;
+    dglMakeCurrent(tui_ctx);
+    for (r = 0; r < tui_rows; r++) {
+        const dgl_cell_t *src;
+        int y0, y1;
+        if (!tui_row_dirty[r])
+            continue;
+        src = &tui_cells[r * tui_cols];
+        y0 = r * tui_ch;
+        y1 = y0 + tui_ch;
+        x = 0;
+        while (x < tui_cols) {
+            uint32_t rgb = tui_bg_color((unsigned short)src[x].bg);
+            int x1 = x + 1;
+            while (x1 < tui_cols &&
+                   tui_bg_color((unsigned short)src[x1].bg) == rgb)
+                x1++;
+            tui_fill_rect(x * tui_cw, y0, x1 * tui_cw, y1,
+                          tui_pack_rgb(rgb));
+            x = x1;
+        }
+        /* Fast alpha path of DGL draws glyphs directly into the same surface. */
+        dglDrawCellsGL(tui_font, 0, y0, tui_cols, 1, src);
+        tui_row_dirty[r] = 0;
+    }
+    if (tui_cursor_visible && tui_cursor_x >= 0 && tui_cursor_x < tui_cols &&
+        tui_cursor_y >= 0 && tui_cursor_y < tui_rows) {
+        int cx = tui_cursor_x * tui_cw + 1;
+        int cy = tui_cursor_y * tui_ch + tui_ch - 3;
+        tui_fill_rect(cx, cy, cx + tui_cw - 2, cy + 3,
+                      tui_pack_rgb(0xFFD640u));
+    }
+    if (tui_mouse_seen && tui_surf && tui_surf->pixels)
+        glcursor_draw_pixels(tui_surf->pixels, tui_surf->width,
+                             tui_surf->height, tui_surf->pitch,
+                             tui_surf->format, tui_mouse_x, tui_mouse_y);
+    if (tui_win)
+        (void)meteorit_window_present(tui_win, 0);
+    tui_dirty = 0;
+}
+
+static void tui_push_key(int key, unsigned mods)
+{
+    if (!key || tui_qcount >= TUI_KEYQ)
+        return;
+    tui_keys[tui_qtail] = key;
+    tui_key_mods[tui_qtail] = mods;
+    tui_qtail = (tui_qtail + 1u) % TUI_KEYQ;
+    tui_qcount++;
+}
+
+static void tui_mark_mouse_rows(int mx, int my)
+{
+    int r;
+    int top = my - MOUSE_CURSOR_HOTSPOT_Y;
+    int bottom = top + MOUSE_CURSOR_HEIGHT;
+    if (!tui_active || !tui_rows)
+        return;
+    for (r = 0; r < tui_rows; r++) {
+        int y0 = r * tui_ch;
+        int y1 = y0 + tui_ch;
+        if (y1 > top && y0 < bottom) {
+            tui_row_dirty[r] = 1;
+            tui_dirty = 1;
+        }
+    }
+    (void)mx;
+}
+
+static void tui_pump_events(void)
+{
+    MeteoritEvent ev;
+    unsigned guard = 0;
+    while (guard++ < 64u && meteorit_poll_event(&ev)) {
+        if (ev.type == METEORIT_EVENT_KEY) {
+            tui_push_key(ev.key, ev.mods);
+        } else if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
+                   ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
+            if (!tui_mouse_seen || ev.x != tui_mouse_x ||
+                ev.y != tui_mouse_y) {
+                if (tui_mouse_seen)
+                    tui_mark_mouse_rows(tui_mouse_x, tui_mouse_y);
+                tui_mark_mouse_rows(ev.x, ev.y);
+                tui_mouse_seen = 1;
+            }
+            tui_mouse_x = ev.x;
+            tui_mouse_y = ev.y;
+            tui_mouse_buttons = ev.buttons;
+            if (ev.type == METEORIT_EVENT_MOUSE_BUTTON && ev.buttons != 0u) {
+                tui_mouse_report_buttons = ev.buttons;
+                tui_mouse_click_pending = 1;
+            }
+        } else if (ev.type == METEORIT_EVENT_MOUSE_WHEEL) {
+            if (ev.wheel > 0)
+                tui_push_key(KEY_PGUP, 0u);
+            else if (ev.wheel < 0)
+                tui_push_key(KEY_PGDN, 0u);
+        }
+    }
+}
+
+int meteorit_tui_init(const char *title)
+{
+    MeteoritWindowDesc desc;
+    MeteoritSurface *ms;
+    MeteoritDisplayInfo di;
+    dgl_surface_t ds;
+    unsigned i;
+    int total;
+    if (tui_active)
+        return 1;
+    if (meteorit_init(&tui_dpy) != 0 || !tui_dpy)
+        return 0;
+    if (meteorit_get_display_info(tui_dpy, &di) != 0 || di.bpp != 32u) {
+        meteorit_shutdown(tui_dpy);
+        tui_dpy = 0;
+        return 0;
+    }
+    tui_zero(&desc, (unsigned)sizeof(desc));
+    desc.flags = METEORIT_WINDOW_FULLSCREEN;
+    tui_copy_str(desc.title, (unsigned)sizeof(desc.title),
+                 title ? title : "tui");
+    if (meteorit_window_create(tui_dpy, &desc, &tui_win) != 0 || !tui_win) {
+        meteorit_shutdown(tui_dpy);
+        tui_dpy = 0;
+        return 0;
+    }
+    ms = meteorit_window_surface(tui_win);
+    if (!ms || !ms->pixels || ms->width <= 0 || ms->height <= 0) {
+        meteorit_window_destroy(tui_win);
+        tui_win = 0;
+        meteorit_shutdown(tui_dpy);
+        tui_dpy = 0;
+        return 0;
+    }
+    tui_surf = ms;
+    tui_format = ms->format;
+    tui_w = ms->width;
+    tui_h = ms->height;
+    tui_zero(&ds, (unsigned)sizeof(ds));
+    ds.pixels = ms->pixels;
+    ds.width = ms->width;
+    ds.height = ms->height;
+    ds.pitch = ms->pitch;
+    ds.format = ms->format;
+    tui_ctx = dglCreateContextSurface(&ds, 0, 0, 0);
+    if (!tui_ctx)
+        goto fail;
+    dglMakeCurrent(tui_ctx);
+    tui_setup_gl();
+    tui_font = dglFontLoadBuiltin(0);
+    if (!tui_font)
+        goto fail;
+    (void)dglFontLoadFile(tui_font, "/system/fonts/cyrillic.dfnt");
+    dglBindFont(tui_font);
+    tui_cw = dglFontCellW(tui_font);
+    tui_ch = dglFontCellH(tui_font);
+    if (tui_cw <= 0 || tui_ch <= 0)
+        goto fail;
+    tui_cols = tui_w / tui_cw;
+    tui_rows = tui_h / tui_ch;
+    if (tui_cols > TUI_MAX_COLS) tui_cols = TUI_MAX_COLS;
+    if (tui_rows > TUI_MAX_ROWS) tui_rows = TUI_MAX_ROWS;
+    if (tui_cols <= 0 || tui_rows <= 0)
+        goto fail;
+    total = tui_cols * tui_rows;
+    tui_cells = (dgl_cell_t *)delta_alloc((unsigned)(sizeof(dgl_cell_t) * (unsigned)total));
+    if (!tui_cells)
+        goto fail;
+    for (i = 0; i < (unsigned)total; i++) {
+        tui_cells[i].ch = ' ';
+        tui_cells[i].fg = 7u;
+        tui_cells[i].bg = 0u;
+        tui_cells[i].fg_idx = 1u;
+        tui_cells[i].bg_idx = 1u;
+    }
+    tui_cursor_x = 0;
+    tui_cursor_y = 0;
+    tui_cursor_visible = 0;
+    tui_qhead = tui_qtail = tui_qcount = 0;
+    tui_last_mods = 0;
+    tui_mouse_x = 0;
+    tui_mouse_y = 0;
+    tui_mouse_buttons = 0;
+    tui_mouse_report_buttons = 0;
+    tui_mouse_click_pending = 0;
+    tui_mouse_seen = 0;
+    for (i = 0; i < TUI_MAX_ROWS; i++)
+        tui_row_dirty[i] = 0;
+    for (i = 0; i < (unsigned)tui_rows; i++)
+        tui_row_dirty[i] = 1;
+    {
+        uint32_t bg = tui_pack_rgb(dglFontPaletteGet(0));
+        tui_fill_rect(tui_cols * tui_cw, 0, tui_w, tui_h, bg);
+        tui_fill_rect(0, tui_rows * tui_ch, tui_cols * tui_cw, tui_h, bg);
+    }
+    tui_active = 1;
+    tui_dirty = 1;
+    return 1;
+fail:
+    if (tui_ctx) {
+        dglMakeCurrent(0);
+        dglDestroyContext(tui_ctx);
+        tui_ctx = 0;
+    }
+    if (tui_font) {
+        dglFontFree(tui_font);
+        tui_font = 0;
+    }
+    if (tui_cells) { delta_free(tui_cells); tui_cells = 0; }
+    if (tui_win) { meteorit_window_destroy(tui_win); tui_win = 0; }
+    if (tui_dpy) { meteorit_shutdown(tui_dpy); tui_dpy = 0; }
+    return 0;
+}
+
+int meteorit_tui_active(void) { return tui_active; }
+int meteorit_tui_cols(void) { return tui_cols; }
+int meteorit_tui_rows(void) { return tui_rows; }
+
+void meteorit_tui_clear(void)
+{
+    int i;
+    int total;
+    if (!tui_active || !tui_cells)
+        return;
+    total = tui_cols * tui_rows;
+    for (i = 0; i < total; i++) {
+        tui_cells[i].ch = ' ';
+        tui_cells[i].fg = 7u;
+        tui_cells[i].bg = 0u;
+        tui_cells[i].fg_idx = 1u;
+        tui_cells[i].bg_idx = 1u;
+    }
+    for (i = 0; i < tui_rows; i++)
+        tui_row_dirty[i] = 1;
+    tui_dirty = 1;
+}
+
+void meteorit_tui_put_cell(int x, int y, char ch,
+                           unsigned short fg, unsigned short bg)
+{
+    dgl_cell_t *c;
+    unsigned char uc;
+    if (!tui_active || !tui_cells || x < 0 || y < 0 ||
+        x >= tui_cols || y >= tui_rows)
+        return;
+    uc = (unsigned char)ch;
+    if (uc == 0u) uc = ' ';
+    c = &tui_cells[y * tui_cols + x];
+    if (c->ch == (uint32_t)uc && c->fg == (uint32_t)fg &&
+        c->bg == (uint32_t)bg)
+        return;
+    c->ch = (uint32_t)uc;
+    c->fg = (uint32_t)fg;
+    c->bg = (uint32_t)bg;
+    c->fg_idx = 1u;
+    c->bg_idx = 1u;
+    tui_row_dirty[y] = 1;
+    tui_dirty = 1;
+}
+
+void meteorit_tui_set_cursor(int x, int y, int visible)
+{
+    int vis = visible != 0;
+    if (!tui_active)
+        return;
+    if (x != tui_cursor_x || y != tui_cursor_y ||
+        vis != tui_cursor_visible) {
+        if (tui_cursor_y >= 0 && tui_cursor_y < tui_rows)
+            tui_row_dirty[tui_cursor_y] = 1;
+        if (y >= 0 && y < tui_rows)
+            tui_row_dirty[y] = 1;
+        tui_dirty = 1;
+    }
+    tui_cursor_x = x;
+    tui_cursor_y = y;
+    tui_cursor_visible = vis;
+}
+
+void meteorit_tui_cursor_visibility(int visible)
+{
+    int vis = visible != 0;
+    if (!tui_active)
+        return;
+    if (vis != tui_cursor_visible) {
+        if (tui_cursor_y >= 0 && tui_cursor_y < tui_rows)
+            tui_row_dirty[tui_cursor_y] = 1;
+        tui_cursor_visible = vis;
+        tui_dirty = 1;
+    }
+}
+
+void meteorit_tui_present(void)
+{
+    if (tui_active)
+        tui_render();
+}
+
+int meteorit_tui_poll_key(void)
+{
+    int key;
+    unsigned mods;
+    if (!tui_active)
+        return 0;
+    if (tui_qcount == 0)
+        tui_pump_events();
+    if (tui_qcount == 0) {
+        if (tui_dirty)
+            tui_render();
+        if (tui_qcount == 0) {
+            delta_yield();
+            return 0;
+        }
+    }
+    key = tui_keys[tui_qhead];
+    mods = tui_key_mods[tui_qhead];
+    tui_qhead = (tui_qhead + 1u) % TUI_KEYQ;
+    tui_qcount--;
+    tui_last_mods = mods;
+    return key;
+}
+
+unsigned meteorit_tui_mods(void)
+{
+    return tui_last_mods;
+}
+
+int meteorit_tui_mouse_state(int *x, int *y, unsigned *buttons)
+{
+    unsigned report;
+    if (!tui_active)
+        return 0;
+    tui_pump_events();
+    if (x) *x = tui_mouse_x;
+    if (y) *y = tui_mouse_y;
+    report = tui_mouse_buttons;
+    if (tui_mouse_click_pending) {
+        report = tui_mouse_report_buttons;
+        tui_mouse_click_pending = 0;
+    }
+    if (buttons) *buttons = report;
+    return 1;
+}
+
+void meteorit_tui_shutdown(void)
+{
+    if (!tui_active && !tui_ctx && !tui_win && !tui_dpy)
+        return;
+    if (tui_ctx) {
+        dglMakeCurrent(0);
+        dglDestroyContext(tui_ctx);
+        tui_ctx = 0;
+    }
+    if (tui_font) {
+        dglFontFree(tui_font);
+        tui_font = 0;
+    }
+    if (tui_cells) { delta_free(tui_cells); tui_cells = 0; }
+    if (tui_win) { meteorit_window_destroy(tui_win); tui_win = 0; }
+    if (tui_dpy) { meteorit_shutdown(tui_dpy); tui_dpy = 0; }
+    tui_surf = 0;
+    tui_active = 0;
+    tui_dirty = 0;
+    tui_cols = tui_rows = 0;
+}

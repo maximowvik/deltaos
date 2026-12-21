@@ -11,6 +11,9 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 typedef uint8_t  u8;
 typedef uint16_t u16;
@@ -337,10 +340,10 @@ DGLContext *dglCreateContextSurface(const dgl_surface_t *surface,
     if (double_buffer) {
         c->has_back = 1;
         c->back = *surface;
-        c->back.pixels = delta_alloc((unsigned)(surface->width *
-                                                surface->height * 4));
+        c->back.pixels = delta_alloc((unsigned)(surface->pitch *
+                                                surface->height));
         if (!c->back.pixels) { delta_free(c); return NULL; }
-        memset(c->back.pixels, 0, (size_t)surface->width * surface->height * 4u);
+        memset(c->back.pixels, 0, (size_t)surface->pitch * surface->height);
     }
     c->depth_bits = depth_bits > 0 ? depth_bits : 0;
     if (c->depth_bits > 0) {
@@ -501,6 +504,26 @@ static inline void dgl_store2(volatile u32 *p, u32 v)
     *(volatile u64 *)p = pair;
 }
 
+/* Быстрая заливка строки: выравнивание до 16 байт, затем SSE2 по 16 байт
+ * (две пары пикселей), запас — 64-битные и одиночные записи. Учитывает
+ * произвольный pitch (включая выравнивание DeltaMemObject). */
+static inline void dgl_fill_row(u32 *row, int x, int x1, u32 raw)
+{
+    int xx = x;
+    while (xx < x1 && ((uintptr_t)(row + xx) & 15u) != 0u)
+        row[xx++] = raw;
+#if defined(__SSE2__)
+    {
+        __m128i v = _mm_set1_epi32((int)raw);
+        for (; xx + 3 < x1; xx += 4)
+            _mm_storeu_si128((__m128i *)(void *)(row + xx), v);
+    }
+#endif
+    for (; xx + 1 < x1; xx += 2)
+        dgl_store2(row + xx, raw);
+    if (xx < x1)
+        row[xx] = raw;
+}
 
 void dgl2dClear(DGLContext *c, uint32_t argb)
 {
@@ -509,13 +532,10 @@ void dgl2dClear(DGLContext *c, uint32_t argb)
     dgl_surface_t *s = c->draw;
     u32 raw = dgl_argb_raw(argb, s->format);
     u32 *p = (u32 *)s->pixels;
-    size_t count = (size_t)s->width * (size_t)s->height;
-    u64 pair = (u64)raw | ((u64)raw << 32);
-    size_t i = 0;
-    if (((uintptr_t)p & 7u) && count > 0) { p[0] = raw; i = 1; }
-    for (; i + 1 < count; i += 2)
-        *(volatile u64 *)(p + i) = pair;
-    if (i < count) p[i] = raw;
+    u32 stride = s->pitch / 4u;
+    for (int y = 0; y < s->height; y++)
+        dgl_fill_row(p + (u64)y * stride, 0, s->width, raw);
+    dgl_stats_pixel(c, (unsigned)s->width * (unsigned)s->height);
 }
 
 void dgl2dFillRect(DGLContext *c, int x, int y, int w, int h, uint32_t argb)
@@ -532,13 +552,8 @@ void dgl2dFillRect(DGLContext *c, int x, int y, int w, int h, uint32_t argb)
     u32 stride = s->pitch / 4u;
     u32 *p = (u32 *)s->pixels;
     int x1 = x + w;
-    for (int yy = 0; yy < h; yy++) {
-        u32 *row = p + (u64)(y + yy) * stride;
-        int xx = x;
-        if ((xx & 1) && xx < x1) row[xx++] = raw;
-        for (; xx + 1 < x1; xx += 2) dgl_store2(row + xx, raw);
-        if (xx < x1) row[xx] = raw;
-    }
+    for (int yy = 0; yy < h; yy++)
+        dgl_fill_row(p + (u64)(y + yy) * stride, x, x1, raw);
     dgl_stats_pixel(c, (unsigned)w * (unsigned)h);
 }
 
@@ -571,10 +586,7 @@ void dgl2dGradientRect(DGLContext *c, int x, int y, int w, int h,
             u32 raw = dgl_lerp_color(top, bottom, yy, h - 1 > 0 ? h - 1 : 1,
                                      s->format);
             u32 *row = p + (u64)(y + yy) * stride;
-            int xx = x;
-            if (xx & 1) { row[xx++] = raw; }
-            for (; xx + 1 < x + w; xx += 2) dgl_store2(row + xx, raw);
-            if (xx < x + w) row[xx] = raw;
+            dgl_fill_row(row, x, x + w, raw);
         }
     } else {
         u32 araw = dgl_argb_raw(top, s->format);

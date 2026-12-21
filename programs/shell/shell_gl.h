@@ -10,5 +10,6 @@ void shgl_scroll_add(int lines);
 void shgl_scroll_reset(void);
 void shgl_tick(void);
 void shgl_redraw_now(void);
+void shgl_mouse_event(int x, int y);
 
 #endif

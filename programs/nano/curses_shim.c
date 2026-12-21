@@ -1,4 +1,5 @@
 #include "curses.h"
+#include "meteorit_tui.h"
 /* libdelta API declared manually: including programs/common/libdelta.h
  * would redefine KEY_UP etc. (PS/2 codes 0x101..) conflicting with the
  * ncurses KEY_* values nano expects. */
@@ -104,7 +105,11 @@ static inline void draw_cell(int x, int y, chtype ch) {
     }
 
     char c = (char)(ch & A_CHARTEXT);
-    vga_put_cell(x, y, c, fg, bg);
+    if (meteorit_tui_active())
+        meteorit_tui_put_cell(x, y, c, (unsigned short)fg,
+                              (unsigned short)bg);
+    else
+        vga_put_cell(x, y, c, fg, bg);
 }
 
 /* ===== Window allocation ===== */
@@ -151,9 +156,15 @@ static void win_free(WINDOW *win) {
 /* ===== ncurses API Implementation ===== */
 
 WINDOW *initscr(void) {
-    /* Get screen dimensions from VGA driver via syscalls */
-    LINES = (int)vga_screen_rows();
-    COLS = (int)vga_screen_cols();
+    (void)meteorit_tui_init("nano");
+    if (meteorit_tui_active()) {
+        LINES = meteorit_tui_rows();
+        COLS = meteorit_tui_cols();
+    } else {
+        /* Get screen dimensions from VGA driver via syscalls */
+        LINES = (int)vga_screen_rows();
+        COLS = (int)vga_screen_cols();
+    }
 
     if (LINES <= 0) LINES = 25;
     if (COLS <= 0) COLS = 80;
@@ -166,16 +177,26 @@ WINDOW *initscr(void) {
     curscr = win_alloc(LINES, COLS, 0, 0);
     newscr = win_alloc(LINES, COLS, 0, 0);
 
-    /* Save the shell screen so it can be restored on exit, then clear. */
-    delta_screen_save();
-    vga_clear_screen();
+    if (meteorit_tui_active()) {
+        meteorit_tui_clear();
+        meteorit_tui_present();
+    } else {
+        /* Save the shell screen so it can be restored on exit, then clear. */
+        delta_screen_save();
+        vga_clear_screen();
+    }
 
     return stdscr;
 }
 
 int endwin(void) {
     /* Put the shell screen that was visible before initscr() back. */
-    delta_screen_restore();
+    if (meteorit_tui_active()) {
+        meteorit_tui_set_cursor(0, 0, 0);
+        meteorit_tui_present();
+    } else {
+        delta_screen_restore();
+    }
     win_free(stdscr);
     win_free(curscr);
     win_free(newscr);
@@ -235,10 +256,14 @@ static int cursor_visible = 1;
 int curs_set(int visibility) {
     int prev = cursor_visible;
     cursor_visible = (visibility != 0);
-    if (cursor_visible && input_window)
-        delta_set_cursor(input_window->begx + input_window->curx,
-                         input_window->begy + input_window->cury);
-    vga_cursor_set_visibility(visibility != 0);
+    if (meteorit_tui_active()) {
+        meteorit_tui_cursor_visibility(cursor_visible);
+    } else {
+        if (cursor_visible && input_window)
+            delta_set_cursor(input_window->begx + input_window->curx,
+                             input_window->begy + input_window->cury);
+        vga_cursor_set_visibility(visibility != 0);
+    }
     return prev;
 }
 
@@ -391,8 +416,12 @@ int wmove(WINDOW *win, int y, int x) {
     win->curx = x;
     /* nano positions the hardware cursor with wmove() before reading a
      * key (place_the_cursor); the kernel cursor must follow it. */
-    if (win == input_window && cursor_visible)
+    if (meteorit_tui_active()) {
+        meteorit_tui_set_cursor(win->begx + x, win->begy + y,
+                                cursor_visible);
+    } else if (win == input_window && cursor_visible) {
         delta_set_cursor(win->begx + x, win->begy + y);
+    }
     return OK;
 }
 
@@ -571,8 +600,10 @@ int wgetch(WINDOW *win) {
     input_window = win;
 
     while (1) {
-        int keycode = keyboard_poll_key();
-        int mods = keyboard_mods();
+        int keycode = meteorit_tui_active() ? meteorit_tui_poll_key()
+                                             : keyboard_poll_key();
+        int mods = meteorit_tui_active() ? (int)meteorit_tui_mods()
+                                         : (int)keyboard_mods();
 
         if (keycode != 0) {
             int nc_key = delta_key_to_ncurses(keycode, mods);
@@ -648,12 +679,16 @@ int wnoutrefresh(WINDOW *win) {
 
 int wrefresh(WINDOW *win) {
     wnoutrefresh(win);
+    if (meteorit_tui_active())
+        meteorit_tui_present();
     return OK;
 }
 
 int refresh(void) { return wrefresh(stdscr); }
 
 int doupdate(void) {
+    if (meteorit_tui_active())
+        meteorit_tui_present();
     return OK;
 }
 
@@ -664,6 +699,8 @@ int wredrawln(WINDOW *win, int beg_line, int num_lines) {
             win_flush_cell(win, y, x);
         }
     }
+    if (meteorit_tui_active())
+        meteorit_tui_present();
     return OK;
 }
 

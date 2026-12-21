@@ -1,5 +1,6 @@
 #include "driver_entry.h"
 #include "libdelta.h"
+#include "drivers/audio/startup_sound.h"
 
 #define ES_VENDOR 0x1274u
 #define ES_DEV_1370 0x5000u
@@ -35,6 +36,8 @@
 #define ES_SMPREG_VFREQ_FRAC 0x03u
 
 static unsigned es_io;
+static uint8_t g_startup_buf[AUDIO_STARTUP_MAX_WAV];
+static audio_startup_wav_t g_startup;
 
 static void es_write(unsigned reg, uint32_t value)
 {
@@ -218,12 +221,6 @@ static int es137x_init(unsigned arg)
         return 0;
     }
     pcm = (int16_t *)(void *)dma;
-    for (i = 0; i < ES_FRAMES; i++) {
-        int16_t sample = (((i / 50u) & 1u) != 0) ? 10000 : -10000;
-        pcm[i * 2u] = sample;
-        pcm[i * 2u + 1u] = sample;
-    }
-
     if (is_1370) {
         ctrl = ES_1370_WTSRSEL_44100 | ES_1370_SERR_DIS;
         es_write(ES_REG_CONTROL, ctrl);
@@ -234,20 +231,55 @@ static int es137x_init(unsigned arg)
         es1371_codec_write(0x18u, 0x0000u);
         es1371_codec_write(0x26u, 0x0000u);
     }
-
-    es_write(ES_REG_MEM_PAGE, 0x0Cu);
-    es_write(ES_REG_DAC1_FRAME, dma_phys);
-    es_write(ES_REG_DAC1_SIZE, (ES_DMA_BYTES >> 2) - 1u);
-    es_write(ES_REG_SERIAL, 0x00000103u);
-    es_write(ES_REG_DAC1_COUNT, frames - 1u);
-
     if (!is_1370)
         es1371_set_dac1_rate(ES_RATE);
+    es_write(ES_REG_SERIAL, 0x00000103u);
 
-    es_write(ES_REG_CONTROL, ctrl | ES_CTRL_DAC1_EN);
-    delta_sleep(20);
-    es_write(ES_REG_MEM_PAGE, 0x0Cu);
-    posreg = es_read(ES_REG_DAC1_SIZE);
+    {
+        int have_sound = audio_startup_load(&g_startup, g_startup_buf,
+                                            sizeof(g_startup_buf));
+        audio_startup_log("es1371", have_sound);
+        posreg = 0;
+        if (have_sound) {
+            unsigned total = audio_startup_total_frames(&g_startup, ES_RATE);
+            unsigned start = 0;
+            while (start < total) {
+                unsigned chunk = total - start;
+                unsigned j;
+                if (chunk > frames)
+                    chunk = frames;
+                audio_startup_render(&g_startup, start, chunk, ES_RATE, pcm);
+                for (j = chunk; j < frames; j++) {
+                    pcm[j * 2u] = 0;
+                    pcm[j * 2u + 1u] = 0;
+                }
+                es_write(ES_REG_MEM_PAGE, 0x0Cu);
+                es_write(ES_REG_DAC1_FRAME, dma_phys);
+                es_write(ES_REG_DAC1_SIZE, (ES_DMA_BYTES >> 2) - 1u);
+                es_write(ES_REG_DAC1_COUNT, frames - 1u);
+                es_write(ES_REG_CONTROL, ctrl | ES_CTRL_DAC1_EN);
+                delta_sleep((chunk * 1000u) / ES_RATE + 10u);
+                es_write(ES_REG_MEM_PAGE, 0x0Cu);
+                posreg = es_read(ES_REG_DAC1_SIZE);
+                es_write(ES_REG_CONTROL, ctrl & ~ES_CTRL_DAC1_EN);
+                start += chunk;
+            }
+        } else {
+            for (i = 0; i < ES_FRAMES; i++) {
+                int16_t sample = (((i / 50u) & 1u) != 0) ? 10000 : -10000;
+                pcm[i * 2u] = sample;
+                pcm[i * 2u + 1u] = sample;
+            }
+            es_write(ES_REG_MEM_PAGE, 0x0Cu);
+            es_write(ES_REG_DAC1_FRAME, dma_phys);
+            es_write(ES_REG_DAC1_SIZE, (ES_DMA_BYTES >> 2) - 1u);
+            es_write(ES_REG_DAC1_COUNT, frames - 1u);
+            es_write(ES_REG_CONTROL, ctrl | ES_CTRL_DAC1_EN);
+            delta_sleep(20);
+            es_write(ES_REG_MEM_PAGE, 0x0Cu);
+            posreg = es_read(ES_REG_DAC1_SIZE);
+        }
+    }
 
     p = line;
     p = append_str(p, "ES1371 ready chip=");

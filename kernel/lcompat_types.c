@@ -31,6 +31,11 @@ typedef struct lx_drm_slot {
     int dpms_on;
     const linuxk_drm_ops_t *ops;
     void *ctx;
+    uint32_t caps;
+    const linuxk_drm_ext_ops_t *ext_ops;
+    void *ext_ctx;
+    uint32_t brightness;
+    uint32_t fence_timeout_ms;
 } lx_drm_slot_t;
 
 typedef struct lx_alsa_slot {
@@ -368,6 +373,116 @@ int linuxk_drm_info(const char *name, linuxk_drm_info_t *out)
     out->connected = slot->connected;
     out->dpms_on = slot->dpms_on;
     return 1;
+}
+
+int linuxk_drm_extend(const char *name, uint32_t caps,
+                      const linuxk_drm_ext_ops_t *ops, void *ctx)
+{
+    lx_drm_slot_t *slot = lx_drm_find(name);
+
+    if (!slot || !ops || caps == 0u || (caps & ~LINUXK_DRM_CAP_ALL) != 0u)
+        return -1;
+    if ((caps & LINUXK_DRM_CAP_FENCE) &&
+        !ops->fence_signal && !ops->fence_wait)
+        return -1;
+    if ((caps & LINUXK_DRM_CAP_ATOMIC) && !ops->atomic_commit)
+        return -1;
+    slot->caps = caps;
+    slot->ext_ops = ops;
+    slot->ext_ctx = ctx;
+    return 0;
+}
+
+uint32_t linuxk_drm_caps(const char *name)
+{
+    lx_drm_slot_t *slot = lx_drm_find(name);
+
+    return slot ? slot->caps : 0u;
+}
+
+int linuxk_drm_fence_signal(const char *name, uint32_t fence_id)
+{
+    lx_drm_slot_t *slot = lx_drm_find(name);
+
+    if (!slot || fence_id == 0u || !(slot->caps & LINUXK_DRM_CAP_FENCE) ||
+        !slot->ext_ops || !slot->ext_ops->fence_signal)
+        return -1;
+    return slot->ext_ops->fence_signal(slot->ext_ctx, fence_id) < 0 ? -1 : 0;
+}
+
+int linuxk_drm_fence_wait(const char *name, uint32_t fence_id,
+                          uint32_t timeout_ms)
+{
+    lx_drm_slot_t *slot = lx_drm_find(name);
+
+    if (!slot || fence_id == 0u || !(slot->caps & LINUXK_DRM_CAP_FENCE) ||
+        !slot->ext_ops || !slot->ext_ops->fence_wait)
+        return -1;
+    return slot->ext_ops->fence_wait(slot->ext_ctx, fence_id, timeout_ms) < 0
+               ? -1 : 0;
+}
+
+int linuxk_drm_atomic_commit(const char *name, uint32_t fb_addr,
+                             uint32_t flags)
+{
+    lx_drm_slot_t *slot = lx_drm_find(name);
+
+    if (!slot || fb_addr == 0u || !(slot->caps & LINUXK_DRM_CAP_ATOMIC) ||
+        !slot->ext_ops || !slot->ext_ops->atomic_commit)
+        return -1;
+    return slot->ext_ops->atomic_commit(slot->ext_ctx, fb_addr, flags) < 0
+               ? -1 : 0;
+}
+
+int linuxk_drm_set_property(const char *name, uint32_t prop, uint32_t value)
+{
+    lx_drm_slot_t *slot = lx_drm_find(name);
+
+    if (!slot)
+        return -1;
+    if (prop == LINUXK_DRM_PROP_DPMS)
+        return linuxk_drm_dpms(name, value ? 1 : 0);
+    if (prop == LINUXK_DRM_PROP_BRIGHTNESS) {
+        if ((slot->caps & LINUXK_DRM_CAP_PROPERTY) &&
+            slot->ext_ops && slot->ext_ops->set_property &&
+            slot->ext_ops->set_property(slot->ext_ctx, prop, value) < 0)
+            return -1;
+        slot->brightness = value;
+        return 0;
+    }
+    if (prop == LINUXK_DRM_PROP_FENCE_TIMEOUT) {
+        if (slot->ext_ops && slot->ext_ops->set_property &&
+            slot->ext_ops->set_property(slot->ext_ctx, prop, value) < 0)
+            return -1;
+        slot->fence_timeout_ms = value;
+        return 0;
+    }
+    return -1;
+}
+
+int linuxk_drm_get_property(const char *name, uint32_t prop, uint32_t *value)
+{
+    lx_drm_slot_t *slot = lx_drm_find(name);
+
+    if (!slot || !value)
+        return -1;
+    if (prop == LINUXK_DRM_PROP_DPMS) {
+        *value = (uint32_t)(slot->dpms_on ? 1 : 0);
+        return 0;
+    }
+    if (prop == LINUXK_DRM_PROP_BRIGHTNESS) {
+        if ((slot->caps & LINUXK_DRM_CAP_PROPERTY) &&
+            slot->ext_ops && slot->ext_ops->get_property)
+            return slot->ext_ops->get_property(slot->ext_ctx, prop, value) < 0
+                       ? -1 : 0;
+        *value = slot->brightness;
+        return 0;
+    }
+    if (prop == LINUXK_DRM_PROP_FENCE_TIMEOUT) {
+        *value = slot->fence_timeout_ms;
+        return 0;
+    }
+    return -1;
 }
 
 /* --- ALSA --------------------------------------------------------------- */

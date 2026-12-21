@@ -1,5 +1,6 @@
 #include "driver_entry.h"
 #include "libdelta.h"
+#include "drivers/audio/startup_sound.h"
 
 #define SB_BASE 0x220u
 #define SB_DMA_BYTES 32768u
@@ -12,6 +13,8 @@
 #define SB_DMA_PAGE_CH1 0x83u
 
 static unsigned sb_base;
+static uint8_t g_startup_buf[AUDIO_STARTUP_MAX_WAV];
+static audio_startup_wav_t g_startup;
 
 static int sb_dsp_reset(void)
 {
@@ -113,37 +116,81 @@ static int sb16_init(unsigned arg)
         delta_serial_print("SB16 ERROR: DMA allocation failed\n");
         return 0;
     }
-    for (i = 0; i < SB_DMA_BYTES; i++) {
-        int16_t sample = (((i / 25u) & 1u) != 0) ? 192 : 64;
-        dma[i] = (unsigned char)sample;
+    {
+        int have_sound = audio_startup_load(&g_startup, g_startup_buf,
+                                            sizeof(g_startup_buf));
+        audio_startup_log("sb16", have_sound);
+        if (have_sound) {
+            unsigned total = audio_startup_total_frames(&g_startup, SB_RATE);
+            unsigned start = 0;
+            while (start < total) {
+                unsigned chunk = total - start;
+                unsigned j;
+                if (chunk > SB_DMA_BYTES)
+                    chunk = SB_DMA_BYTES;
+                audio_startup_render_u8(&g_startup, start, chunk, SB_RATE,
+                                        dma);
+                for (j = chunk; j < SB_DMA_BYTES; j++)
+                    dma[j] = 0x80u;
+                (void)delta_drv_io_write(SB_DMA_MASK, 1, 0x05u);
+                (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
+                (void)delta_drv_io_write(SB_DMA_MODE, 1, 0x55u);
+                (void)delta_drv_io_write(SB_DMA_CH1_ADDR, 1,
+                                         (uint8_t)(dma_phys & 0xFFu));
+                (void)delta_drv_io_write(SB_DMA_CH1_ADDR, 1,
+                                         (uint8_t)((dma_phys >> 8) & 0xFFu));
+                (void)delta_drv_io_write(SB_DMA_PAGE_CH1, 1,
+                                         (uint8_t)((dma_phys >> 16) & 0xFFu));
+                (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
+                (void)delta_drv_io_write(SB_DMA_CH1_COUNT, 1,
+                                         (uint8_t)((SB_DMA_BYTES - 1u) & 0xFFu));
+                (void)delta_drv_io_write(SB_DMA_CH1_COUNT, 1,
+                                         (uint8_t)(((SB_DMA_BYTES - 1u) >> 8) & 0xFFu));
+                (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
+                (void)delta_drv_io_write(SB_DMA_MASK, 1, 0x01u);
+                sb_dsp_cmd(0xD1u);
+                sb_dsp_cmd(0x41u);
+                sb_dsp_cmd((SB_RATE >> 8) & 0xFFu);
+                sb_dsp_cmd(SB_RATE & 0xFFu);
+                sb_dsp_cmd(0x48u);
+                sb_dsp_cmd((SB_DMA_BYTES - 1u) & 0xFFu);
+                sb_dsp_cmd(((SB_DMA_BYTES - 1u) >> 8) & 0xFFu);
+                sb_dsp_cmd(0x1Cu);
+                delta_sleep((chunk * 1000u) / SB_RATE + 20u);
+                sb_dsp_cmd(0xD3u);
+                (void)delta_drv_io_write(SB_DMA_MASK, 1, 0x05u);
+                start += chunk;
+            }
+        } else {
+            for (i = 0; i < SB_DMA_BYTES; i++)
+                dma[i] = (unsigned char)((((i / 25u) & 1u) != 0) ? 192 : 64);
+            (void)delta_drv_io_write(SB_DMA_MASK, 1, 0x05u);
+            (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
+            (void)delta_drv_io_write(SB_DMA_MODE, 1, 0x55u);
+            (void)delta_drv_io_write(SB_DMA_CH1_ADDR, 1,
+                                     (uint8_t)(dma_phys & 0xFFu));
+            (void)delta_drv_io_write(SB_DMA_CH1_ADDR, 1,
+                                     (uint8_t)((dma_phys >> 8) & 0xFFu));
+            (void)delta_drv_io_write(SB_DMA_PAGE_CH1, 1,
+                                     (uint8_t)((dma_phys >> 16) & 0xFFu));
+            (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
+            (void)delta_drv_io_write(SB_DMA_CH1_COUNT, 1,
+                                     (uint8_t)((SB_DMA_BYTES - 1u) & 0xFFu));
+            (void)delta_drv_io_write(SB_DMA_CH1_COUNT, 1,
+                                     (uint8_t)(((SB_DMA_BYTES - 1u) >> 8) & 0xFFu));
+            (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
+            (void)delta_drv_io_write(SB_DMA_MASK, 1, 0x01u);
+            sb_dsp_cmd(0xD1u);
+            sb_dsp_cmd(0x41u);
+            sb_dsp_cmd((SB_RATE >> 8) & 0xFFu);
+            sb_dsp_cmd(SB_RATE & 0xFFu);
+            sb_dsp_cmd(0x48u);
+            sb_dsp_cmd((SB_DMA_BYTES - 1u) & 0xFFu);
+            sb_dsp_cmd(((SB_DMA_BYTES - 1u) >> 8) & 0xFFu);
+            sb_dsp_cmd(0x1Cu);
+            delta_sleep(20);
+        }
     }
-
-    (void)delta_drv_io_write(SB_DMA_MASK, 1, 0x05u);
-    (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
-    (void)delta_drv_io_write(SB_DMA_MODE, 1, 0x55u);
-    (void)delta_drv_io_write(SB_DMA_CH1_ADDR, 1,
-                             (uint8_t)(dma_phys & 0xFFu));
-    (void)delta_drv_io_write(SB_DMA_CH1_ADDR, 1,
-                             (uint8_t)((dma_phys >> 8) & 0xFFu));
-    (void)delta_drv_io_write(SB_DMA_PAGE_CH1, 1,
-                             (uint8_t)((dma_phys >> 16) & 0xFFu));
-    (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
-    (void)delta_drv_io_write(SB_DMA_CH1_COUNT, 1,
-                             (uint8_t)((SB_DMA_BYTES - 1u) & 0xFFu));
-    (void)delta_drv_io_write(SB_DMA_CH1_COUNT, 1,
-                             (uint8_t)(((SB_DMA_BYTES - 1u) >> 8) & 0xFFu));
-    (void)delta_drv_io_write(SB_DMA_CLEAR_FF, 1, 0);
-    (void)delta_drv_io_write(SB_DMA_MASK, 1, 0x01u);
-
-    sb_dsp_cmd(0xD1u);
-    sb_dsp_cmd(0x41u);
-    sb_dsp_cmd((SB_RATE >> 8) & 0xFFu);
-    sb_dsp_cmd(SB_RATE & 0xFFu);
-    sb_dsp_cmd(0x48u);
-    sb_dsp_cmd((SB_DMA_BYTES - 1u) & 0xFFu);
-    sb_dsp_cmd(((SB_DMA_BYTES - 1u) >> 8) & 0xFFu);
-    sb_dsp_cmd(0x1Cu);
-    delta_sleep(20);
 
     p = line;
     p = append_str(p, "SB16 ready io=0x");

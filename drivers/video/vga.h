@@ -84,6 +84,8 @@ void vga_cursor_set_visibility(int visible);
 /* 1: update only the text shadow grid (GL/DRM client is scanout target);
  * 0: redraw the full console framebuffer from the grid and render normally. */
 void vga_set_shadow_mode(int enable);
+void vga_set_fallback_com1(int enable);
+int vga_fallback_com1(void);
 void vga_cursor_set_shape(int top, int bottom);
 void vga_update_cursor_hw(void);
 

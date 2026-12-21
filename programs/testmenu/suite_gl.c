@@ -458,6 +458,41 @@ int test_gl_run(unsigned drive)
             say("MGL: "); say(mglVersion()); say("\n");
         }
     }
+    {
+        MeteoritDisplay *wdpy = NULL;
+        MeteoritWindow *win = NULL;
+        MeteoritWindowDesc wd;
+        MeteoritDisplayInfo wdi;
+        MGLContext *wctx = NULL;
+        unsigned i;
+        for (i = 0; i < sizeof(wd); i++) ((unsigned char *)&wd)[i] = 0;
+        wd.width = 160;
+        wd.height = 120;
+        wd.background = 0;
+        wd.title[0] = 'g'; wd.title[1] = 'l'; wd.title[2] = 't';
+        wd.title[3] = 'e'; wd.title[4] = 's'; wd.title[5] = 't';
+        wd.title[6] = '\0';
+        if (check(meteorit_init(&wdpy) == 0 && wdpy != NULL &&
+                  meteorit_get_display_info(wdpy, &wdi) == 0,
+                  "MGL client display init") &&
+            check(meteorit_window_create(wdpy, &wd, &win) == 0 && win != NULL,
+                  "MGL client window create")) {
+            wctx = mglCreateContextWindow(win, 24, 1);
+            if (check(wctx != NULL, "MGL client window context")) {
+                mglMakeCurrent(wctx);
+                dgl2dClear(wctx, 0xFF102030u);
+                dgl2dFillRect(wctx, 10, 10, 80, 50, 0xFFE0A040u);
+                mglSwapBuffers(wctx);
+                mglMakeCurrent(NULL);
+                mglDestroyContext(wctx);
+                say("MGL CLIENT: PASS size=160x120 driver=");
+                say(wdi.driver);
+                say("\n");
+            }
+            meteorit_window_destroy(win);
+        }
+        if (wdpy) meteorit_shutdown(wdpy);
+    }
 
     DGLContext *ctx = dglCreateContext(256, 192, 24, 1);
     if (!check(ctx != NULL, "create GL context")) {

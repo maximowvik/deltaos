@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "virtio-gpu",
+  "version": "0.1.0",
+  "binary": "virtio-gpu.drv",
+  "type": "drm_kms",
+  "max_restarts": 2,
+  "deps": [
+    "drm-kms"
+  ],
+  "description": "Virtio GPU (PCI 1AF4:1050) DRM/KMS driver stub"
+}

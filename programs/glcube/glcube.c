@@ -7,6 +7,7 @@
 #include "GL/gl.h"
 #include "GL/glu.h"
 #include "GL/dgl.h"
+#include "meteorit/meteorit.h"
 #include "glcursor.h"
 
 static void gsay(const char *s)
@@ -186,7 +187,11 @@ int delta_main(unsigned drive)
 {
     char args[64];
     unsigned frames;
-    struct sys_drm_info info;
+    MeteoritDisplay *dpy = 0;
+    MeteoritDisplayInfo di;
+    MeteoritWindowDesc wd;
+    MeteoritWindow *win = 0;
+    MeteoritSurface *ws;
     const int OW = 256, OH = 192;
     (void)drive;
     args[0] = 0;
@@ -194,29 +199,37 @@ int delta_main(unsigned drive)
     frames = parse_uint_arg(args, "--frames=");
     if (frames > 240) frames = 240;
 
-    if (delta_drm_info(0, &info) != 1 || info.bpp != 32u) {
-        gsay("GLCUBE: FAIL no DRM card0\n");
+    if (meteorit_init(&dpy) != 0 || !dpy ||
+        meteorit_get_display_info(dpy, &di) != 0 ||
+        di.width == 0 || di.height == 0 || di.bpp != 32u) {
+        gsay("GLCUBE: FAIL no Meteorit display\n");
+        if (dpy) meteorit_shutdown(dpy);
         return 1;
     }
-    /* Сначала резервируем VRAM-FB (3 МиБ отображения) наверху VA-арены:
-     * ниже остаётся место для offscreen 256x192 (color+depth) и шрифта. */
-    unsigned fb_id = 0;
-    if (delta_drm_fb_create(0, info.width, info.height, 32, info.format,
-                            &fb_id) != 0) {
-        gsay("GLCUBE: FAIL fb create\n");
+    for (unsigned i = 0; i < sizeof(wd); i++) ((unsigned char *)&wd)[i] = 0;
+    wd.width = 0;
+    wd.height = 0;
+    wd.flags = METEORIT_WINDOW_FULLSCREEN;
+    wd.title[0] = 'g'; wd.title[1] = 'l'; wd.title[2] = 'c';
+    wd.title[3] = 'u'; wd.title[4] = 'b'; wd.title[5] = 'e';
+    wd.title[6] = '\0';
+    if (meteorit_window_create(dpy, &wd, &win) != 0 || !win) {
+        gsay("GLCUBE: FAIL window create\n");
+        meteorit_shutdown(dpy);
         return 1;
     }
-    void *map = delta_drm_fb_map(0, fb_id);
-    if (!map) {
-        delta_drm_fb_destroy(0, fb_id);
-        gsay("GLCUBE: FAIL fb map\n");
+    ws = meteorit_window_surface(win);
+    if (!ws || !ws->pixels || ws->width <= 0 || ws->height <= 0) {
+        gsay("GLCUBE: FAIL window surface\n");
+        meteorit_window_destroy(win);
+        meteorit_shutdown(dpy);
         return 1;
     }
     DGLContext *ctx = dglCreateContext(OW, OH, 24, 0);
     if (!ctx) {
-        delta_drm_fb_unmap(0, fb_id, map);
-        delta_drm_fb_destroy(0, fb_id);
         gsay("GLCUBE: FAIL offscreen context\n");
+        meteorit_window_destroy(win);
+        meteorit_shutdown(dpy);
         return 1;
     }
     dglMakeCurrent(ctx);
@@ -263,30 +276,38 @@ int delta_main(unsigned drive)
         elapsed = delta_uptime_ms() - t0;
         if (!elapsed) elapsed = 1;
         total_frames = frames;
-        blit_scale((uint32_t *)map, info.width, info.height, info.pitch,
-                   info.format, (const uint32_t *)dglGetFrontBuffer(ctx),
-                   OW, OH);
+        blit_scale((uint32_t *)ws->pixels, (unsigned)ws->width,
+                   (unsigned)ws->height, ws->pitch, ws->format,
+                   (const uint32_t *)dglGetFrontBuffer(ctx), OW, OH);
+        (void)meteorit_window_present(win, 0);
     } else {
         float angle = 0.0f;
         uint32_t last_t = delta_uptime_ms();
+        uint32_t mx = (uint32_t)ws->width / 2u;
+        uint32_t my = (uint32_t)ws->height / 3u;
         int have_mouse = 0;
-        struct sys_mouse_info mi;
-        mi.x = (int)info.width / 2;
-        mi.y = (int)info.height / 2;
         gsay("GLCUBE: frame=");
-        guint(info.width);
+        guint((unsigned)ws->width);
         gsay("x");
-        guint(info.height);
+        guint((unsigned)ws->height);
         gsay(" mode=interactive (ESC to exit)\n");
-        delta_drm_flip(0, fb_id, 0);
+        (void)meteorit_window_present(win, 0);
         for (;;) {
-            int key = keyboard_poll_key();
-            uint32_t now;
+            int key = 0;
+            MeteoritEvent ev;
+            while (meteorit_poll_event(&ev)) {
+                if (ev.type == METEORIT_EVENT_KEY)
+                    key = ev.key;
+                else if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
+                         ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
+                    if (ev.x >= 0) mx = (uint32_t)ev.x;
+                    if (ev.y >= 0) my = (uint32_t)ev.y;
+                    have_mouse = 1;
+                }
+            }
             if (key == 27)
                 break;
-            (void)delta_ui_poll();
-            have_mouse = delta_mouse_state(&mi);
-            now = delta_uptime_ms();
+            uint32_t now = delta_uptime_ms();
             if (now != last_t) {
                 uint32_t dt = now - last_t;
                 if (dt > 100u) dt = 16u;
@@ -296,34 +317,32 @@ int delta_main(unsigned drive)
             }
             cube_scene(ctx, OW, OH, angle);
             glFinish();
-            blit_scale((uint32_t *)map, info.width, info.height, info.pitch,
-                       info.format, (const uint32_t *)dglGetFrontBuffer(ctx),
-                       OW, OH);
+            blit_scale((uint32_t *)ws->pixels, (unsigned)ws->width,
+                       (unsigned)ws->height, ws->pitch, ws->format,
+                       (const uint32_t *)dglGetFrontBuffer(ctx), OW, OH);
             if (have_mouse)
-                glcursor_draw_pixels(map, (int)info.width, (int)info.height,
-                                     info.pitch, info.format,
-                                     mi.x, mi.y);
+                glcursor_draw_pixels(ws->pixels, ws->width, ws->height,
+                                     ws->pitch, ws->format, (int)mx, (int)my);
+            (void)meteorit_window_present(win, total_frames);
             total_frames++;
             delta_yield();
         }
         glFinish();
         elapsed = delta_uptime_ms() - t0;
         if (!elapsed) elapsed = 1;
-        delta_drm_flip(0, 1u, 0);
     }
 
     dgl_stats_t st;
     dglGetStats(ctx, &st);
     unsigned fps_x10 = total_frames * 10000u / elapsed;
-    gkv("GLCUBE: frame=", info.width, "x");
-    guint(info.height);
+    gkv("GLCUBE: frame=", (unsigned)ws->width, "x");
+    guint((unsigned)ws->height);
     gkv(" frames=", total_frames, "");
     gkv(" triangles=", st.triangles, "");
     gkv(" fps_x10=", fps_x10, "\n");
 
-    delta_drm_flip(0, 1u, 0);
-    delta_drm_fb_unmap(0, fb_id, map);
-    delta_drm_fb_destroy(0, fb_id);
+    meteorit_window_destroy(win);
+    meteorit_shutdown(dpy);
     dglDestroyContext(ctx);
     dglMakeCurrent(NULL);
     return 0;

@@ -1,4 +1,5 @@
 #include "libdelta.h"
+#include "meteorit_tui.h"
 
 #define MAX_ENTRIES 64
 #define MAX_PATH 128
@@ -18,6 +19,7 @@ typedef struct {
     int top;
 } panel_t;
 
+static int mc_poll_key(void);
 static panel_t panels[2];
 static int active_panel;
 static int cols, rows;
@@ -155,8 +157,8 @@ static void invalidate_shown(void)
 
 static int update_geometry(void)
 {
-    int nc = (int)vga_screen_cols();
-    int nr = (int)vga_screen_rows();
+    int nc = meteorit_tui_active() ? meteorit_tui_cols() : (int)vga_screen_cols();
+    int nr = meteorit_tui_active() ? meteorit_tui_rows() : (int)vga_screen_rows();
     int changed;
 
     if (nc <= 0) nc = 80;
@@ -201,18 +203,34 @@ static int update_geometry(void)
 static void flush_screen(void)
 {
     int x, y;
+    int tui = meteorit_tui_active();
+    if (tui) {
+        const char *title = " DeltaOS mc";
+        int i;
+        for (x = 0; x < cols; x++)
+            meteorit_tui_put_cell(x, 0, ' ', VGA_LIGHTGRAY, VGA_BLUE);
+        for (i = 0; title[i] && i < cols; i++)
+            meteorit_tui_put_cell(i, 0, title[i], VGA_BRIGHTWHITE, VGA_BLUE);
+    }
     for (y = 1; y < rows && y < MC_MAX_ROWS; y++) {
         for (x = 0; x < cols && x < MC_MAX_COLS; x++) {
             if (shown_ch[y][x] != cell_ch[y][x] ||
                 shown_fg[y][x] != cell_fg[y][x] ||
                 shown_bg[y][x] != cell_bg[y][x]) {
-                vga_put_cell(x, y, cell_ch[y][x], cell_fg[y][x], cell_bg[y][x]);
+                if (tui)
+                    meteorit_tui_put_cell(x, y, cell_ch[y][x],
+                                          cell_fg[y][x], cell_bg[y][x]);
+                else
+                    vga_put_cell(x, y, cell_ch[y][x], cell_fg[y][x],
+                                 cell_bg[y][x]);
                 shown_ch[y][x] = cell_ch[y][x];
                 shown_fg[y][x] = cell_fg[y][x];
                 shown_bg[y][x] = cell_bg[y][x];
             }
         }
     }
+    if (tui)
+        meteorit_tui_present();
 }
 
 static void fill_row(int y, int x0, int x1, char ch, unsigned short fg, unsigned short bg)
@@ -616,7 +634,7 @@ static int prompt_input(const char *prompt, char *out, unsigned cap)
                       VGA_BLACK, VGA_LIGHTGRAY);
         flush_screen();
         while (1) {
-            int key = keyboard_poll_key();
+            int key = mc_poll_key();
             if (key == 0) {
                 if (update_geometry()) break;
                 delta_sleep(2);
@@ -651,7 +669,7 @@ static int confirm_dialog(const char *prompt)
             draw_text(1, msg_y, prompt, cols - 2, VGA_BLACK, VGA_LIGHTGRAY);
         flush_screen();
         while (1) {
-            int key = keyboard_poll_key();
+            int key = mc_poll_key();
             if (key == 0) {
                 if (update_geometry()) break;
                 delta_sleep(2);
@@ -758,20 +776,43 @@ static void delete_action(void)
     draw_panels();
 }
 
+static int mc_mouse_state(struct sys_mouse_info *mi)
+{
+    if (meteorit_tui_active()) {
+        int x = 0, y = 0;
+        unsigned buttons = 0;
+        if (!meteorit_tui_mouse_state(&x, &y, &buttons))
+            return 0;
+        mi->x = x;
+        mi->y = y;
+        mi->buttons = buttons;
+        mi->packets = 0;
+        return 1;
+    }
+    return delta_mouse_state(mi);
+}
+
+static int mc_poll_key(void)
+{
+    if (meteorit_tui_active())
+        return meteorit_tui_poll_key();
+    return keyboard_poll_key();
+}
+
 static void handle_mouse_click(void)
 {
     struct sys_mouse_info mi;
     unsigned left;
     int pressed;
     int col, row, pi, list_top, list_rows, idx;
+    const char *selected_name = 0;
     panel_t *p;
 
-    if (!delta_mouse_state(&mi)) return;
+    if (!mc_mouse_state(&mi)) return;
     left = mi.buttons & 1u;
     pressed = (left != 0) && ((last_buttons & 1u) == 0);
     last_buttons = mi.buttons;
     if (!pressed) return;
-
     if (mode == MODE_HELP) {
         mode = MODE_PANELS;
         show_panel_message();
@@ -795,11 +836,13 @@ static void handle_mouse_click(void)
         idx = p->top + (row - list_top);
         if (idx >= 0 && idx < p->count) {
             p->selected = idx;
-            serial_log("MC SELECT ", p->entries[idx].name);
+            selected_name = p->entries[idx].name;
         }
     }
     show_panel_message();
     draw_panels();
+    if (selected_name)
+        serial_log("MC SELECT ", selected_name);
 }
 
 static int handle_panel_key(int key)
@@ -910,8 +953,12 @@ int delta_main(unsigned drive)
     int running = 1;
     (void)drive;
 
+    (void)meteorit_tui_init("mc");
     update_geometry();
-    if (panel_bottom <= panel_top + 2) return 0;
+    if (panel_bottom <= panel_top + 2) {
+        if (meteorit_tui_active()) meteorit_tui_shutdown();
+        return 0;
+    }
 
     if (delta_get_cwd(cwd, sizeof(cwd)) < 0 || cwd[0] != '/')
         scopy(cwd, "/", sizeof(cwd));
@@ -923,11 +970,14 @@ int delta_main(unsigned drive)
     active_panel = 0;
     mode = MODE_PANELS;
     show_panel_message();
-    delta_screen_save();
-    vga_cursor_set_visibility(0);
+    if (!meteorit_tui_active()) {
+        delta_screen_save();
+        vga_cursor_set_visibility(0);
+    }
     draw_panels();
     serial_log("MC READY ", cwd);
-    delta_mouse_state(&mi);
+    mi.buttons = 0;
+    (void)mc_mouse_state(&mi);
     last_buttons = mi.buttons;
 
     while (running) {
@@ -940,7 +990,7 @@ int delta_main(unsigned drive)
             else
                 draw_panels();
         }
-        key = keyboard_poll_key();
+        key = mc_poll_key();
         handle_mouse_click();
         if (!key) {
             delta_yield();
@@ -961,7 +1011,11 @@ int delta_main(unsigned drive)
     }
 
     serial_print("MC QUIT\n");
-    vga_cursor_set_visibility(1);
-    delta_screen_restore();
+    if (meteorit_tui_active()) {
+        meteorit_tui_shutdown();
+    } else {
+        vga_cursor_set_visibility(1);
+        delta_screen_restore();
+    }
     return 0;
 }

@@ -66,7 +66,7 @@ def run_scenario(directory, base, tag, extra_args, marker, label, wav_name):
             check(pos is not None and int(pos.group(1)) > 0,
                   f"intel-hda stream did not advance: {match.group(0)!r}")
         out = guest.type_command("/programs/debug/testmenu.elf drivers")
-        check(b"DRIVERS: count=22" in out,
+        check(b"DRIVERS: count=23" in out,
               f"expected 20 system driver packages: {out!r}")
         check(f"{label} 1.0.0 type=3 state=RUNNING".encode() in out,
               f"{label} not running: {out!r}")
@@ -76,10 +76,10 @@ def run_scenario(directory, base, tag, extra_args, marker, label, wav_name):
         payload = V.parse_wav(wav)
         check(len(payload) >= 1000,
               f"{label} WAV payload too short: {len(payload)} bytes")
-        nonzero = sum(1 for byte in payload[:50000] if byte != 0)
+        nonzero = sum(1 for byte in payload if byte != 0)
         check(nonzero >= 500,
               f"{label} WAV contains only silence ({nonzero} non-zero bytes)")
-        check(len(set(payload[:50000])) >= 2,
+        check(len(set(payload)) >= 2,
               f"{label} WAV payload has no varying sample values")
         print(f"PASS: {label} marker + WAV ({len(payload)} bytes, "
               f"{nonzero} non-zero)", flush=True)

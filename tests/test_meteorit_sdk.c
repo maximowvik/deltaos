@@ -1,0 +1,128 @@
+/* Host-тест клиентского протокола Meteorit SDK (этап 5.T2). */
+#include <stdio.h>
+#include <string.h>
+
+#include "system/meteorit/src/meteorit_client.h"
+
+static int fails;
+static void check(int ok, const char *what)
+{
+    if (!ok) {
+        fails++;
+        printf("FAIL: %s\n", what);
+    }
+}
+
+struct wait_ctx {
+    int calls;
+    int busy_until;
+    int result;
+    unsigned slept;
+};
+
+static int wait_poll(void *ctx)
+{
+    struct wait_ctx *w = (struct wait_ctx *)ctx;
+    w->calls++;
+    if (w->calls < w->busy_until)
+        return MCL_ERR_BUSY;
+    return w->result;
+}
+
+static void wait_sleep(void *ctx, unsigned ms)
+{
+    ((struct wait_ctx *)ctx)->slept += ms;
+}
+
+int main(void)
+{
+    mcl_msg_t req, dec, resp;
+    mcl_event_t ev;
+    uint8_t buf[64];
+    uint32_t args[6] = {10u, 20u, 30u, 40u, 50u, 60u};
+    unsigned len;
+
+    memset(&req, 0, sizeof(req));
+    check(mcl_make_request(&req, MCL_OP_ATTACH_MEM, 42, 7u, args) == 0,
+          "make request");
+    len = mcl_encode(&req, buf, sizeof(buf));
+    check(len == 44u, "encoded length");
+    check(mcl_encode(&req, buf, 10u) == 0u, "short buffer rejected");
+    check(mcl_decode(buf, len, &dec) == 0, "decode request");
+    check(dec.magic == MCL_IPC_MAGIC && dec.kind == MCL_KIND_REQ &&
+          dec.op == MCL_OP_ATTACH_MEM && dec.pid == 42 &&
+          dec.seq == 7u, "decoded request fields");
+    check(dec.v[0] == 10u && dec.v[5] == 60u, "decoded args");
+
+    memset(&resp, 0, sizeof(resp));
+    resp.magic = MCL_IPC_MAGIC;
+    resp.kind = MCL_KIND_RESP;
+    resp.op = MCL_OP_ATTACH_MEM;
+    resp.pid = 1;
+    resp.seq = 7u;
+    resp.status = 0;
+    resp.v[0] = 3u;
+    resp.v[1] = 99u;
+    len = mcl_encode(&resp, buf, sizeof(buf));
+    check(len == 44u && mcl_decode(buf, len, &dec) == 0, "decode response");
+    check(mcl_is_response(&dec, 7u) == 1, "matching response seq");
+    check(mcl_is_response(&dec, 8u) == 0, "mismatched response seq");
+    check(mcl_map_status(0) == MCL_OK, "ok status");
+    check(mcl_map_status(-4) == MCL_ERR_STALE_GEN, "stale generation mapping");
+    check(mcl_map_status(-2) == MCL_ERR_STALE_GEN, "lost surface mapping");
+    check(mcl_map_status(-7) == MCL_ERR_BUSY, "busy fence mapping");
+    check(mcl_map_status(-1) == MCL_ERR_SERVER, "server error mapping");
+
+    {
+        struct wait_ctx wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.busy_until = 3;
+        wc.result = MCL_OK;
+        check(mcl_wait_fence(100u, 10u, wait_poll, wait_sleep, &wc) == MCL_OK,
+              "fence wait after busy polls");
+        check(wc.calls == 3 && wc.slept == 20u, "fence wait poll/sleep accounting");
+
+        memset(&wc, 0, sizeof(wc));
+        wc.busy_until = 100;
+        wc.result = MCL_OK;
+        check(mcl_wait_fence(25u, 10u, wait_poll, wait_sleep, &wc) ==
+              MCL_ERR_TIMEOUT, "fence wait timeout");
+        check(wc.calls == 3 && wc.slept == 20u, "fence timeout accounting");
+
+        memset(&wc, 0, sizeof(wc));
+        wc.busy_until = 1;
+        wc.result = MCL_ERR_STALE_GEN;
+        check(mcl_wait_fence(100u, 10u, wait_poll, wait_sleep, &wc) ==
+              MCL_ERR_STALE_GEN, "fence wait stale propagation");
+        check(wc.calls == 1 && wc.slept == 0u, "stale fence no sleep");
+
+        memset(&wc, 0, sizeof(wc));
+        wc.busy_until = 1;
+        wc.result = MCL_ERR_BUS;
+        check(mcl_wait_fence(100u, 10u, wait_poll, wait_sleep, &wc) ==
+              MCL_ERR_BUS, "fence wait bus error propagation");
+        check(wc.calls == 1 && wc.slept == 0u, "bus error no sleep");
+    }
+
+    memset(&dec, 0, sizeof(dec));
+    dec.magic = MCL_IPC_MAGIC;
+    dec.kind = MCL_KIND_EVENT;
+    dec.op = MCL_INPUT_REL;
+    dec.v[0] = 5u; dec.v[1] = 0u; dec.v[2] = 0u;
+    dec.v[3] = (uint32_t)-3; dec.v[4] = 17u; dec.v[5] = 1u;
+    check(mcl_decode_event(&dec, &ev) == 0 && ev.target_surface == 5u &&
+          ev.type == MCL_INPUT_REL && ev.local_x == -3 &&
+          ev.local_y == 17 && ev.buttons == 1u, "decode input event");
+    dec.kind = MCL_KIND_REQ;
+    check(mcl_decode_event(&dec, &ev) != 0, "non-event rejected");
+    check(mcl_decode(buf, 10u, &dec) != 0, "short decode rejected");
+    buf[0] ^= 0xFFu;
+    check(mcl_decode(buf, len, &dec) != 0, "bad magic rejected");
+
+    if (fails) {
+        printf("METEORIT SDK TEST: FAIL (%d)\n", fails);
+        return 1;
+    }
+    printf("METEORIT SDK TEST: PASS\n");
+    return 0;
+}

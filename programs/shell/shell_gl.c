@@ -5,6 +5,7 @@
 #include "libdelta.h"
 #include "GL/gl.h"
 #include "GL/dgl.h"
+#include "meteorit/meteorit.h"
 #include "shell_gl.h"
 #include "glcursor.h"
 #include "drivers/video/vga.h"
@@ -22,8 +23,10 @@ static int suspended;
 static int need_snapshot;
 static int dirty_any;
 static int force_full;
-static unsigned fb_id;
+static MeteoritDisplay *dpy;
+static MeteoritWindow *win;
 static void *fb_map;
+static unsigned last_mode_ms;
 static int W, H;
 static DGLContext *ctx;
 static dgl_surface_t surf;
@@ -58,7 +61,7 @@ static void shgl_setup_gl(void);
 static void shgl_release_fb(void);
 static int shgl_acquire_fb(unsigned width, unsigned height, unsigned format,
                            unsigned pitch);
-static void shgl_recover_mode(const struct sys_drm_info *info);
+static void shgl_recover_mode(const MeteoritDisplayInfo *info);
 static void shgl_draw_bg_span(int y, int col0, int count, int cw, int ch,
                               const dgl_cell_t *line);
 static void shgl_redraw_rect_from(const struct sys_screen_cell *src,
@@ -654,27 +657,23 @@ void shgl_scroll_add(int lines)
     dirty_any = 1;
 }
 
-static void shgl_poll_mouse(void)
+void shgl_mouse_event(int x, int y)
 {
-    struct sys_mouse_info mi;
-    if (!delta_mouse_state(&mi)) return;
+    if (!active || suspended) return;
     if (!mouse_known) {
         mouse_known = 1;
-        mouse_x = mi.x;
-        mouse_y = mi.y;
+        mouse_x = x;
+        mouse_y = y;
         mouse_old_x = -1;
         mouse_old_y = -1;
         mouse_changed = 1;
         return;
     }
-    if (mi.x != mouse_x || mi.y != mouse_y) {
-        /* Стираем последний реально нарисованный курсор, а не предыдущую
-         * позицию опроса: при нескольких событиях мыши между кадрами
-         * иначе остаются шлейфы курсора. */
+    if (x != mouse_x || y != mouse_y) {
         mouse_old_x = mouse_drawn_x;
         mouse_old_y = mouse_drawn_y;
-        mouse_x = mi.x;
-        mouse_y = mi.y;
+        mouse_x = x;
+        mouse_y = y;
         mouse_changed = 1;
     }
 }
@@ -683,20 +682,19 @@ void shgl_tick(void)
 {
     uint32_t now;
     int live;
+    int rendered = 0;
     if (!active || suspended) return;
-    {
-        struct sys_drm_info mi;
-        if (delta_drm_info(0, &mi) == 1 &&
-            (mi.width != (unsigned)W || mi.height != (unsigned)H ||
-             mi.bpp != 32u) &&
-            mi.width != 0 && mi.height != 0 && mi.bpp == 32u)
-            shgl_recover_mode(&mi);
+    now = delta_uptime_ms();
+    if (now - last_mode_ms >= 500u) {
+        MeteoritDisplayInfo di;
+        last_mode_ms = now;
+        if (dpy && meteorit_get_display_info(dpy, &di) == 0 &&
+            di.width && di.height && di.bpp == 32u &&
+            (di.width != (unsigned)W || di.height != (unsigned)H))
+            shgl_recover_mode(&di);
         if (!active || suspended)
             return;
     }
-    now = delta_uptime_ms();
-    shgl_poll_mouse();
-
     if (animating) {
         uint32_t el = now - anim_start;
         if (el >= anim_dur) {
@@ -721,6 +719,7 @@ void shgl_tick(void)
     if (!live) {
         if (now - last_render_ms >= 25u || force_full || dirty_any) {
             shgl_render_full();
+            rendered = 1;
             mouse_changed = 0;
             dirty_any = 0;
             last_render_ms = now;
@@ -744,8 +743,11 @@ void shgl_tick(void)
             dirty_any = 0;
             mouse_changed = 0;
         }
+        rendered = 1;
         last_render_ms = now;
     }
+    if (rendered && win)
+        (void)meteorit_window_present(win, 0);
 }
 
 void shgl_redraw_now(void)
@@ -757,35 +759,42 @@ void shgl_redraw_now(void)
 
 static void shgl_release_fb(void)
 {
-    if (fb_map && fb_id) {
-        (void)delta_drm_fb_unmap(0, fb_id, fb_map);
+    if (win) {
+        meteorit_window_destroy(win);
+        win = 0;
     }
     fb_map = NULL;
-    if (fb_id) {
-        (void)delta_drm_fb_destroy(0, fb_id);
-        fb_id = 0;
-    }
     surf.pixels = NULL;
 }
 
 static int shgl_acquire_fb(unsigned width, unsigned height, unsigned format,
                            unsigned pitch)
 {
-    if (delta_drm_fb_create(0, width, height, 32, format, &fb_id) != 0)
+    MeteoritWindowDesc desc;
+    MeteoritSurface *ms;
+    unsigned i;
+    (void)width; (void)height; (void)format; (void)pitch;
+    if (!dpy) return 0;
+    for (i = 0; i < sizeof(desc); i++) ((unsigned char *)&desc)[i] = 0;
+    desc.flags = METEORIT_WINDOW_FULLSCREEN;
+    desc.title[0] = 's'; desc.title[1] = 'h'; desc.title[2] = 'e';
+    desc.title[3] = 'l'; desc.title[4] = 'l'; desc.title[5] = '\0';
+    if (meteorit_window_create(dpy, &desc, &win) != 0 || !win)
         return 0;
-    fb_map = delta_drm_fb_map(0, fb_id);
-    if (!fb_map) {
-        (void)delta_drm_fb_destroy(0, fb_id);
-        fb_id = 0;
+    ms = meteorit_window_surface(win);
+    if (!ms || !ms->pixels || ms->width <= 0 || ms->height <= 0) {
+        meteorit_window_destroy(win);
+        win = 0;
         return 0;
     }
-    W = (int)width;
-    H = (int)height;
-    surf.pixels = fb_map;
-    surf.width = W;
-    surf.height = H;
-    surf.pitch = pitch;
-    surf.format = format;
+    W = ms->width;
+    H = ms->height;
+    surf.pixels = ms->pixels;
+    surf.width = ms->width;
+    surf.height = ms->height;
+    surf.pitch = ms->pitch;
+    surf.format = ms->format;
+    fb_map = ms->pixels;
     return 1;
 }
 
@@ -793,15 +802,13 @@ void shgl_suspend(void)
 {
     if (!active || suspended) return;
     delta_vga_shadow_mode(0);
-    (void)delta_drm_flip(0, 1u, 0);
     shgl_release_fb();
     suspended = 1;
 }
 
-static void shgl_recover_mode(const struct sys_drm_info *info)
+static void shgl_recover_mode(const MeteoritDisplayInfo *info)
 {
-    if (!active || suspended || !info || info->bpp != 32u ||
-        info->width == 0 || info->height == 0)
+    if (!active || suspended || !info || !info->width || !info->height)
         return;
     shgl_release_fb();
     if (!shgl_acquire_fb(info->width, info->height, info->format,
@@ -834,21 +841,20 @@ static void shgl_recover_mode(const struct sys_drm_info *info)
     scroll_pos = 0.0f;
     animating = 0;
     mouse_drawn_x = mouse_drawn_y = -1;
-    (void)delta_drm_flip(0, fb_id, 0);
+    if (win) (void)meteorit_window_present(win, 0);
     delta_vga_shadow_mode(1);
 }
 
 void shgl_resume(void)
 {
-    struct sys_drm_info info;
-    if (!active || !suspended) return;
-    if (delta_drm_info(0, &info) != 1 || info.bpp != 32u ||
-        info.width == 0 || info.height == 0 ||
-        info.current_fb != 1u || info.fb_count != 1u)
+    MeteoritDisplayInfo di;
+    if (!active || !suspended || !dpy) return;
+    if (meteorit_get_display_info(dpy, &di) != 0 || di.bpp != 32u ||
+        di.width == 0 || di.height == 0)
         return;
-    base_w = info.width;
-    base_h = info.height;
-    if (!shgl_acquire_fb(info.width, info.height, info.format, info.pitch))
+    base_w = di.width;
+    base_h = di.height;
+    if (!shgl_acquire_fb(di.width, di.height, di.format, di.pitch))
         return;
     if (dglAttachSurface(ctx, &surf, 0) != 0) {
         shgl_release_fb();
@@ -867,7 +873,7 @@ void shgl_resume(void)
     dirty_any = 1;
     pending_scroll = 0;
     mouse_drawn_x = mouse_drawn_y = -1;
-    (void)delta_drm_flip(0, fb_id, 0);
+    if (win) (void)meteorit_window_present(win, 0);
     delta_vga_shadow_mode(1);
 }
 
@@ -875,17 +881,27 @@ int shgl_active(void) { return active; }
 
 int shgl_init(void)
 {
-    struct sys_drm_info info;
-    if (delta_drm_info(0, &info) != 1 || info.bpp != 32u ||
-        info.width == 0 || info.height == 0)
+    MeteoritDisplayInfo di;
+    if (!dpy && meteorit_init(&dpy) != 0)
         return 0;
-    base_w = info.width;
-    base_h = info.height;
-    if (!shgl_acquire_fb(info.width, info.height, info.format, info.pitch))
+    if (meteorit_get_display_info(dpy, &di) != 0 || di.bpp != 32u ||
+        di.width == 0 || di.height == 0) {
+        meteorit_shutdown(dpy);
+        dpy = 0;
         return 0;
+    }
+    base_w = di.width;
+    base_h = di.height;
+    if (!shgl_acquire_fb(di.width, di.height, di.format, di.pitch)) {
+        meteorit_shutdown(dpy);
+        dpy = 0;
+        return 0;
+    }
     ctx = dglCreateContextSurface(&surf, 0, 0, 0);
     if (!ctx) {
         shgl_release_fb();
+        meteorit_shutdown(dpy);
+        dpy = 0;
         return 0;
     }
     dglMakeCurrent(ctx);
@@ -894,6 +910,8 @@ int shgl_init(void)
         dglDestroyContext(ctx);
         dglMakeCurrent(NULL);
         shgl_release_fb();
+        meteorit_shutdown(dpy);
+        dpy = 0;
         return 0;
     }
     (void)dglFontLoadFile(font, "/system/fonts/cyrillic.dfnt");
@@ -910,6 +928,8 @@ int shgl_init(void)
         dglDestroyContext(ctx);
         dglMakeCurrent(NULL);
         shgl_release_fb();
+        meteorit_shutdown(dpy);
+        dpy = 0;
         return 0;
     }
     hdr = NULL;
@@ -920,6 +940,7 @@ int shgl_init(void)
     mouse_changed = 0;
     last_snap_ms = 0;
     last_render_ms = 0;
+    last_mode_ms = 0;
     need_snapshot = 1;
     dirty_any = 1;
     force_full = 1;
@@ -927,7 +948,7 @@ int shgl_init(void)
     mouse_drawn_x = mouse_drawn_y = -1;
     active = 1;
     suspended = 0;
-    (void)delta_drm_flip(0, fb_id, 0);
+    if (win) (void)meteorit_window_present(win, 0);
     delta_vga_shadow_mode(1);
     return 1;
 }

@@ -24,3 +24,11 @@
   используется при исчерпании перезапусков `qemu-vga`/`vboxvideo`
   (Bochs VBE/активный framebuffer, `SYS_DRV_FB_SET`). Документация:
   `Documents/os/4.5-meteorit-lock.md`.
+- `drivers/gpu/virtio-gpu/` — задел драйвера VirtIO GPU (`1AF4:1050`),
+  общий контракт `drm_kms` и безопасный пропуск при отсутствии устройства.
+  Документация: `Documents/os/4.5-meteorit-gpu.md`.
+
+Общий контракт драйверов — `drivers/gpu/gpu_driver.h` (ABI 1,
+`gpu_driver_desc_t`, caps modeset/page_flip/map_fb/lease/fence/hotplug/MMIO/
+VBE/VirtIO). Его используют `qemu-vga`, `vboxvideo`, `stdvga`, `drm-kms` и
+`virtio-gpu`.

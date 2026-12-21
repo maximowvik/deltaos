@@ -1,0 +1,296 @@
+/* tests/test_meteoritd.c — host-тест этапа 3 Meteorit (meteoritd core). */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define METEORITD_HOST_TEST 1
+#include "system/meteoritd/meteoritd.h"
+#include "system/meteoritd/meteoritd_ipc.h"
+
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL: %s (line %d)\n", msg, __LINE__); \
+        return 1; \
+    } \
+} while (0)
+
+static uint32_t g_fb[128 * 128];
+static uint32_t g_px0[32 * 32];
+static uint32_t g_px1[32 * 32];
+static uint32_t g_px2[32 * 32];
+static uint32_t g_px3[32 * 32];
+
+static void fill_px(uint32_t *px, uint32_t w, uint32_t h, uint32_t color)
+{
+    uint32_t i;
+    for (i = 0; i < w * h; i++)
+        px[i] = color;
+}
+
+static int attach_commit(md_compositor_t *c, uint32_t id, md_buffer_t *b,
+                         uint32_t seq, const md_rect_t *damage,
+                         uint32_t damage_count)
+{
+    int idx = md_surface_attach_buffer(c, id, b);
+    if (idx < 0)
+        return -1;
+    return md_surface_commit(c, id, seq, 0u, (uint32_t)idx, damage,
+                             damage_count);
+}
+
+static int test_scene_zorder_damage(void)
+{
+    md_compositor_t c;
+    uint32_t a = 0, b = 0;
+    md_buffer_t b0, b1;
+    md_rect_t dmg[2];
+    md_rect_t out;
+
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFFFF0000u);
+    fill_px(g_px1, 32, 32, 0xFF00FF00u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 11, 32, 32, 0, MD_FMT_RGB, &a) == MD_OK,
+          "create surface A");
+    CHECK(md_surface_create(&c, 12, 32, 32, 0, MD_FMT_RGB, &b) == MD_OK,
+          "create surface B");
+    CHECK(md_surface_z(&c, b) > md_surface_z(&c, a),
+          "new surface is on top");
+    memset(&b0, 0, sizeof(b0));
+    b0.pixels = g_px0; b0.width = 32; b0.height = 32; b0.pitch = 128;
+    b0.format = MD_FMT_RGB; b0.size = 4096;
+    memset(&b1, 0, sizeof(b1));
+    b1.pixels = g_px1; b1.width = 32; b1.height = 32; b1.pitch = 128;
+    b1.format = MD_FMT_RGB; b1.size = 4096;
+    CHECK(md_surface_move(&c, a, 4, 4) == MD_OK, "move A");
+    CHECK(md_surface_move(&c, b, 20, 20) == MD_OK, "move B");
+    CHECK(attach_commit(&c, a, &b0, 1, 0, 0) == MD_OK, "commit A");
+    CHECK(attach_commit(&c, b, &b1, 1, 0, 0) == MD_OK, "commit B");
+    /* Перекрытие: B сверху */
+    CHECK(md_surface_at(&c, 24, 24) == b, "top surface B at overlap");
+    CHECK(md_surface_at(&c, 5, 5) == a, "surface A outside overlap");
+    CHECK(md_surface_at(&c, 100, 100) == 0, "empty desktop");
+    CHECK(md_compose(&c) == 1, "first compose draws");
+    /* Пиксели после композитинга (B поверх A в (24,24), A левее). */
+    CHECK((g_fb[24 * 128 + 24] & 0xFFFFFFu) == 0x00FF00u, "pixel B green at overlap");
+    CHECK((g_fb[5 * 128 + 5] & 0xFFFFFFu) == 0xFF0000u, "pixel A red in fb");
+    CHECK(md_surface_at(&c, 24, 24) == b, "B top still");
+
+    /* Damage rects: два непересекающихся объединяются? */
+    md_damage_reset(&c);
+    dmg[0] = (md_rect_t){0, 0, 10, 10};
+    dmg[1] = (md_rect_t){20, 20, 10, 10};
+    CHECK(attach_commit(&c, a, &b0, 2, dmg, 2) == MD_OK, "commit with damage");
+    CHECK(md_damage_count(&c) == 2, "two separate damage rects");
+    /* Пересекающийся прямоугольник объединяется. */
+    md_damage_reset(&c);
+    dmg[0] = (md_rect_t){0, 0, 10, 10};
+    dmg[1] = (md_rect_t){5, 5, 10, 10};
+    CHECK(attach_commit(&c, a, &b0, 3, dmg, 2) == MD_OK, "overlap damage");
+    CHECK(md_damage_count(&c) == 1, "overlap merged into one rect");
+    CHECK(md_damage_get(&c, 0, &out) == MD_OK && out.w == 15 && out.h == 15,
+          "merged damage bounds");
+
+    /* Перемещение: damage старого и нового места. */
+    md_damage_reset(&c);
+    CHECK(md_surface_move(&c, b, 40, 40) == MD_OK, "move B");
+    CHECK(md_damage_count(&c) >= 1, "move adds damage");
+    CHECK(md_compose(&c) == 1, "compose after move");
+    CHECK((g_fb[24 * 128 + 24] & 0xFFFFFFu) == 0xFF0000u,
+          "old B area restored to A red");
+    CHECK((g_fb[42 * 128 + 42] & 0xFFFFFFu) == 0x00FF00u, "new B area green");
+
+    /* Z-order: поднять A наверх. */
+    CHECK(md_surface_move(&c, a, 20, 20) == MD_OK, "move A overlap");
+    CHECK(md_surface_raise_to_top(&c, a) == MD_OK, "raise A top");
+    CHECK(md_surface_z(&c, a) > md_surface_z(&c, b), "A above B");
+    CHECK(md_surface_at(&c, 24, 24) == a, "A top at overlap");
+    CHECK(md_compose(&c) == 1, "compose zorder");
+    CHECK((g_fb[24 * 128 + 24] & 0xFFFFFFu) == 0xFF0000u, "A red on top");
+    CHECK(md_surface_lower_to_bottom(&c, a) == MD_OK, "lower A bottom");
+    CHECK(md_surface_z(&c, a) < md_surface_z(&c, b), "A below B");
+    CHECK(md_surface_place_above(&c, a, b) == MD_OK &&
+          md_surface_z(&c, a) > md_surface_z(&c, b), "place A above B");
+    CHECK(md_surface_place_below(&c, a, b) == MD_OK &&
+          md_surface_z(&c, a) < md_surface_z(&c, b), "place A below B");
+
+    /* Фокус и клавиатура. */
+    CHECK(md_focus(&c, b) == MD_OK && md_focused(&c) == b, "focus B");
+    {
+        md_input_event_t ev;
+        CHECK(md_key_event(&c, 28, 0, &ev) == MD_OK &&
+              ev.target_surface_id == b && ev.type == MD_INPUT_KEY &&
+              ev.code == 28, "key to focused surface");
+        CHECK(md_focus(&c, a) == MD_OK && md_focused(&c) == a, "focus A");
+    }
+    return 0;
+}
+
+static int test_buffers_backpressure_grab_cursor(void)
+{
+    md_compositor_t c;
+    uint32_t id = 0;
+    md_buffer_t bufs[3];
+    md_input_event_t ev;
+
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFF112233u);
+    fill_px(g_px1, 32, 32, 0xFF445566u);
+    fill_px(g_px2, 32, 32, 0xFF778899u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 7, 32, 32, MD_SURF_FOCUSABLE, MD_FMT_RGB,
+                            &id) == MD_OK, "create");
+    memset(bufs, 0, sizeof(bufs));
+    bufs[0].pixels = g_px0; bufs[0].width = 32; bufs[0].height = 32;
+    bufs[0].pitch = 128; bufs[0].format = MD_FMT_RGB; bufs[0].size = 4096;
+    bufs[1] = bufs[0]; bufs[1].pixels = g_px1;
+    bufs[2] = bufs[0]; bufs[2].pixels = g_px2;
+    CHECK(md_surface_attach_buffer(&c, id, &bufs[0]) == 0, "attach 0");
+    CHECK(md_surface_attach_buffer(&c, id, &bufs[1]) == 1, "attach 1");
+    CHECK(md_surface_attach_buffer(&c, id, &bufs[2]) == 2, "attach 2");
+    CHECK(md_surface_attach_buffer(&c, id, &bufs[0]) == 0,
+          "existing buffer reattached by identity");
+    fill_px(g_px3, 32, 32, 0xFFAABBCCu);
+    bufs[0] = bufs[0];
+    {
+        md_buffer_t extra = bufs[0];
+        extra.pixels = g_px3;
+        CHECK(md_surface_attach_buffer(&c, id, &extra) == MD_ERR_QUEUE_FULL,
+              "fourth distinct buffer rejected (triple buffering)");
+    }
+    md_surface_move(&c, id, 0, 0);
+    CHECK(md_surface_commit(&c, id, 1, 10, 0, 0, 0) == MD_OK, "commit 1");
+    CHECK(md_surface_commit(&c, id, 2, 11, 1, 0, 0) == MD_OK, "commit 2");
+    CHECK(md_surface_commit(&c, id, 3, 12, 2, 0, 0) == MD_OK, "commit 3");
+    CHECK(md_dropped_commits(&c) == 1, "backpressure drops oldest frame");
+    CHECK(md_compose(&c) == 1, "compose");
+    CHECK(md_surface_get(&c, id)->display_seq == 2, "next frame is seq 2");
+    CHECK(md_compose(&c) == 1, "compose second");
+    CHECK(md_surface_get(&c, id)->display_seq == 3, "then seq 3");
+    {
+        uint32_t fence = 0;
+        CHECK(md_frame_done(&c, id, 3, &fence) == MD_OK && fence != 0,
+              "frame done release fence");
+        CHECK(md_surface_get(&c, id)->release_seq == 3, "release seq");
+    }
+
+    /* Курсор: damage при перемещении, рисуется поверх окна. */
+    md_cursor_init(&c.cursor);
+    md_cursor_set_visible(&c, 1);
+    md_damage_reset(&c);
+    md_cursor_set_position(&c, 4, 4);
+    CHECK(md_damage_count(&c) >= 1, "cursor move adds damage");
+    CHECK(md_compose(&c) == 1, "compose with cursor");
+    CHECK((g_fb[4 * 128 + 4] & 0xFFFFFFu) == 0xF2F2F2u,
+          "cursor pixel drawn");
+
+    /* Ввод и implicit grab. */
+    md_surface_move(&c, id, 10, 10);
+    md_damage_reset(&c);
+    md_pointer_move(&c, 12, 13, 0, &ev);
+    CHECK(ev.target_surface_id == id && ev.local_x == 2 && ev.local_y == 3,
+          "pointer local coords");
+    CHECK(md_pointer_button(&c, 1, 1, &ev) == MD_OK &&
+          md_grab_surface(&c) == id && ev.target_surface_id == id,
+          "button press grabs surface");
+    md_pointer_move(&c, 90, 90, 1, &ev);
+    CHECK(ev.target_surface_id == id && ev.local_x == 80 && ev.local_y == 80,
+          "motion still delivered to grabbed surface");
+    CHECK(md_pointer_wheel(&c, -1, &ev) == MD_OK &&
+          ev.target_surface_id == id && ev.type == MD_INPUT_WHEEL &&
+          ev.value == -1, "wheel to grabbed surface");
+    CHECK(md_pointer_button(&c, 1, 0, &ev) == MD_OK &&
+          md_grab_surface(&c) == 0 && ev.target_surface_id == id,
+          "release ends implicit grab");
+    md_pointer_move(&c, 0, 0, 0, &ev);
+    CHECK(ev.target_surface_id == 0, "motion outside surfaces targets none");
+
+    /* Resize / minimize / SurfaceLost (process exit). */
+    md_damage_reset(&c);
+    CHECK(md_surface_resize(&c, id, 50, 40) == MD_OK &&
+          md_surface_get(&c, id)->width == 50, "resize");
+    CHECK(md_damage_count(&c) >= 1, "resize damage");
+    CHECK(md_surface_minimize(&c, id, 1) == MD_OK &&
+          md_surface_get(&c, id)->minimized == 1, "minimize");
+    CHECK(md_surface_at(&c, 12, 13) == 0, "minimized not hit-testable");
+    CHECK(md_surface_minimize(&c, id, 0) == MD_OK, "restore");
+    CHECK(md_process_exit(&c, 7) == 1 && !md_surface_exists(&c, id),
+          "process exit frees surfaces");
+    return 0;
+}
+
+static int test_modeset(void)
+{
+    md_compositor_t c;
+    uint32_t id = 0;
+    uint32_t fb2[64 * 64];
+    md_buffer_t b;
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFF00FF00u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 1, 32, 32, 0, MD_FMT_RGB, &id) == MD_OK,
+          "create");
+    memset(&b, 0, sizeof(b));
+    b.pixels = g_px0; b.width = 32; b.height = 32; b.pitch = 128;
+    b.format = MD_FMT_RGB; b.size = 4096;
+    CHECK(attach_commit(&c, id, &b, 1, 0, 0) == MD_OK, "commit");
+    CHECK(md_compose(&c) == 1, "compose old mode");
+    CHECK(md_modeset_prepare(&c, 64, 64, 64 * 4, MD_FMT_RGB, fb2) == MD_OK,
+          "modeset prepare");
+    CHECK(md_modeset_pending(&c) == 1, "pending");
+    CHECK(md_modeset_commit(&c) == MD_OK && c.width == 64 && c.height == 64 &&
+          c.fb == fb2, "modeset commit swaps fb");
+    CHECK(md_damage_full(&c) == 1, "modeset invalidates full frame");
+    CHECK(md_compose(&c) == 1, "compose new mode");
+    CHECK(fb2[0] != 0 || (fb2[32 * 64 + 32] & 0xFFFFFFu) == 0x00FF00u,
+          "new fb composed");
+    CHECK(md_modeset_prepare(&c, 80, 60, 320, MD_FMT_RGB, fb2) == MD_OK,
+          "second prepare");
+    md_modeset_release(&c);
+    CHECK(!md_modeset_pending(&c), "release cancels pending");
+    CHECK(md_selftest(0, 0) == 0, "core selftest");
+    return 0;
+}
+
+
+static int test_ipc_codec(void)
+{
+    md_ipc_msg_t m, out;
+    uint8_t buf[64];
+    unsigned len;
+    memset(&m, 0, sizeof(m));
+    m.magic = MD_IPC_MAGIC;
+    m.kind = MD_IPC_KIND_REQ;
+    m.op = MD_OP_COMMIT;
+    m.pid = 42;
+    m.seq = 7;
+    m.status = -3;
+    m.v[0] = 5; m.v[1] = 2; m.v[2] = 9; m.v[3] = 1; m.v[4] = 0x00100010u;
+    len = md_ipc_encode(&m, buf, sizeof(buf));
+    CHECK(len > 0, "ipc encode");
+    CHECK(md_ipc_decode(buf, len, &out) == 0, "ipc decode");
+    CHECK(out.magic == MD_IPC_MAGIC && out.kind == MD_IPC_KIND_REQ &&
+          out.op == MD_OP_COMMIT && out.pid == 42 && out.seq == 7 &&
+          out.status == -3 && out.v[0] == 5 && out.v[4] == 0x00100010u,
+          "ipc roundtrip fields");
+    buf[0] ^= 0xFFu;
+    CHECK(md_ipc_decode(buf, len, &out) != 0, "bad ipc magic rejected");
+    CHECK(md_ipc_encode(&m, buf, 10) == 0, "short ipc buffer rejected");
+    m.magic = 1234;
+    CHECK(md_ipc_encode(&m, buf, sizeof(buf)) == 0, "bad magic encode");
+    return 0;
+}
+
+int main(void)
+{
+    if (test_scene_zorder_damage() != 0)
+        return 1;
+    if (test_buffers_backpressure_grab_cursor() != 0)
+        return 1;
+    if (test_modeset() != 0)
+        return 1;
+    if (test_ipc_codec() != 0)
+        return 1;
+    printf("METEORITD TEST: PASS\n");
+    return 0;
+}

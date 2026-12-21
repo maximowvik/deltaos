@@ -493,7 +493,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               drivers_conf=None, etc_services=None, system_fonts=None,
               driver_packages=None,
               system_boot_files=None, compositor_files=None,
-              graphics_files=None):
+              graphics_files=None, audio_files=None, meteoritd_files=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -816,36 +816,44 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         comp_joliet_lba = next_sector
         next_sector += comp_joliet_size // SECTOR
 
-    # Дерево /system/meteorit (include/GL/*.h, src/*.c, lib/libGL.a, ...):
-    # вложенные каталоги, поэтому раскладывается рекурсивно.
-    graphics_root = None
+    def alloc_tree_file_extents(node):
+        nonlocal next_sector
+        for entry in node["entries"]:
+            if entry["kind"] == "file":
+                entry["extent"] = next_sector
+                next_sector += (len(entry["data"]) + SECTOR - 1) // SECTOR
+            else:
+                alloc_tree_file_extents(entry["child"])
+
+    def alloc_tree_dir_extents(node):
+        nonlocal next_sector
+        node["plain_lba"] = next_sector
+        next_sector += node["plain_size"] // SECTOR
+        node["joliet_lba"] = next_sector
+        next_sector += node["joliet_size"] // SECTOR
+        for entry in node["entries"]:
+            if entry["kind"] == "dir":
+                alloc_tree_dir_extents(entry["child"])
+
+    def init_tree_root(files):
+        if not files:
+            return None
+        root = build_iso_tree(files)
+        prepare_iso_tree(root)
+        alloc_tree_file_extents(root)
+        tree_dir_sizes(root, date7)
+        alloc_tree_dir_extents(root)
+        return root
+
+    # Дерево /system/meteorit (include/GL/*.h, src/*.c, lib/libGL.a, ...).
+    graphics_root = init_tree_root(graphics_files)
     graphics_dir_blocks = []
-    if graphics_files:
-        graphics_root = build_iso_tree(graphics_files)
-        prepare_iso_tree(graphics_root)
-
-        def alloc_tree_file_extents(node):
-            nonlocal next_sector
-            for entry in node["entries"]:
-                if entry["kind"] == "file":
-                    entry["extent"] = next_sector
-                    next_sector += (len(entry["data"]) + SECTOR - 1) // SECTOR
-                else:
-                    alloc_tree_file_extents(entry["child"])
-
-        def alloc_tree_dir_extents(node):
-            nonlocal next_sector
-            node["plain_lba"] = next_sector
-            next_sector += node["plain_size"] // SECTOR
-            node["joliet_lba"] = next_sector
-            next_sector += node["joliet_size"] // SECTOR
-            for entry in node["entries"]:
-                if entry["kind"] == "dir":
-                    alloc_tree_dir_extents(entry["child"])
-
-        alloc_tree_file_extents(graphics_root)
-        tree_dir_sizes(graphics_root, date7)
-        alloc_tree_dir_extents(graphics_root)
+    # Дерево /system/resources (audio/*): раскладывается рекурсивно.
+    resources_root = init_tree_root(audio_files)
+    resources_dir_blocks = []
+    # Дерево /system/meteoritd: исполняемый файл демона-композитора.
+    meteoritd_root = init_tree_root(meteoritd_files)
+    meteoritd_dir_blocks = []
 
     efi_lba = None
     if efi_image is not None:
@@ -925,6 +933,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     has_drv = bool(drv_entries)
     has_comp = bool(comp_entries)
     has_gfx = graphics_root is not None
+    has_res = resources_root is not None
+    has_md = meteoritd_root is not None
     dummy_system_plain = [
         directory_record(0, SECTOR, 2, b"\x00", date7),
         directory_record(0, SECTOR, 2, b"\x01", date7),
@@ -973,6 +983,20 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         )
         dummy_system_joliet.append(
             directory_record(0, SECTOR, 2, ucs2be("meteorit"), date7)
+        )
+    if has_res:
+        dummy_system_plain.append(
+            directory_record(0, SECTOR, 2, b"RESOURCES", date7)
+        )
+        dummy_system_joliet.append(
+            directory_record(0, SECTOR, 2, ucs2be("resources"), date7)
+        )
+    if has_md:
+        dummy_system_plain.append(
+            directory_record(0, SECTOR, 2, b"METEORITD", date7)
+        )
+        dummy_system_joliet.append(
+            directory_record(0, SECTOR, 2, ucs2be("meteoritd"), date7)
         )
     system_plain_lba = next_sector
     system_plain_size = len(pack_directory(dummy_system_plain))
@@ -1194,6 +1218,28 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
                              graphics_root["joliet_size"], 2,
                              ucs2be("meteorit"), date7)
         )
+    if has_res:
+        system_plain_records.append(
+            directory_record(resources_root["plain_lba"],
+                             resources_root["plain_size"], 2,
+                             b"RESOURCES", date7)
+        )
+        system_joliet_records.append(
+            directory_record(resources_root["joliet_lba"],
+                             resources_root["joliet_size"], 2,
+                             ucs2be("resources"), date7)
+        )
+    if has_md:
+        system_plain_records.append(
+            directory_record(meteoritd_root["plain_lba"],
+                             meteoritd_root["plain_size"], 2,
+                             b"METEORITD", date7)
+        )
+        system_joliet_records.append(
+            directory_record(meteoritd_root["joliet_lba"],
+                             meteoritd_root["joliet_size"], 2,
+                             ucs2be("meteoritd"), date7)
+        )
     if has_boot:
         system_plain_records.append(
             directory_record(boot_plain_lba, boot_plain_size, 2,
@@ -1208,6 +1254,14 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     if has_gfx:
         graphics_dir_blocks = tree_dir_bytes(
             graphics_root, system_plain_lba, system_plain_size,
+            system_joliet_lba, system_joliet_size, date7)
+    if has_res:
+        resources_dir_blocks = tree_dir_bytes(
+            resources_root, system_plain_lba, system_plain_size,
+            system_joliet_lba, system_joliet_size, date7)
+    if has_md:
+        meteoritd_dir_blocks = tree_dir_bytes(
+            meteoritd_root, system_plain_lba, system_plain_size,
             system_joliet_lba, system_joliet_size, date7)
 
     boot_plain_bytes = b""
@@ -1492,6 +1546,20 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             for entry in node["entries"]:
                 if entry["kind"] == "file":
                     put_sector(entry["extent"], entry["data"])
+    if has_res:
+        for node, plain_bytes, joliet_bytes in resources_dir_blocks:
+            put_sector(node["plain_lba"], plain_bytes)
+            put_sector(node["joliet_lba"], joliet_bytes)
+            for entry in node["entries"]:
+                if entry["kind"] == "file":
+                    put_sector(entry["extent"], entry["data"])
+    if has_md:
+        for node, plain_bytes, joliet_bytes in meteoritd_dir_blocks:
+            put_sector(node["plain_lba"], plain_bytes)
+            put_sector(node["joliet_lba"], joliet_bytes)
+            for entry in node["entries"]:
+                if entry["kind"] == "file":
+                    put_sector(entry["extent"], entry["data"])
     if has_programs:
         put_sector(plain_dir_lba, plain_prog_bytes)
         put_sector(joliet_dir_lba, joliet_prog_bytes)
@@ -1569,6 +1637,16 @@ def main(argv=None):
              "для /system/meteorit",
     )
     parser.add_argument(
+        "--system-audio-dir",
+        default=None,
+        help="каталог системных звуков для /system/resources/audio",
+    )
+    parser.add_argument(
+        "--meteoritd-dir",
+        default=None,
+        help="каталог демона-композитора meteoritd для /system/meteoritd",
+    )
+    parser.add_argument(
         "--system-boot-file",
         action="append",
         default=[],
@@ -1634,6 +1712,13 @@ def main(argv=None):
         for font_path in args.system_font:
             path = Path(font_path)
             system_fonts.append((path.name, path.read_bytes()))
+        audio_files = []
+        if args.system_audio_dir:
+            audio_root = Path(args.system_audio_dir)
+            if not audio_root.is_dir():
+                return fail(f"--system-audio-dir: нет каталога {audio_root}")
+            for f in sorted(p for p in audio_root.iterdir() if p.is_file()):
+                audio_files.append((f"audio/{f.name}", f.read_bytes()))
         system_boot_files = []
         for spec in args.system_boot_file:
             if "=" not in spec:
@@ -1663,6 +1748,16 @@ def main(argv=None):
                 if not f.is_file() or f.name == "package.stamp":
                     continue
                 compositor_files.append((f.name, f.read_bytes()))
+        meteoritd_files = []
+        if args.meteoritd_dir:
+            md_root = Path(args.meteoritd_dir)
+            if not md_root.is_dir():
+                return fail(f"--meteoritd-dir: нет каталога {md_root}")
+            for f in sorted(p for p in md_root.rglob("*") if p.is_file()):
+                if f.name == "package.stamp":
+                    continue
+                rel = f.relative_to(md_root).as_posix()
+                meteoritd_files.append((rel, f.read_bytes()))
         graphics_files = []
         if args.meteorit_dir:
             gfx_root = Path(args.meteorit_dir)
@@ -1688,7 +1783,8 @@ def main(argv=None):
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
                         debug_programs, system_shell, system_init, system_driver,
                         drivers_conf, etc_services, system_fonts, driver_packages,
-                        system_boot_files, compositor_files, graphics_files)
+                        system_boot_files, compositor_files, graphics_files,
+                        audio_files, meteoritd_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

@@ -35,6 +35,7 @@
 #include "lcompat_types.h"
 #include "drm.h"
 #include "drm_lease.h"
+#include "rescue.h"
 #include "drm_fence.h"
 #include "driver_event.h"
 #include "meteorit_perf.h"
@@ -929,6 +930,7 @@ int main(void)
     /* Включаем прерывания (sti) — IDT уже инициализирована, обработчики IRQ готовы. */
     __asm__ volatile("sti");
     meteorit_perf_init(); /* этап 0: baseline-тайминги Meteorit в COM1 */
+    rescue_init();        /* 6.1.4: rescue-флаг boot cmdline для fallback-консоли */
     drm_lease_init();     /* этап 1: эксклюзивный DRM-lease и boot/rescue-исключение */
     drm_fence_init();
     driver_event_init();

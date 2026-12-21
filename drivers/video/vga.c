@@ -182,7 +182,10 @@ static u32 *fb_mouse_bg;
  * поэтому ядру достаточно обновлять только текстовую сетку (g_chars/g_fg/g_bg),
  * без растеризации тысяч глифов в скрытый консольный framebuffer. */
 static int fb_shadow_mode;
+static int fb_fallback_com1;
 int fb_shadow_active(void) { return fb_shadow_mode && g_gfx; }
+void vga_set_fallback_com1(int enable) { fb_fallback_com1 = enable ? 1 : 0; }
+int vga_fallback_com1(void) { return fb_fallback_com1; }
 
 static u32 fb_get_raw(u32 x, u32 y)
 {
@@ -1137,6 +1140,7 @@ void scroll_screen() {
 void vga_put_cell_cp(int x, int y, unsigned int cp,
                      unsigned short fg_color, unsigned short bg_color)
 {
+    if (fb_fallback_com1) return;
     if (x < 0 || y < 0) return;
     if (g_gfx) {
         u8 fg, bg;

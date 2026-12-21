@@ -107,6 +107,39 @@ int linuxk_drm_page_flip(const char *name, uint32_t fb_addr);
 int linuxk_drm_dpms(const char *name, int on);
 int linuxk_drm_info(const char *name, linuxk_drm_info_t *out);
 
+/* Расширенный контракт DRM/KMS (этап 7, 7.1.2): lease/fence, атомарный
+ * commit и свойства. Расширение подключается после register(), чтобы
+ * существующие драйверы и тесты сохраняли совместимость. */
+#define LINUXK_DRM_CAP_LEASE    0x01u
+#define LINUXK_DRM_CAP_FENCE    0x02u
+#define LINUXK_DRM_CAP_ATOMIC   0x04u
+#define LINUXK_DRM_CAP_PROPERTY 0x08u
+#define LINUXK_DRM_CAP_ALL      (LINUXK_DRM_CAP_LEASE | LINUXK_DRM_CAP_FENCE | \
+                                 LINUXK_DRM_CAP_ATOMIC | LINUXK_DRM_CAP_PROPERTY)
+
+#define LINUXK_DRM_PROP_DPMS          1u
+#define LINUXK_DRM_PROP_BRIGHTNESS    2u
+#define LINUXK_DRM_PROP_FENCE_TIMEOUT 3u
+
+typedef struct linuxk_drm_ext_ops {
+    int (*fence_signal)(void *ctx, uint32_t fence_id);
+    int (*fence_wait)(void *ctx, uint32_t fence_id, uint32_t timeout_ms);
+    int (*atomic_commit)(void *ctx, uint32_t fb_addr, uint32_t flags);
+    int (*set_property)(void *ctx, uint32_t prop, uint32_t value);
+    int (*get_property)(void *ctx, uint32_t prop, uint32_t *value);
+} linuxk_drm_ext_ops_t;
+
+int linuxk_drm_extend(const char *name, uint32_t caps,
+                      const linuxk_drm_ext_ops_t *ops, void *ctx);
+uint32_t linuxk_drm_caps(const char *name);
+int linuxk_drm_fence_signal(const char *name, uint32_t fence_id);
+int linuxk_drm_fence_wait(const char *name, uint32_t fence_id,
+                          uint32_t timeout_ms);
+int linuxk_drm_atomic_commit(const char *name, uint32_t fb_addr,
+                             uint32_t flags);
+int linuxk_drm_set_property(const char *name, uint32_t prop, uint32_t value);
+int linuxk_drm_get_property(const char *name, uint32_t prop, uint32_t *value);
+
 /* --- ALSA -------------------------------------------------------------- */
 
 #define LINUXK_ALSA_FMT_S16_LE 0u

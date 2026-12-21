@@ -80,6 +80,8 @@ int ringpolicy_classify_path(const char *path)
         return RING_CLASS_SERVICE;
     if (rp_streq(base, "testmenu.elf"))
         return RING_CLASS_SERVICE;
+    if (rp_streq(base, "meteoritd.elf"))
+        return RING_CLASS_SERVICE;
     if (rp_contains(path, "/system/drivers/") || rp_ends_with(base, ".drv"))
         return RING_CLASS_SERVICE;
     if (rp_contains(path, "/system/"))

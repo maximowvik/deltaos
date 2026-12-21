@@ -1,0 +1,5 @@
+# Системный композитор/владелец DRM-lease (этап 3).
+# До переключения клиентов на DeltaIPC работает в пассивном режиме:
+# не забирает DRM у переходного shell; serve/test-scene запускаются явно.
+level=boot
+exec=/system/meteoritd/meteoritd.elf
