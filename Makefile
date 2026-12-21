@@ -1,5 +1,5 @@
 # deltaos Makefile (x86_64 long mode)
-# Собирает загрузочный образ BIOS-диска с разделом FAT32 (`make`)
+# Собирает загрузочный образ BIOS-диска с разделом exFAT (`make`)
 # и загрузочный ISO-образ (`make iso`). Запускать можно из любого каталога:
 #   make -f /path/to/deltaos/Makefile iso
 
@@ -47,19 +47,28 @@ program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_D
 program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
 PROGRAM_NAMES    := $(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d))))))
-BUILT_PROGRAM_ELFS    := $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(PROGRAM_NAMES)))
-PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/testmenu.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
+# Системные артефакты живут в system/: bin/ (ELF), services/ (сервисы),
+# lib/ (библиотеки *.dlib). Пользовательские программы остаются в programs/.
+SYSTEM_OUT_DIR := $(SRC_DIR)/system
+SYSTEM_BIN_OUT := $(SYSTEM_OUT_DIR)/bin
+SYSTEM_SERVICES_OUT := $(SYSTEM_OUT_DIR)/services
+SYSTEM_LIB_OUT := $(SYSTEM_OUT_DIR)/lib
+define program_elf_path
+$(if $(filter shell deltainit delta-driver,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf)))
+endef
+BUILT_PROGRAM_ELFS    := $(foreach p,$(PROGRAM_NAMES),$(call program_elf_path,$(p)))
+PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/testmenu.elf $(PROGRAMS_DIR)/shell.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteoritd.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 # Все тесты и отладочные режимы собраны в одной программе /programs/debug/testmenu.elf.
 TEST_PROGRAM_NAMES := testmenu
 TEST_PROGRAM_ELFS := $(sort $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST_PROGRAM_NAMES))))
 APP_PROGRAM_ELFS  := $(filter-out $(TEST_PROGRAM_ELFS),$(ALL_PROGRAM_ELFS))
-SYSTEM_SHELL_ELF := $(PROGRAMS_DIR)/shell.elf
-SYSTEM_INIT_ELF := $(PROGRAMS_DIR)/deltainit.elf
-SYSTEM_DRIVER_ELF := $(PROGRAMS_DIR)/delta-driver.elf
-SYSTEM_COMPOSITOR_ELF := $(PROGRAMS_DIR)/compositor.elf
+SYSTEM_SHELL_ELF := $(call program_elf_path,shell)
+SYSTEM_INIT_ELF := $(call program_elf_path,deltainit)
+SYSTEM_DRIVER_ELF := $(call program_elf_path,delta-driver)
+SYSTEM_COMPOSITOR_ELF := $(call program_elf_path,compositor)
 SYSTEM_COMPOSITOR_SRC_DIR := $(SRC_DIR)/drivers/system/compositor
-SYSTEM_COMPOSITOR_BUILD_DIR := $(BUILD_DIR)/system/compositor
+SYSTEM_COMPOSITOR_BUILD_DIR := $(BUILD_DIR)/system/services/compositor
 SYSTEM_COMPOSITOR_DRV := $(SYSTEM_COMPOSITOR_BUILD_DIR)/compositor.drv
 SYSTEM_COMPOSITOR_DSYS := $(SYSTEM_COMPOSITOR_BUILD_DIR)/compositor.dsys
 SYSTEM_COMPOSITOR_STAMP := $(SYSTEM_COMPOSITOR_BUILD_DIR)/package.stamp
@@ -71,16 +80,16 @@ SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt
 SYSTEM_AUDIO_DIR := $(SRC_DIR)/system/resources/audio
 SYSTEM_AUDIO_FILES := $(sort $(wildcard $(SYSTEM_AUDIO_DIR)/*))
 SYSTEM_METEORIT_SRC := $(SRC_DIR)/system/meteorit
-SYSTEM_METEORIT_DIR := $(BUILD_DIR)/system/meteorit
+SYSTEM_METEORIT_DIR := $(BUILD_DIR)/system
 SYSTEM_METEORIT_BUILD := $(BUILD_DIR)/meteorit
-SYSTEM_METEORIT_LIB := $(SYSTEM_METEORIT_DIR)/lib/libmeteorit.a
-SYSTEM_GRAPHICS_LIB := $(SYSTEM_METEORIT_DIR)/lib/libGL.a
-SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/package.stamp
+SYSTEM_METEORIT_LIB := $(SYSTEM_LIB_OUT)/libmeteorit.dlib
+SYSTEM_GRAPHICS_LIB := $(SYSTEM_LIB_OUT)/libGL.dlib
+SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/.meteorit.stamp
 SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o
-SYSTEM_METEORITD_ELF := $(PROGRAMS_DIR)/meteoritd.elf
-SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/meteoritd
+SYSTEM_METEORITD_ELF := $(call program_elf_path,meteoritd)
+SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/services/meteoritd
 SYSTEM_METEORITD_STAMP := $(SYSTEM_METEORITD_DIR)/package.stamp
-USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF),$(APP_PROGRAM_ELFS))
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_METEORITD_ELF),$(APP_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -96,6 +105,7 @@ TEST_DRIVER_TARGETS := $(foreach m,$(TEST_DRIVER_MANIFESTS),$(BUILD_DIR)/test-dr
 
 # Tools
 NASM         := nasm
+HOSTCC       ?= gcc
 CC           := gcc
 LD           := ld
 OBJCOPY      := objcopy
@@ -151,7 +161,7 @@ endif
 # Для headless-проверок используйте make run-headless.
 QEMU_FLAGS   := -m $(QEMU_MEM) -display gtk -vga std $(QEMU_FLAGS_EXTRA)
 
-# Образ диска: MBR, затем FAT32; загрузчик и ядро лежат в /system.
+# Образ диска: MBR, затем exFAT; загрузчик и ядро лежат в /system.
 FAT32_PART_LBA     := 2048
 FAT32_PART_SECTORS := 131072
 # Зарезервированные сектора FAT32 (относительно VBR): FSInfo в 1, копии в 6–7,
@@ -166,8 +176,8 @@ FAT32_EXT_SECTORS  := 4
 # =============================================================================
 BOOT_INC_DIR   := $(SRC_DIR)/boot/
 MBR_ASM        := $(BOOT_INC_DIR)mbr.asm
-VBR_ASM        := $(BOOT_INC_DIR)vbr.asm
-FAT32_ASM      := $(BOOT_INC_DIR)fat32.asm
+VBR_ASM        := $(BOOT_INC_DIR)exfat_vbr.asm
+FAT32_ASM      := $(BOOT_INC_DIR)exfat.asm
 BOOTLOADER_ASM := $(BOOT_INC_DIR)bootloader.asm
 BOOT_COMMON    := $(addprefix $(BOOT_INC_DIR),layout.inc disk.asm print.asm)
 FAT32_EXT_FLAGS := -DFAT32_EXT_SECTOR=$(FAT32_EXT_SECTOR) -DFAT32_EXT_SECTORS=$(FAT32_EXT_SECTORS)
@@ -202,8 +212,9 @@ MOUSE_C        := $(SRC_DIR)/drivers/input/mouse/ps2_mouse.c
 
 # Object files
 MBR_BIN        := $(BUILD_DIR)/mbr.bin
-VBR_BIN        := $(BUILD_DIR)/vbr.bin
-FAT32_BIN      := $(BUILD_DIR)/fat32.bin
+VBR_BIN        := $(BUILD_DIR)/exfat_vbr.bin
+FAT32_BIN      := $(BUILD_DIR)/exfat.bin
+EXFATFS_BIN    := $(BUILD_DIR)/exfatfs
 BOOT_BIN       := $(BUILD_DIR)/boot.bin
 ENTRY_O        := $(KERNEL_DIR)/entry.o
 KERNEL_O       := $(KERNEL_DIR)/kernel.o
@@ -212,6 +223,7 @@ SELFTEST_O     := $(KERNEL_DIR)/selftest.o
 VGA_O          := $(KERNEL_DIR)/vga.o
 FONT_O         := $(KERNEL_DIR)/font.o
 POWER_O        := $(KERNEL_DIR)/power.o
+SHUTDOWN_O     := $(KERNEL_DIR)/shutdown.o
 ACPI_O         := $(KERNEL_DIR)/acpi.o
 RTC_O          := $(KERNEL_DIR)/rtc.o
 RTC_FORMAT_O   := $(KERNEL_DIR)/rtc_format.o
@@ -294,7 +306,7 @@ ISO_EFI_PREREQ :=
 ISO_EFI_OPT    :=
 endif
 
-KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FONT_O) $(POWER_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
+KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FONT_O) $(POWER_O) $(SHUTDOWN_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(MOUSE_O) \
                   $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
@@ -419,6 +431,9 @@ $(KERNEL_DIR)/deltafs_crypt.o: $(SRC_DIR)/drivers/filesystem/deltafs_crypt.c $(S
 $(CPU_O): $(CPU_C) $(SRC_DIR)/kernel/cpu.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(SHUTDOWN_O): $(SRC_DIR)/kernel/shutdown.c $(SRC_DIR)/kernel/shutdown.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/driver.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(SCHED_O): $(SCHED_C) $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/tss.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -540,7 +555,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-meteorit-baseline-qemu test-meteorit-stage1-qemu test-meteorit-video-recovery-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-meteorit-ipc test-meteorit-ipc-qemu meteoritd-test test-meteoritd-qemu test-meteorit-memory test-meteorit-compute test-gpu-contract test-memipc-qemu test-meteorit-sdk test-meteorit-client-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-gpu-stress-qemu test-meteorit-baseline-qemu test-meteorit-stage1-qemu test-meteorit-video-recovery-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-meteorit-ipc test-meteorit-ipc-qemu meteoritd-test test-meteoritd-qemu test-meteorit-memory test-meteorit-compute test-gpu-contract test-memipc-qemu test-meteorit-sdk test-meteorit-client-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -805,6 +820,9 @@ test-refresh-qemu:
 test-drm-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_drm_qemu.py
 
+test-gpu-stress-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_gpu_stress_qemu.py
+
 test-meteorit-baseline-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_baseline_qemu.py
 
@@ -952,16 +970,21 @@ run-debug: $(KERNEL_ELF) $(DISK_IMG)
 $(BOOT_DIR) $(KERNEL_DIR):
 	@mkdir -p $@
 
-# Начальный код BIOS: MBR, VBR и расширение VBR.
+# Начальный код BIOS: MBR, exFAT VBR и расширение exFAT.
 $(MBR_BIN): $(MBR_ASM) $(BOOT_COMMON) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) -DFAT32_PART_LBA=$(FAT32_PART_LBA) \
 	    -DFAT32_PART_SECTORS=$(FAT32_PART_SECTORS) $< -o $@
 
 $(VBR_BIN): $(VBR_ASM) $(BOOT_COMMON) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
-	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) $(FAT32_EXT_FLAGS) $< -o $@
+	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) -DFAT32_EXT_SECTORS=$(FAT32_EXT_SECTORS) $< -o $@
 
 $(FAT32_BIN): $(FAT32_ASM) $(BOOT_COMMON) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
-	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) $(FAT32_EXT_FLAGS) $< -o $@
+	$(NASM) $(NASM_BIN_FLAGS) -i $(BOOT_INC_DIR) -DFAT32_EXT_SECTORS=$(FAT32_EXT_SECTORS) $< -o $@
+
+$(EXFATFS_BIN): $(SRC_DIR)/tools/exfatfs/exfatfs.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.c $(SRC_DIR)/drivers/filesystem/fatfs/ffunicode.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h $(SRC_DIR)/drivers/filesystem/fatfs/diskio.h $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+	$(HOSTCC) -std=c99 -O2 -iquote $(SRC_DIR)/drivers/filesystem/fatfs \
+	    $(SRC_DIR)/tools/exfatfs/exfatfs.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.c \
+	    $(SRC_DIR)/drivers/filesystem/fatfs/ffunicode.c -o $@
 
 # Загрузчик хранится в файле BOOT.BIN, а не в фиксированных секторах.
 $(BOOT_BIN): $(BOOTLOADER_ASM) $(BOOT_INC_DIR)layout.inc $(BOOT_INC_DIR)gdt.asm $(BOOT_INC_DIR)idt.asm $(BOOT_INC_DIR)print.asm $(BOOT_INC_DIR)vbe.asm $(BOOT_INC_DIR)biosinfo.asm $(BOOT_INC_DIR)longmode.asm $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
@@ -1048,58 +1071,59 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
-	@echo "📀 Creating FAT32 disk image..."
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+	@echo "📀 Creating exFAT disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
 	    truncate -s $$((($(FAT32_PART_LBA) + $(FAT32_PART_SECTORS)) * 512)) "$$img"; \
-	    mkfs.fat -F 32 -S 512 -s 1 -R $(FAT32_RESERVED) -b $(FAT32_BACKUP) \
-	        -h $(FAT32_PART_LBA) --offset=$(FAT32_PART_LBA) "$$img"; \
 	    $(DD) if="$(MBR_BIN)" of="$$img" bs=512 conv=notrunc status=none; \
-	    for sector in $(FAT32_PART_LBA) $$(( $(FAT32_PART_LBA) + $(FAT32_BACKUP) )); do \
-	        offset=$$((sector * 512)); \
-	        $(DD) if="$(VBR_BIN)" of="$$img" bs=1 seek=$$offset count=3 conv=notrunc status=none; \
-	        $(DD) if="$(VBR_BIN)" of="$$img" bs=1 skip=90 seek=$$((offset + 90)) conv=notrunc status=none; \
+	    off=$$(( $(FAT32_PART_LBA) * 512 )); \
+	    sz=$$(( $(FAT32_PART_SECTORS) * 512 )); \
+	    "$(EXFATFS_BIN)" mkfs "$$img" $$off $$sz "$(VBR_BIN)"; \
+	    $(DD) if="$(FAT32_BIN)" of="$$img" bs=512 seek=1 conv=notrunc status=none; \
+	    put() { "$(EXFATFS_BIN)" put "$$img" $$off "$$1" "$$2" </dev/null; }; \
+	    put "$(BOOT_BIN)" /system/boot/BOOT.BIN; \
+	    put "$(KERNEL_BIN)" /system/KERNEL.BIN; \
+	    put "$(SYSTEM_SHELL_ELF)" /system/bin/shell.elf; \
+	    put "$(SYSTEM_INIT_ELF)" /system/bin/deltainit.elf; \
+	    put "$(SYSTEM_DRIVER_ELF)" /system/bin/delta-driver.elf; \
+	    put "$(SYSTEM_FONTS_DIR)/latin.dfnt" /system/fonts/latin.dfnt; \
+	    put "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" /system/fonts/cyrillic.dfnt; \
+	    for audio in $(SYSTEM_AUDIO_FILES); do put "$$audio" "/system/resources/audio/$$(basename $$audio)"; done; \
+	    put "$(ETC_DRIVERS_CONF)" /etc/drivers.conf; \
+	    for svc in $(ETC_SERVICES); do put "$$svc" "/etc/services/$$(basename $$svc)"; done; \
+	    for elf in $(USER_PROGRAM_ELFS); do \
+	        echo "📦 programs: $$elf -> /programs/$$(basename $$elf)"; \
+	        put "$$elf" "/programs/$$(basename $$elf)"; \
 	    done; \
-	    $(DD) if="$(FAT32_BIN)" of="$$img" bs=512 seek=$$(( $(FAT32_PART_LBA) + $(FAT32_EXT_SECTOR) )) conv=notrunc status=none; \
-	    volume="$$img@@$$(( $(FAT32_PART_LBA) * 512 ))"; \
-	    mmd -i "$$volume" ::system </dev/null || true; \
-	    mmd -i "$$volume" ::system/boot </dev/null || true; \
-	    mcopy -o -i "$$volume" "$(BOOT_BIN)" ::system/boot/BOOT.BIN </dev/null; \
-	    mcopy -o -i "$$volume" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
-	    mcopy -o -i "$$volume" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
-	    mcopy -o -i "$$volume" "$(SYSTEM_INIT_ELF)" ::system/deltainit.elf </dev/null; \
-	    mcopy -o -i "$$volume" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
-	    mmd -i "$$volume" ::system/fonts </dev/null || true; \
-	    mcopy -o -i "$$volume" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
-	    mcopy -o -i "$$volume" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
-	    mmd -i "$$volume" ::system/resources </dev/null || true; \
-	    mmd -i "$$volume" ::system/resources/audio </dev/null || true; \
-	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$volume" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
-	    mmd -i "$$volume" ::etc </dev/null || true; \
-	    mcopy -o -i "$$volume" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
-	    mmd -i "$$volume" ::etc/services </dev/null || true; \
-	    for svc in $(ETC_SERVICES); do mcopy -o -i "$$volume" "$$svc" "::etc/services/$$(basename $$svc)" </dev/null; done; \
-	    mmd -i "$$volume" ::programs </dev/null || true; \
-	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
-	        for elf in $(USER_PROGRAM_ELFS); do \
-	            echo "📦 programs: $$elf -> /programs/$$(basename $$elf)"; \
-	            mcopy -o -i "$$volume" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
+	    for elf in $(TEST_PROGRAM_ELFS); do \
+	        echo "📦 debug: $$elf -> /programs/debug/$$(basename $$elf)"; \
+	        put "$$elf" "/programs/debug/$$(basename $$elf)"; \
+	    done; \
+	    if [ -d "$(BUILD_DIR)/system/drivers" ]; then \
+	        (cd "$(BUILD_DIR)/system/drivers" && find . -type f ! -name package.stamp) | while IFS= read -r rel; do \
+	            rel=$${rel#./}; put "$(BUILD_DIR)/system/drivers/$$rel" "/system/drivers/$$rel"; \
 	        done; \
 	    fi; \
-	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$volume" ::programs/debug </dev/null || true; \
-	        for elf in $(TEST_PROGRAM_ELFS); do \
-	            echo "📦 debug: $$elf -> /programs/debug/$$(basename $$elf)"; \
-	            mcopy -o -i "$$volume" "$$elf" "::programs/debug/$$(basename $$elf)" </dev/null; \
+	    if [ -d "$(SYSTEM_COMPOSITOR_BUILD_DIR)" ]; then \
+	        (cd "$(SYSTEM_COMPOSITOR_BUILD_DIR)" && find . -maxdepth 1 -type f ! -name package.stamp) | while IFS= read -r rel; do \
+	            rel=$${rel#./}; put "$(SYSTEM_COMPOSITOR_BUILD_DIR)/$$rel" "/system/services/compositor/$$rel"; \
 	        done; \
 	    fi; \
-	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$volume" "$(BUILD_DIR)/system/drivers"; \
-	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$volume" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
-	    sh "$(SRC_DIR)/tools/install_meteorit.sh" "$$volume" "$(SYSTEM_METEORIT_DIR)"; \
-	    sh "$(SRC_DIR)/tools/install_meteoritd.sh" "$$volume" "$(SYSTEM_METEORITD_DIR)"; \
+	    for part in include lib src; do \
+	        if [ -d "$(SYSTEM_METEORIT_DIR)/$$part" ]; then \
+	            (cd "$(SYSTEM_METEORIT_DIR)" && find "$$part" -type f) | while IFS= read -r rel; do \
+	                put "$(SYSTEM_METEORIT_DIR)/$$rel" "/system/$$rel"; \
+	            done; \
+	        fi; \
+	    done; \
+	    if [ -d "$(SYSTEM_METEORITD_DIR)" ]; then \
+	        (cd "$(SYSTEM_METEORITD_DIR)" && find . -maxdepth 1 -type f ! -name package.stamp) | while IFS= read -r rel; do \
+	            rel=$${rel#./}; put "$(SYSTEM_METEORITD_DIR)/$$rel" "/system/services/meteoritd/$$rel"; \
+	        done; \
+	    fi; \
 	    mv "$$img" "$@"
-	@echo "Образ диска создан: $@"
+	@echo "Образ диска exFAT создан: $@"
 
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
@@ -1140,13 +1164,16 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_IN
 	    mmd -i "$$img@@1048576" ::EFI/BOOT </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI </dev/null; \
 	    mmd -i "$$img@@1048576" ::system </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/bin </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/services </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/lib </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/boot </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(BOOT_BIN)" ::system/boot/BOOT.BIN </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INIT_ELF)" ::system/deltainit.elf </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_SHELL_ELF)" ::system/bin/shell.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DRIVER_ELF)" ::system/bin/delta-driver.elf </dev/null; \
 	    mmd -i "$$img@@1048576" ::system/fonts </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
@@ -1188,13 +1215,16 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    mmd -i "$$img" ::EFI/BOOT </dev/null; \
 	    mcopy -o -i "$$img" "$(EFI_APP)" ::EFI/BOOT/BOOTX64.EFI </dev/null; \
 	    mmd -i "$$img" ::system </dev/null || true; \
+	    mmd -i "$$img" ::system/bin </dev/null || true; \
+	    mmd -i "$$img" ::system/services </dev/null || true; \
+	    mmd -i "$$img" ::system/lib </dev/null || true; \
 	    mmd -i "$$img" ::system/boot </dev/null || true; \
 	    mcopy -o -i "$$img" "$(BOOT_BIN)" ::system/boot/BOOT.BIN </dev/null; \
 	    mcopy -o -i "$$img" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_SHELL_ELF)" ::system/shell.elf </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_INIT_ELF)" ::system/deltainit.elf </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_DRIVER_ELF)" ::system/delta-driver.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_SHELL_ELF)" ::system/bin/shell.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_DRIVER_ELF)" ::system/bin/delta-driver.elf </dev/null; \
 	    mmd -i "$$img" ::system/fonts </dev/null || true; \
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
@@ -1326,28 +1356,29 @@ $(SYSTEM_METEORIT_BUILD)/compute.o: $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTE
 $(SYSTEM_METEORIT_BUILD):
 	@mkdir -p $@
 
-$(SYSTEM_GRAPHICS_LIB): $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o | $(SYSTEM_METEORIT_DIR)/lib
-	@echo "📚 Archiving libGL.a..."
-	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o
-
-$(SYSTEM_METEORIT_LIB): $(SYSTEM_METEORIT_OBJS) | $(SYSTEM_METEORIT_DIR)/lib
-	@echo "📚 Archiving libmeteorit.a..."
-	$(AR) rcs $@ $(SYSTEM_METEORIT_OBJS)
-
-$(SYSTEM_METEORIT_DIR)/lib $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src $(SYSTEM_METEORIT_DIR)/mesa:
+$(SYSTEM_LIB_OUT) $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib:
 	@mkdir -p $@
 
-$(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/delta_mem.c $(SYSTEM_METEORIT_SRC)/delta_mem_os.c $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/README.md $(wildcard $(SYSTEM_METEORIT_SRC)/mesa/include/GL/*.h $(SYSTEM_METEORIT_SRC)/mesa/include/KHR/*.h $(SYSTEM_METEORIT_SRC)/mesa/*) $(MAKEFILE_DIR)/Makefile | $(SYSTEM_METEORIT_DIR)/lib $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src $(SYSTEM_METEORIT_DIR)/mesa
+$(SYSTEM_GRAPHICS_LIB): $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o | $(SYSTEM_LIB_OUT)
+	@echo "📚 Archiving libGL.dlib..."
+	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o
+
+$(SYSTEM_METEORIT_LIB): $(SYSTEM_METEORIT_OBJS) | $(SYSTEM_LIB_OUT)
+	@echo "📚 Archiving libmeteorit.dlib..."
+	$(AR) rcs $@ $(SYSTEM_METEORIT_OBJS)
+
+$(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/delta_mem.c $(SYSTEM_METEORIT_SRC)/delta_mem_os.c $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/README.md $(wildcard $(SYSTEM_METEORIT_SRC)/mesa/include/GL/*.h $(SYSTEM_METEORIT_SRC)/mesa/include/KHR/*.h $(SYSTEM_METEORIT_SRC)/mesa/*) $(MAKEFILE_DIR)/Makefile | $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib
 	@cp $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_DIR)/include/GL/
 	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_DIR)/include/meteorit/
 	@cp $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_DIR)/include/meteorit/delta_mem.h
-	@cp $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_DIR)/src/
-	@cp -R $(SYSTEM_METEORIT_SRC)/mesa/. $(SYSTEM_METEORIT_DIR)/mesa/
-	@cp $(SYSTEM_METEORIT_SRC)/README.md $(SYSTEM_METEORIT_DIR)/README.md
+	@cp $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_DIR)/src/meteorit/
+	@cp -R $(SYSTEM_METEORIT_SRC)/mesa/. $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa/
+	@cp $(SYSTEM_METEORIT_SRC)/README.md $(SYSTEM_METEORIT_DIR)/src/meteorit/README.md
+	@cp $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_DIR)/lib/
 	@touch $@
 
 
-# meteoritd: /system/meteoritd/meteoritd.elf (сборка через PROGRAM_TEMPLATE).
+# meteoritd: /system/services/meteoritd/meteoritd.elf (через PROGRAM_TEMPLATE).
 $(SYSTEM_METEORITD_ELF): $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(MAKEFILE_DIR)/Makefile
 $(SYSTEM_METEORITD_DIR) $(SYSTEM_METEORITD_STAMP): $(SYSTEM_METEORITD_ELF) | $(BUILD_DIR)
 	@mkdir -p $(SYSTEM_METEORITD_DIR)
@@ -1421,9 +1452,9 @@ endef
 
 # Линковка одной программы $(1) -> programs/$(1).elf (+ все её объекты).
 define PROGRAM_TEMPLATE
-$(PROGRAMS_DIR)/$(1).elf: $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(call program_ldscript,$(1)) $(MAKEFILE_DIR)/Makefile
+$(call program_elf_path,$(1)): $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(call program_ldscript,$(1)) $(MAKEFILE_DIR)/Makefile
 	@mkdir -p $$(dir $$@)
-	@echo "🔗 Linking programs/$(1).elf..."
+	@echo "🔗 Linking $(call program_elf_path,$(1))..."
 	$(LD) -m elf_x86_64 -T $(call program_ldscript,$(1)) --gc-sections $(call program_objs,$(1)) $(call program_common_objs,$(1)) `$(CC) -m64 -print-libgcc-file-name` -o $$@
 	@ls -lh $$@
 $(foreach s,$(call program_srcs,$(1)),$(eval $(call OBJECT_RULE,$(1),$(s))))
@@ -1496,7 +1527,7 @@ help:
 	@echo "Usage: make [target]"
 	@echo ""
 	@echo "Targets:"
-	@echo "  all, build, image - Создать загрузочный образ диска FAT32 (default)"
+	@echo "  all, build, image - Создать загрузочный образ диска exFAT (default)"
 	@echo "  iso               - Создать загрузочный ISO (BIOS/UEFI, Joliet, /programs, нужен только python3)"
 	@echo "  run, qemu         - Собрать и запустить в QEMU (GTK)"
 	@echo "  run-headless      - Запуск без дисплея с debugcon в stdio"
@@ -1530,16 +1561,17 @@ help:
 	@echo "  test-meteorit-video-recovery-qemu - Этап 1/T2: hot-restart видеодрайвера и fallback stdvga"
 	@echo "  test-video-audio-qemu - QEMU-тест внешних qemu-vga (Bochs VBE) и qemu-ac97 (WAV)"
 	@echo "  test-audio-drivers - QEMU-тест intel-hda, es1371 (ES1370) и sb16 с WAV"
+	@echo "  test-gpu-stress-qemu - Этап 7/7.T1: стресс modeset/flip, рестарты qemu-vga и ввод в QEMU"
 	@echo "  test-vbox-drivers - QEMU/VirtualBox-тест внешних vboxguest (VMMDev) и vboxvideo"
 	@echo "  test-lxcompat-qemu- QEMU-тест загрузки user-space модулей, зависимостей и импорта символов"
 	@echo "  test-lxtypes-qemu - QEMU-тест модулей с типами input/drm/alsa/net и их загрузки"
 	@echo "  test-iso9660      - Host-тест ISO9660/Joliet драйвера CD/DVD (read-only)"
 	@echo "  test-cdrom        - Проверка чтения ISO9660 с CD в QEMU (ls, read-only)"
 	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
-	@echo "  test-boot         - Проверка загрузки FAT32 в QEMU"
+	@echo "  test-boot         - Проверка загрузки BIOS-HDD (exFAT) в QEMU"
 	@echo "  test-iso          - Проверка ISO (Joliet, /programs и /programs/debug, запуск тестов с CD) в QEMU"
 	@echo "  test-uefi         - Проверка UEFI/OVMF: GPT-диск и SATA CD ISO в QEMU"
-	@echo "  test-legacy       - Проверка legacy BIOS-загрузки (FAT32 HDD и ISO, E820/RSDP)"
+	@echo "  test-legacy       - Проверка legacy BIOS-загрузки (exFAT HDD и ISO, E820/RSDP)"
 	@echo "  test-status       - Проверка панели и date в QEMU"
 	@echo "  test-printk       - Host-тесты раннего printk/klog (пункт 1.1.4)"
 	@echo "  test-printk-qemu  - Проверка printk-баннера в debugcon под QEMU"
@@ -1597,7 +1629,7 @@ help:
 	@echo "  help              - Эта справка"
 	@echo ""
 	@echo "Output:"
-	@echo "  $(DISK_IMG) - Загрузочный образ BIOS-диска с разделом FAT32"
+	@echo "  $(DISK_IMG) - Загрузочный образ BIOS-диска с разделом exFAT"
 	@echo "  $(ISO_IMG) - Загрузочный ISO-образ BIOS/CD (El Torito, KERNEL.BIN внутри)"
 	@echo "  $(KERNEL_ELF) - Ядро ELF с символами (для отладки)"
 	@echo "  $(ESP_IMG) - GPT-образ с FAT32 ESP (BOOTX64.EFI + /system/KERNEL.BIN)"

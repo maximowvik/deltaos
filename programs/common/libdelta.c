@@ -337,6 +337,11 @@ int delta_getpid(void)
     return sys_call1(SYS_GETPID, 0);
 }
 
+int delta_find_process(const char *name)
+{
+    return sys_call1(SYS_FIND_PROCESS, (uint32_t)(uintptr_t)name);
+}
+
 int delta_getppid(void)
 {
     return sys_call1(SYS_GETPPID, 0);

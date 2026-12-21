@@ -1,5 +1,5 @@
 #!/bin/sh
-# Установить файлы композитора (/system/compositor/*) в образ.
+# Установить файлы композитора (/system/services/compositor/*) в образ.
 # Использование: tools/install_compositor.sh <volume-spec> <dir>
 set -eu
 if [ "$#" -ne 2 ]; then
@@ -19,12 +19,14 @@ ensure_dir() {
 }
 
 ensure_dir system
-ensure_dir system/compositor
+ensure_dir system
+ensure_dir system/services
+ensure_dir system/services/compositor
 if [ ! -d "$DIR" ]; then
     exit 0
 fi
 for f in "$DIR"/*; do
     [ -f "$f" ] || continue
     [ "$(basename "$f")" = "package.stamp" ] && continue
-    mcopy -o -i "$VOL" "$f" "::system/compositor/$(basename "$f")" </dev/null
+    mcopy -o -i "$VOL" "$f" "::system/services/compositor/$(basename "$f")" </dev/null
 done

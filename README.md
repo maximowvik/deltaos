@@ -14,13 +14,13 @@
 ## 1. О проекте
 
 **DeltaOS** — лёгкая операционная система, написанная с нуля для архитектуры x86_64 в 64-битном режиме (long mode).
-Проект включает кастомный загрузчик (BIOS Legacy + UEFI), собственное ядро с оболочкой, драйверы файловых систем (FAT32, NTFS), пользовательские ELF-программы и набор инструментов для сборки и запуска под QEMU.
+Проект включает кастомный загрузчик (BIOS Legacy + UEFI), собственное ядро с оболочкой, драйверы файловых систем (exFAT, FAT32/16, NTFS), пользовательские ELF-программы и набор инструментов для сборки и запуска под QEMU.
 
 Цель проекта — изучение и разработка полноценной ОС «под железо»: от загрузчика до пользовательского пространства.
 
 ### 1.1 Что реализовано на данный момент
 
-- 🖥 **Загрузчик BIOS:** MBR → VBR → FAT32-раздел → `/system/BOOT.BIN` → `/system/KERNEL.BIN` (переход в long mode через `boot/longmode.asm`)
+- 🖥 **Загрузчик BIOS:** MBR → exFAT VBR → `/system/BOOT.BIN` → `/system/KERNEL.BIN` (переход в long mode через `boot/longmode.asm`); системный диск DeltaOS — exFAT
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF; прямой long-mode переход в ядро
 - 🐧 **Ядро (x86_64 long mode, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), 4-уровневый paging и физический аллокатор с поддержкой RAM >4 ГиБ, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, 64-битные системные вызовы (int 0x80), паника, статус-панель
@@ -33,10 +33,11 @@
 - 🖥️ **Внешние драйверы QEMU:** `qemu-vga` (QEMU std VGA / Bochs VBE 1024x768x32 через `SYS_DRV_FB_GET/SET`, MMIO framebuffer) и `qemu-ac97` (Intel 82801AA AC'97, DMA PCM Out 48 кГц stereo, проверка WAV); драйверный доступ к PCI/I/O/MMIO/DMA — только для `driver_id > 0`
 - 🔊 **Аудиодрайверы ВМ и универсальный HDA:** `intel-hda` (PCI класс `0403`, CORB/RIRB, обход codec-виджетов DAC→pin, BDL DMA 48 кГц stereo S16 — QEMU/VirtualBox/VMware HDA и ноутбуки/матплаты), `es1371` (ES1370/ES1371/ES1373 — QEMU/VMware), `sb16` (Sound Blaster 16, ISA `0x220`, 8-bit DMA); новый syscall `SYS_DRV_PCI_FIND_CLASS` (147)
 - 📦 **Внешние драйверы VirtualBox:** `vboxguest` (PCI `80EE:CAFE`, VMMDev: проверка `vmmdev_memory` и `VMMDEVREQ_GET_HOST_VERSION`) и `vboxvideo` (PCI `80EE:BEEF`, VBE 1024x768x32, framebuffer BAR0); при отсутствии устройств сообщают `device not present` и не блокируют загрузку
-- 💾 **Файловые системы:** FAT32 (чтение/запись на образ диска), NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
+- 🧭 **Инициализация:** ядро запускает `deltaInit` (pid 1); он поднимает runlevels `sysinit → boot → default`, ждёт готовности `meteoritd` до запуска shell и графических программ; `power off` штатно завершает процессы и выгружает драйверы.
+- 💾 **Файловые системы:** exFAT — основной системный диск и файлы пользователя (чтение/запись, `mkfs -t exfat`), FAT16/FAT32 — UEFI ESP и внешние тома, NTFS (через GRUB-драйвер: `ntfs.c`, `fshelp.c`)
 - 📦 **ELF-загрузка программ:** ядро загружает пользовательские ELF64 x86_64 (адрес `0x400000`) через `kernel/elf.c`
 - ⌨ **Ввод:** PS/2 и USB HID boot-клавиатура (UHCI, корневой порт и USB-хабы, автоповтор), PS/2 мышь (IntelliMouse-колесо) с SVG-курсором и прокруткой истории консоли в framebuffer
-- 🐚 **Пользовательская программа:** `shell` — интерактивная оболочка (`/system/shell.elf`), запускается при старте как pid 1; prompt, история команд и прокрутка колесом/PgUp/PgDn, команды делегируются kernel-бэкенду (`kernel/shell.c`)
+- 🐚 **Пользовательская программа:** `shell` — интерактивная оболочка (`/system/bin/shell.elf`), запускается при старте как pid 1; prompt, история команд и прокрутка колесом/PgUp/PgDn, команды делегируются kernel-бэкенду (`kernel/shell.c`)
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
 - 🗂 **Пользовательская программа:** `mc` — двухпанельный файловый менеджер в стиле Midnight Commander с мышью, просмотрщиком и базовыми операциями (`mkdir`/удаление)
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
@@ -57,7 +58,7 @@
 ├─────────────────────────────────────────────────────────────┤
 │                    Kernel (x86_64 long mode, 0x10000)        │
 │  entry.asm → kernel.c → shell, syscalls, VGA, IDT, ACPI, RTC│
-│  fs: FAT32, NTFS (GRUB shim), block devices, part tables   │
+│  fs: exFAT (root), FAT32/16, NTFS, block devices, parts    │
 ├─────────────────────────────────────────────────────────────┤
 │                    Bootloader (BOOT.BIN)                    │
 │  GDT/IDT → текст 80x25 → long mode → jump to kernel          │
@@ -92,8 +93,8 @@
 | `gcc` (x86_64) | `gcc` | Компилятор ядра и программ (`-m64`) |
 | `ld`, `objcopy` | `binutils` | Линковка ядра (скрипт `kernel/kernel.ld`) и конвертация ELF → бинарный образ |
 | `dd`, `truncate` | GNU coreutils | Создание образа диска и запись загрузочных секторов |
-| `mkfs.fat` | `dosfstools` | Форматирование FAT32-раздела образа |
-| `mcopy`, `mmd` | `mtools` | Копирование `BOOT.BIN`, `KERNEL.BIN`, `shell.elf` в `/system/`, программ — в `/programs/` (приложения) и `/programs/debug/` (тесты) |
+| `exfatfs` | `tools/exfatfs` (собирается Makefile) | Форматирование и наполнение exFAT-раздела основного образа |
+| `mkfs.fat`, `mcopy`, `mmd` | `dosfstools`, `mtools` | Только UEFI ESP / ISO-ESP образы (FAT16/FAT32) |
 | `qemu-system-x86_64` | `qemu-system-x86` / `qemu-full` | Запуск в QEMU (цели `run`, `run-headless`) — только для запуска, сборке не нужен |
 
 > ⚠️ Ядро и пользовательские программы собираются под x86_64 (`-m64`); `Makefile` линкует их с 64-битной `libgcc` (`$(CC) -m64 -print-libgcc-file-name`), пакет `gcc-multilib` больше не нужен.
@@ -122,7 +123,7 @@ Headless-запуск (`run-headless`, `test-fs-qemu` и т.д.) использ�
 
 ```bash
 # Обязательные инструменты
-for t in make nasm gcc ld objcopy dd mkfs.fat mcopy mmd python3 qemu-system-x86_64; do
+for t in make nasm gcc ld objcopy dd python3 qemu-system-x86_64; do
     command -v "$t" >/dev/null || echo "ОТСУТСТВУЕТ: $t"
 done
 
@@ -181,17 +182,17 @@ make clean
 
 | Цель | Описание |
 |:-----|:---------|
-| `all`, `build`, `image` | Собрать загрузочный образ FAT32-диска (`distr/simple_disk.img`) |
+| `all`, `build`, `image` | Собрать загрузочный exFAT-образ (`distr/simple_disk.img`) |
 | `iso` | Собрать загрузочный ISO (`distr/deltaos.iso`) |
 | `run`, `qemu` | Собрать и запустить в QEMU (GTK) |
 | `run-headless` | Запуск без дисплея с `debugcon` в stdio |
 | `run-iso` / `run-iso-headless` | Запуск ISO в QEMU как CD-ROM |
 | `uefi` / `run-uefi` | Собрать и запустить ESP-образ под OVMF (UEFI) |
 | `run-uefi-headless` | Запуск UEFI без дисплея |
-| `test-boot` | Проверка загрузки FAT32 в QEMU |
+| `test-boot` | Проверка загрузки BIOS-HDD в QEMU |
 | `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, `/programs/debug`, boot-самотестирование и запуск `testmenu.elf deltafstest`/`posixtest` с read-only CD) |
 | `test-uefi` | Проверка загрузки UEFI/OVMF |
-| `test-legacy` | Проверка legacy BIOS (FAT32 HDD + ISO, E820/RSDP) |
+| `test-legacy` | Проверка legacy BIOS (exFAT HDD + ISO, E820/RSDP) |
 | `test-status` | Проверка панели и даты в QEMU |
 | `test-fs` / `test-fs-qemu` | Тесты файловой системы |
 | `test-vfs` / `test-vfs-qemu` | Host- и QEMU-тесты VFS (1.7.1): типы объектов, `object_info_t`, `delta_stat`/`delta_get_type` |
@@ -239,8 +240,8 @@ deltaos/
 ├── .gitignore            # Игнорирует каталог distr/ (сборка) и артефакты
 ├── boot/                 # Загрузчик (BIOS Legacy + UEFI + ISO)
 │   ├── mbr.asm           # Master Boot Record
-│   ├── vbr.asm           # Volume Boot Record (FAT32)
-│   ├── fat32.asm         # Расширение VBR / FAT32 код
+│   ├── exfat_vbr.asm     # VBR exFAT (boot sector code)
+│   ├── exfat.asm         # Расширение VBR / exFAT загрузчик
 │   ├── bootloader.asm    # BOOT.BIN — загрузчик ядра
 │   ├── iso_boot.asm      # El Torito загрузочный сектор для CD
 │   ├── efi/main.c        # UEFI-загрузчик (x86_64 Windows PE32+)
@@ -276,7 +277,7 @@ deltaos/
 │   ├── acpi/             # ACPI (RSDP, события питания)
 │   ├── rtc/              # Real-Time Clock
 │   ├── system/           # базовое питание/перезагрузка
-│   └── filesystem/       # VFS, FAT32, NTFS (GRUB shim), block, part
+│   └── filesystem/       # VFS, exFAT/FatFs, NTFS (GRUB shim), block, part
 ├── programs/             # Пользовательские ELF-программы (см. Documents/PROGRAMS.md)
 │   ├── common/         # Общие crt0.S, program.ld (0x400000), libdelta.*
 │   ├── hello/          # hello — минимальная программа-пример
@@ -296,7 +297,7 @@ deltaos/
 │   ├── test_bsod_qemu.py
 │   └── test_panic.c
 ├── distr/                # Сборочная директория (игнорируется git)
-│   ├── simple_disk.img # Загрузочный образ BIOS-диска (FAT32)
+│   ├── simple_disk.img # Загрузочный образ BIOS-диска (exFAT)
 │   ├── deltaos.iso     # Загрузочный ISO-образ
 │   ├── esp.img         # ESP-образ для UEFI
 │   └── BOOTX64.EFI     # UEFI-приложение

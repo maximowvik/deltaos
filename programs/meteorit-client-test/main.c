@@ -17,7 +17,7 @@ static void say_u(unsigned v)
 static int read_pid(void)
 {
     char buf[32]; unsigned len = 0, i; int pid = 0;
-    if (!fs_file_read("/system/meteoritd/pid", buf, sizeof(buf) - 1u, &len))
+    if (!fs_file_read("/system/services/meteoritd/pid", buf, sizeof(buf) - 1u, &len))
         return 0;
     buf[len] = '\0';
     for (i = 0; i < len; i++) {
@@ -97,7 +97,7 @@ int delta_main(unsigned drive)
     if (oldpid > 0)
         (void)delta_kill(oldpid, 15);
     delta_set_prog_args("serve");
-    newpid = delta_spawn("/programs/meteoritd.elf", 0);
+    newpid = delta_spawn("/system/services/meteoritd/meteoritd.elf", 0);
     delta_set_prog_args("");
     if (newpid <= 0) {
         say("METEORIT CLIENT RESTART: FAIL spawn\n");

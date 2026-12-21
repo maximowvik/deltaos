@@ -740,7 +740,7 @@
 
 ### 2.4 Управлeниe драйвepaми (2 недели)
 
-- [x] **2.4.1** Утилита delta-driver (`/system/delta-driver.elf`)
+- [x] **2.4.1** Утилита delta-driver (`/system/bin/delta-driver.elf`)
 
   - [x] Реализовать load команду
   - [x] Написать unload команду
@@ -904,10 +904,10 @@
         виртуальный seat1 в `evdevtest`
   - [x] Ρеализοвaть іnрut mеthοd (IME): простой dead-key compose
         (`` ` ``, `'`, `^`, `"`, `~`) и UTF-8-кодер
-  - [x] Вынести композитора и связанные части в `/system/compositor/`:
+  - [x] Вынести композитора и связанные части в `/system/services/compositor/`:
         `compositor.elf` (`programs/compositor/main.c`), `compositor.dsys`
         (JSON-манифест, парсер `dsys_parse`), `compositor.drv`
-        (`drivers/system/compositor/`, user-space драйвер через usrdrv);
+        (`drivers/system/services/compositor/`, user-space драйвер через usrdrv);
         укладка на диск/ISO/ESP (`tools/install_compositor.sh`,
         `tools/make_iso.py --compositor-dir`); host-тест `make test-dsys` и
         QEMU-тест `make test-input-evdev-qemu`; документация

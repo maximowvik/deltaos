@@ -1,2 +1,2 @@
 level=boot
-exec=/system/compositor/compositor.elf
+exec=/system/services/compositor/compositor.elf

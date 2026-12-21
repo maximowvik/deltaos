@@ -2,7 +2,7 @@
 """QEMU-тест этапа 3 Meteorit: системный композитор meteoritd.
 
 Проверяется:
-  * сервис meteoritd запускается deltaInit и установлен в /system/meteoritd;
+  * сервис meteoritd запускается deltaInit и установлен в /system/services/meteoritd;
   * shell работает клиентом meteoritd, не владеет DRM-lease напрямую;
   * одноразовая сцена (`once`) рисует перекрывающиеся окна, курсор и
     делает page flip (screendump содержит цвета окон);
@@ -139,11 +139,19 @@ def run(directory):
         for bad in (b"PANIC", b"BSOD", b"DELTAOS_BSOD"):
             check(bad not in boot, f"kernel failure marker {bad!r}: {boot[-2500:]!r}")
 
-        out = guest.type_command("ls /system/meteoritd")
-        check(b"meteoritd.elf" in out, f"/system/meteoritd missing elf: {out!r}")
+        out = guest.type_command("ls /system/services/meteoritd")
+        check(b"meteoritd.elf" in out, f"/system/services/meteoritd missing elf: {out!r}")
         out = guest.type_command("ls /etc/services")
         check(b"meteoritd.link" in out.lower(),
               f"meteoritd.link missing: {out!r}")
+
+        # Отладочные режимы запускаем второй копией из /programs: shell и
+        # kernel не дают запускать системный образ дважды, но ringpolicy
+        # по-прежнему узнаёт meteoritd.elf и выдаёт класс service.
+        guest.type_command("cp /system/services/meteoritd/meteoritd.elf /programs/meteoritd.elf")
+        out = guest.type_command("ls /programs")
+        check(b"meteoritd.elf" in out.lower(),
+              f"/programs/meteoritd.elf copy missing: {out!r}")
 
         send_command_async(guest, "/programs/meteoritd.elf once")
         guest.wait_for(b"METEORITD SCENE: PASS", seconds=30)

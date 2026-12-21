@@ -10,8 +10,8 @@
  * syscall; временно все ELF-процессы аппаратно исполняются в ring3.
  *
  *   0 — ядро;
- *   1 — системные компоненты (/system/shell.elf);
- *   2 — сервисы и драйверы (/system/delta-driver.elf, пакеты в
+ *   1 — системные компоненты (/system/bin/shell.elf);
+ *   2 — сервисы и драйверы (/system/bin/delta-driver.elf, пакеты в
  *       /system/drivers, временно /programs/debug/testmenu.elf);
  *   3 — обычные пользовательские программы (/programs/...).
  */

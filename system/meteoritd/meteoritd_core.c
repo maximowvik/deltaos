@@ -201,6 +201,17 @@ void md_set_output(md_compositor_t *c, uint32_t width, uint32_t height,
     c->damage_serial++;
 }
 
+void md_set_target(md_compositor_t *c, void *fb, uint32_t pitch,
+                   uint32_t format)
+{
+    if (!c)
+        return;
+    c->fb = fb;
+    if (pitch)
+        c->pitch = pitch;
+    c->format = format;
+}
+
 uint32_t md_generation(const md_compositor_t *c)
 {
     return c ? c->generation : 0u;
@@ -1156,7 +1167,7 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
     (void)i;
 }
 
-static int md_apply_pending_commits(md_compositor_t *c)
+int md_apply_pending_commits(md_compositor_t *c)
 {
     uint32_t i;
     int changed = 0;

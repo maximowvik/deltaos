@@ -236,6 +236,7 @@
 #define SYS_DRM_FENCE_INFO           201 /* (id, struct sys_drm_fence_info *) -> 1/0 */
 #define SYS_DRV_EVENT_POLL           202 /* (struct sys_driver_event *) -> 1/0 */
 #define SYS_DRV_PKG_RESTART          203 /* (name) -> 0/-1; hot restart package driver */
+#define SYS_FIND_PROCESS             204 /* (const char *name) -> pid / 0; find live user process by basename */
 
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are

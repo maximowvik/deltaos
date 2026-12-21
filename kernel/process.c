@@ -330,6 +330,40 @@ const process_t *proc_at(int slot)
     return &g_procs[slot];
 }
 
+static int proc_ci_name_eq(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+int proc_find_by_name(const char *name)
+{
+    const char *base = name;
+    int i;
+    if (!name || !*name)
+        return 0;
+    for (i = 0; name[i]; i++)
+        if (name[i] == '/' || name[i] == ':')
+            base = name + i + 1;
+    if (!*base)
+        return 0;
+    for (i = 0; i < PROC_MAX; i++) {
+        const process_t *p = &g_procs[i];
+        if (p->state == PROC_STATE_FREE || p->state == PROC_STATE_ZOMBIE ||
+            !p->is_user)
+            continue;
+        if (proc_ci_name_eq(p->name, base))
+            return p->pid;
+    }
+    return 0;
+}
+
 const char *proc_state_name(proc_state_t state)
 {
     switch (state) {
@@ -1071,6 +1105,32 @@ int proc_reap_pid(int pid, int *status_out)
     proc_release_user_vm(p);
     proc_clear_slot(p);
     return pid;
+}
+
+int proc_shutdown_all(int keep_pid)
+{
+    int count = 0;
+    int i;
+
+    if (keep_pid <= 0)
+        keep_pid = proc_current_pid();
+    for (i = 0; i < PROC_MAX; i++) {
+        process_t *p = &g_procs[i];
+        int pid, task_id, status = 0;
+        if (p->state == PROC_STATE_FREE || p->pid <= 0)
+            continue;
+        pid = p->pid;
+        if (pid == keep_pid)
+            continue;
+        task_id = p->task_id;
+        if (task_id > 0)
+            (void)sched_terminate_task(task_id);
+        if (p->state != PROC_STATE_ZOMBIE)
+            (void)proc_exit(pid, 0);
+        (void)proc_reap_pid(pid, &status);
+        count++;
+    }
+    return count;
 }
 
 int proc_driver_id(int pid)

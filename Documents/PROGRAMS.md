@@ -327,7 +327,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 
 **Shell как отдельная программа.** Интерактивная оболочка вынесена в
 `programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
-(задача 1, имя `init`) через `proc_start_init_elf("/system/shell.elf")`.
+(задача 1, имя `init`) через `proc_start_init_elf("/system/bin/shell.elf")`.
 Приглашение shell показывает текущий том и каталог: `[sda1:/] deltaos> `
 (длинный путь слева укорачивается как `[...tail] deltaos> `).
 
@@ -346,7 +346,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 `SYS_SHELL_CMD`. Диагностические/тестовые команды из shell убраны и вынесены
 в `programs/testmenu.elf` (кроме встроенного `dmesg`); ядро отдаёт их вывод
 через `SYS_SHELL_INFO` (`shell_info_execute`). Если ELF недоступен (например, медиа без
-`/system/shell.elf`), ядро откатывается на компактный встроенный цикл shell
+`/system/bin/shell.elf`), ядро откатывается на компактный встроенный цикл shell
 (`shell_main`). Колесико PS/2-мыши (IntelliMouse, 4-байтные пакеты)
 прокручивает историю консоли: `SYS_UI_POLL` отдаёт накопленную дельту, а
 `vga_scrollback()` (`SYS_SCROLL`) перерисовывает framebuffer. В shell также
@@ -377,10 +377,10 @@ Wayland: `programs/common/deltaway.h` (wire-кодек, `wl_server_t`/
 `deltaway_drm.c` (интеграция DRM WM, SHM→FB и ввод) — см.
 `Documents/os/4.2.1-wayland-core.md` и
 `Documents/os/4.2.2-wayland-extensions.md`.
-Meteorit SDK (`/system/meteorit/include/meteorit/{meteorit,mgl}.h`,
+Meteorit SDK (`/system/include/meteorit/{meteorit,mgl}.h`,
 `system/meteorit/src/{meteorit.c,meteorit_client.c,mgl.c}`): клиентский
 режим этапа 5 через DeltaIPC — `meteorit_init` находит PID в
-`/system/meteoritd/pid`, `window_create` выделяет kernel shm и отправляет
+`/system/services/meteoritd/pid`, `window_create` выделяет kernel shm и отправляет
 `ACQUIRE_DISPLAY`/`CREATE_SURFACE`/`ATTACH_MEM`/`FOCUS`, `window_present` —
 `COMMIT`/`FRAME_DONE`; `window_fence`/`window_wait_fence` опрашивают
 `FENCE_WAIT` (`OK/BUSY/TIMEOUT/STALE_GEN`), `poll_event` принимает
@@ -394,8 +394,8 @@ Input: `kernel/input.h` (`input_device_*`, `input_read`, `input_inject`),
 multi-seat), `programs/common/libdelta.h` (`delta_input_*`), syscall
 177–182, `/dev/input/eventN` — см. `Documents/os/4.3.1-input-devices.md` и
 `Documents/os/4.3.2-input-processing.md`.
-Композитор: `/system/compositor/compositor.elf` (`programs/compositor/main.c`),
-`compositor.drv` (`drivers/system/compositor/main.c`) и его манифест
+Композитор: `/system/services/compositor/compositor.elf` (`programs/compositor/main.c`),
+`compositor.drv` (`drivers/system/services/compositor/main.c`) и его манифест
 `compositor.dsys` (парсер `programs/common/dsys.{h,c}`) — см.
 `Documents/os/4.3-compositor.md`.
 VFS: `programs/common/libdelta.h` и `drivers/filesystem/vfs.h`
@@ -717,7 +717,7 @@ programs/
 │   └── extra_sources.txt   # ← доп. исходники (см. ниже)
 ├── bsod/                   # исходник suite'а BSOD (входит в testmenu)
 ├── compositor/
-│   └── main.c              # /system/compositor/compositor.elf (Wayland/DRM/input)
+│   └── main.c              # /system/services/compositor/compositor.elf (Wayland/DRM/input)
 ├── testmenu/               # единая программа всех тестов и debug-меню
 │   ├── main.c              # меню, CLI и helper-режимы
 │   ├── suite_*.c           # обёртки над programs/<name>/main.c

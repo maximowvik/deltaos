@@ -1,5 +1,5 @@
 /* programs/compositor/main.c — пользовательский композитор DeltaOS
- * (TODO 4.3): читает системный дескриптор /system/compositor/compositor.dsys,
+ * (TODO 4.3): читает системный дескриптор /system/services/compositor/compositor.dsys,
  * поднимает Wayland-сервер с DRM/WM backend-ом, инициализирует
  * маршрутизацию ввода (dinput: keymap, IME, multi-seat) и опрашивает
  * evdev-устройства /dev/input/event*. По умолчанию выполняет
@@ -11,9 +11,9 @@
 #include "dinput.h"
 #include "dsys.h"
 
-#define COMP_DSYS_PATH "/system/compositor/compositor.dsys"
-#define COMP_ELF_PATH  "/system/compositor/compositor.elf"
-#define COMP_DRV_PATH  "/system/compositor/compositor.drv"
+#define COMP_DSYS_PATH "/system/services/compositor/compositor.dsys"
+#define COMP_ELF_PATH  "/system/services/compositor/compositor.elf"
+#define COMP_DRV_PATH  "/system/services/compositor/compositor.drv"
 #define COMP_DSYS_CAP  1024u
 
 static char g_dsys_buf[COMP_DSYS_CAP];

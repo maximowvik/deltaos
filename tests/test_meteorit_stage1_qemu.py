@@ -29,12 +29,15 @@ def check(condition, message):
 def install_test_session(disk):
     elf = ROOT / "programs" / "meteorit-lease-test.elf"
     check(elf.is_file(), f"test program missing: {elf}")
+    tool = Path(disk).parent / "exfatfs"
+    if not tool.is_file():
+        tool = Path(disk).parent / "build" / "exfatfs"
     result = subprocess.run(
-        ["mcopy", "-o", "-i", f"{disk}@@{DISK_FAT_OFFSET}", str(elf),
-         "::system/shell.elf"], cwd=ROOT, stdin=subprocess.DEVNULL,
+        [str(tool), "put", str(disk), str(DISK_FAT_OFFSET), str(elf),
+         "/system/bin/shell.elf"], cwd=ROOT, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         timeout=60 * SCALE)
-    check(result.returncode == 0, f"mcopy failed: {result.stdout}")
+    check(result.returncode == 0, f"exfatfs put failed: {result.stdout}")
 
 
 def validate_log(data):

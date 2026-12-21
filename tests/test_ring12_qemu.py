@@ -72,9 +72,9 @@ def run(directory):
             guest.wait_for(PROMPT, seconds=90)
 
             wait_debug(debug, [
-                re.compile(rb"\[prog\] pid=1 start /system/shell\.elf "
+                re.compile(rb"\[prog\] pid=1 start /system/bin/shell\.elf "
                            rb"ring=1 \(system\)"),
-                re.compile(rb"\[prog\] pid=2 start /system/delta-driver\.elf "
+                re.compile(rb"\[prog\] pid=2 start /system/bin/delta-driver\.elf "
                            rb"ring=2 \(service\)"),
                 re.compile(rb"\[prog\] pid=\d+ start /system/drivers/"
                            rb"drm-kms/drm-kms\.drv ring=2 \(service\)"),

@@ -5,7 +5,7 @@
 #include "dsys.h"
 
 #ifndef DSYS_TEST_FILE
-#define DSYS_TEST_FILE "drivers/system/compositor/compositor.dsys"
+#define DSYS_TEST_FILE "drivers/system/services/compositor/compositor.dsys"
 #endif
 
 static int checks, failures;

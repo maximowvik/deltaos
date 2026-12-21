@@ -9,7 +9,7 @@
 
 ## Целевая архитектура
 
-Переход от библиотечного подхода (`libmeteorit.a` / `libGL.a` с прямым
+Переход от библиотечного подхода (`libmeteorit.dlib` / `libGL.dlib` с прямым
 доступом к framebuffer и разрозненными путями вывода) к изолированной
 графической подсистеме:
 
@@ -60,12 +60,12 @@ Meteorit (meteoritd: compositor/WM, DGL/MGL OpenGL 1.1, каркас Vulkan/Open
 - [x] **M.2** Видеодрайверы: `qemu-vga` (Bochs VBE `1024x768x32`,
   `SYS_DRV_FB_GET/SET`), `vboxvideo` (PCI `80EE:BEEF`,
   `VMMDevReq_GetDisplayChangeRequest2`, `delta_drm_set_mode_auto()`).
-- [x] **M.3** Meteorit (`/system/meteorit`):
+- [x] **M.3** Meteorit (`/system/src/meteorit`):
   `include/meteorit/meteorit.h`, `mgl.h`, `GL/gl.h`, `glu.h`, `dgl.h`;
   `src/meteorit.c`, `mgl.c`, `dgl.c` (целочисленная растеризация
   `Q16.16`, вершинный конвейер на `SSE`, 2D-запись 64-битными парами
   пикселей), `glu.c`.
-- [x] **M.4** Сборка `libmeteorit.a` и `libGL.a`, автоподхват
+- [x] **M.4** Сборка `libmeteorit.dlib` и `libGL.dlib`, автоподхват
   разрешения из `card0` с fallback `1368x768`, заголовки `mesa/`
   (эталон API без сборки полного Mesa 24.3.4 в freestanding-окружении).
 - [x] **M.5** Ввод и IPC: PS/2 и USB HID клавиатура, PS/2 мышь с
@@ -296,7 +296,7 @@ Meteorit (meteoritd: compositor/WM, DGL/MGL OpenGL 1.1, каркас Vulkan/Open
 ### 3.1 Демон и композитинг
 
 - [x] **3.1.1** Вынести логику композитинга из библиотек
-  `libmeteorit.a`/`libGL.a` в отдельный демон `meteoritd` в
+  `libmeteorit.dlib`/`libGL.dlib` в отдельный демон `meteoritd` в
   `system/meteoritd/`; добавить сервис `etc/services/meteoritd.link` и
   запуск через `deltaInit`. (Ядро сцены/композитинга создано в
   `system/meteoritd/`, сервис запускается deltaInit в пассивном режиме до
@@ -389,7 +389,7 @@ Meteorit (meteoritd: compositor/WM, DGL/MGL OpenGL 1.1, каркас Vulkan/Open
 - [x] **5.1.1** Переписать `system/meteorit/src/meteorit.c` и `mgl.c`
   как тонкие клиенты шины DeltaIPC: `CreateSurface`, `MEM_ATTACH`,
   `SURF_COMMIT`, ожидание `FRAME_DONE`, обработка `INPUT_EVENT`.
-  (`meteorit_client.c`, `/system/meteoritd/pid`, IPC-ветка
+  (`meteorit_client.c`, `/system/services/meteoritd/pid`, IPC-ветка
   `meteorit.c` с fallback; `mgl.c` получил `mglCreateContextWindow`/
   `mglAttachWindow`, `mglSwapBuffers` отправляет SURF_COMMIT.)
 - [x] **5.1.2** Сохранить заголовки `GL/gl.h` и `mesa/` как эталон API
@@ -403,7 +403,7 @@ Meteorit (meteoritd: compositor/WM, DGL/MGL OpenGL 1.1, каркас Vulkan/Open
   `meteoritd`. (`-4/-2` маппятся в `MCL_ERR_STALE_GEN`,
   `meteorit_window_present` перечитывает PID, пересоздаёт surface/attach
   и повторяет commit; проверено `test-meteorit-client-qemu`.)
-- [x] **5.1.5** Обновить сборку `libmeteorit.a`/`libGL.a` и формат
+- [x] **5.1.5** Обновить сборку `libmeteorit.dlib`/`libGL.dlib` и формат
   `docs` по публичному API клиента. (Сборка `meteorit_client.o` в
   libmeteorit и программах; добавлен `Documents/os/4.5-meteorit-sdk.md`.)
 
@@ -492,23 +492,28 @@ Meteorit (meteoritd: compositor/WM, DGL/MGL OpenGL 1.1, каркас Vulkan/Open
   atomic_commit/properties, host-тест 124 checks PASS.)
 - [x] **7.1.3** Расширить каркасы `Vulkan` и `OpenCL` поверх единого
   `DeltaMemObject` (очереди команд, fences, `org.deltaos.Compute`).
-  (`delta_compute.h/vulkan.h/opencl.h`, `compute.c` в `libmeteorit.a`;
+  (`delta_compute.h/vulkan.h/opencl.h`, `compute.c` в `libmeteorit.dlib`;
   `meteorit_bus` `MBUS_MSG_COMPUTE_SUBMIT/DONE` и методы `Submit`,
   `WaitFence`, `GetInfo`; `test-meteorit-compute` PASS.)
 - [ ] **7.1.4** Провести стресс-тесты на целевом железе и в
   гипервизорах (QEMU, VirtualBox), зафиксировать результаты.
-  (Частично: QEMU/VirtualBox-регрессии `test-video-audio-qemu`,
-  `test-vbox-drivers`, `test-meteorit-video-recovery-qemu` — PASS;
-  отдельные стресс-тесты не проводились.)
+  (QEMU-часть выполнена: `make test-gpu-stress-qemu` — PASS (4 цикла
+  `drmtest stress`, hot-restart `qemu-vga`, ввод, восстановление
+  `1280x1024x32`), `make test-drm-qemu` — PASS; ранее
+  `test-video-audio-qemu`, `test-vbox-drivers` (QEMU + VirtualBox),
+  `test-meteorit-video-recovery-qemu` — PASS. Остались стресс-прогоны
+  на целевом железе и расширенный VirtualBox-стресс.)
 
 ### Тесты по этапу 7
 
-- [ ] **7.T1** QEMU/VirtualBox: регрессия `qemu-vga` и `vboxvideo`,
+- [x] **7.T1** QEMU/VirtualBox: регрессия `qemu-vga` и `vboxvideo`,
   стресс-тесты modeset, flip, ввода и рестарта драйверов.
-  (`test-video-audio-qemu`, `test-vbox-drivers` (QEMU + VirtualBox) и
-  `test-meteorit-video-recovery-qemu` — PASS; `test-drm-qemu` проходит
-  `drmtest` с lease, но `drmtest hold` не проходит из-за перерисовки
-  GL-shell поверх зелёного буфера; стресс-тесты ещё нужны.)
+  (`test-drm-qemu` — PASS: `drmtest hold` исправлен, внешний VRAM-буфер
+  сохраняется после возврата из testmenu; `test-gpu-stress-qemu` —
+  PASS (`DRM STRESS: cycles=4 flips=... PASS`, 2 hot-restart
+  `qemu-vga`, ввод shell, финальный `drmtest stress`); ранее
+  `test-video-audio-qemu`, `test-vbox-drivers` (QEMU + VirtualBox) и
+  `test-meteorit-video-recovery-qemu` — PASS.)
 - [x] **7.T2** Host-тест/сборка кадров Vulkan/OpenCL-заделов на
   `DeltaMemObject`. (`make test-meteorit-compute` и
   `make test-gpu-contract` — PASS.)

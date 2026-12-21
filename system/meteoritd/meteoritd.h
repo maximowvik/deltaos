@@ -175,6 +175,10 @@ void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
 void md_set_background(md_compositor_t *c, uint32_t color);
 void md_set_output(md_compositor_t *c, uint32_t width, uint32_t height,
                    uint32_t pitch, uint32_t format, void *fb);
+/* Переключить только целевой буфер композитинга (double buffering) без
+ * сброса damage и геометрии. */
+void md_set_target(md_compositor_t *c, void *fb, uint32_t pitch,
+                   uint32_t format);
 uint32_t md_generation(const md_compositor_t *c);
 void md_advance_generation(md_compositor_t *c);
 
@@ -237,6 +241,7 @@ void md_cursor_rect(const md_cursor_t *cur, md_rect_t *out);
 
 /* --- Композитинг и атомарный modeset ---------------------------------- */
 
+int md_apply_pending_commits(md_compositor_t *c);
 int md_compose(md_compositor_t *c);
 int md_compose_rect(md_compositor_t *c, md_rect_t rect);
 int md_modeset_prepare(md_compositor_t *c, uint32_t width, uint32_t height,

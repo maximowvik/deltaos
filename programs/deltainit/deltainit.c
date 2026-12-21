@@ -1,6 +1,6 @@
 /* programs/deltainit/deltainit.c — DeltaOS init и сервисный менеджер
  * в стиле OpenRC. Запускается как pid 1; проходит runlevels sysinit ->
- * boot -> default, поднимает сервисы и запускает сессию /system/shell.elf. */
+ * boot -> default, поднимает сервисы и запускает сессию /system/bin/shell.elf. */
 #include "libdelta.h"
 
 #define DI_MAX_SERVICES 16
@@ -260,6 +260,20 @@ static int di_start_service(di_service_t *s)
     return s->pid;
 }
 
+static int di_wait_process(const char *name, unsigned timeout_ms)
+{
+    unsigned waited = 0;
+    for (;;) {
+        int pid = delta_find_process(name);
+        if (pid > 0)
+            return pid;
+        if (waited >= timeout_ms)
+            return 0;
+        delta_sleep(25);
+        waited += 25;
+    }
+}
+
 static void di_run_level(const char *level)
 {
     int i;
@@ -370,6 +384,11 @@ int delta_main(unsigned drive)
     di_say("[deltaInit] OpenRC runlevels: sysinit -> boot -> default\n");
     di_run_level("sysinit");
     di_run_level("boot");
+    di_say("[deltaInit] waiting for display manager meteoritd\n");
+    if (di_wait_process("meteoritd.elf", 5000) > 0)
+        di_say("[deltaInit] display manager ready: meteoritd\n");
+    else
+        di_say("[deltaInit] display manager not ready: meteoritd\n");
     di_cmd_status();
     for (;;) {
         di_run_level("default");

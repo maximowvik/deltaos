@@ -13,6 +13,8 @@
 #include "driver_event.h"
 #include "driverpkg.h"
 #include "drm.h"
+#include "timer.h"
+#include "printk.h"
 
 typedef struct usrdrv_entry {
     int used;
@@ -559,4 +561,67 @@ void usrdrv_poll(void)
     }
     if (fallback_name[0])
         (void)driverpkg_display_fallback(fallback_name);
+}
+
+void usrdrv_shutdown_all(void)
+{
+    unsigned i, live;
+    uint32_t start;
+
+    if (!g_usrdrv_ready)
+        return;
+    for (i = 0; i < USRDRV_MAX; i++) {
+        usrdrv_entry_t *e = &g_usrdrv[i];
+        if (!e->used)
+            continue;
+        e->unload_requested = 1;
+        if ((e->state == USRDRV_STATE_RUNNING ||
+             e->state == USRDRV_STATE_CRASHED) && e->pid > 0)
+            (void)ipc_mail_send(e->pid, USRDRV_MSG_UNLOAD, 0, 0);
+    }
+    start = timer_get_ticks();
+    for (;;) {
+        usrdrv_poll();
+        live = 0;
+        for (i = 0; i < USRDRV_MAX; i++) {
+            usrdrv_entry_t *e = &g_usrdrv[i];
+            if (!e->used)
+                continue;
+            if (e->state == USRDRV_STATE_RUNNING ||
+                e->state == USRDRV_STATE_CRASHED)
+                live++;
+        }
+        if (!live)
+            break;
+        if ((uint32_t)(timer_get_ticks() - start) >= 1500u)
+            break;
+        sched_yield();
+    }
+    /* Force-stop drivers that ignored the unload request. */
+    for (i = 0; i < USRDRV_MAX; i++) {
+        usrdrv_entry_t *e = &g_usrdrv[i];
+        int pid = e->pid;
+        if (!e->used || pid <= 0)
+            continue;
+        if (e->state == USRDRV_STATE_RUNNING ||
+            e->state == USRDRV_STATE_CRASHED) {
+            int task_id = proc_task_id(pid);
+            if (task_id > 0)
+                (void)sched_terminate_task(task_id);
+            e->unload_requested = 1;
+            (void)proc_exit(pid, 0);
+        }
+    }
+    usrdrv_poll();
+    for (i = 0; i < USRDRV_MAX; i++) {
+        usrdrv_entry_t *e = &g_usrdrv[i];
+        if (!e->used)
+            continue;
+        if (e->state != USRDRV_STATE_STOPPED) {
+            e->state = USRDRV_STATE_STOPPED;
+            e->pid = 0;
+            e->unload_requested = 1;
+        }
+    }
+    klog_print(KLOG_INFO, "[shutdown] usrdrv unloaded\n");
 }

@@ -50,5 +50,7 @@ int usrdrv_is_display_pid(int pid);
 void usrdrv_sandbox_deny(int id);
 void usrdrv_on_process_exit(int pid, int status);
 void usrdrv_poll(void);
+/* Request unload of every running user-space driver and wait/reap them. */
+void usrdrv_shutdown_all(void);
 
 #endif /* KERNEL_USRDRV_H */

@@ -73,10 +73,26 @@ void drm_lease_boot_reopen(void)
     g_lease.boot_open = 1;
 }
 
+static int lease_process_allowed(int pid)
+{
+    const process_t *p;
+
+    if (pid <= 0)
+        return 0;
+    p = proc_find(pid);
+    if (!p)
+        return 0;
+    return lease_streq(p->name, "meteoritd.elf") ||
+           lease_streq(p->name, "meteoritd");
+}
+
 int drm_lease_acquire(const char *owner, int pid, uint32_t flags,
                       uint32_t *generation_out)
 {
     if (!owner || pid <= 0 || pid == 1 || !lease_streq(owner, DRM_LEASE_OWNER_NAME))
+        return -1;
+    /* Владельцем экрана может стать только процесс композитора meteoritd. */
+    if (!lease_process_allowed(pid))
         return -1;
 
     if (g_lease.held) {
@@ -133,18 +149,12 @@ int drm_lease_is_owner(int pid)
 
 int drm_lease_check(int pid)
 {
-    if (g_lease.boot_open)
+    /* Эксклюзивный доступ к DRM/KMS и framebuffer есть только у текущего
+     * владельца lease (meteoritd). Дочерние процессы владельца, shell и
+     * любые другие программы доступа не получают. */
+    if (g_lease.boot_open && !g_lease.held)
         return 1;
-    if (drm_lease_is_owner(pid))
-        return 1;
-    /* Системный shell/тестовые дочерние процессы, запущенные владельцем
-     * display-сессии, наследуют доступ в переходный период до выноса
-     * meteoritd в отдельный сервис (этап 3). Сторонний процесс из другой
-     * ветки дерева процессов доступ не получает. */
-    if (g_lease.held && g_lease.owner_pid > 0 &&
-        proc_is_descendant(pid, g_lease.owner_pid))
-        return 1;
-    return 0;
+    return drm_lease_is_owner(pid);
 }
 
 uint32_t drm_lease_generation(void)

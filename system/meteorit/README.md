@@ -1,27 +1,23 @@
-# Meteorit — графическая подсистема DeltaOS (`/system/meteorit`)
+# Meteorit — графическая подсистема DeltaOS (`/system/src/meteorit`)
 
 Meteorit повторяет архитектуру Linux DRM/KMS без X.Org и Wayland: ядро
 управляет режимом экрана, VRAM и композитингом окон, а приложения получают
 единый API по образцу Windows (дисплей → окно → поверхность → контекст →
 презентация) и OpenGL 1.1-совместимый слой MGL. Вся подсистема
-устанавливается в `/system/meteorit`.
+устанавливается в `/system/src/meteorit`.
 
 ```
-/system/meteorit/
-  include/meteorit/meteorit.h — единый API подсистемы (дисплей, окна, события)
-  include/meteorit/mgl.h      — MGL: OpenGL-совместимый контекст/поверхность
-  include/GL/gl.h             — публичный OpenGL 1.1 API
-  include/GL/glu.h            — GLU: проекции, камера, примитивы, project/unproject
-  include/GL/dgl.h            — платформенный слой DGL (DRM/framebuffer, 2D)
-  src/meteorit.c              — реализация Meteorit API поверх DRM/KMS и DRM-WM
-  src/mgl.c                   — обёртка MGL над DGL («mgl*»)
-  src/dgl.c                   — программный OpenGL 1.1 и 2D-ускоритель
-  src/glu.c                   — реализация GLU
-  lib/libmeteorit.a           — Meteorit + MGL + DGL (собирается Makefile)
-  lib/libGL.a                 — только GLU + DGL для существующих программ
-  mesa/include/...            — публичные заголовки Mesa (GL/*.h, KHR/*.h)
-  mesa/LICENSE                — лицензия Mesa (MIT)
-  mesa/README.md              — происхождение и способ загрузки полного Mesa
+/system/
+  bin/shell.elf, bin/deltainit.elf, bin/delta-driver.elf
+  services/compositor/{compositor.elf,compositor.drv,compositor.dsys}
+  services/meteoritd/meteoritd.elf
+  lib/libmeteorit.dlib, lib/libGL.dlib
+  include/meteorit/{meteorit,mgl}.h — единый API и MGL
+  include/GL/{gl,glu,dgl}.h         — OpenGL 1.1/GLU/DGL
+  src/meteorit/{meteorit,mgl,dgl,glu,compute}.c — реализации
+  src/meteorit/mesa/...             — заголовки Mesa, лицензия, README
+  src/meteorit/README.md            — это руководство
+  resources/audio/, drivers/, boot/, fonts/
 ```
 
 ## Единый API Meteorit
@@ -122,8 +118,8 @@ freestanding ОС без libc/POSIX/pthread/dlopen и без LLVM, тогда к
 ## Сборка и установка
 
 * `make meteorit` (синоним `make graphics`) собирает
-  `distr/system/meteorit/lib/libmeteorit.a` и `libGL.a`.
-* `make all`/`make iso` копируют дерево `/system/meteorit` в FAT32-образ,
+  `distr/system/lib/libmeteorit.dlib` и `distr/system/lib/libGL.dlib`.
+* `make all`/`make iso` копируют дерево `/system/src/meteorit` в FAT32-образ,
   ESP и ISO через `tools/install_meteorit.sh` и `--meteorit-dir` в
   `tools/make_iso.py`.
 * Приложения подключают исходники через `extra_sources.txt`
@@ -137,7 +133,7 @@ freestanding ОС без libc/POSIX/pthread/dlopen и без LLVM, тогда к
   `glReadPixels`, 2D) и `glcube` с проверкой цветного кадра через QEMU
   `screendump`.
 * `make test-shell-gl-qemu` — OpenGL-рендер shell через Meteorit/DRM.
-* `make test-iso-qemu` — наличие и доступность `/system/meteorit` в ISO.
+* `make test-iso-qemu` — наличие и доступность `/system/src/meteorit` в ISO.
 
 ## Compute-каркасы (этап 7)
 

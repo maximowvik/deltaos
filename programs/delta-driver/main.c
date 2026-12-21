@@ -1,5 +1,5 @@
 /* delta-driver — управление внешними пакетами драйверов /system/drivers.
- * Пункт 2.4: отдельная ELF-программа в /system/delta-driver.elf.
+ * Пункт 2.4: отдельная ELF-программа в /system/bin/delta-driver.elf.
  * Читает политику автозагрузки из /etc/drivers.conf, проверяет наличие
  * устройства через SYS_HW_MATCH и загружает только подходящие пакеты. */
 #include "libdelta.h"

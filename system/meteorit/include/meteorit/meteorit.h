@@ -114,6 +114,9 @@ int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
 int meteorit_window_set_title(MeteoritWindow *window, const char *title);
 MeteoritSurface *meteorit_window_surface(MeteoritWindow *window);
 int meteorit_window_present(MeteoritWindow *window, unsigned frame);
+/* Present only a damaged rectangle (local window coordinates). */
+int meteorit_window_present_rect(MeteoritWindow *window, unsigned frame,
+                                 int x, int y, unsigned width, unsigned height);
 /* Последний release-fence и ожидание его завершения (явный опрос). */
 uint32_t meteorit_window_fence(MeteoritWindow *window);
 int meteorit_window_wait_fence(MeteoritWindow *window, unsigned timeout_ms);

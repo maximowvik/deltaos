@@ -3,6 +3,7 @@
  * нижняя секция vmem_init() строит identity-карту ядра. */
 
 #include "vmem.h"
+#include "elf.h"
 
 static void vm_zero_bytes(void *dst, uint64_t n)
 {
@@ -859,10 +860,11 @@ bool vmem_init(void)
     }
 
     ram_end = PHYS_BASE_ADDR + (uint64_t)total * PHYS_PAGE_SIZE;
-    /* 2 MiB pages for [2 MiB, 4 GiB), excluding user window 4..16 MiB. */
+    /* 2 MiB pages for [2 MiB, 4 GiB), excluding the user VA window
+     * (ELF_PROG_BASE..ELF_VA_END). */
     for (addr = 0x200000ULL; addr < 0x100000000ULL; addr += 0x200000ULL) {
         uint64_t flags = VM_PAGE_WRITABLE | VM_PAGE_NO_REF;
-        if (addr >= 0x400000ULL && addr < 0x1000000ULL)
+        if (addr >= (uint64_t)ELF_PROG_BASE && addr < (uint64_t)ELF_VA_END)
             continue;
         if (addr >= ram_end)
             flags |= VM_PAGE_PCD;
@@ -870,6 +872,16 @@ bool vmem_init(void)
             klog_print(KLOG_ERR, "[vmem] 2M map failed at 0x%llx\n", (unsigned long long)addr);
             return false;
         }
+    }
+    /* ELF loader scratch buffer sits inside the user window; map it with
+     * 4 KiB supervisor identity pages so the kernel can always reach it. */
+    if (!kernel_map_4k_identity(&g_kernel_space,
+                                (uint64_t)ELF_SCRATCH_BASE,
+                                (uint64_t)ELF_SCRATCH_BASE +
+                                (uint64_t)ELF_SCRATCH_SIZE,
+                                VM_PAGE_WRITABLE | VM_PAGE_NO_REF)) {
+        klog_print(KLOG_ERR, "[vmem] ELF scratch map failed\n");
+        return false;
     }
     /* Physical RAM above 4 GiB identity-mapped with 2 MiB pages. */
     for (addr = 0x100000000ULL; addr < ram_end; addr += 0x200000ULL) {

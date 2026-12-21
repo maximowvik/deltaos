@@ -1,13 +1,13 @@
 /* programs/meteoritd/main.c — системный композитор meteoritd (этап 3).
  *
  * Режимы запуска (аргументы в строке delta_prog_args):
- *   (пусто)     — сервис deltaInit: пассивный режим, не забирает DRM-lease
- *                 у переходного shell, обслуживает IPC и scene graph;
+ *   (пусто)     — сервис deltaInit: постоянный владелец DRM-lease и
+ *                 framebuffer, double buffering, IPC и scene graph;
  *   once        — одноразовый DRM-прогон: selftest + два окна + page flip;
  *   test-scene  — сцена из двух перекрывающихся окон с damage/фокусом;
  *   test-modeset— цикл разрешений 800x600..1368x768 с атомарным FB swap;
  *   selftest    — только встроенная проверка ядра композитора;
- *   serve       — активный цикл композитора (IPC + ввод);
+ *   serve       — явный активный цикл композитора (IPC + ввод);
  *   takeover    — попытаться забрать DRM-lease и работать как владелец. */
 
 #include "libdelta.h"
@@ -25,6 +25,13 @@ static uint32_t g_input_mods;
 static int g_frames;
 static uint32_t g_fb_id;
 static void *g_fb_map;
+static uint32_t g_fb_id_b;
+static void *g_fb_map_b;
+static int g_fb_double;
+static int g_fb_front;
+static md_rect_t g_prev_dmg[MD_MAX_DAMAGE];
+static uint32_t g_prev_dmg_count;
+static int g_prev_full;
 static uint32_t g_lease_gen;
 static uint32_t g_prev_fb;
 static uint32_t g_card_w;
@@ -88,7 +95,7 @@ static void md_write_pid_file(void)
     unsigned pos = 0;
     md_put_uint(line, &pos, sizeof(line), (unsigned)delta_getpid());
     md_put_str(line, &pos, sizeof(line), "\n");
-    (void)fs_file_write("/system/meteoritd/pid", line, pos);
+    (void)fs_file_write("/system/services/meteoritd/pid", line, pos);
 }
 
 static void md_log_ready(const char *mode, uint32_t lease, uint32_t drm,
@@ -122,20 +129,38 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
 {
     struct sys_drm_info info;
     struct sys_drm_fb_info fi;
+    struct sys_drm_fb_info fi_b;
+    int gen;
 
-    (void)delta_drm_lease_acquire("meteoritd", 0u);
+    gen = delta_drm_lease_acquire("meteoritd", 0u);
+    if (gen <= 0)
+        return -1;
+    g_lease_gen = (uint32_t)gen;
     if (delta_drm_info(0, &info) != 1 || info.width == 0 ||
         info.height == 0 || info.bpp != 32u)
-        return -1;
+        goto fail;
     g_prev_fb = info.current_fb;
     if (delta_drm_fb_create(0, info.width, info.height, 32u,
                             info.format, &g_fb_id) != 0)
-        return -1;
+        goto fail;
     if (delta_drm_fb_info(0, g_fb_id, &fi) != 1)
-        return -1;
+        goto fail;
     g_fb_map = delta_drm_fb_map(0, g_fb_id);
     if (!g_fb_map)
-        return -1;
+        goto fail;
+    if (g_fb_double) {
+        if (delta_drm_fb_create(0, info.width, info.height, 32u,
+                                info.format, &g_fb_id_b) != 0)
+            goto fail;
+        if (delta_drm_fb_info(0, g_fb_id_b, &fi_b) != 1)
+            goto fail;
+        g_fb_map_b = delta_drm_fb_map(0, g_fb_id_b);
+        if (!g_fb_map_b)
+            goto fail;
+    }
+    g_fb_front = 0;
+    g_prev_dmg_count = 0;
+    g_prev_full = 1;
     g_card_w = info.width;
     g_card_h = info.height;
     g_card_pitch = fi.pitch;
@@ -146,11 +171,32 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
     *out_format = g_card_format;
     g_drm_active = 1;
     return 0;
+
+fail:
+    if (g_fb_map) {
+        (void)delta_drm_fb_unmap(0, g_fb_id, g_fb_map);
+        g_fb_map = 0;
+    }
+    if (g_fb_id) {
+        (void)delta_drm_fb_destroy(0, g_fb_id);
+        g_fb_id = 0;
+    }
+    if (g_fb_map_b) {
+        (void)delta_drm_fb_unmap(0, g_fb_id_b, g_fb_map_b);
+        g_fb_map_b = 0;
+    }
+    if (g_fb_id_b) {
+        (void)delta_drm_fb_destroy(0, g_fb_id_b);
+        g_fb_id_b = 0;
+    }
+    return -1;
 }
 
 static void md_drm_close(void)
 {
-    if (g_drm_active && g_fb_id && g_prev_fb && g_prev_fb != g_fb_id) {
+    uint32_t active_fb = g_fb_front ? g_fb_id_b : g_fb_id;
+
+    if (g_drm_active && active_fb && g_prev_fb && g_prev_fb != active_fb) {
         /* Вернуть scanout на предыдущий FB, иначе активный FB нельзя
          * уничтожить и VRAM утекает. */
         (void)delta_drm_flip(0, g_prev_fb, 0);
@@ -163,25 +209,131 @@ static void md_drm_close(void)
         (void)delta_drm_fb_destroy(0, g_fb_id);
         g_fb_id = 0;
     }
+    if (g_fb_map_b) {
+        (void)delta_drm_fb_unmap(0, g_fb_id_b, g_fb_map_b);
+        g_fb_map_b = 0;
+    }
+    if (g_fb_id_b) {
+        (void)delta_drm_fb_destroy(0, g_fb_id_b);
+        g_fb_id_b = 0;
+    }
     g_drm_active = 0;
+    g_fb_front = 0;
+    g_prev_dmg_count = 0;
+    g_prev_full = 0;
 }
 
-static int md_drm_flip(void)
+static int md_drm_flip_to(uint32_t fb_id)
 {
     struct sys_drm_flip_req req;
-    if (!g_drm_active)
+
+    if (!g_drm_active || !fb_id)
         return -1;
     for (unsigned i = 0; i < sizeof(req); i++)
         ((uint8_t *)&req)[i] = 0;
     req.card = 0;
-    req.fb_id = g_fb_id;
+    req.fb_id = fb_id;
     req.fence_id = 0;
     req.timeout_ms = 500;
-    if (delta_drm_flip_fence(&req) != 0) {
-        (void)delta_drm_flip(0, g_fb_id, 0);
-    }
+    if (delta_drm_flip_fence(&req) != 0)
+        (void)delta_drm_flip(0, fb_id, 0);
     g_frames++;
     return 0;
+}
+
+static int md_drm_flip(void)
+{
+    return md_drm_flip_to(g_fb_front ? g_fb_id_b : g_fb_id);
+}
+
+static void md_copy_fb_rect(void *dst, const void *src, const md_rect_t *r)
+{
+    int32_t x0, y0, x1, y1, x, y;
+
+    if (!dst || !src || !r || g_comp.width == 0 || g_comp.height == 0)
+        return;
+    x0 = r->x;
+    y0 = r->y;
+    x1 = x0 + (int32_t)r->w;
+    y1 = y0 + (int32_t)r->h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (int32_t)g_comp.width) x1 = (int32_t)g_comp.width;
+    if (y1 > (int32_t)g_comp.height) y1 = (int32_t)g_comp.height;
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    for (y = y0; y < y1; y++) {
+        uint32_t *d = (uint32_t *)((uint8_t *)dst +
+                                   (uint64_t)(uint32_t)y * g_card_pitch) + x0;
+        const uint32_t *s = (const uint32_t *)((const uint8_t *)src +
+                                   (uint64_t)(uint32_t)y * g_card_pitch) + x0;
+        for (x = x0; x < x1; x++)
+            *d++ = *s++;
+    }
+}
+
+/* Кадр композитора в режиме double buffering: копируем в back-буфер
+ * прошлый damage из front, рисуем новый damage в back и переключаем
+ * scanout только после полной отрисовки. Так scanout никогда не
+ * модифицируется во время сканирования (без tearing/мерцания). */
+static int md_server_present(void)
+{
+    md_rect_t cur[MD_MAX_DAMAGE];
+    uint32_t cur_count = 0, i, dcount;
+    int full, back;
+    uint32_t back_id;
+    void *front_map, *back_map;
+
+    if (!g_drm_active || !g_comp.fb)
+        return 0;
+    if (!g_fb_double || !g_fb_map_b) {
+        if (md_compose(&g_comp) == 1) {
+            md_drm_flip();
+            return 1;
+        }
+        return 0;
+    }
+    (void)md_apply_pending_commits(&g_comp);
+    full = md_damage_full(&g_comp);
+    dcount = md_damage_count(&g_comp);
+    if (!full && dcount == 0u)
+        return 0;
+    if (!full) {
+        if (dcount > MD_MAX_DAMAGE)
+            dcount = MD_MAX_DAMAGE;
+        for (i = 0; i < dcount; i++) {
+            if (md_damage_get(&g_comp, i, &cur[cur_count]) == MD_OK)
+                cur_count++;
+        }
+    }
+    back = 1 - g_fb_front;
+    back_id = back ? g_fb_id_b : g_fb_id;
+    front_map = g_fb_front ? g_fb_map_b : g_fb_map;
+    back_map = back ? g_fb_map_b : g_fb_map;
+    if (!full) {
+        if (g_prev_full) {
+            md_rect_t all = {0, 0, g_comp.width, g_comp.height};
+            md_copy_fb_rect(back_map, front_map, &all);
+        } else {
+            for (i = 0; i < g_prev_dmg_count; i++)
+                md_copy_fb_rect(back_map, front_map, &g_prev_dmg[i]);
+        }
+    }
+    md_set_target(&g_comp, back_map, g_card_pitch, g_card_format);
+    if (md_compose(&g_comp) != 1)
+        return 0;
+    md_drm_flip_to(back_id);
+    g_fb_front = back;
+    if (full) {
+        g_prev_full = 1;
+        g_prev_dmg_count = 0;
+    } else {
+        g_prev_full = 0;
+        g_prev_dmg_count = cur_count;
+        for (i = 0; i < cur_count; i++)
+            g_prev_dmg[i] = cur[i];
+    }
+    return 1;
 }
 
 /* --- Сцена для QEMU-теста ---------------------------------------------- */
@@ -464,8 +616,10 @@ static int md_test_modeset(void)
                 break;
             }
         }
-        /* Атомарный шаг 3: старый FB освобождаем только после fence. */
-        if (old_id)
+        /* Атомарный шаг 3: старый FB освобождаем только после fence.
+         * После set_mode драйвер сбрасывает пул FB, поэтому id мог
+         * совпасть с только что созданным — такой FB не трогаем. */
+        if (old_id && old_id != new_id)
             delta_drm_fb_destroy(0, old_id);
         g_fb_id = new_id;
         g_fb_map = new_map;
@@ -503,7 +657,7 @@ static int md_test_modeset(void)
                 if (delta_drm_flip_fence(&req) == 0) {
                     if (old_map)
                         delta_drm_fb_unmap(0, old_id, old_map);
-                    if (old_id)
+                    if (old_id && old_id != new_id)
                         delta_drm_fb_destroy(0, old_id);
                     g_fb_id = new_id;
                     g_fb_map = map;
@@ -668,6 +822,99 @@ static int md_run_mem_test(void)
     return 0;
 }
 
+/* Пересоздать FB композитора под текущий/новый режим DRM без сброса
+ * surfaces: старый FB размапливается до set_mode, новый готовится и
+ * переключается атомарно; старый освобождается после успешного flip. */
+static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
+{
+    struct sys_drm_info info;
+    struct sys_drm_fb_info fi, fi_b;
+    uint32_t old_id = g_fb_id, old_id_b = g_fb_id_b;
+    uint32_t new_id = 0, new_id_b = 0;
+    void *old_map = g_fb_map, *old_map_b = g_fb_map_b;
+    void *new_map = 0, *new_map_b = 0;
+    int want_double = g_fb_double || g_fb_map_b != 0;
+
+    if (!g_drm_active)
+        return -1;
+    if (old_map) {
+        (void)delta_drm_fb_unmap(0, old_id, old_map);
+        old_map = 0;
+        g_fb_map = 0;
+    }
+    if (old_map_b) {
+        (void)delta_drm_fb_unmap(0, old_id_b, old_map_b);
+        old_map_b = 0;
+        g_fb_map_b = 0;
+    }
+    if (call_set) {
+        if (delta_drm_set_mode(0, w, h, 32u) != 0)
+            return -1;
+    }
+    if (delta_drm_info(0, &info) != 1 || !info.width || !info.height ||
+        info.bpp != 32u)
+        return -1;
+    if (delta_drm_fb_create(0, info.width, info.height, 32u, info.format,
+                            &new_id) != 0)
+        return -1;
+    if (delta_drm_fb_info(0, new_id, &fi) != 1)
+        goto fail_new;
+    new_map = delta_drm_fb_map(0, new_id);
+    if (!new_map)
+        goto fail_new;
+    if (want_double) {
+        if (delta_drm_fb_create(0, info.width, info.height, 32u,
+                                info.format, &new_id_b) != 0)
+            goto fail_new;
+        if (delta_drm_fb_info(0, new_id_b, &fi_b) != 1)
+            goto fail_new;
+        new_map_b = delta_drm_fb_map(0, new_id_b);
+        if (!new_map_b)
+            goto fail_new;
+    }
+    if (md_modeset_prepare(&g_comp, info.width, info.height, fi.pitch,
+                           md_fmt_from_drm(info.format), new_map) != MD_OK)
+        goto fail_new;
+    if (md_modeset_commit(&g_comp) != MD_OK) {
+        md_modeset_release(&g_comp);
+        goto fail_new;
+    }
+    (void)md_compose(&g_comp);
+    md_drm_flip_to(new_id);
+    /* После set_mode драйвер сбросил пул FB, и старые id могли совпасть
+     * с только что созданными. Уничтожаем старые FB только если режим
+     * не менялся (call_set == 0) и id не совпадают с новыми. */
+    if (!call_set) {
+        if (old_id && old_id != new_id && old_id != new_id_b)
+            (void)delta_drm_fb_destroy(0, old_id);
+        if (old_id_b && old_id_b != new_id && old_id_b != new_id_b)
+            (void)delta_drm_fb_destroy(0, old_id_b);
+    }
+    g_fb_id = new_id;
+    g_fb_map = new_map;
+    g_fb_id_b = new_id_b;
+    g_fb_map_b = new_map_b;
+    g_fb_front = 0;
+    g_prev_full = 1;
+    g_prev_dmg_count = 0;
+    g_card_w = info.width;
+    g_card_h = info.height;
+    g_card_pitch = fi.pitch;
+    g_card_format = md_fmt_from_drm(info.format);
+    return 0;
+
+fail_new:
+    if (new_map)
+        (void)delta_drm_fb_unmap(0, new_id, new_map);
+    if (new_id)
+        (void)delta_drm_fb_destroy(0, new_id);
+    if (new_map_b)
+        (void)delta_drm_fb_unmap(0, new_id_b, new_map_b);
+    if (new_id_b)
+        (void)delta_drm_fb_destroy(0, new_id_b);
+    return -1;
+}
+
 /* --- IPC --------------------------------------------------------------- */
 
 static void md_ipc_reply(int pid, const md_ipc_msg_t *req, int32_t status,
@@ -730,16 +977,6 @@ static void md_ipc_handle(const md_ipc_msg_t *req)
             }
         }
         st = md_surface_destroy(&g_comp, req->v[0]);
-        if (st == MD_OK && g_drm_active) {
-            int any = 0;
-            uint32_t si;
-            for (si = 0; si < MD_MAX_SURFACES; si++)
-                if (g_comp.surfaces[si].used) { any = 1; break; }
-            if (!any) {
-                md_drm_close();
-                (void)delta_drm_lease_release();
-            }
-        }
         break;
     }
     case MD_OP_ATTACH_MEM: {
@@ -871,6 +1108,7 @@ static void md_ipc_handle(const md_ipc_msg_t *req)
         }
         {
             uint32_t aw = 0, ah = 0, ap = 0, af = 0;
+            g_fb_double = 1;
             if (md_drm_open(&aw, &ah, &ap, &af) == 0) {
                 md_init(&g_comp, aw, ah, ap, af, g_fb_map);
                 out[0] = aw;
@@ -883,19 +1121,16 @@ static void md_ipc_handle(const md_ipc_msg_t *req)
         break;
     }
     case MD_OP_SET_RESOLUTION: {
-        struct sys_drm_info info;
         if (!g_drm_active) {
             st = MD_ERR_UNSUPPORTED;
             break;
         }
-        st = delta_drm_set_mode(0, req->v[0], req->v[1], 32u) == 0 ?
-             MD_OK : MD_ERR_INVALID;
-        if (st == MD_OK && delta_drm_info(0, &info) == 1) {
-            g_card_w = info.width;
-            g_card_h = info.height;
-            out[0] = g_card_w;
-            out[1] = g_card_h;
+        if (md_server_apply_mode(req->v[0], req->v[1], 1) != 0) {
+            st = MD_ERR_INVALID;
+            break;
         }
+        out[0] = g_comp.width;
+        out[1] = g_comp.height;
         break;
     }
     default:
@@ -906,8 +1141,7 @@ static void md_ipc_handle(const md_ipc_msg_t *req)
         (req->op == MD_OP_COMMIT || req->op == MD_OP_MOVE ||
          req->op == MD_OP_RESIZE || req->op == MD_OP_FOCUS ||
          req->op == MD_OP_RAISE || req->op == MD_OP_LOWER)) {
-        if (md_compose(&g_comp) == 1)
-            md_drm_flip();
+        (void)md_server_present();
     }
     for (i = 0; i < 6u; i++)
         ;
@@ -1028,7 +1262,6 @@ int delta_main(unsigned drive)
     int mode_once, mode_scene, mode_selftest, mode_modeset, mode_serve;
     int mode_takeover;
     int mode_mem;
-    int drm = 0;
 
     (void)drive;
     args[0] = '\0';
@@ -1102,38 +1335,57 @@ int delta_main(unsigned drive)
         return rc == 0 ? 0 : 1;
     }
 
-    /* Основной/сервисный режим: DRM забираем только явно (takeover/serve),
-     * в пассивном сервисе не конфликтуем с переходным shell. */
-    if (mode_serve || mode_takeover) {
+    /* Сервисный режим: meteoritd — постоянный эксклюзивный владелец
+     * DRM-lease и framebuffer. Забираем lease сразу при старте, не
+     * дожидаясь первого клиента; пассивного режима больше нет. */
+    {
+        const char *mode_name = mode_takeover ? "takeover" :
+                                (mode_serve ? "serve" : "daemon");
         uint32_t w = 0, h = 0, pitch = 0, format = 0;
+
+        g_fb_double = 1;
         if (md_drm_open(&w, &h, &pitch, &format) == 0) {
-            drm = 1;
             md_init(&g_comp, w, h, pitch, format, g_fb_map);
-            md_log_ready(mode_takeover ? "takeover" : "serve", g_lease_gen,
-                         1u, w, h);
+            md_log_ready(mode_name, g_lease_gen, 1u, w, h);
         } else {
-            md_init(&g_comp, 0, 0, 0, 0, 0);
-            md_log_ready(mode_takeover ? "takeover" : "serve", g_lease_gen,
-                         0u, 0, 0);
+            struct sys_drm_info info;
+            if (delta_drm_info(0, &info) == 1 && info.width && info.height)
+                md_init(&g_comp, info.width, info.height, info.pitch,
+                        md_fmt_from_drm(info.format), 0);
+            else
+                md_init(&g_comp, 0, 0, 0, 0, 0);
+            md_log_ready(mode_name, 0u, 0u, g_comp.width, g_comp.height);
         }
-        md_write_pid_file();
-    } else {
-        struct sys_drm_info info;
-        if (delta_drm_info(0, &info) == 1 && info.width && info.height)
-            md_init(&g_comp, info.width, info.height, info.pitch,
-                    md_fmt_from_drm(info.format), 0);
-        else
-            md_init(&g_comp, 0, 0, 0, 0, 0);
-        md_log_ready("daemon", 0u, 0u, g_comp.width, g_comp.height);
         md_write_pid_file();
     }
 
+    {
+    uint32_t last_mode_ms = 0;
+    uint32_t last_acquire_ms = 0;
     for (;;) {
+        uint32_t now_ms = delta_uptime_ms();
         md_poll_ipc();
+        if (!g_drm_active && now_ms - last_acquire_ms >= 100u) {
+            uint32_t aw = 0, ah = 0, ap = 0, af = 0;
+            last_acquire_ms = now_ms;
+            if (md_drm_open(&aw, &ah, &ap, &af) == 0) {
+                if (g_comp.width && g_comp.height)
+                    md_set_output(&g_comp, aw, ah, ap, af, g_fb_map);
+                else
+                    md_init(&g_comp, aw, ah, ap, af, g_fb_map);
+                md_log_ready("acquire", g_lease_gen, 1u, aw, ah);
+            }
+        }
         if (g_drm_active) {
+            if (now_ms - last_mode_ms >= 250u) {
+                struct sys_drm_info cur;
+                last_mode_ms = now_ms;
+                if (delta_drm_info(0, &cur) == 1 && cur.width && cur.height &&
+                    (cur.width != g_comp.width || cur.height != g_comp.height))
+                    (void)md_server_apply_mode(cur.width, cur.height, 0);
+            }
             md_poll_input();
-            if (md_compose(&g_comp) == 1) {
-                md_drm_flip();
+            if (md_server_present()) {
                 /* release fences клиентов после успешного кадра */
                 for (uint32_t i = 0; i < MD_MAX_SURFACES; i++) {
                     md_surface_t *s = &g_comp.surfaces[i];
@@ -1143,8 +1395,9 @@ int delta_main(unsigned drive)
                 }
             }
         }
-        delta_sleep(10);
+        delta_sleep(2);
         delta_yield();
+    }
     }
     return 0;
 }

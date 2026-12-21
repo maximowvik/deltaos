@@ -6,7 +6,7 @@
 #include "libdelta.h"
 #include "system/meteorit/delta_mem.h"
 
-#define MEMIPC_INFO_PATH "/system/meteoritd/memipc.info"
+#define MEMIPC_INFO_PATH "/system/services/meteoritd/memipc.info"
 #define MEMIPC_WIDTH     300u
 #define MEMIPC_HEIGHT    240u
 #define MEMIPC_FORMAT    DMEM_FMT_RGB

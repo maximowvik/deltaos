@@ -52,9 +52,9 @@ mov_to_pm:
   ; страницы, включит long mode и прыгнет в 64-битное ядро.
   jmp dword CODE_SEG:enter_long_mode
 
-kernel_name    db 'KERNEL  BIN'
-boot_mes       db 'Loading KERNEL.BIN from FAT32...', 13, 10, 0
-kernel_error   db 'FAT32: cannot load KERNEL.BIN', 13, 10, 0
+kernel_name    db 'KERNEL.BIN', 0
+boot_mes       db 'Loading KERNEL.BIN from exFAT...', 13, 10, 0
+kernel_error   db 'exFAT: cannot load KERNEL.BIN', 13, 10, 0
 entering_to_pm db 'Switching to protected 32-bit mode', 13, 10, 0
 vbe_set        db 'Starting in VGA text mode 80x25...', 13, 10, 0
 vbe_fail       db 'VBE graphics unavailable, using VGA text mode', 13, 10, 0

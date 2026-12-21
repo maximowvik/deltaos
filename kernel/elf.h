@@ -6,14 +6,19 @@
 
 /* User program virtual layout (private window 0x400000..ELF_VA_END):
  * code/data/BSS at 0x400000..ELF_LOAD_LIMIT, stack below ELF_STACK_TOP
- * and a dedicated fork-resume context page at ELF_CTX_PAGE. Окно 12 МиБ
- * оставляет место для маппинга DRM-framebuffer'ов до 1280x1024x32 (5 МиБ). */
+ * and a dedicated fork-resume context page at ELF_CTX_PAGE. Окно 28 МиБ
+ * оставляет место для маппинга двух DRM-framebuffer'ов 1280x1024x32
+ * (double buffering композитора) и client surface через shm (5 МиБ). */
 #define ELF_PROG_BASE        0x400000u
-#define ELF_LOAD_LIMIT       0xFEE000u
-#define ELF_STACK_TOP        0xFFE000u
+#define ELF_LOAD_LIMIT       0x1FEE000u
+#define ELF_STACK_TOP        0x1FFE000u
 #define ELF_STACK_PAGES      16u
-#define ELF_CTX_PAGE         0xFFE000u
-#define ELF_VA_END           0x1000000u
+#define ELF_CTX_PAGE         0x1FFE000u
+#define ELF_VA_END           0x2000000u
+/* Scratch-буфер ELF-загрузчика лежит внутри пользовательского окна и
+ * маппится ядром отдельными 4 KiB страницами (см. vmem_init). */
+#define ELF_SCRATCH_BASE     0x1000000u
+#define ELF_SCRATCH_SIZE     0x200000u
 
 /* Load ELF32 PT_LOAD segments into a fresh user vm_space (allocating and
  * mapping every page); also maps the user stack and fork context page.

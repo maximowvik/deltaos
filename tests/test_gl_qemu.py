@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""QEMU integration test for DeltaOS OpenGL 1.1 software stack (/system/meteorit).
+"""QEMU integration test for DeltaOS OpenGL 1.1 software stack (/system/src/meteorit, /system/lib, /system/include).
 
 Checks:
-  * /system/meteorit is populated from the disk image (libGL.a, headers, src);
+  * /system/{bin,lib,include,src/meteorit} are populated from the disk image
+    (libGL.dlib, headers, исходники);
   * `testmenu.elf gltest` passes all internal pixel/GL checks and prints GL PERF;
   * `programs/glcube.elf` renders a textured 3D cube via DRM page flip and
     reports its frame/FPS metrics.
@@ -108,11 +109,15 @@ def run(directory):
                 return guest.wait_for(re.escape(PROMPT), seconds=35)
             return b""
 
-        out = guest.type_command("ls /system/meteorit")
-        for name in (b"include", b"src", b"lib", b"readme.md"):
-            check(name in out.lower(), f"{name!r} missing from /system/meteorit: {out!r}")
-        out = guest.type_command("ls /system/meteorit/lib")
-        check(b"libgl.a" in out.lower(), f"libGL.a missing: {out!r}")
+        out = guest.type_command("ls /system/src/meteorit")
+        for name in (b"readme.md", b"mesa", b"dgl.c"):
+            check(name in out.lower(), f"{name!r} missing from /system/src/meteorit: {out!r}")
+        out = guest.type_command("ls /system/lib")
+        check(b"libgl.dlib" in out.lower() and b"libmeteorit.dlib" in out.lower(),
+              f"libGL.dlib/libmeteorit.dlib missing: {out!r}")
+        out = guest.type_command("ls /system/include/GL")
+        for name in (b"gl.h", b"glu.h", b"dgl.h"):
+            check(name in out.lower(), f"{name!r} missing from /system/include/GL: {out!r}")
 
         out = guest.type_command("/programs/debug/testmenu.elf gltest")
         check(b"GL TEST: PASS" in out and b"FAIL:" not in out,

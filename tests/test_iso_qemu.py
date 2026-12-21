@@ -125,30 +125,56 @@ def check_iso_structure(iso_path, kernel_path):
                       for name, extent, size, flags in iter_directory(data, *system)}
     check("KERNEL.BIN" in system_entries,
           f"plain /system lacks KERNEL.BIN: {sorted(system_entries)!r}")
-    check("SHELL.ELF" in system_entries,
-          f"plain /system lacks SHELL.ELF: {sorted(system_entries)!r}")
-    check("BOOT" in system_entries and (system_entries["BOOT"][2] & 2) != 0,
-          f"plain /system lacks BOOT directory: {sorted(system_entries)!r}")
-    check("DRIVERS" in system_entries and (system_entries["DRIVERS"][2] & 2) != 0,
-          f"plain /system lacks DRIVERS directory: {sorted(system_entries)!r}")
-    check("METEORIT" in system_entries and (system_entries["METEORIT"][2] & 2) != 0,
-          f"plain /system lacks GRAPHICS directory: {sorted(system_entries)!r}")
-    gfx_extent, gfx_size, _gfx_flags = system_entries["METEORIT"]
-    gfx_entries = {decode_plain(name): (extent, size, flags)
-                   for name, extent, size, flags in iter_directory(data, gfx_extent, gfx_size)}
-    check({"README.MD", "INCLUDE", "SRC", "LIB"}.issubset(gfx_entries.keys()),
-          f"plain /system/meteorit incomplete: {sorted(gfx_entries)!r}")
-    gl_extent, gl_size, gl_flags = gfx_entries["INCLUDE"]
-    check((gl_flags & 2) != 0, "plain /system/meteorit/INCLUDE is not a directory")
+    for need in ("BIN", "SERVICES", "INCLUDE", "SRC", "LIB", "BOOT", "DRIVERS", "RESOURCES"):
+        check(need in system_entries and (system_entries[need][2] & 2) != 0,
+              f"plain /system lacks {need} directory: {sorted(system_entries)!r}")
+    for old in ("SHELL.ELF", "DELTAINIT.ELF", "DELTA-DRIVER.ELF", "METEORIT", "METEORITD", "COMPOSITOR"):
+        check(old not in system_entries,
+              f"plain /system still has old entry {old}: {sorted(system_entries)!r}")
+
+    def plain_dir(entry):
+        ext, size, _ = system_entries[entry]
+        return {decode_plain(name): (extent, size, flags)
+                for name, extent, size, flags in iter_directory(data, ext, size)}
+
+    bin_entries = plain_dir("BIN")
+    check({"SHELL.ELF", "DELTAINI.ELF", "DELTA_DR.ELF"}.issubset(bin_entries),
+          f"plain /system/bin incomplete: {sorted(bin_entries)!r}")
+    svc_entries = plain_dir("SERVICES")
+    check({"COMPOSIT", "METEORIT"}.issubset(svc_entries) and
+          (svc_entries["COMPOSIT"][2] & 2) and (svc_entries["METEORIT"][2] & 2),
+          f"plain /system/services incomplete: {sorted(svc_entries)!r}")
+    comp_ext, comp_sz, _ = svc_entries["COMPOSIT"]
+    comp_names = {decode_plain(name)
+                  for name, _, _, _ in iter_directory(data, comp_ext, comp_sz)}
+    check({"COMPOSIT.ELF", "COMPOSIT.DRV", "COMPOSIT.DSY"}.issubset(comp_names),
+          f"plain /system/services/compositor incomplete: {sorted(comp_names)!r}")
+    md_ext, md_sz, _ = svc_entries["METEORIT"]
+    md_names = {decode_plain(name)
+                for name, _, _, _ in iter_directory(data, md_ext, md_sz)}
+    check("METEORIT.ELF" in md_names,
+          f"plain /system/services/meteoritd incomplete: {sorted(md_names)!r}")
+
+    inc_entries = plain_dir("INCLUDE")
+    check("GL" in inc_entries and (inc_entries["GL"][2] & 2) != 0,
+          f"plain /system/include lacks GL dir: {sorted(inc_entries)!r}")
+    gl_extent, gl_size, gl_flags = inc_entries["GL"]
     gl_entries = {decode_plain(name): (extent, size, flags)
                   for name, extent, size, flags in iter_directory(data, gl_extent, gl_size)}
-    check("GL" in gl_entries and (gl_entries["GL"][2] & 2) != 0,
-          f"plain /system/meteorit/include lacks GL dir: {sorted(gl_entries)!r}")
-    gls_extent, gls_size, _ = gl_entries["GL"]
-    gls_entries = {decode_plain(name)
-                   for name, _, _, _ in iter_directory(data, gls_extent, gls_size)}
+    gls_entries = {name for name in gl_entries}
     check({"GL.H", "GLU.H", "DGL.H"}.issubset(gls_entries),
-          f"plain /system/meteorit/include/GL incomplete: {sorted(gls_entries)!r}")
+          f"plain /system/include/GL incomplete: {sorted(gls_entries)!r}")
+    src_entries = plain_dir("SRC")
+    check("METEORIT" in src_entries and (src_entries["METEORIT"][2] & 2) != 0,
+          f"plain /system/src lacks METEORIT dir: {sorted(src_entries)!r}")
+    ms_ext, ms_sz, _ = src_entries["METEORIT"]
+    ms_entries = {decode_plain(name)
+                  for name, _, _, _ in iter_directory(data, ms_ext, ms_sz)}
+    check({"README.MD", "MESA", "DGL.C"}.issubset(ms_entries),
+          f"plain /system/src/meteorit incomplete: {sorted(ms_entries)!r}")
+    lib_entries = plain_dir("LIB")
+    check({"LIBGL.DLI", "LIBMETEO.DLI"}.issubset(lib_entries),
+          f"plain /system/lib incomplete: {sorted(lib_entries)!r}")
     boot_extent, boot_size, _boot_flags = system_entries["BOOT"]
     boot_entries = {decode_plain(name): (extent, size, flags)
                     for name, extent, size, flags in iter_directory(data, boot_extent, boot_size)}
@@ -187,11 +213,42 @@ def check_iso_structure(iso_path, kernel_path):
           "system directory not found in Joliet root directory")
     joliet_system_entries = {decode_joliet(name): (extent, size, flags)
                              for name, extent, size, flags in iter_directory(data, *joliet_system)}
-    check({"KERNEL.BIN", "shell.elf"}.issubset(joliet_system_entries.keys()),
-          f"Joliet /system lacks KERNEL.BIN/shell.elf: {sorted(joliet_system_entries)!r}")
-    for dir_name in ("boot", "drivers", "meteorit"):
-        check(dir_name in joliet_system_entries and (joliet_system_entries[dir_name][2] & 2) != 0,
-              f"Joliet /system lacks {dir_name} dir: {sorted(joliet_system_entries)!r}")
+    check({"KERNEL.BIN", "bin", "services", "include", "src", "lib", "boot", "drivers", "resources"}.issubset(joliet_system_entries.keys()),
+          f"Joliet /system incomplete: {sorted(joliet_system_entries)!r}")
+    for old in ("shell.elf", "meteorit", "meteoritd", "compositor"):
+        check(old not in joliet_system_entries,
+              f"Joliet /system still has old entry {old}: {sorted(joliet_system_entries)!r}")
+
+    def joliet_dir(entries, key):
+        ext, size, _ = entries[key]
+        return {decode_joliet(name): (extent, sz, flags)
+                for name, extent, sz, flags in iter_directory(data, ext, size)}
+
+    jbin_entries = joliet_dir(joliet_system_entries, "bin")
+    check({"shell.elf", "deltainit.elf", "delta-driver.elf"}.issubset(jbin_entries),
+          f"Joliet /system/bin incomplete: {sorted(jbin_entries)!r}")
+    jsvc_entries = joliet_dir(joliet_system_entries, "services")
+    check({"compositor", "meteoritd"}.issubset(jsvc_entries),
+          f"Joliet /system/services incomplete: {sorted(jsvc_entries)!r}")
+    jcomp_names = set(joliet_dir(jsvc_entries, "compositor"))
+    check({"compositor.elf", "compositor.drv", "compositor.dsys"}.issubset(jcomp_names),
+          f"Joliet /system/services/compositor incomplete: {sorted(jcomp_names)!r}")
+    jmd_names = set(joliet_dir(jsvc_entries, "meteoritd"))
+    check("meteoritd.elf" in jmd_names,
+          f"Joliet /system/services/meteoritd incomplete: {sorted(jmd_names)!r}")
+    jinc_entries = joliet_dir(joliet_system_entries, "include")
+    check("GL" in jinc_entries, f"Joliet /system/include lacks GL: {sorted(jinc_entries)!r}")
+    jgl_names = set(joliet_dir(jinc_entries, "GL"))
+    check({"gl.h", "glu.h", "dgl.h"}.issubset(jgl_names),
+          f"Joliet /system/include/GL incomplete: {sorted(jgl_names)!r}")
+    jsrc_entries = joliet_dir(joliet_system_entries, "src")
+    check("meteorit" in jsrc_entries, f"Joliet /system/src lacks meteorit: {sorted(jsrc_entries)!r}")
+    jms_names = set(joliet_dir(jsrc_entries, "meteorit"))
+    check({"README.md", "mesa", "dgl.c"}.issubset(jms_names),
+          f"Joliet /system/src/meteorit incomplete: {sorted(jms_names)!r}")
+    jlib_names = set(joliet_dir(joliet_system_entries, "lib"))
+    check({"libGL.dlib", "libmeteorit.dlib"}.issubset(jlib_names),
+          f"Joliet /system/lib incomplete: {sorted(jlib_names)!r}")
     jboot_extent, jboot_size, _ = joliet_system_entries["boot"]
     jboot_entries = {decode_joliet(name)
                      for name, _, _, _ in iter_directory(data, jboot_extent, jboot_size)}
@@ -204,27 +261,6 @@ def check_iso_structure(iso_path, kernel_path):
                   for name, _, _, _ in iter_directory(data, jdrv_extent, jdrv_size)}
     check({"usb-uhci", "qemu-vga"}.issubset(jdrv_names),
           f"Joliet /system/drivers lacks packages: {sorted(jdrv_names)!r}")
-    jgfx_extent, jgfx_size, jgfx_flags = joliet_system_entries["meteorit"]
-    check((jgfx_flags & 2) != 0, "Joliet /system/meteorit is not a directory")
-    jgfx_entries = {decode_joliet(name): (extent, size, flags)
-                    for name, extent, size, flags in iter_directory(data, jgfx_extent, jgfx_size)}
-    check({"README.md", "include", "src", "lib"}.issubset(jgfx_entries.keys()),
-          f"Joliet /system/meteorit incomplete: {sorted(jgfx_entries)!r}")
-    jgl_extent, jgl_size, _ = jgfx_entries["include"]
-    jgl_entries = {decode_joliet(name): (extent, size, flags)
-                   for name, extent, size, flags in iter_directory(data, jgl_extent, jgl_size)}
-    check("GL" in jgl_entries and (jgl_entries["GL"][2] & 2) != 0,
-          f"Joliet /system/meteorit/include lacks GL: {sorted(jgl_entries)!r}")
-    jgls_extent, jgls_size, _ = jgl_entries["GL"]
-    jgls_names = {decode_joliet(name)
-                  for name, _, _, _ in iter_directory(data, jgls_extent, jgls_size)}
-    check({"gl.h", "glu.h", "dgl.h"}.issubset(jgls_names),
-          f"Joliet /system/meteorit/include/GL incomplete: {sorted(jgls_names)!r}")
-    jlib_extent, jlib_size, _ = jgfx_entries["lib"]
-    jlib_names = {decode_joliet(name)
-                  for name, _, _, _ in iter_directory(data, jlib_extent, jlib_size)}
-    check("libGL.a" in jlib_names,
-          f"Joliet /system/meteorit/lib lacks libGL.a: {sorted(jlib_names)!r}")
     joliet_entries = {decode_joliet(name): (extent, size, flags)
                       for name, extent, size, flags in iter_directory(data, *joliet_programs)}
     check("debug" in joliet_entries,
@@ -278,24 +314,40 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
                   f"ISO root listing lacks programs/system dir: {out!r}")
             guest.type_command("cd system")
             out = guest.type_command("ls")
-            check(b"kernel.bin" in out.lower() and b"shell.elf" in out.lower(),
+            low = out.lower()
+            check(b"kernel.bin" in low and
+                  all(x in low for x in (b"bin", b"services", b"include", b"src", b"lib", b"boot", b"drivers")),
                   f"ISO /system listing incomplete: {out!r}")
-            check(b"boot" in out.lower() and b"drivers" in out.lower() and
-                  b"meteorit" in out.lower(),
-                  f"ISO /system listing lacks boot/drivers/graphics dirs: {out!r}")
-            guest.type_command("cd meteorit")
+            check(b"shell.elf" not in low and b"meteorit" not in low,
+                  f"ISO /system still holds old entries: {out!r}")
+            guest.type_command("cd bin")
             out = guest.type_command("ls")
-            check(b"include" in out.lower() and b"src" in out.lower() and
-                  b"lib" in out.lower() and b"readme" in out.lower(),
-                  f"ISO /system/meteorit listing incomplete: {out!r}")
-            guest.type_command("cd include")
-            guest.type_command("cd GL")
+            check(b"shell.elf" in out.lower() and b"deltainit.elf" in out.lower() and
+                  b"delta-driver.elf" in out.lower(),
+                  f"ISO /system/bin listing incomplete: {out!r}")
+            guest.type_command("cd /system/services")
+            out = guest.type_command("ls")
+            check(b"compositor" in out.lower() and b"meteoritd" in out.lower(),
+                  f"ISO /system/services listing incomplete: {out!r}")
+            guest.type_command("cd meteoritd")
+            out = guest.type_command("ls")
+            check(b"meteoritd.elf" in out.lower(),
+                  f"ISO /system/services/meteoritd listing incomplete: {out!r}")
+            guest.type_command("cd /system/lib")
+            out = guest.type_command("ls")
+            check(b"libgl.dlib" in out.lower() and b"libmeteorit.dlib" in out.lower(),
+                  f"ISO /system/lib listing incomplete: {out!r}")
+            guest.type_command("cd /system/src/meteorit")
+            out = guest.type_command("ls")
+            check(b"readme.md" in out.lower() and b"mesa" in out.lower() and
+                  b"dgl.c" in out.lower(),
+                  f"ISO /system/src/meteorit listing incomplete: {out!r}")
+            guest.type_command("cd /system/include/GL")
             out = guest.type_command("ls")
             check(b"gl.h" in out.lower() and b"glu.h" in out.lower() and
                   b"dgl.h" in out.lower(),
-                  f"ISO /system/meteorit/include/GL listing incomplete: {out!r}")
-            guest.type_command("cd /system")
-            guest.type_command("cd boot")
+                  f"ISO /system/include/GL listing incomplete: {out!r}")
+            guest.type_command("cd /system/boot")
             out = guest.type_command("ls")
             check(b"boot.cat" in out.lower() and b"isoboot.bin" in out.lower() and
                   b"efi.img" in out.lower() and b"boot.bin" in out.lower(),

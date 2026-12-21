@@ -1282,6 +1282,15 @@ void syscall_dispatch(struct syscall_regs *regs)
     case SYS_GETPID:
         ret = (uint32_t)proc_current_pid();
         break;
+    case SYS_FIND_PROCESS: {
+        char name[PROC_NAME_MAX * 2];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = 0;
+            break;
+        }
+        ret = (uint32_t)proc_find_by_name(name);
+        break;
+    }
     case SYS_SLEEP:
         sys_sleep_ms(a1);
         ret = 0;
@@ -2699,6 +2708,11 @@ void syscall_dispatch(struct syscall_regs *regs)
         uint32_t id = 0;
         const struct sys_drm_fb_req *req =
             (const struct sys_drm_fb_req *)(uintptr_t)a2;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_fb_create", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
             ret = (uint32_t)-1;
             break;
@@ -2708,12 +2722,22 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_DRM_FB_DESTROY:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_fb_destroy", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_kms_fb_destroy((uint32_t)a1, (uint32_t)a2) == 0
                   ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_FB_INFO: {
         struct sys_drm_fb_info *out =
             (struct sys_drm_fb_info *)(uintptr_t)a3;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_fb_info", cur_pid, 0);
+            ret = 0u;
+            break;
+        }
         if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
             ret = (uint32_t)-1;
             break;
@@ -2733,6 +2757,11 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_DRM_FB_UNMAP:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_fb_unmap", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_kms_fb_unmap((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
                   ? 0u : (uint32_t)-1;
         break;
@@ -2845,6 +2874,11 @@ void syscall_dispatch(struct syscall_regs *regs)
         const struct sys_drm_win_req *req =
             (const struct sys_drm_win_req *)(uintptr_t)a2;
         int id;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_drm_win", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
             ret = (uint32_t)-1;
             break;
@@ -2854,11 +2888,21 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_DRM_WIN_DESTROY:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_drm_win", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_wm_destroy((uint32_t)a1) == 0 ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_WIN_SET_ATTR: {
         const struct sys_drm_win_req *req =
             (const struct sys_drm_win_req *)(uintptr_t)a2;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_drm_win", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
             ret = (uint32_t)-1;
             break;
@@ -2868,16 +2912,31 @@ void syscall_dispatch(struct syscall_regs *regs)
         break;
     }
     case SYS_DRM_WIN_ZORDER:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_drm_win", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_wm_zorder((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
                   ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_WIN_COMPOSE:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_drm_win", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         ret = drm_wm_compose((uint32_t)a1, (uint32_t)a2, (uint32_t)a3) == 0
                   ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_WIN_COMPOSE_RECT: {
         const struct sys_drm_rect *rect =
             (const struct sys_drm_rect *)(uintptr_t)a3;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_drm_win", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         if (!rect || !is_user_ptr_valid(rect, sizeof(*rect))) {
             ret = (uint32_t)-1;
             break;
@@ -2892,6 +2951,11 @@ void syscall_dispatch(struct syscall_regs *regs)
             (struct sys_drm_win_info *)(uintptr_t)a2;
         uint32_t max = (uint32_t)a3;
         int n;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_drm_win", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
         if (!out || max == 0 || max > DRM_WIN_MAX ||
             !is_user_ptr_writable(out, max * sizeof(*out))) {
             ret = (uint32_t)-1;

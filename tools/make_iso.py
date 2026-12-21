@@ -507,6 +507,13 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             f"boot-образ ({len(boot_image)} байт) больше одного CD-сектора ({SECTOR})"
         )
 
+    comp_files_in = list(compositor_files or [])
+    md_files_in = list(meteoritd_files or [])
+    graphics_files_in = list(graphics_files or [])
+    compositor_files = []
+    meteoritd_files = []
+    graphics_files = []
+
     efi_sectors = 0
     if efi_image is not None:
         if not efi_image or len(efi_image) % 512 != 0:
@@ -616,21 +623,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             debug_extents.append(next_sector)
             next_sector += (len(data) + SECTOR - 1) // SECTOR
         data_extents = list(app_extents) + list(debug_extents)
-
-    shell_extent = None
-    if system_shell is not None:
-        shell_extent = next_sector
-        next_sector += (len(system_shell) + SECTOR - 1) // SECTOR
-
-    init_extent = None
-    if system_init is not None:
-        init_extent = next_sector
-        next_sector += (len(system_init) + SECTOR - 1) // SECTOR
-
-    driver_extent = None
-    if system_driver is not None:
-        driver_extent = next_sector
-        next_sector += (len(system_driver) + SECTOR - 1) // SECTOR
 
     conf_extent = None
     if drivers_conf is not None:
@@ -773,49 +765,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         drv_joliet_lba = next_sector
         next_sector += drv_joliet_size // SECTOR
 
-    # Файлы композитора: /system/compositor/<files> (*.elf, *.dsys, *.drv).
-    comp_entries = []
-    comp_plain_lba = comp_plain_size = 0
-    comp_joliet_lba = comp_joliet_size = 0
-    if compositor_files:
-        used_comp_plain = set()
-        seen_comp_files = set()
-        for fname, data in sorted(compositor_files, key=lambda item: item[0]):
-            if not fname or "/" in fname or "\\" in fname or \
-               fname in (".", ".."):
-                raise ValueError(f"недопустимое имя файла композитора: {fname!r}")
-            if fname in seen_comp_files:
-                raise ValueError(f"дубликат файла композитора: {fname}")
-            seen_comp_files.add(fname)
-            try:
-                fname.encode("ascii")
-            except UnicodeEncodeError:
-                raise ValueError(f"имя файла композитора не ASCII: {fname!r}")
-            pname = plain_iso_name(fname, used_comp_plain)
-            extent = next_sector
-            next_sector += (len(data) + SECTOR - 1) // SECTOR
-            comp_entries.append((fname, pname, data, extent))
-        dummy_comp_plain = [
-            directory_record(0, SECTOR, 2, b"\x00", date7),
-            directory_record(0, SECTOR, 2, b"\x01", date7),
-        ] + [
-            directory_record(ext, len(data), 0, pname, date7)
-            for _, pname, data, ext in comp_entries
-        ]
-        dummy_comp_joliet = [
-            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
-            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
-        ] + [
-            directory_record(ext, len(data), 0, ucs2be(fname), date7)
-            for fname, _, data, ext in comp_entries
-        ]
-        comp_plain_size = len(pack_directory(dummy_comp_plain))
-        comp_plain_lba = next_sector
-        next_sector += comp_plain_size // SECTOR
-        comp_joliet_size = len(pack_directory(dummy_comp_joliet))
-        comp_joliet_lba = next_sector
-        next_sector += comp_joliet_size // SECTOR
-
     def alloc_tree_file_extents(node):
         nonlocal next_sector
         for entry in node["entries"]:
@@ -845,15 +794,38 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         alloc_tree_dir_extents(root)
         return root
 
-    # Дерево /system/meteorit (include/GL/*.h, src/*.c, lib/libGL.a, ...).
-    graphics_root = init_tree_root(graphics_files)
-    graphics_dir_blocks = []
-    # Дерево /system/resources (audio/*): раскладывается рекурсивно.
+    # Новые поддиректории /system: bin, services, include, src, lib.
+    bin_files = []
+    if system_shell is not None:
+        bin_files.append(("shell.elf", system_shell))
+    if system_init is not None:
+        bin_files.append(("deltainit.elf", system_init))
+    if system_driver is not None:
+        bin_files.append(("delta-driver.elf", system_driver))
+    bin_root = init_tree_root(bin_files)
+    bin_dir_blocks = []
+    services_files = [("compositor/" + n, d) for n, d in comp_files_in]
+    services_files += [("meteoritd/" + rel, d) for rel, d in md_files_in]
+    services_root = init_tree_root(services_files)
+    services_dir_blocks = []
+    include_files = []
+    src_files = []
+    lib_files = []
+    for rel, data in graphics_files_in:
+        if rel.startswith("include/"):
+            include_files.append((rel[len("include/"):], data))
+        elif rel.startswith("src/"):
+            src_files.append((rel[len("src/"):], data))
+        elif rel.startswith("lib/"):
+            lib_files.append((rel[len("lib/"):], data))
+    include_root = init_tree_root(include_files)
+    src_root = init_tree_root(src_files)
+    lib_root = init_tree_root(lib_files)
+    include_dir_blocks = []
+    src_dir_blocks = []
+    lib_dir_blocks = []
     resources_root = init_tree_root(audio_files)
     resources_dir_blocks = []
-    # Дерево /system/meteoritd: исполняемый файл демона-композитора.
-    meteoritd_root = init_tree_root(meteoritd_files)
-    meteoritd_dir_blocks = []
 
     efi_lba = None
     if efi_image is not None:
@@ -898,43 +870,24 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         boot_joliet_lba = next_sector
         next_sector += boot_joliet_size // SECTOR
 
-    # /system: KERNEL.BIN и (если передана) shell.elf — в обоих деревьях.
+    # /system: KERNEL.BIN; ELF-программы лежат в /system/bin, библиотеки —
+    # в /system/lib, сервисы — в /system/services, заголовки/исходники — в
+    # /system/include и /system/src.
     system_plain_names = []
     system_plain_used = set()
     system_plain_names.append(
         (plain_iso_name("KERNEL.BIN", system_plain_used), kernel_lba, len(kernel))
     )
-    if system_shell is not None:
-        system_plain_names.append(
-            (plain_iso_name("shell.elf", system_plain_used), shell_extent,
-             len(system_shell))
-        )
-    if system_init is not None:
-        system_plain_names.append(
-            (plain_iso_name("deltainit.elf", system_plain_used), init_extent,
-             len(system_init))
-        )
-    if system_driver is not None:
-        system_plain_names.append(
-            (plain_iso_name("delta-driver.elf", system_plain_used),
-             driver_extent, len(system_driver))
-        )
     system_joliet_names = [("KERNEL.BIN", kernel_lba, len(kernel))]
-    if system_shell is not None:
-        system_joliet_names.append(("shell.elf", shell_extent, len(system_shell)))
-    if system_init is not None:
-        system_joliet_names.append(("deltainit.elf", init_extent, len(system_init)))
-    if system_driver is not None:
-        system_joliet_names.append(
-            ("delta-driver.elf", driver_extent, len(system_driver))
-        )
 
     has_fonts = bool(font_entries)
     has_drv = bool(drv_entries)
-    has_comp = bool(comp_entries)
-    has_gfx = graphics_root is not None
     has_res = resources_root is not None
-    has_md = meteoritd_root is not None
+    has_bin = bin_root is not None
+    has_services = services_root is not None
+    has_include = include_root is not None
+    has_src = src_root is not None
+    has_lib = lib_root is not None
     dummy_system_plain = [
         directory_record(0, SECTOR, 2, b"\x00", date7),
         directory_record(0, SECTOR, 2, b"\x01", date7),
@@ -970,20 +923,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         dummy_system_joliet.append(
             directory_record(0, SECTOR, 2, ucs2be("drivers"), date7)
         )
-    if has_comp:
-        dummy_system_plain.append(
-            directory_record(0, SECTOR, 2, b"COMPOSITOR", date7)
-        )
-        dummy_system_joliet.append(
-            directory_record(0, SECTOR, 2, ucs2be("compositor"), date7)
-        )
-    if has_gfx:
-        dummy_system_plain.append(
-            directory_record(0, SECTOR, 2, b"METEORIT", date7)
-        )
-        dummy_system_joliet.append(
-            directory_record(0, SECTOR, 2, ucs2be("meteorit"), date7)
-        )
     if has_res:
         dummy_system_plain.append(
             directory_record(0, SECTOR, 2, b"RESOURCES", date7)
@@ -991,13 +930,14 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         dummy_system_joliet.append(
             directory_record(0, SECTOR, 2, ucs2be("resources"), date7)
         )
-    if has_md:
-        dummy_system_plain.append(
-            directory_record(0, SECTOR, 2, b"METEORITD", date7)
-        )
-        dummy_system_joliet.append(
-            directory_record(0, SECTOR, 2, ucs2be("meteoritd"), date7)
-        )
+    for flag, pname, jname in ((has_bin, b"BIN", "bin"),
+                               (has_services, b"SERVICES", "services"),
+                               (has_include, b"INCLUDE", "include"),
+                               (has_src, b"SRC", "src"),
+                               (has_lib, b"LIB", "lib")):
+        if flag:
+            dummy_system_plain.append(directory_record(0, SECTOR, 2, pname, date7))
+            dummy_system_joliet.append(directory_record(0, SECTOR, 2, ucs2be(jname), date7))
     system_plain_lba = next_sector
     system_plain_size = len(pack_directory(dummy_system_plain))
     next_sector += system_plain_size // SECTOR
@@ -1198,26 +1138,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             directory_record(drv_joliet_lba, drv_joliet_size, 2,
                              ucs2be("drivers"), date7)
         )
-    if has_comp:
-        system_plain_records.append(
-            directory_record(comp_plain_lba, comp_plain_size, 2,
-                             b"COMPOSITOR", date7)
-        )
-        system_joliet_records.append(
-            directory_record(comp_joliet_lba, comp_joliet_size, 2,
-                             ucs2be("compositor"), date7)
-        )
-    if has_gfx:
-        system_plain_records.append(
-            directory_record(graphics_root["plain_lba"],
-                             graphics_root["plain_size"], 2,
-                             b"METEORIT", date7)
-        )
-        system_joliet_records.append(
-            directory_record(graphics_root["joliet_lba"],
-                             graphics_root["joliet_size"], 2,
-                             ucs2be("meteorit"), date7)
-        )
     if has_res:
         system_plain_records.append(
             directory_record(resources_root["plain_lba"],
@@ -1229,17 +1149,18 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
                              resources_root["joliet_size"], 2,
                              ucs2be("resources"), date7)
         )
-    if has_md:
-        system_plain_records.append(
-            directory_record(meteoritd_root["plain_lba"],
-                             meteoritd_root["plain_size"], 2,
-                             b"METEORITD", date7)
-        )
-        system_joliet_records.append(
-            directory_record(meteoritd_root["joliet_lba"],
-                             meteoritd_root["joliet_size"], 2,
-                             ucs2be("meteoritd"), date7)
-        )
+    for flag, root, pname, jname in ((has_bin, bin_root, b"BIN", "bin"),
+                                     (has_services, services_root, b"SERVICES", "services"),
+                                     (has_include, include_root, b"INCLUDE", "include"),
+                                     (has_src, src_root, b"SRC", "src"),
+                                     (has_lib, lib_root, b"LIB", "lib")):
+        if flag:
+            system_plain_records.append(
+                directory_record(root["plain_lba"], root["plain_size"], 2,
+                                 pname, date7))
+            system_joliet_records.append(
+                directory_record(root["joliet_lba"], root["joliet_size"], 2,
+                                 ucs2be(jname), date7))
     if has_boot:
         system_plain_records.append(
             directory_record(boot_plain_lba, boot_plain_size, 2,
@@ -1251,17 +1172,29 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         )
     system_plain_bytes = pack_directory(system_plain_records)
     system_joliet_bytes = pack_directory(system_joliet_records)
-    if has_gfx:
-        graphics_dir_blocks = tree_dir_bytes(
-            graphics_root, system_plain_lba, system_plain_size,
-            system_joliet_lba, system_joliet_size, date7)
     if has_res:
         resources_dir_blocks = tree_dir_bytes(
             resources_root, system_plain_lba, system_plain_size,
             system_joliet_lba, system_joliet_size, date7)
-    if has_md:
-        meteoritd_dir_blocks = tree_dir_bytes(
-            meteoritd_root, system_plain_lba, system_plain_size,
+    if has_bin:
+        bin_dir_blocks = tree_dir_bytes(
+            bin_root, system_plain_lba, system_plain_size,
+            system_joliet_lba, system_joliet_size, date7)
+    if has_services:
+        services_dir_blocks = tree_dir_bytes(
+            services_root, system_plain_lba, system_plain_size,
+            system_joliet_lba, system_joliet_size, date7)
+    if has_include:
+        include_dir_blocks = tree_dir_bytes(
+            include_root, system_plain_lba, system_plain_size,
+            system_joliet_lba, system_joliet_size, date7)
+    if has_src:
+        src_dir_blocks = tree_dir_bytes(
+            src_root, system_plain_lba, system_plain_size,
+            system_joliet_lba, system_joliet_size, date7)
+    if has_lib:
+        lib_dir_blocks = tree_dir_bytes(
+            lib_root, system_plain_lba, system_plain_size,
             system_joliet_lba, system_joliet_size, date7)
 
     boot_plain_bytes = b""
@@ -1345,32 +1278,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             if len(pb) != e["plain_size"] or len(jb) != e["joliet_size"]:
                 raise ValueError("размер каталога пакета драйвера изменился при сборке")
             drv_pkg_bytes.append((e, pb, jb))
-
-    comp_plain_bytes = b""
-    comp_joliet_bytes = b""
-    if has_comp:
-        comp_plain_records = [
-            directory_record(comp_plain_lba, comp_plain_size, 2, b"\x00", date7),
-            directory_record(system_plain_lba, system_plain_size, 2,
-                             b"\x01", date7),
-        ] + [
-            directory_record(ext, len(data), 0, pname, date7)
-            for _, pname, data, ext in comp_entries
-        ]
-        comp_joliet_records = [
-            directory_record(comp_joliet_lba, comp_joliet_size, 2,
-                             b"\x00\x00", date7),
-            directory_record(system_joliet_lba, system_joliet_size, 2,
-                             b"\x00\x01", date7),
-        ] + [
-            directory_record(ext, len(data), 0, ucs2be(fname), date7)
-            for fname, _, data, ext in comp_entries
-        ]
-        comp_plain_bytes = pack_directory(comp_plain_records)
-        comp_joliet_bytes = pack_directory(comp_joliet_records)
-        if len(comp_plain_bytes) != comp_plain_size or \
-           len(comp_joliet_bytes) != comp_joliet_size:
-            raise ValueError("размер каталога /system/compositor изменился при сборке")
 
     fonts_plain_bytes = b""
     fonts_joliet_bytes = b""
@@ -1500,12 +1407,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     put_sector(kernel_lba, kernel)
     put_sector(system_plain_lba, system_plain_bytes)
     put_sector(system_joliet_lba, system_joliet_bytes)
-    if system_shell is not None:
-        put_sector(shell_extent, system_shell)
-    if system_init is not None:
-        put_sector(init_extent, system_init)
-    if system_driver is not None:
-        put_sector(driver_extent, system_driver)
     if has_fonts:
         put_sector(fonts_plain_lba, fonts_plain_bytes)
         put_sector(fonts_joliet_lba, fonts_joliet_bytes)
@@ -1534,18 +1435,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             put_sector(e["joliet_lba"], jb)
             for _, _, data, ext in e["files"]:
                 put_sector(ext, data)
-    if has_comp:
-        put_sector(comp_plain_lba, comp_plain_bytes)
-        put_sector(comp_joliet_lba, comp_joliet_bytes)
-        for _, _, data, ext in comp_entries:
-            put_sector(ext, data)
-    if has_gfx:
-        for node, plain_bytes, joliet_bytes in graphics_dir_blocks:
-            put_sector(node["plain_lba"], plain_bytes)
-            put_sector(node["joliet_lba"], joliet_bytes)
-            for entry in node["entries"]:
-                if entry["kind"] == "file":
-                    put_sector(entry["extent"], entry["data"])
     if has_res:
         for node, plain_bytes, joliet_bytes in resources_dir_blocks:
             put_sector(node["plain_lba"], plain_bytes)
@@ -1553,8 +1442,9 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             for entry in node["entries"]:
                 if entry["kind"] == "file":
                     put_sector(entry["extent"], entry["data"])
-    if has_md:
-        for node, plain_bytes, joliet_bytes in meteoritd_dir_blocks:
+    for blocks in (bin_dir_blocks, services_dir_blocks, include_dir_blocks,
+                   src_dir_blocks, lib_dir_blocks):
+        for node, plain_bytes, joliet_bytes in blocks:
             put_sector(node["plain_lba"], plain_bytes)
             put_sector(node["joliet_lba"], joliet_bytes)
             for entry in node["entries"]:
@@ -1592,17 +1482,17 @@ def main(argv=None):
     parser.add_argument(
         "--system-shell",
         default=None,
-        help="ELF shell для /system/shell.elf",
+        help="ELF shell для /system/bin/shell.elf",
     )
     parser.add_argument(
         "--system-init",
         default=None,
-        help="ELF deltaInit для /system/deltainit.elf",
+        help="ELF deltaInit для /system/bin/deltainit.elf",
     )
     parser.add_argument(
         "--system-driver",
         default=None,
-        help="ELF delta-driver для /system/delta-driver.elf",
+        help="ELF delta-driver для /system/bin/delta-driver.elf",
     )
     parser.add_argument(
         "--drivers-conf",
@@ -1628,13 +1518,13 @@ def main(argv=None):
     parser.add_argument(
         "--compositor-dir",
         default=None,
-        help="каталог файлов композитора (*.elf, *.dsys, *.drv) для /system/compositor",
+        help="каталог файлов композитора (*.elf, *.dsys, *.drv) для /system/services/compositor",
     )
     parser.add_argument(
         "--meteorit-dir",
         default=None,
-        help="каталог графической библиотеки (с вложенными каталогами) "
-             "для /system/meteorit",
+        help="каталог графической библиотеки (include/, src/, lib/) "
+             "для /system/include|src/meteorit|lib",
     )
     parser.add_argument(
         "--system-audio-dir",
@@ -1644,7 +1534,7 @@ def main(argv=None):
     parser.add_argument(
         "--meteoritd-dir",
         default=None,
-        help="каталог демона-композитора meteoritd для /system/meteoritd",
+        help="каталог демона-композитора meteoritd для /system/services/meteoritd",
     )
     parser.add_argument(
         "--system-boot-file",
@@ -1767,7 +1657,8 @@ def main(argv=None):
                 if f.name == "package.stamp":
                     continue
                 rel = f.relative_to(gfx_root).as_posix()
-                graphics_files.append((rel, f.read_bytes()))
+                if rel.startswith(("include/", "src/", "lib/")):
+                    graphics_files.append((rel, f.read_bytes()))
         programs = []
         for program_path in args.program:
             path = Path(program_path)

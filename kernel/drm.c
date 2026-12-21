@@ -33,6 +33,59 @@
 
 #define DRM_RPC_TIMEOUT_TICKS 3000u
 #define DRM_RPC_MAX_MSGS      8u
+#define DRM_MAP_MAX           64u
+
+typedef struct drm_map_entry {
+    int used;
+    int pid;
+    uint32_t virt;
+    uint32_t pages;
+} drm_map_entry_t;
+
+static drm_map_entry_t g_drm_maps[DRM_MAP_MAX];
+static uint32_t g_drm_map_next;
+
+static void drm_map_track(int pid, uint32_t virt, uint32_t pages)
+{
+    unsigned i;
+    drm_map_entry_t *slot = 0;
+
+    if (pages == 0)
+        return;
+    for (i = 0; i < DRM_MAP_MAX; i++) {
+        if (g_drm_maps[i].used && g_drm_maps[i].pid == pid &&
+            g_drm_maps[i].virt == virt) {
+            g_drm_maps[i].pages = pages;
+            return;
+        }
+        if (!g_drm_maps[i].used && !slot)
+            slot = &g_drm_maps[i];
+    }
+    if (!slot) {
+        slot = &g_drm_maps[g_drm_map_next % DRM_MAP_MAX];
+        g_drm_map_next++;
+    }
+    slot->used = 1;
+    slot->pid = pid;
+    slot->virt = virt;
+    slot->pages = pages;
+}
+
+static int drm_map_untrack(int pid, uint32_t virt)
+{
+    unsigned i;
+
+    for (i = 0; i < DRM_MAP_MAX; i++) {
+        if (g_drm_maps[i].used && g_drm_maps[i].pid == pid &&
+            g_drm_maps[i].virt == virt) {
+            uint32_t pages = g_drm_maps[i].pages;
+            g_drm_maps[i].used = 0;
+            g_drm_maps[i].pages = 0;
+            return (int)pages;
+        }
+    }
+    return 0;
+}
 
 static uint32_t g_drm_seq = 1u;
 static int g_drm_ready;
@@ -357,6 +410,7 @@ int drm_kms_fb_map(uint32_t card, uint32_t id, uint32_t *virt_out)
     phys = (uint64_t)fi.phys_lo | ((uint64_t)fi.phys_hi << 32);
     if (proc_user_map_phys_current(phys, fi.size, &virt) != 0)
         return -1;
+    drm_map_track(proc_current_pid(), virt, (fi.size + 4095u) / 4096u);
     *virt_out = virt;
     return 0;
 }
@@ -364,15 +418,25 @@ int drm_kms_fb_map(uint32_t card, uint32_t id, uint32_t *virt_out)
 int drm_kms_fb_unmap(uint32_t card, uint32_t id, uint32_t virt)
 {
     struct sys_drm_fb_info fi;
-    uint32_t pages;
+    int pid = proc_current_pid();
+    uint32_t pages = 0;
 
     if (card != 0 || virt == 0 || !drm_kms_ready())
         return -1;
-    if (!drm_kms_fb_info(card, id, &fi) || fi.size == 0)
+    /* После modeset таблица FB в drm-kms сбрасывается, и старый id может
+     * уже не существовать. Используем сохранённый размер маппинга, чтобы
+     * не терять адресное пространство процесса. */
+    if (drm_kms_fb_info(card, id, &fi) && fi.size > 0)
+        pages = (fi.size + 4095u) / 4096u;
+    if (pages == 0) {
+        int tracked = drm_map_untrack(pid, virt);
+        pages = tracked > 0 ? (uint32_t)tracked : 0u;
+    } else {
+        (void)drm_map_untrack(pid, virt);
+    }
+    if (pages == 0)
         return -1;
-    pages = (fi.size + 4095u) / 4096u;
-    return proc_user_unmap_shared(proc_current_pid(), virt, pages) == 0
-               ? 0 : -1;
+    return proc_user_unmap_shared(pid, virt, pages) == 0 ? 0 : -1;
 }
 
 int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)

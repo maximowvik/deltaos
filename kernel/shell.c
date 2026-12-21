@@ -6,6 +6,7 @@
 #include "drivers/video/vga.h"
 #include "drivers/video/font.h"
 #include "drivers/system/power.h"
+#include "shutdown.h"
 #include "drivers/acpi/acpi.h"
 #include "drivers/rtc/rtc.h"
 #include "printk.h"
@@ -27,6 +28,7 @@
 #include "drivers/usb/usb.h"
 #include "syscall.h"
 #include "drm.h"
+#include "drm_lease.h"
 #include "meteorit_perf.h"
 #include "driverpkg.h"
 #include "ipc.h"
@@ -281,7 +283,7 @@ static void shell_help(void) {
     dbg_print("  mkfs [-t fat32|exfat|deltafs] vol - Format a volume, e.g. sdb1:\n");
     dbg_print("  date [+FORMAT]  - Show formatted RTC date and time\n");
     dbg_print("  dmesg           - Print full boot/kernel/program log\n");
-    dbg_print("  /system/delta-driver.elf [list|info|load|unload|autoload|set-resolution] - manage drivers\n");
+    dbg_print("  /system/bin/delta-driver.elf [list|info|load|unload|autoload|set-resolution] - manage drivers\n");
     dbg_print("  set-resolution WxH [bpp] - change screen resolution through DRM driver\n");
     dbg_print("  /programs/debug/testmenu.elf [test] - tests, diagnostics and info tools\n");
     dbg_print("  power off|reboot|sleep - Power management\n");
@@ -1458,6 +1460,14 @@ static void shell_set_resolution(const char *arg)
     req.width = w;
     req.height = h;
     req.bpp = bpp;
+    {
+        struct sys_drm_lease_info li;
+        if (drm_lease_info(&li) && !drm_lease_check(proc_current_pid())) {
+            out("SET-RESOLUTION: denied: display owned by meteoritd\n",
+                VGA_LIGHTRED);
+            return;
+        }
+    }
     if (drm_kms_set_mode(0, &req) != 0) {
         ksnprintf(line, sizeof(line),
                   "SET-RESOLUTION: failed %ux%ux%u (driver not initialized or mode unsupported)\n",
@@ -1541,7 +1551,7 @@ static void shell_execute(const char* cmd) {
         return;
     }
     if (str_eq(tok, "delta-driver") || str_eq(tok, "delta-driver.elf")) {
-        const char *path = "/system/delta-driver.elf";
+        const char *path = "/system/bin/delta-driver.elf";
         unsigned n = 0;
         while (path[n]) { alias_norm[n] = path[n]; n++; }
         if (*rest) {
@@ -1615,11 +1625,10 @@ static void shell_execute(const char* cmd) {
         shell_date(cmd + 5);
     } else if (str_eq(cmd, "power off")) {
         out("Powering off...\n", VGA_YELLOW);
-        acpi_poweroff();
-        hw_poweroff();
+        kernel_poweroff();
     } else if (str_eq(cmd, "power reboot")) {
         out("Rebooting...\n", VGA_YELLOW);
-        acpi_reboot();
+        kernel_reboot();
     } else if (str_eq(cmd, "power sleep")) {
         out("Sleep (S3) is not supported yet. System stays on.\n", VGA_YELLOW);
     } else if (str_eq(cmd, "clear")) {
@@ -1779,7 +1788,7 @@ int shell_run_command(const char *cmd) {
     return 0;
 }
 
-/* Fallback in-kernel shell loop, used only when /system/shell.elf cannot
+/* Fallback in-kernel shell loop, used only when /system/bin/shell.elf cannot
  * be loaded (e.g. a CD-only boot whose ISO carries no programs). */
 void shell_main(void) {
     shell_boot();

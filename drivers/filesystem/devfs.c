@@ -24,7 +24,7 @@
 #define DEVFS_SPEC_ZERO     2u
 #define DEVFS_SPEC_INPUT    3u
 #define DEVFS_NODE_MAX      16u
-#define DEVFS_RAM_MAX       4u
+#define DEVFS_RAM_MAX       2u
 #define DEVFS_RAM_BYTES     (DELTA_BLOCKDEV_RAM_MAX_SECTORS * BLOCK_SECTOR_SIZE)
 
 typedef struct devfs_fd {

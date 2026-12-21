@@ -78,8 +78,12 @@ def scenario(directory):
               f"ls on the boot drive must show system/programs, got {out!r}")
         out = guest.type_command("ls /system")
         for name in (b"[dir]  boot\n", b"[file] KERNEL.BIN\n",
-                     b"[file] shell.elf\n", b"[dir]  drivers\n"):
+                     b"[dir]  bin\n", b"[dir]  lib\n", b"[dir]  services\n",
+                     b"[dir]  include\n", b"[dir]  src\n", b"[dir]  drivers\n"):
             check(name in out, f"ls /system missing {name!r}: {out!r}")
+        out = guest.type_command("ls /system/bin")
+        check(b"[file] shell.elf\n" in out,
+              f"ls /system/bin missing shell.elf: {out!r}")
         out = guest.type_command("ls /system/boot")
         check(b"[file] BOOT.BIN\n" in out,
               f"ls /system/boot missing BOOT.BIN: {out!r}")
@@ -120,8 +124,10 @@ def scenario(directory):
             process.kill()
             process.wait(timeout=5)
 
-    listing = run_image_tool("mdir", "-i", f"{boot}@@1048576", "::NEWDIR")
-    check("NOTE" in listing and "TXT" in listing,
+    listing = subprocess.run(
+        [str(build / "exfatfs"), "ls", str(boot), str(1048576), "/NEWDIR"],
+        check=True, capture_output=True, text=True).stdout
+    check("NOTE.TXT" in listing,
           f"NOTE.TXT not persisted on the boot image:\n{listing}")
     listing = run_image_tool("mdir", "-i", str(data), "::TEST")
     check("SECOND" in listing and "TXT" in listing,

@@ -7,7 +7,7 @@
 ## Boot-самотестирование
 
 `kernel/kernel.c` (`boot_selftest_run()`) выполняет проверки подсистем загрузки
-до переключения в VBE-графику и до запуска `/system/shell.elf` (в BIOS-ветке —
+до переключения в VBE-графику и до запуска `/system/bin/shell.elf` (в BIOS-ветке —
 в монохромном VGA-тексте 80×25; вывод дублируется в COM1). Список этапов —
 `boot_stages`; для каждого проверяется реальная готовность подсистемы
 (память: выделение/освобождение и запись-чтение двух страниц; paging:
@@ -31,7 +31,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 
 - [UEFI bootloader](1.1.2-uefi-bootloader.md) — `boot/efi/main.c`,
   `efi.h`, `pm32.S`; загрузка `/system/KERNEL.BIN` из ESP, GOP, ExitBootServices.
-- [Legacy BIOS bootloader](1.1.2-legacy-bootloader.md) — MBR→VBR→FAT32
+- [Legacy BIOS bootloader](1.1.2-legacy-bootloader.md) — MBR→VBR→exFAT
   и El Torito ISO; текстовый старт 80×25 (`boot/vbe.asm`), переключение
   в VBE 1280×1024 (fallback 1024×768) в ядре (`kernel/vbe.c`, `kernel/vbe_tramp.asm`),
   E820/RSDP (`boot/biosinfo.asm`).
@@ -361,7 +361,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 ## Управление драйверами (пункт 2.4)
 
 - [Управление драйверами](2.4-driver-manager.md) —
-  `/system/delta-driver.elf` (`programs/delta-driver/main.c`): команды
+  `/system/bin/delta-driver.elf` (`programs/delta-driver/main.c`): команды
   `list/info/load/unload/autoload/enable/disable`; политика
   `/etc/drivers.conf` и проверка наличия оборудования `SYS_HW_MATCH`;
   пакеты без подходящего устройства не загружаются; syscalls
@@ -433,7 +433,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `proc_find_free_block` для маппинга крупных буферов; QEMU-тест
   `make test-wayland-qemu`.
 
-## Input (пункт 4.3) и пакет композитора `/system/compositor`
+## Input (пункт 4.3) и пакет композитора `/system/services/compositor`
 
 - [Устройства ввода](4.3.1-input-devices.md) — `kernel/input.{h,c}`:
   evdev-события `struct sys_input_event`, устройства
@@ -447,11 +447,11 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   IME на dead-key compose, UTF-8, маршрутизация `key → text → pointer →
   touch` с независимыми раскладками/IME по seat-ам (до 4), focus-клиент
   на seat; host-тест `make test-dinput` (91 проверка).
-- [Композитор и `/system/compositor`](4.3-compositor.md) —
-  `/system/compositor/compositor.elf`, `compositor.dsys` (JSON-манифест
+- [Композитор и `/system/services/compositor`](4.3-compositor.md) —
+  `/system/services/compositor/compositor.elf`, `compositor.dsys` (JSON-манифест
   `dsys_parse`: format/abi/name/version/binary/elf/type/ring/deps) и
   `compositor.drv` (user-space драйвер через `driver_entry`, загрузка
-  через usrdrv); `programs/compositor/main.c`, `drivers/system/compositor/`,
+  через usrdrv); `programs/compositor/main.c`, `drivers/system/services/compositor/`,
   `programs/common/dsys.{h,c}`, `tools/install_compositor.sh` и
   `tools/make_iso.py --compositor-dir`; host-тест `make test-dsys` и
   QEMU-тест `make test-input-evdev-qemu`.
@@ -520,7 +520,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `SYS_MOUSE_STATE`, новые сисколлы `SYS_READ_DIR`/`SYS_GET_CWD`;
   тест `make test-mc-qemu`.
 - **Shell как отдельная программа** — интерактивная оболочка вынесена в
-  `/system/shell.elf` и запускается ядром при старте как pid 1
+  `/system/bin/shell.elf` и запускается ядром при старте как pid 1
   (`proc_start_init_elf`); prompt/редактирование/история и запуск команд в
   пользовательской программе, привилегированные команды — через
   `SYS_SHELL_INIT`/`SYS_SHELL_CMD` (`kernel/shell.c`). PS/2-мышь поддерживает
@@ -576,7 +576,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 
 | Цель Makefile | Файл теста | Что проверяет |
 |---|---|---|
-| `make test-boot` | `tests/test_boot_fat32_qemu.py` | FAT32: фрагментированные файлы, многокластерный корень |
+| `make test-boot` | `tests/test_boot_fat32_qemu.py` | BIOS-HDD: загрузка exFAT-образа |
 | `make test-iso` | `tests/test_iso_qemu.py` | ISO/El Torito грузится с CD до shell; Joliet, `/programs` и `/programs/debug`, запуск `deltafstest.elf` и `posixtest.elf` с read-only CD (CD-only и CD+пустой HDD) |
 | `make test-legacy` | `tests/test_legacy_qemu.py` | порядок маркеров `GMAPKC` на HDD- и ISO-путях (E820+RSDP) |
 | `make test-uefi` | `tests/test_uefi_qemu.py` | маркеры `UFGXPKC`, GOP-консоль, GPT-диск по AHCI/SATA и загрузка UEFI ISO с SATA CD (`/programs`, `deltafstest.elf`) |
@@ -617,7 +617,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-wayland-qemu` | `tests/test_wayland_qemu.py` | QEMU: `./testmenu.elf waylandtest` ×2 (SHM/DRM, xdg_shell, decorations, input, gtk_shell) и `drmtest wmrestore` |
 | `make test-dinput` | `tests/test_dinput.c` | host: keymap EN/RU, Shift/Caps, Ctrl+Shift, IME dead keys, UTF-8, маршрутизация и два seat-а (91 checks) |
 | `make test-dsys` | `tests/test_dsys.c` | host: разбор `.dsys` (валидный/ошибочные поля, реальный `compositor.dsys`) (26 checks) |
-| `make test-input-evdev-qemu` | `tests/test_input_evdev_qemu.py` | QEMU: `/system/compositor` (`.elf/.dsys/.drv`), `compositor.elf`/`driver`, `testmenu.elf evdevtest` (evdev/touch/devfs/seat1/клавиатура) |
+| `make test-input-evdev-qemu` | `tests/test_input_evdev_qemu.py` | QEMU: `/system/services/compositor` (`.elf/.dsys/.drv`), `compositor.elf`/`driver`, `testmenu.elf evdevtest` (evdev/touch/devfs/seat1/клавиатура) |
 | `make test-vfs` | `tests/vfs_host_test.c` | host (FAT16/FAT32): VFS stat/list, типы объектов, `object_info_t`, тома, монтирования, `/dev`-фикстура |
 | `make test-vfs-qemu` | `tests/test_vfs_qemu.py` | QEMU: `/programs/debug/testmenu.elf vfstest` (`delta_stat`/`delta_get_type`), `proc` и `./testmenu.elf schedtest` |
 | `make test-deltafs` | `tests/deltafs_host_test.c` | host: superblock, inode table, CoW on/off, журнал/replay, VFS-адаптер DeltaFS, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями/cwd/рекурсия (279 checks) |

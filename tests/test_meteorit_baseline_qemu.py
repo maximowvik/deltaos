@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Этап 0 Meteorit: baseline METEORIT_PERF и проверка usrdrv restart.
 
-Тест собирает образ, подменяет /system/shell.elf на
+Тест собирает образ, подменяет /system/bin/shell.elf на
 /programs/meteorit-baseline-test.elf и проверяет COM1-логи QEMU/VirtualBox:
 METEORIT_PERF (surf_commit, compose, mmio_copy, page_flip), FPS/кадр,
 driver_init выбранного видеодрайвера и отсутствие паники при рестарте usrdrv.
@@ -34,12 +34,15 @@ def check(condition, message):
 def install_test_session(disk):
     elf = ROOT / "programs" / "meteorit-baseline-test.elf"
     check(elf.is_file(), f"test program missing: {elf}")
+    tool = Path(disk).parent / "exfatfs"
+    if not tool.is_file():
+        tool = Path(disk).parent / "build" / "exfatfs"
     result = subprocess.run(
-        ["mcopy", "-o", "-i", f"{disk}@@{DISK_FAT_OFFSET}", str(elf),
-         "::system/shell.elf"], cwd=ROOT, stdin=subprocess.DEVNULL,
+        [str(tool), "put", str(disk), str(DISK_FAT_OFFSET), str(elf),
+         "/system/bin/shell.elf"], cwd=ROOT, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         timeout=60 * SCALE)
-    check(result.returncode == 0, f"mcopy failed: {result.stdout}")
+    check(result.returncode == 0, f"exfatfs put failed: {result.stdout}")
 
 
 def parse_perf(data):

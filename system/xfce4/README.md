@@ -4,5 +4,5 @@
 Пакет `xfce4-goodies` намеренно не подключается.
 
 Код графической сессии Xfce4 временно удалён из репозитория и образа;
-сессия запускает `/system/shell.elf`. Полный перенос Xfce4/GTK4 на
+сессия запускает `/system/bin/shell.elf`. Полный перенос Xfce4/GTK4 на
 Meteorit остаётся отдельной задачей в `Documents/DeltaOS_TODO_Meteorit.md`.

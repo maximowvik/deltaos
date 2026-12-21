@@ -1,4 +1,4 @@
-/* gltest — проверка программного OpenGL 1.1 (система /system/meteorit). */
+/* gltest — проверка программного OpenGL 1.1 (система /system/src/meteorit). */
 
 #include "libdelta.h"
 #include "GL/gl.h"

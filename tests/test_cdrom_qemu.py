@@ -100,8 +100,12 @@ def scenario_hdd_boot(directory, boot_img, iso_img):
         out = guest.type_command("ls sr0:/")
         check_iso_listing(out, "ls sr0:/")
         out = guest.type_command("ls sr0:/system")
-        for name in (b"[file] KERNEL.BIN\n", b"[file] shell.elf\n"):
+        for name in (b"[file] KERNEL.BIN\n", b"[dir]  bin\n", b"[dir]  lib\n",
+                     b"[dir]  services\n"):
             check(name in out, f"ISO /system missing {name!r}: {out!r}")
+        out = guest.type_command("ls sr0:/system/bin")
+        check(b"[file] shell.elf\n" in out,
+              f"ISO /system/bin missing shell.elf: {out!r}")
         out = guest.type_command("ls sr0:/system/boot")
         check_iso_system_boot(out, "ls sr0:/system/boot")
 
@@ -131,8 +135,12 @@ def scenario_cd_boot(directory, iso_img):
         out = guest.type_command("ls")
         check_iso_listing(out, "bare ls on CD-only boot (default drive)")
         out = guest.type_command("ls /system")
-        for name in (b"[file] KERNEL.BIN\n", b"[file] shell.elf\n"):
+        for name in (b"[file] KERNEL.BIN\n", b"[dir]  bin\n", b"[dir]  lib\n",
+                     b"[dir]  services\n"):
             check(name in out, f"CD-only /system missing {name!r}: {out!r}")
+        out = guest.type_command("ls /system/bin")
+        check(b"[file] shell.elf\n" in out,
+              f"CD-only /system/bin missing shell.elf: {out!r}")
         out = guest.type_command("ls /system/boot")
         check_iso_system_boot(out, "CD-only /system/boot")
 

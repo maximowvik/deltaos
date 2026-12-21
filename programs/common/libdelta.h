@@ -159,6 +159,8 @@ uint32_t delta_time(void);
 /* Calendar snapshot; weekday 0=Sunday. Returns 1 on success. */
 int delta_datetime(struct sys_datetime *out);
 int delta_getpid(void);
+/* Find a live user process by basename (e.g. "meteoritd.elf"); 0 if absent. */
+int delta_find_process(const char *name);
 int delta_getppid(void);
 int delta_setpgid(int pid, int pgid);
 int delta_getpgid(int pid);

@@ -19,8 +19,8 @@
 #include <stdint.h>
 
 /* Scratch area for the raw file, well clear of the program area. */
-#define ELF_FILE_BUF    ((void *)(uintptr_t)0x1000000u)
-#define ELF_FILE_CAP    0x200000u /* 2 MiB */
+#define ELF_FILE_BUF    ((void *)(uintptr_t)ELF_SCRATCH_BASE)
+#define ELF_FILE_CAP    ELF_SCRATCH_SIZE /* 2 MiB */
 
 /* Command-line tail forwarded to the user program (the shell parses the
  * "<program.elf> <args>" line). The args are stored per process in
@@ -37,9 +37,9 @@ const char *elf_get_prog_args(void)
 
 void elf_reserve_memory(void)
 {
-    /* Keep kernel frames out of the user VA window (0x400000..0xFFFFFF) so
+    /* Keep kernel frames out of the user VA window (0x400000..0x1FFFFFF) so
      * identity accesses to physical frames never alias user virtual pages. */
-    physmem_reserve(0x400000u, 0x1000000u);
+    physmem_reserve(0x400000u, 0x2000000u);
     physmem_reserve((uint64_t)(uintptr_t)ELF_FILE_BUF,
                     (uint64_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
     /* Временные загрузочные таблицы, GDT и переходник (boot/longmode.asm,

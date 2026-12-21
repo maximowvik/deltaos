@@ -5,7 +5,7 @@
 
 /* kernel/drv_ipc.h — IPC-доступ к запущенному серверу delta-driver.
  * Клиент (shell) отправляет команду в почтовый ящик процесса
- * /system/delta-driver.elf; сервер отвечает текстом чанками. */
+ * /system/bin/delta-driver.elf; сервер отвечает текстом чанками. */
 
 #define DRV_IPC_REQ_TYPE       0x44525651u
 #define DRV_IPC_RESP_TYPE      0x44525652u

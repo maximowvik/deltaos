@@ -1135,6 +1135,39 @@ void sched_yield(void)
 #endif
 }
 
+int sched_terminate_task(int task_id)
+{
+    uint32_t flags;
+    int slot;
+    sched_task_t *t;
+    int cpu;
+
+    if (!g_initialized || task_id < 1 || task_id > SCHED_MAX_TASKS)
+        return -1;
+    slot = task_id - 1;
+    if (slot == 0)
+        return -1;
+    flags = irq_save();
+    t = &g_tasks[slot];
+    if (t->state == SCHED_STATE_FREE) {
+        irq_restore(flags);
+        return -1;
+    }
+    for (cpu = 0; cpu < g_cpu_count; cpu++) {
+        if (sched_cpu_valid(cpu) && g_cpus[cpu].current == slot) {
+            irq_restore(flags);
+            return -1; /* current task must exit itself */
+        }
+    }
+    if (g_in_queue[slot])
+        sched_ready_remove(slot);
+    t->state = SCHED_STATE_TERMINATED;
+    t->vm_space = 0;
+    t->page_dir = 0;
+    irq_restore(flags);
+    return 0;
+}
+
 void sched_exit_current(void)
 {
     uint32_t flags = irq_save();

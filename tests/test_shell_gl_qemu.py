@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless QEMU test for the OpenGL-rendered interactive shell.
 
-Verifies that /system/shell.elf draws the console through the DRM/OpenGL
+Verifies that /system/bin/shell.elf draws the console through the DRM/OpenGL
 renderer from the kernel text snapshot:
   * the status bar comes from the GL renderer and still has both labels;
   * command output is rasterised as GL glyphs into the DRM framebuffer;

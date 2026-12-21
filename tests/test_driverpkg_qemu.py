@@ -6,7 +6,7 @@ Scenarios:
     built-in kernel drivers only;
   * valid package: qemu-vga + okdrv (разрешён в /etc/drivers.conf) loaded
     at boot; отсутствующие устройства пропускаются; okdrv виден через
-    `drivers` (count=23) и /system/delta-driver.elf;
+    `drivers` (count=23) и /system/bin/delta-driver.elf;
   * legacy package: manifest.json (без driver_manifest.json) загружается
     как fallback;
   * dependency package: depdrv (deps: [okdrv]) загружается после okdrv,
@@ -79,26 +79,22 @@ def stop_vm(process, qmp, log):
         log.close()
 
 
+def exfatfs_tool(image):
+    return Path(image).parent / "build" / "exfatfs"
+
+
 def clear_system_drivers(image):
-    subprocess.run(["mdeltree", "-i", f"{image}@@{PART_OFFSET}",
-                    "::system/drivers"], check=False,
+    subprocess.run([str(exfatfs_tool(image)), "rmrf", str(image),
+                    str(PART_OFFSET), "/system/drivers"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def inject_package(image, name, files):
-    volume = f"{image}@@{PART_OFFSET}"
-    subprocess.run(["mmd", "-i", volume, "::system"],
-                   check=False, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
-    subprocess.run(["mmd", "-i", volume, "::system/drivers"],
-                   check=False, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
-    subprocess.run(["mmd", "-i", volume, f"::system/drivers/{name}"],
-                   check=False, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
+    tool = str(exfatfs_tool(image))
     for src, dst in files:
-        subprocess.run(["mcopy", "-i", volume, str(src),
-                        f"::system/drivers/{name}/{dst}"], check=True)
+        subprocess.run([tool, "put", str(image), str(PART_OFFSET), str(src),
+                        f"/system/drivers/{name}/{dst}"], check=True,
+                       stdout=subprocess.DEVNULL)
 
 
 def package_files(directory):
@@ -107,18 +103,15 @@ def package_files(directory):
 
 
 def inject_drivers_conf(image, extra_lines):
-    volume = f"{image}@@{PART_OFFSET}"
     conf = ROOT / "etc" / "drivers.conf"
     text = conf.read_text(encoding="utf-8") if conf.exists() else ""
     if extra_lines:
         text += "\n# test packages\n" + "\n".join(extra_lines) + "\n"
     tmp = Path(image).with_suffix(".drivers.conf")
     tmp.write_text(text, encoding="utf-8")
-    subprocess.run(["mmd", "-i", volume, "::etc"],
-                   check=False, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
-    subprocess.run(["mcopy", "-o", "-i", volume, str(tmp),
-                    "::etc/drivers.conf"], check=True)
+    subprocess.run([str(exfatfs_tool(image)), "put", str(image), str(PART_OFFSET),
+                    str(tmp), "/etc/drivers.conf"], check=True,
+                   stdout=subprocess.DEVNULL)
 
 
 def scenario_empty(directory, base):
@@ -135,10 +128,10 @@ def scenario_empty(directory, base):
               f"built-in shell fallback message missing: {out!r}")
         out = guest.type_command("help")
         check(b"drivers" in out, f"built-in shell not functional: {out!r}")
-        out = guest.type_command("ls /system")
+        out = guest.type_command("ls /system/bin")
         check(b"delta-driver.elf" in out.lower(),
-              f"/system/delta-driver.elf missing: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf list")
+              f"/system/bin/delta-driver.elf missing: {out!r}")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG count=0" in out,
               f"delta-driver list mismatch with empty packages: {out!r}")
         print("PASS: empty /system/drivers -> built-in shell with kernel drivers",
@@ -179,41 +172,41 @@ def scenario_valid(directory, base, pkgs):
               f"absent sb16 must not be loaded: {out!r}")
         check(b"conf=okdrv.conf" in out,
               f"manifest conf not reported: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out,
               f"delta-driver list missing okdrv: {out!r}")
         check(b"PKG qemu-vga 1.0.0 type=2 state=RUNNING" in out,
               f"delta-driver list missing qemu-vga: {out!r}")
         check(b"PKG qemu-ac97 1.0.0 type=3 state=STOPPED" in out,
               f"delta-driver list should show qemu-ac97 stopped: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf load es1371")
+        out = guest.type_command("/system/bin/delta-driver.elf load es1371")
         check(b"device not present" in out and b"state=STOPPED" not in out,
               f"delta-driver load must skip absent device: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf info okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf info okdrv")
         check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
               b"path=/system/drivers/okdrv/okdrv.drv" in out and
               b"autoload=yes" in out,
               f"delta-driver info mismatch: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf unload okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf unload okdrv")
         check(b"PKG unloaded: okdrv" in out,
               f"delta-driver unload failed: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG okdrv 1.0.0 type=4 state=STOPPED" in out,
               f"okdrv should be stopped after unload: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf load okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf load okdrv")
         check(b"PKG loaded: okdrv" in out,
               f"delta-driver reload failed: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf disable okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf disable okdrv")
         check(b"autoload disabled" in out,
               f"delta-driver disable failed: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
               b"autoload=no" in out,
               f"disable was not reflected in list/config: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf enable okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf enable okdrv")
         check(b"autoload enabled" in out,
               f"delta-driver enable failed: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
               b"autoload=yes" in out,
               f"enable was not reflected in list/config: {out!r}")
@@ -249,22 +242,22 @@ def scenario_dependency(directory, base, pkgs):
         check(b"okdrv 1.0.0 type=4 state=RUNNING" in out and
               b"depdrv 1.0.0 type=0 state=RUNNING" in out,
               f"dependency packages not running: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf info depdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf info depdrv")
         check(b"deps=okdrv" in out,
               f"deps not reported by info: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf unload okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf unload okdrv")
         check(b"PKG unload failed: okdrv" in out,
               f"running dependency should block unload: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf unload depdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf unload depdrv")
         check(b"PKG unloaded: depdrv" in out,
               f"depdrv unload failed: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf unload okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf unload okdrv")
         check(b"PKG unloaded: okdrv" in out,
               f"okdrv unload failed after depdrv: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf load depdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf load depdrv")
         check(b"PKG loaded: depdrv" in out,
               f"manual depdrv load failed: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out and
               b"PKG depdrv 1.0.0 type=0 state=RUNNING" in out,
               f"manual load did not load dependency: {out!r}")
@@ -291,14 +284,14 @@ def scenario_hotplug(directory, base, pkgs):
                   f"hotplug watcher missing in serial: {data[-1200:]!r}")
             time.sleep(0.05)
             data = serial.read_bytes()
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG okdrv 1.0.0 type=4 state=STOPPED" in out,
               f"manual okdrv must stay stopped at boot: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf enable okdrv")
+        out = guest.type_command("/system/bin/delta-driver.elf enable okdrv")
         check(b"autoload enabled" in out,
               f"hotplug enable failed: {out!r}")
-        out = guest.type_command("/system/delta-driver.elf hotplug --once")
-        out_list = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf hotplug --once")
+        out_list = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG okdrv 1.0.0 type=4 state=RUNNING" in out_list,
               f"hotplug-loaded driver not running: {out!r} / {out_list!r}")
         if b"DELTA-HOTPLUG: loaded okdrv" in out:

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""QEMU test for TODO 4.3: evdev input layer and /system/compositor.
+"""QEMU test for TODO 4.3: evdev input layer and /system/services/compositor.
 
 Checks:
-  * /system/compositor contains compositor.elf, compositor.drv, compositor.dsys;
+  * /system/services/compositor contains compositor.elf, compositor.drv, compositor.dsys;
   * /dev/input exposes event0 (keyboard), event1 (pointer), event2 (touch);
   * compositor.elf parses .dsys, initializes Wayland/DRM backend, input
     devices/seats, and loads/unloads compositor.drv as a user-space driver;
@@ -81,12 +81,12 @@ def run(directory):
             guest = T.Guest(qmp, serial, process, directory)
             guest.wait_for(PROMPT, seconds=90)
 
-            out = guest.type_command("ls /system/compositor")
+            out = guest.type_command("ls /system/services/compositor")
             for name in (b"compositor.elf", b"compositor.drv",
                          b"compositor.dsys"):
                 check(name in out,
-                      f"/system/compositor lacks {name!r}: {out!r}")
-            out = guest.type_command("/system/compositor/compositor.elf")
+                      f"/system/services/compositor lacks {name!r}: {out!r}")
+            out = guest.type_command("/system/services/compositor/compositor.elf")
             check(b"COMPOSITOR: dsys name=compositor ver=1.0.0 "
                   b"elf=compositor.elf drv=compositor.drv abi=1" in out,
                   f"compositor dsys output mismatch: {out!r}")
@@ -94,7 +94,7 @@ def run(directory):
                   b"seats=1" in out,
                   f"compositor init failed: {out!r}")
 
-            out = guest.type_command("/system/compositor/compositor.elf driver")
+            out = guest.type_command("/system/services/compositor/compositor.elf driver")
             check(b"COMPOSITOR DRIVER: state=RUNNING" in out,
                   f"compositor driver did not start: {out!r}")
             check(b"COMPOSITOR DRIVER: unload=0" in out,

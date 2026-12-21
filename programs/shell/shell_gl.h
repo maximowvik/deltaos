@@ -3,6 +3,9 @@
 
 int shgl_init(void);
 int shgl_active(void);
+int shgl_is_suspended(void);
+int shgl_set_resolution(unsigned width, unsigned height, unsigned bpp);
+int shgl_can_resume_after_external(void);
 void shgl_invalidate(void);
 void shgl_suspend(void);
 void shgl_resume(void);

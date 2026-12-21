@@ -1,3 +1,3 @@
 level=default
 session=1
-exec=/system/shell.elf
+exec=/system/bin/shell.elf

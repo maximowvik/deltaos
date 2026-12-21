@@ -579,16 +579,16 @@ static int boot_probe_drivers(void)
     {
         uint32_t fsize = 0;
         int is_dir = 0;
-        if (fs_stat_path("/system/delta-driver.elf", &fsize, &is_dir) &&
+        if (fs_stat_path("/system/bin/delta-driver.elf", &fsize, &is_dir) &&
             !is_dir) {
             elf_set_prog_args("autoload");
-            if (elf_load_and_run("/system/delta-driver.elf",
+            if (elf_load_and_run("/system/bin/delta-driver.elf",
                                  fs_get_cur_drive()) != 0)
                 klog_print(KLOG_WARNING,
                            "[delta-driver] autoload did not complete\n");
             {
                 int hpid = proc_spawn_elf_from(PROC_PID_INIT,
-                                               "/system/delta-driver.elf",
+                                               "/system/bin/delta-driver.elf",
                                                DRV_PKG_HOTPLUG_ARG);
                 if (hpid > 0)
                     klog_print(KLOG_INFO,
@@ -1029,21 +1029,21 @@ int main(void)
     drm_lease_boot_close(); /* ранняя консоль/загрузчик больше не владеют DRM */
 
     /* The interactive shell is a separate user-space program (programs/
-     * /system/shell.elf). Run it as the init process (pid 1) on the boot
+     * /system/bin/shell.elf). Run it as the init process (pid 1) on the boot
      * task so process/scheduler semantics stay the same as before. */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'S'), "Nd"((uint16_t)0xE9));
     {
         uint32_t isz = 0;
         int idir = 0;
-        if (fs_stat_path("/system/deltainit.elf", &isz, &idir) && !idir) {
-            if (proc_start_init_elf("/system/deltainit.elf") != 0)
+        if (fs_stat_path("/system/bin/deltainit.elf", &isz, &idir) && !idir) {
+            if (proc_start_init_elf("/system/bin/deltainit.elf") != 0)
                 klog_print(KLOG_WARNING,
                            "[init] deltainit.elf failed to start; falling back\n");
         }
     }
-    if (proc_start_init_elf("/system/shell.elf") != 0) {
+    if (proc_start_init_elf("/system/bin/shell.elf") != 0) {
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));
-        /* Media without /system/shell.elf (e.g. a CD-only boot): fall back to the
+        /* Media without /system/bin/shell.elf (e.g. a CD-only boot): fall back to the
          * built-in shell so the system stays usable. */
         shell_main(); /* does not return */
     }

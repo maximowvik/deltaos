@@ -153,7 +153,7 @@ void meteorit_perf_record(int op, uint64_t start_us, uint64_t bytes)
     if (dur > s->max_us)
         s->max_us = dur;
     s->bytes += bytes;
-    if (s->count <= 8ull || (s->count % 60ull) == 0ull)
+    if (s->count <= 8ull)
         perf_emit_event(op, dur, bytes, s->count);
 }
 
@@ -173,7 +173,7 @@ void meteorit_perf_frame(uint64_t start_us)
         g_fps_x100 = ((g_frames - 1ull) * 1000000ull * 100ull) / span;
     }
     g_last_frame_us = now;
-    if (g_frames <= 4ull || (g_frames % 60ull) == 0ull) {
+    if (g_frames <= 4ull) {
         ksnprintf(line, sizeof(line),
                   "METEORIT_PERF op=frame seq=%llu frame_us=%llu "
                   "fps_x100=%llu\n",
@@ -191,6 +191,8 @@ void meteorit_perf_driver_event(const char *driver, const char *event,
     const char *d = driver ? driver : "unknown";
     const char *e = event ? event : "event";
 
+    static int frame_done_logs;
+
     g_driver_events++;
     if (e[0] == 'r' && e[1] == 'e' && e[2] == 's' && e[3] == 't' &&
         e[4] == 'a' && e[5] == 'r' && e[6] == 't' && e[7] == '\0')
@@ -198,6 +200,16 @@ void meteorit_perf_driver_event(const char *driver, const char *event,
     if (e[0] == 'c' && e[1] == 'r' && e[2] == 'a' && e[3] == 's' &&
         e[4] == 'h' && e[5] == '\0')
         g_usrdrv_crashes++;
+    /* frame_done приходит на каждый page flip; COM1-печать в этот момент
+     * блокирует композитор и вызывает задержки кадров/ввода. Логируем
+     * только первые несколько событий, для остальных работает счётчик. */
+    if (e[0] == 'f' && e[1] == 'r' && e[2] == 'a' && e[3] == 'm' &&
+        e[4] == 'e' && e[5] == '_' && e[6] == 'd' && e[7] == 'o' &&
+        e[8] == 'n' && e[9] == 'e' && e[10] == '\0') {
+        if (frame_done_logs >= 4)
+            return;
+        frame_done_logs++;
+    }
     ksnprintf(line, sizeof(line),
               "METEORIT_PERF op=driver_event driver=%s event=%s status=%d "
               "crashes=%llu restarts=%llu\n",

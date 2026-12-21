@@ -80,6 +80,8 @@ const char *proc_get_prog_args(int pid);
 /* Table inspection. */
 int proc_count(void);
 const process_t *proc_find(int pid);
+/* Find a live user process by basename (case-insensitive, optional leading path). */
+int proc_find_by_name(const char *name);
 const process_t *proc_at(int slot);
 const char *proc_state_name(proc_state_t state);
 int proc_task_id(int pid);
@@ -130,6 +132,8 @@ int proc_spawn_elf_driver(int parent_pid, const char *path, unsigned drive,
 /* Reap a zombie process regardless of its parent. Returns pid, 0 when
  * the process is still alive, or -1 when unknown. */
 int proc_reap_pid(int pid, int *status_out);
+/* Terminate all processes except keep_pid (best effort for shutdown). */
+int proc_shutdown_all(int keep_pid);
 /* 1-based usrdrv id of the process, or 0 for an ordinary process. */
 int proc_driver_id(int pid);
 /* Logical ring class of the process (0 kernel, 1 system, 2 service, 3 user). */

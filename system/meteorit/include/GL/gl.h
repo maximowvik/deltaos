@@ -2,7 +2,7 @@
 #define DELTA_GL_H
 
 /* DeltaOS OpenGL 1.1-compatible core API (software implementation).
- * Все функции реализованы в /system/meteorit/lib/libGL.a (исходник
+ * Все функции реализованы в /system/lib/libGL.dlib (исходник
  * system/meteorit/src/dgl.c). Платформенная обвязка (создание контекста
  * и привязка к DRM/framebuffer) — в GL/dgl.h. */
 

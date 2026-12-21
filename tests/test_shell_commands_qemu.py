@@ -75,7 +75,7 @@ def run(directory):
                   f"acpi info should be removed: {out!r}")
 
             out = guest.type_command("lsblk")
-            check(b"sda1" in out and b"FAT32" in out,
+            check(b"sda1" in out and b"exFAT" in out,
                   f"lsblk output is incomplete: {out!r}")
 
             out = guest.type_command("lsusb")
@@ -118,7 +118,8 @@ def run(directory):
             for needle in (b"[boot] DeltaOS",
                            b"=== DeltaOS Boot Self-Test ===",
                            b"BOOT SELF-TEST: PASS",
-                           b"[prog] pid=1 start /system/shell.elf",
+                           b"[prog] pid=1 start /system/bin/deltainit.elf",
+                           b"start /system/bin/shell.elf",
                            b"[prog] pid=",
                            b"start /programs/debug/testmenu.elf",
                            b"exit name=testmenu.elf",

@@ -150,6 +150,8 @@ int sched_yield_cpu(int cpu);
 /* Cooperative yield: executes int 0x81; returns after this task is
  * scheduled again. Does not demote the yielding task. */
 void sched_yield(void);
+/* Forcibly mark a non-current task TERMINATED and remove it from READY queues. */
+int sched_terminate_task(int task_id);
 
 /* Terminate the current task and switch away (never returns). */
 void sched_exit_current(void) __attribute__((noreturn));

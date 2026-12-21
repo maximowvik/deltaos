@@ -36,6 +36,8 @@ relocated:
   cmp byte [si], 0x80
   jne .next
   mov al, [si + 4]
+  cmp al, 0x07
+  je .found
   cmp al, 0x0C
   je .found
   cmp al, 0x0B
@@ -64,14 +66,14 @@ relocated:
   jmp boot_error
 
 boot_drive db 0
-error_message db 'MBR: cannot boot FAT32 partition (BIOS EDD required)', 13, 10, 0
+error_message db 'MBR: cannot boot exFAT partition (BIOS EDD required)', 13, 10, 0
 %include "disk.asm"
 %include "print.asm"
 
 times 446 - ($ - $$) db 0
 partition_table:
   db 0x80, 0xFE, 0xFF, 0xFF       ; активный раздел, используются LBA
-  db 0x0C, 0xFE, 0xFF, 0xFF       ; FAT32 LBA
+  db 0x07, 0xFE, 0xFF, 0xFF       ; exFAT/NTFS LBA
   dd FAT32_PART_LBA, FAT32_PART_SECTORS
   times 3 * 16 db 0
   dw 0xAA55

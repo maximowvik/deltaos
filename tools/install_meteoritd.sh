@@ -1,5 +1,5 @@
 #!/bin/sh
-# Установить файлы демона-композитора (/system/meteoritd/*) в образ.
+# Установить файлы демона-композитора (/system/services/meteoritd/*) в образ.
 # Использование: tools/install_meteoritd.sh <volume-spec> <meteoritd-dir>
 set -eu
 if [ "$#" -ne 2 ]; then
@@ -19,12 +19,14 @@ ensure_dir() {
 }
 
 ensure_dir system
-ensure_dir system/meteoritd
+ensure_dir system
+ensure_dir system/services
+ensure_dir system/services/meteoritd
 if [ ! -d "$DIR" ]; then
     exit 0
 fi
 for f in "$DIR"/*; do
     [ -f "$f" ] || continue
     [ "$(basename "$f")" = "package.stamp" ] && continue
-    mcopy -o -i "$VOL" "$f" "::system/meteoritd/$(basename "$f")" </dev/null
+    mcopy -o -i "$VOL" "$f" "::system/services/meteoritd/$(basename "$f")" </dev/null
 done

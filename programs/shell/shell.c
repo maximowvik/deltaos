@@ -268,6 +268,104 @@ static void sh_insert_char(char c)
     sh_serial_char(c);
 }
 
+static int sh_starts_with_cmd(const char *cmd, const char *prefix)
+{
+    const char *p = cmd ? cmd : "";
+    while (*p == ' ' || *p == '\t') ++p;
+    while (*prefix) {
+        if (*p++ != *prefix++) return 0;
+    }
+    return *p == '\0' || *p == ' ' || *p == '\t';
+}
+
+static int sh_parse_u32(const char *s, unsigned *out)
+{
+    unsigned v = 0;
+    int digits = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    while (*s >= '0' && *s <= '9') {
+        if (v > 100000u) return 0;
+        v = v * 10u + (unsigned)(*s - '0');
+        digits++;
+        s++;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    if (!digits || *s) return 0;
+    *out = v;
+    return 1;
+}
+
+static int sh_next_arg(const char **pp, char *dst, unsigned cap)
+{
+    const char *p = *pp;
+    unsigned n = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) return 0;
+    while (*p && *p != ' ' && *p != '\t') {
+        if (n + 1u < cap) dst[n++] = *p;
+        p++;
+    }
+    dst[n] = '\0';
+    while (*p == ' ' || *p == '\t') p++;
+    *pp = p;
+    return 1;
+}
+
+static int sh_parse_resolution(const char *cmd, unsigned *w, unsigned *h,
+                               unsigned *bpp)
+{
+    const char *p = cmd ? cmd : "";
+    const char *prefix = "set-resolution";
+    char a[32], b[32], c[16];
+    char *sep = 0;
+    unsigned i;
+
+    while (*p == ' ' || *p == '\t') p++;
+    for (i = 0; prefix[i]; i++) {
+        if (p[i] != prefix[i]) return 0;
+    }
+    p += i;
+    if (*p && *p != ' ' && *p != '\t') return 0;
+    if (!sh_next_arg(&p, a, sizeof(a))) return 0;
+    *bpp = 32u;
+    for (i = 0; a[i]; i++)
+        if (a[i] == 'x' || a[i] == 'X') { sep = &a[i]; break; }
+    if (sep) {
+        *sep = '\0';
+        if (!sh_parse_u32(a, w) || !sh_parse_u32(sep + 1, h)) return 0;
+    } else {
+        if (!sh_parse_u32(a, w) || !sh_next_arg(&p, b, sizeof(b)) ||
+            !sh_parse_u32(b, h)) return 0;
+    }
+    if (sh_next_arg(&p, c, sizeof(c)) && !sh_parse_u32(c, bpp)) return 0;
+    return *w != 0 && *h != 0;
+}
+
+static void sh_append_str(char *buf, unsigned cap, unsigned *pos,
+                          const char *s)
+{
+    while (s && *s) {
+        if (*pos + 1u < cap) buf[(*pos)++] = *s;
+        s++;
+    }
+    if (cap) buf[*pos < cap ? *pos : cap - 1u] = '\0';
+}
+
+static void sh_append_u32(char *buf, unsigned cap, unsigned *pos, unsigned v)
+{
+    char tmp[12];
+    unsigned n = 0, i;
+    if (v == 0u) tmp[n++] = '0';
+    while (v && n < sizeof(tmp)) {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    for (i = 0; i < n; i++) {
+        if (*pos + 1u < cap) buf[(*pos)++] = tmp[n - 1u - i];
+    }
+    if (cap) buf[*pos < cap ? *pos : cap - 1u] = '\0';
+}
+
 static int sh_is_elf_command(const char *cmd)
 {
     unsigned n = 0;
@@ -326,18 +424,54 @@ static void sh_handle_key(int key)
         sh_serial_char('\n');
         if (cmd_overflow) {
             sh_out("Command too long; not executed.\n");
+        } else if (shgl_active() &&
+                   sh_starts_with_cmd(cmd_line, "set-resolution")) {
+            unsigned w = 0, h = 0, bpp = 32;
+            char msg[96];
+            unsigned pos = 0;
+            sh_history_add(cmd_line);
+            if (!sh_parse_resolution(cmd_line, &w, &h, &bpp)) {
+                sh_out("Usage: set-resolution WxH [bpp] | set-resolution W H [bpp]\n");
+            } else if (shgl_set_resolution(w, h, bpp) != 0) {
+                sh_append_str(msg, sizeof(msg), &pos, "SET-RESOLUTION: failed ");
+                sh_append_u32(msg, sizeof(msg), &pos, w);
+                sh_append_str(msg, sizeof(msg), &pos, "x");
+                sh_append_u32(msg, sizeof(msg), &pos, h);
+                sh_append_str(msg, sizeof(msg), &pos, "x");
+                sh_append_u32(msg, sizeof(msg), &pos, bpp);
+                sh_append_str(msg, sizeof(msg), &pos, "\n");
+                sh_out(msg);
+            } else {
+                sh_append_str(msg, sizeof(msg), &pos, "SET-RESOLUTION: ok ");
+                sh_append_u32(msg, sizeof(msg), &pos, w);
+                sh_append_str(msg, sizeof(msg), &pos, "x");
+                sh_append_u32(msg, sizeof(msg), &pos, h);
+                sh_append_str(msg, sizeof(msg), &pos, "x");
+                sh_append_u32(msg, sizeof(msg), &pos, bpp);
+                sh_append_str(msg, sizeof(msg), &pos, "\n");
+                sh_out(msg);
+            }
+            cmd_len = 0;
+            cmd_pos = 0;
+            cmd_overflow = 0;
+            cmd_history_pos = -1;
+            cmd_draft[0] = '\0';
+            sh_prompt();
+            return;
         } else {
             int gl = shgl_active();
-            int external = sh_is_elf_command(cmd_line);
             sh_history_add(cmd_line);
-            if (gl && external) shgl_suspend();
+            /* Внешние ELF-команды не забирают экран: композитор meteoritd
+             * остаётся единственным владельцем framebuffer, окно shell
+             * продолжает отображаться. */
             delta_shell_cmd(cmd_line);
             cmd_len = 0;
             cmd_pos = 0;
             cmd_overflow = 0;
             cmd_history_pos = -1;
             cmd_draft[0] = '\0';
-            if (gl && external) shgl_resume();
+            if (gl && shgl_is_suspended())
+                shgl_resume();
             sh_prompt();
             return;
         }
@@ -390,13 +524,38 @@ static void sh_handle_key(int key)
 int delta_main(unsigned drive)
 {
     int gl;
+    uint32_t last_status_ms = 0;
+    uint32_t last_resume_ms = 0;
     (void)drive;
     delta_shell_init();
     gl = shgl_init();
     sh_prompt();
 
     for (;;) {
-        if (gl) {
+        uint32_t now = delta_uptime_ms();
+        if (gl && now - last_status_ms >= 100u) {
+            int wheel_poll;
+            last_status_ms = now;
+            wheel_poll = delta_ui_poll();
+            if (gl && shgl_active() && !shgl_is_suspended() && wheel_poll)
+                shgl_scroll_add(wheel_poll);
+        }
+        if (gl && shgl_is_suspended()) {
+            int key = keyboard_poll_key();
+            int wheel = delta_ui_poll();
+            if (key) {
+                sh_handle_key(key);
+                if (gl && !shgl_is_suspended())
+                    shgl_invalidate();
+            }
+            if (wheel && gl && !shgl_is_suspended())
+                shgl_scroll_add(wheel);
+            if (now - last_resume_ms >= 250u) {
+                last_resume_ms = now;
+                if (shgl_can_resume_after_external())
+                    shgl_resume();
+            }
+        } else if (gl) {
             MeteoritEvent ev;
             while (meteorit_poll_event(&ev)) {
                 if (ev.type == METEORIT_EVENT_KEY) {
@@ -419,7 +578,7 @@ int delta_main(unsigned drive)
             if (wheel)
                 (void)delta_scroll(wheel);
         }
-        delta_yield();
+        delta_sleep(2);
     }
     return 0;
 }

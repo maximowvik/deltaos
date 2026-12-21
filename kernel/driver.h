@@ -16,5 +16,6 @@ int driver_load(const char *path_or_name);
 int driver_unload(int id);
 int driver_active(int id);
 int driver_count(void);
+int driver_shutdown_all(void);
 
 #endif /* DELTA_DRIVER_H */

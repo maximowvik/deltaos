@@ -69,8 +69,8 @@ def run(directory):
     # For a pure VGA text-mode boot, do not autoload external video drivers
     # (qemu-vga would switch the framebuffer before vbe_enter_graphics()).
     disk = build / "simple_disk.img"
-    subprocess.run(["mdeltree", "-i", f"{disk}@@1048576",
-                    "::system/drivers"], check=False,
+    subprocess.run([str(build / "exfatfs"), "rmrf", str(disk),
+                    str(1048576), "/system/drivers"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     serial = directory / "serial.log"
     qmp_path = directory / "qmp.sock"

@@ -140,3 +140,15 @@ int driver_count(void)
             n++;
     return (int)n;
 }
+
+int driver_shutdown_all(void)
+{
+    int i, n = 0;
+    for (i = 1; i <= DELTA_DRIVER_MAX; i++) {
+        if (!driver_active(i))
+            continue;
+        (void)driver_unload(i);
+        n++;
+    }
+    return n;
+}

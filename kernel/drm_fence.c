@@ -53,24 +53,38 @@ static drm_fence_slot_t *fence_find(uint32_t id)
 
 uint32_t drm_fence_create(int pid, uint32_t generation)
 {
+    drm_fence_slot_t *slot = NULL;
     unsigned i;
 
     for (i = 0; i < DRM_FENCE_MAX; i++) {
-        drm_fence_slot_t *f = &g_fences[i];
-        if (f->used)
-            continue;
-        f->used = 1;
-        f->id = i + 1u;
-        f->seq = g_fence_seq++;
-        if (g_fence_seq == 0u)
-            g_fence_seq = 1u;
-        f->generation = generation;
-        f->signaled = 0;
-        f->owner_pid = pid;
-        f->created_ticks = timer_get_ticks();
-        return f->id;
+        if (!g_fences[i].used) {
+            slot = &g_fences[i];
+            break;
+        }
     }
-    return 0u;
+    /* Все слоты заняты: освобождаем самый старый уже дождавшийся fence.
+     * Иначе длительно работающий композитор (flip на каждый кадр)
+     * исчерпывает DRM_FENCE_MAX и flip_fence начинает отказывать. */
+    if (!slot) {
+        for (i = 0; i < DRM_FENCE_MAX; i++) {
+            drm_fence_slot_t *f = &g_fences[i];
+            if (f->used && f->signaled &&
+                (!slot || f->seq < slot->seq))
+                slot = f;
+        }
+    }
+    if (!slot)
+        return 0u;
+    slot->used = 1;
+    slot->id = (uint32_t)(slot - g_fences) + 1u;
+    slot->seq = g_fence_seq++;
+    if (g_fence_seq == 0u)
+        g_fence_seq = 1u;
+    slot->generation = generation;
+    slot->signaled = 0;
+    slot->owner_pid = pid;
+    slot->created_ticks = timer_get_ticks();
+    return slot->id;
 }
 
 int drm_fence_signal(uint32_t id, uint32_t generation)

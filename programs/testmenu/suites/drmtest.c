@@ -835,6 +835,66 @@ static int run_wmrestore(void)
     return 0;
 }
 
+static int run_stress(void)
+{
+    static const unsigned modes[4][2] = {
+        { 1280u, 1024u }, { 800u, 600u },
+        { 1024u, 768u },  { 640u, 480u }
+    };
+    unsigned i, flips = 0;
+    struct sys_drm_info info;
+
+    say("DRM STRESS: start cycles=4\n");
+    for (i = 0; i < 4u; i++) {
+        struct sys_drm_fb_info fi;
+        unsigned id = 0, w = modes[i][0], h = modes[i][1];
+        volatile uint32_t *map;
+
+        if (!check(delta_drm_set_mode(0, w, h, 32) == 0,
+                   "stress: set mode") ||
+            !check(delta_drm_info(0, &info) == 1 && info.width == w &&
+                   info.height == h && info.bpp == 32u &&
+                   info.current_fb == 1u && info.fb_count == 1u,
+                   "stress: mode info") ||
+            !check(delta_drm_fb_create(0, w, h, 32, info.format, &id) == 0 &&
+                   id >= 2u &&
+                   delta_drm_fb_info(0, id, &fi) == 1,
+                   "stress: fb create"))
+            return 1;
+        map = (volatile uint32_t *)delta_drm_fb_map(0, id);
+        if (!check(map != NULL, "stress: fb map"))
+            return 1;
+        fill_fb(map, fi.width, fi.height, fi.pitch, 0x0000FF00u);
+        if (!check(map[0] == 0x0000FF00u &&
+                   map[(fi.height - 1u) * (fi.pitch / 4u) +
+                       fi.width - 1u] == 0x0000FF00u,
+                   "stress: fb fill") ||
+            !check(delta_drm_flip(0, id, 0) == 0 &&
+                   delta_drm_info(0, &info) == 1 &&
+                   info.current_fb == id, "stress: flip to fb"))
+            return 1;
+        flips++;
+        if (!check(delta_drm_flip(0, 1, 0) == 0 &&
+                   delta_drm_info(0, &info) == 1 &&
+                   info.current_fb == 1u, "stress: flip back"))
+            return 1;
+        flips++;
+        if (!check(delta_drm_fb_unmap(0, id, (void *)map) == 0 &&
+                   delta_drm_fb_destroy(0, id) == 0 &&
+                   delta_drm_info(0, &info) == 1 &&
+                   info.fb_count == 1u, "stress: fb cleanup"))
+            return 1;
+    }
+    if (!check(delta_drm_set_mode(0, 1280, 1024, 32) == 0,
+               "stress: restore mode") ||
+        !check(delta_drm_info(0, &info) == 1 && info.width == 1280u &&
+               info.height == 1024u && info.current_fb == 1u &&
+               info.fb_count == 1u, "stress: final state"))
+        return 1;
+    say_value("DRM STRESS: cycles=4 flips=", flips, " PASS\n");
+    return 0;
+}
+
 static int drmtest_lease_acquire(int *acquired)
 {
     struct sys_drm_lease_info li;
@@ -879,6 +939,8 @@ int test_drm_run(unsigned drive)
         rc = run_wmfull();
     else if (str_eq(p, "wmrestore"))
         rc = run_wmrestore();
+    else if (str_eq(p, "stress"))
+        rc = run_stress();
     else
         rc = run_full();
     if (acquired)

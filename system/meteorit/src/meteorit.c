@@ -93,7 +93,7 @@ static int mt_read_pid_file(void)
     char buf[32];
     unsigned len = 0, i;
     int pid = 0;
-    if (!fs_file_read("/system/meteoritd/pid", buf, sizeof(buf) - 1u, &len))
+    if (!fs_file_read("/system/services/meteoritd/pid", buf, sizeof(buf) - 1u, &len))
         return 0;
     buf[len] = '\0';
     for (i = 0; i < len; i++) {
@@ -105,8 +105,17 @@ static int mt_read_pid_file(void)
     return pid;
 }
 
-static int mt_ipc_call(MeteoritDisplay *d, uint16_t op,
-                       const uint32_t args[6], uint32_t reply[6])
+static int mt_find_pid_once(void)
+{
+    int pid = delta_find_process("meteoritd.elf");
+    if (pid > 0)
+        return pid;
+    return mt_read_pid_file();
+}
+
+static int mt_ipc_call_timeout(MeteoritDisplay *d, uint16_t op,
+                               const uint32_t args[6], uint32_t reply[6],
+                               unsigned timeout_ms)
 {
     mcl_msg_t req, resp;
     uint8_t buf[64];
@@ -123,7 +132,8 @@ static int mt_ipc_call(MeteoritDisplay *d, uint16_t op,
     if (!len || delta_ipc_send(d->ipc_pid, MCL_IPC_REQ_TYPE, buf, len) != 0)
         return MCL_ERR_BUS;
     start = delta_uptime_ms();
-    while (delta_uptime_ms() - start < 2000u) {
+    if (!timeout_ms) timeout_ms = 2000u;
+    while (delta_uptime_ms() - start < timeout_ms) {
         n = delta_ipc_recv(MCL_IPC_RESP_TYPE, buf, (unsigned)sizeof(buf));
         if (n >= 44 && mcl_decode(buf, (unsigned)n, &resp) == 0 &&
             mcl_is_response(&resp, seq)) {
@@ -137,6 +147,12 @@ static int mt_ipc_call(MeteoritDisplay *d, uint16_t op,
         delta_yield();
     }
     return MCL_ERR_BUS;
+}
+
+static int mt_ipc_call(MeteoritDisplay *d, uint16_t op,
+                       const uint32_t args[6], uint32_t reply[6])
+{
+    return mt_ipc_call_timeout(d, op, args, reply, 2000u);
 }
 
 static int mt_ipc_refresh_info(MeteoritDisplay *d)
@@ -312,7 +328,7 @@ static int mt_ipc_reload_server(MeteoritDisplay *d)
     uint32_t rep[6] = {0, 0, 0, 0, 0, 0};
     if (!d)
         return -1;
-    pid = mt_read_pid_file();
+    pid = mt_find_pid_once();
     if (pid <= 0)
         return -1;
     if (pid != d->ipc_pid) {
@@ -327,17 +343,24 @@ static int mt_ipc_reload_server(MeteoritDisplay *d)
     return 0;
 }
 
-static int mt_ipc_present(MeteoritWindow *w, unsigned frame)
+static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
+                                   int dx, int dy, unsigned dw, unsigned dh)
 {
     uint32_t args[6], rep[6];
     int st;
+    uint32_t packed_wh = 0u, packed_xy = 0u;
     (void)frame;
+    if (dw && dh) {
+        packed_wh = ((dw & 0xFFFFu) << 16) | (dh & 0xFFFFu);
+        packed_xy = ((uint32_t)(uint16_t)(int16_t)dy << 16) |
+                    (uint32_t)(uint16_t)(int16_t)dx;
+    }
     args[0] = w->ipc_surface;
     args[1] = ++w->ipc_seq;
     args[2] = 0u;
     args[3] = w->ipc_buffer;
-    args[4] = 0u;
-    args[5] = 0u;
+    args[4] = packed_wh;
+    args[5] = packed_xy;
     st = mt_ipc_call(w->display, MCL_OP_COMMIT, args, rep);
     if (st == MCL_ERR_BUS || st == MCL_ERR_STALE_GEN) {
         if (mt_ipc_reload_server(w->display) != 0)
@@ -473,35 +496,39 @@ const char *meteorit_version(void)
 
 int meteorit_init(MeteoritDisplay **out)
 {
-    MeteoritDisplay *d;
     uint32_t args[6] = {0, 0, 0, 0, 0, 0};
     uint32_t rep[6] = {0, 0, 0, 0, 0, 0};
-    int pid;
+    unsigned attempt;
 
     if (!out)
         return -1;
     *out = 0;
-    pid = mt_read_pid_file();
-    if (pid <= 0)
-        return -1;
-    d = (MeteoritDisplay *)delta_alloc((unsigned)sizeof(*d));
-    if (!d)
-        return -1;
-    mt_zero(d, (unsigned)sizeof(*d));
-    d->ipc_pid = pid;
-    d->ipc = 1;
-    d->next_seq = 1u;
-    if (mt_ipc_call(d, MCL_OP_PING, args, rep) != MCL_OK ||
-        rep[0] != MCL_IPC_MAGIC || mt_ipc_refresh_info(d) != 0) {
-        delta_free(d);
-        return -1;
+    for (attempt = 0; attempt < 120u; attempt++) {
+        MeteoritDisplay *d;
+        int pid = mt_find_pid_once();
+        if (pid > 0) {
+            d = (MeteoritDisplay *)delta_alloc((unsigned)sizeof(*d));
+            if (!d)
+                return -1;
+            mt_zero(d, (unsigned)sizeof(*d));
+            d->ipc_pid = pid;
+            d->ipc = 1;
+            d->next_seq = 1u;
+            if (mt_ipc_call_timeout(d, MCL_OP_PING, args, rep, 200u) == MCL_OK &&
+                rep[0] == MCL_IPC_MAGIC && mt_ipc_refresh_info(d) == 0 &&
+                d->info.width > 0 && d->info.height > 0) {
+                d->refresh_hz = delta_get_refresh_hz();
+                if (!d->refresh_hz)
+                    d->refresh_hz = 60u;
+                g_ipc_display = d;
+                *out = d;
+                return 0;
+            }
+            delta_free(d);
+        }
+        delta_sleep(25);
     }
-    d->refresh_hz = delta_get_refresh_hz();
-    if (!d->refresh_hz)
-        d->refresh_hz = 60u;
-    g_ipc_display = d;
-    *out = d;
-    return 0;
+    return -1;
 }
 
 void meteorit_shutdown(MeteoritDisplay *display)
@@ -625,7 +652,17 @@ int meteorit_window_present(MeteoritWindow *window, unsigned frame)
 {
     if (!window || !window->display || !window->display->ipc)
         return -1;
-    return mt_ipc_present(window, frame);
+    return mt_ipc_present_damage(window, frame, 0, 0, 0, 0);
+}
+
+int meteorit_window_present_rect(MeteoritWindow *window, unsigned frame,
+                                 int x, int y, unsigned width, unsigned height)
+{
+    if (!window || !window->display || !window->display->ipc)
+        return -1;
+    if (!width || !height)
+        return mt_ipc_present_damage(window, frame, 0, 0, 0, 0);
+    return mt_ipc_present_damage(window, frame, x, y, width, height);
 }
 
 MeteoritContext *meteorit_context_create(MeteoritSurface *surface,

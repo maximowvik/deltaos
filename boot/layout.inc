@@ -1,6 +1,8 @@
 ; Физические адреса ранней загрузки (real mode, сегменты кода/данных = 0).
 MBR_ADDR        equ 0x0600        ; MBR переносится сюда перед чтением VBR
-FAT32_EXT_ADDR  equ 0x2000        ; резидентный драйвер FAT32
+FAT32_EXT_ADDR  equ 0x2000        ; резидентный драйвер exFAT (историческое имя)
+EXFAT_EXT_LBA   equ 1             ; абсолютный LBA расширения exFAT (вне раздела)
+EXFAT_PART_LBA_ADDR equ 0x7E00    ; начало раздела, передаётся VBR -> расширению
 FAT32_LOAD_FILE equ FAT32_EXT_ADDR + 3  ; точка входа после первого near jmp
 FAT32_BUFFER    equ 0x4000        ; буфер одного сектора
 BOOT_STACK      equ 0x7000        ; растёт вниз, выше boot_info и VBE буферов

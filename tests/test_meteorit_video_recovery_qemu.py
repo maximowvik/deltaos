@@ -85,18 +85,18 @@ def scenario_hot_restart(directory, base):
     process, qmp, guest, log, serial = start_vm(directory, disk, "hotrestart")
     try:
         guest.wait_for(PROMPT, seconds=90)
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         m = re.search(rb"PKG qemu-vga 1\.0\.0 .*?state=RUNNING pid=(\d+)", out)
         check(m is not None, f"qemu-vga not running before restart: {out!r}")
         old_pid = int(m.group(1))
         check(b"PKG stdvga 1.0.0 type=2 state=STOPPED" in out,
               f"stdvga must stay stopped normally: {out!r}")
 
-        out = guest.type_command("/system/delta-driver.elf restart qemu-vga")
+        out = guest.type_command("/system/bin/delta-driver.elf restart qemu-vga")
         check(b"PKG restarted: qemu-vga state=RUNNING" in out,
               f"hot restart qemu-vga failed: {out!r}")
 
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         m = re.search(rb"PKG qemu-vga 1\.0\.0 .*?state=RUNNING pid=(\d+)", out)
         check(m is not None, f"qemu-vga not running after restart: {out!r}")
         new_pid = int(m.group(1))
@@ -127,17 +127,18 @@ def scenario_fallback(directory, base):
     shutil.copyfile(base, disk)
     bad = ROOT / "programs" / "badvga.elf"
     check(bad.is_file(), f"broken driver helper missing: {bad}")
+    tool = Path(base).parent / "exfatfs"
     result = subprocess.run(
-        ["mcopy", "-o", "-i", f"{disk}@@{PART_OFFSET}", str(bad),
-         "::system/drivers/qemu-vga/qemu-vga.drv"], cwd=ROOT,
+        [str(tool), "put", str(disk), str(PART_OFFSET), str(bad),
+         "/system/drivers/qemu-vga/qemu-vga.drv"], cwd=ROOT,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, timeout=60 * SCALE)
-    check(result.returncode == 0, f"mcopy broken qemu-vga failed: {result.stdout}")
+    check(result.returncode == 0, f"exfatfs put broken qemu-vga failed: {result.stdout}")
 
     process, qmp, guest, log, serial = start_vm(directory, disk, "fallback")
     try:
         guest.wait_for(PROMPT, seconds=120)
-        out = guest.type_command("/system/delta-driver.elf list")
+        out = guest.type_command("/system/bin/delta-driver.elf list")
         check(b"PKG qemu-vga 1.0.0 type=2 state=FAILED" in out,
               f"broken qemu-vga not FAILED: {out!r}")
         check(b"PKG stdvga 1.0.0 type=2 state=RUNNING" in out,

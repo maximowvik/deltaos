@@ -1,5 +1,5 @@
-/* drivers/system/compositor/main.c — сервисный user-space драйвер
- * композитора DeltaOS (TODO 4.3). Собирается в /system/compositor/
+/* drivers/system/services/compositor/main.c — сервисный user-space драйвер
+ * композитора DeltaOS (TODO 4.3). Собирается в /system/services/compositor/
  * compositor.drv по манифесту compositor.dsys и загружается из
  * композитора через SYS_USERDRV_REGISTER/LOAD (usrdrv sandbox:
  * SYS_WRITE_SERIAL, SYS_INPUT_DEV_COUNT/INFO, SYS_YIELD, SYS_DELTA_IPC_RECV). */

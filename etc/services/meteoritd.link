@@ -1,5 +1,5 @@
-# Системный композитор/владелец DRM-lease (этап 3).
-# До переключения клиентов на DeltaIPC работает в пассивном режиме:
-# не забирает DRM у переходного shell; serve/test-scene запускаются явно.
+# Системный композитор — постоянный эксклюзивный владелец DRM/framebuffer.
+# Забирает DRM-lease сразу при старте; остальные процессы работают только
+# через его IPC (serve/test-режимы запускаются явно).
 level=boot
-exec=/system/meteoritd/meteoritd.elf
+exec=/system/services/meteoritd/meteoritd.elf
