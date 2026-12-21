@@ -90,6 +90,7 @@ int main(void)
     check(mcl_map_status(-4) == MCL_ERR_STALE_GEN, "stale generation mapping");
     check(mcl_map_status(-2) == MCL_ERR_STALE_GEN, "lost surface mapping");
     check(mcl_map_status(-7) == MCL_ERR_BUSY, "busy fence mapping");
+    check(mcl_map_status(-5) == MCL_ERR_BUSY, "queue full maps to busy");
     check(mcl_map_status(-8) == MCL_ERR_DENIED, "denied mapping");
     check(mcl_map_status(-1) == MCL_ERR_SERVER, "server error mapping");
 
@@ -135,10 +136,12 @@ int main(void)
           ev.local_y == 17 && ev.buttons == 1u, "decode input event");
     dec.op = MCL_EVENT_FRAME_DONE;
     dec.v[0] = 9u; dec.v[1] = 41u; dec.v[2] = 1234u; dec.v[3] = 77u;
-    dec.v[4] = 0u; dec.v[5] = 0u;
+    dec.v[4] = 1u; dec.v[5] = 16666667u;
     check(mcl_decode_event(&dec, &ev) == 0 && ev.target_surface == 9u &&
           ev.type == MCL_EVENT_FRAME_DONE && ev.code == 41u &&
-          ev.value == 1234 && ev.local_x == 77, "decode frame_done event");
+          ev.fence == 1234u &&
+          ev.present_ts_ns == ((1ull << 32) | 77ull) &&
+          ev.refresh_period_ns == 16666667u, "decode frame_done event");
     dec.kind = MCL_KIND_REQ;
     check(mcl_decode_event(&dec, &ev) != 0, "non-event rejected");
     check(mcl_decode(buf, 10u, &dec) != 0, "short decode rejected");

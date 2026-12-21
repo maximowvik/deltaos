@@ -329,13 +329,15 @@ void ipc_signal_deliver(int pid)
 /* --- Shared memory ----------------------------------------------------- */
 
 typedef struct ipc_shm {
-    int used;
+    uint64_t *phys;
     uint32_t key;
     uint32_t size;
     uint32_t pages;
-    int attach_count;
-    int deleted;
-    uint64_t *phys;
+    int32_t owner_pid;
+    int32_t attach_count;
+    uint8_t used;
+    uint8_t deleted;
+    uint16_t reserved;
 } ipc_shm_t;
 
 typedef struct ipc_shm_attach {
@@ -375,6 +377,7 @@ static void shm_free_segment(ipc_shm_t *s)
     s->pages = 0;
     s->size = 0;
     s->attach_count = 0;
+    s->owner_pid = 0;
     s->key = 0;
 }
 
@@ -417,6 +420,8 @@ int ipc_shm_create(uint32_t key, uint32_t size)
     s->pages = pages;
     s->attach_count = 0;
     s->deleted = 0;
+    s->owner_pid = 0;
+    s->reserved = 0;
     for (i = 0; i < pages; i++) {
         s->phys[i] = ipc_alloc_page();
         if (!s->phys[i]) {
@@ -546,6 +551,18 @@ int ipc_shm_destroy(int id)
     return 0;
 }
 
+int ipc_shm_set_owner(int id, int pid)
+{
+    ipc_shm_t *s;
+    if (id < 1 || id > IPC_SHM_MAX || pid <= 0)
+        return -1;
+    s = &g_shms[id - 1];
+    if (!s->used || s->deleted)
+        return -1;
+    s->owner_pid = pid;
+    return 0;
+}
+
 void ipc_shm_process_exit(int pid)
 {
     for (int i = 0; i < IPC_SHM_ATTACH_MAX; i++) {
@@ -561,6 +578,20 @@ void ipc_shm_process_exit(int pid)
                         shm_free_segment(s);
                 }
             }
+        }
+    }
+    /* Сегменты, созданные завершившимся процессом, освобождаются:
+     * если остались чужие attach (сервер/композитор), помечаем deleted
+     * и освобождаем после последнего detach. */
+    for (int i = 0; i < IPC_SHM_MAX; i++) {
+        ipc_shm_t *s = &g_shms[i];
+        if (!s->used || s->deleted || s->owner_pid != pid)
+            continue;
+        s->owner_pid = 0;
+        if (s->attach_count == 0) {
+            shm_free_segment(s);
+        } else {
+            s->deleted = 1;
         }
     }
 }

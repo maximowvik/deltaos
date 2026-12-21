@@ -38,6 +38,8 @@
 #define MCL_OP_ACQUIRE_DISPLAY 15u
 #define MCL_OP_FENCE_WAIT      16u
 #define MCL_OP_SET_TITLE       17u
+#define MCL_OP_REQUEST_FRAME   18u
+#define MCL_OP_FENCE_SIGNAL    19u
 
 #define MCL_INPUT_KEY   1u
 #define MCL_INPUT_REL   2u
@@ -76,6 +78,9 @@ typedef struct mcl_event {
     int32_t local_x;
     int32_t local_y;
     uint32_t buttons;
+    uint32_t fence;
+    uint64_t present_ts_ns;
+    uint32_t refresh_period_ns;
 } mcl_event_t;
 
 unsigned mcl_encode(const mcl_msg_t *m, void *buf, unsigned cap);

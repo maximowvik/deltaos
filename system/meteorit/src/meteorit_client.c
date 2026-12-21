@@ -130,7 +130,7 @@ int mcl_map_status(int32_t status)
         return MCL_OK;
     if (status == -4 || status == -2) /* STALE_GEN / surface lost */
         return MCL_ERR_STALE_GEN;
-    if (status == -7) /* MD_ERR_BUSY */
+    if (status == -5 || status == -7) /* QUEUE_FULL / BUSY */
         return MCL_ERR_BUSY;
     if (status == -8) /* MD_ERR_DENIED */
         return MCL_ERR_DENIED;
@@ -166,6 +166,21 @@ int mcl_decode_event(const mcl_msg_t *m, mcl_event_t *out)
         return -1;
     out->target_surface = m->v[0];
     out->type = m->op;
+    out->fence = 0u;
+    out->present_ts_ns = 0u;
+    out->refresh_period_ns = 0u;
+    if (m->op == MCL_EVENT_FRAME_DONE) {
+        out->code = m->v[1];
+        out->value = (int32_t)m->v[2];
+        out->fence = m->v[2];
+        out->present_ts_ns = (uint64_t)m->v[3] |
+                             ((uint64_t)m->v[4] << 32);
+        out->refresh_period_ns = m->v[5];
+        out->local_x = 0;
+        out->local_y = 0;
+        out->buttons = 0u;
+        return 0;
+    }
     out->code = m->v[1];
     out->value = (int32_t)m->v[2];
     out->local_x = (int32_t)m->v[3];

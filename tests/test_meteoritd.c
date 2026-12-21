@@ -160,13 +160,18 @@ static int test_buffers_backpressure_grab_cursor(void)
               "fourth distinct buffer rejected (triple buffering)");
     }
     md_surface_move(&c, id, 0, 0);
-    CHECK(md_surface_commit(&c, id, 1, 10, 0, 0, 0) == MD_OK, "commit 1");
-    CHECK(md_surface_commit(&c, id, 2, 11, 1, 0, 0) == MD_OK, "commit 2");
-    CHECK(md_surface_commit(&c, id, 3, 12, 2, 0, 0) == MD_OK, "commit 3");
-    CHECK(md_dropped_commits(&c) == 1, "backpressure drops oldest frame");
+    CHECK(md_surface_commit(&c, id, 1, 0, 0, 0, 0) == MD_OK, "commit 1");
+    CHECK(md_surface_commit(&c, id, 2, 0, 1, 0, 0) == MD_OK, "commit 2");
+    CHECK(md_surface_commit(&c, id, 3, 0, 2, 0, 0) == MD_ERR_QUEUE_FULL,
+          "third queued commit rejected deterministically");
+    CHECK(md_dropped_commits(&c) == 1, "rejected commit counted");
     CHECK(md_compose(&c) == 1, "compose");
-    CHECK(md_surface_get(&c, id)->display_seq == 2, "next frame is seq 2");
+    CHECK(md_surface_get(&c, id)->display_seq == 1, "next frame is seq 1");
     CHECK(md_compose(&c) == 1, "compose second");
+    CHECK(md_surface_get(&c, id)->display_seq == 2, "then seq 2");
+    CHECK(md_surface_commit(&c, id, 3, 0, 2, 0, 0) == MD_OK,
+          "commit accepted after pending drained");
+    CHECK(md_compose(&c) == 1, "compose third");
     CHECK(md_surface_get(&c, id)->display_seq == 3, "then seq 3");
     {
         uint32_t fence = 0;
@@ -322,6 +327,18 @@ static int test_policy_acl_lifecycle(void)
           MD_ERR_DENIED, "foreign destroy denied");
     CHECK(md_policy_authorize(&c, 12, MD_OP_COMMIT, a, 11) == MD_ERR_DENIED,
           "spoofed pid denied");
+    {
+        static const uint16_t ops[] = {
+            MD_OP_DESTROY_SURFACE, MD_OP_ATTACH_MEM, MD_OP_COMMIT,
+            MD_OP_FRAME_DONE, MD_OP_FENCE_WAIT, MD_OP_FOCUS, MD_OP_MOVE,
+            MD_OP_RESIZE, MD_OP_MINIMIZE, MD_OP_RAISE, MD_OP_LOWER,
+            MD_OP_SET_TITLE
+        };
+        uint32_t oi;
+        for (oi = 0u; oi < sizeof(ops) / sizeof(ops[0]); oi++)
+            CHECK(md_policy_authorize(&c, 12, ops[oi], a, 12) ==
+                  MD_ERR_DENIED, "foreign operation denied");
+    }
     CHECK(md_policy_authorize(&c, 12, MD_OP_PING, 0, 12) == MD_OK,
           "public ping allowed");
     CHECK(md_policy_authorize(&c, 12, MD_OP_COMMIT, 999, 12) ==
@@ -333,6 +350,7 @@ static int test_policy_acl_lifecycle(void)
     CHECK(md_process_exit_ex(&c, 11, lost, MD_MAX_SURFACES, &lost_count) == 1 &&
           lost_count == 1 && lost[0] == a && !md_surface_exists(&c, a),
           "process exit reports lost surface");
+    CHECK(md_evicted_surfaces(&c) == 1u, "evicted surface counter");
     CHECK(md_surface_exists(&c, b_id), "other owner surface survives");
     CHECK(md_process_exit_ex(&c, 12, lost, MD_MAX_SURFACES, &lost_count) == 1 &&
           lost_count == 1 && lost[0] == b_id,
@@ -425,6 +443,47 @@ static int test_policy_rights_and_validation(void)
     return 0;
 }
 
+static int test_generation_restart_collision(void)
+{
+    md_compositor_t oldc, newc;
+    md_ipc_msg_t m;
+    uint32_t old_id = 0, new_id = 0;
+
+    md_init(&oldc, 64, 64, 64 * 4, MD_FMT_RGB, g_fb);
+    md_set_generation(&oldc, 0x11110001u);
+    CHECK(md_surface_create(&oldc, 7, 16, 16, 0, MD_FMT_RGB, &old_id) ==
+          MD_OK, "old generation surface");
+    md_init(&newc, 64, 64, 64 * 4, MD_FMT_RGB, g_fb);
+    md_set_generation(&newc, 0x22220002u);
+    CHECK(md_surface_create(&newc, 7, 16, 16, 0, MD_FMT_RGB, &new_id) ==
+          MD_OK, "new generation surface");
+    CHECK(old_id == new_id, "restart reuses numeric surface id");
+
+    memset(&m, 0, sizeof(m));
+    m.magic = MD_IPC_MAGIC;
+    m.kind = MD_IPC_KIND_REQ;
+    m.op = MD_OP_COMMIT;
+    m.pid = 7;
+    m.generation = 0x11110001u;
+    m.v[0] = new_id;
+    m.v[1] = 1u;
+    m.v[2] = 0u;
+    m.v[3] = 0u;
+    CHECK(md_policy_check_request(&newc, 7, &m) == MD_ERR_STALE_GEN,
+          "old generation rejected despite same numeric id");
+    m.generation = 0x22220002u;
+    CHECK(md_policy_check_request(&newc, 7, &m) == MD_OK,
+          "new generation accepted");
+    m.pid = 8;
+    CHECK(md_policy_check_request(&newc, 8, &m) == MD_ERR_DENIED,
+          "claimed pid mismatch rejected in check_request");
+    m.pid = 7;
+    m.magic = 0u;
+    CHECK(md_policy_check_request(&newc, 7, &m) == MD_ERR_INVALID,
+          "invalid magic rejected in check_request");
+    return 0;
+}
+
 static int test_policy_fuzz_invalid_sequences(void)
 {
     uint32_t seed = 0xC0FFEE01u;
@@ -461,6 +520,75 @@ static int test_policy_fuzz_invalid_sequences(void)
     return 0;
 }
 
+static int test_swapchain_fences_age_damage(void)
+{
+    md_compositor_t c;
+    md_buffer_t b0, b1, b2;
+    md_rect_t dmg;
+    uint32_t id = 0;
+
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFF112233u);
+    fill_px(g_px1, 32, 32, 0xFF445566u);
+    fill_px(g_px2, 32, 32, 0xFF778899u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 31, 32, 32, 0, MD_FMT_RGB, &id) == MD_OK,
+          "swapchain create");
+    memset(&b0, 0, sizeof(b0));
+    b0.pixels = g_px0; b0.width = 32; b0.height = 32; b0.pitch = 128;
+    b0.format = MD_FMT_RGB; b0.size = 4096; b0.mem_id = 1;
+    b1 = b0; b1.pixels = g_px1; b1.mem_id = 2;
+    b2 = b0; b2.pixels = g_px2; b2.mem_id = 3;
+    CHECK(md_surface_attach_buffer(&c, id, &b0) == 0 &&
+          md_surface_attach_buffer(&c, id, &b1) == 1 &&
+          md_surface_attach_buffer(&c, id, &b2) == 2,
+          "attach 3 swapchain buffers");
+
+    CHECK(md_surface_commit(&c, id, 1, 0x55u, 0, 0, 0) ==
+          MD_ERR_BUSY, "unsignaled acquire fence rejected");
+    CHECK(md_dropped_commits(&c) == 1u, "busy commit counted");
+    md_fence_signal(&c, 0x55u);
+    CHECK(md_fence_signaled(&c, 0x55u), "fence signaled");
+    CHECK(md_surface_commit(&c, id, 1, 0x55u, 0, 0, 0) == MD_OK,
+          "commit with issued fence");
+    CHECK(md_surface_request_frame(&c, id) == MD_OK &&
+          md_surface_get(&c, id)->frame_callback_count == 1u,
+          "frame callback requested");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply frame 1");
+    CHECK(md_buffer_age(&c, id, 0) == 1u && md_buffer_age(&c, id, 1) == 0u,
+          "buffer age first use");
+    CHECK(md_surface_commit(&c, id, 2, 0u, 1, 0, 0) == MD_OK,
+          "commit buffer 1");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply frame 2");
+    CHECK(md_buffer_age(&c, id, 0) == 2u &&
+          md_buffer_age(&c, id, 1) == 1u &&
+          md_buffer_age(&c, id, 2) == 0u, "buffer ages after frame 2");
+    CHECK(md_surface_commit(&c, id, 3, 0u, 2, 0, 0) == MD_OK,
+          "commit buffer 2");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply frame 3");
+    CHECK(md_buffer_age(&c, id, 0) == 3u &&
+          md_buffer_age(&c, id, 1) == 2u &&
+          md_buffer_age(&c, id, 2) == 1u, "buffer ages after frame 3");
+    CHECK(md_compose(&c) == 1, "compose full baseline");
+    md_damage_reset(&c);
+    dmg = (md_rect_t){0, 0, 4, 4};
+    CHECK(md_surface_commit(&c, id, 4, 0u, 0, &dmg, 1) == MD_OK,
+          "commit partial damage frame");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply partial frame");
+    g_fb[100 * 128 + 100] = 0x00ABCDEFu;
+    CHECK(md_compose(&c) == 1, "partial compose");
+    CHECK((g_fb[100 * 128 + 100] & 0xFFFFFFu) == 0xABCDEFu,
+          "partial compose leaves outside pixel intact");
+    CHECK(c.last_compose_rects == 1u, "partial compose one rect");
+
+    md_damage_reset(&c);
+    md_damage_add(&c, (md_rect_t){0, 0, 4, 4});
+    md_damage_add(&c, (md_rect_t){20, 20, 4, 4});
+    CHECK(md_damage_union(&c) == MD_OK && md_damage_count(&c) == 2u,
+          "damage union keeps disjoint rects");
+    return 0;
+}
+
 int main(void)
 {
     if (test_scene_zorder_damage() != 0)
@@ -475,7 +603,11 @@ int main(void)
         return 1;
     if (test_policy_rights_and_validation() != 0)
         return 1;
+    if (test_generation_restart_collision() != 0)
+        return 1;
     if (test_policy_fuzz_invalid_sequences() != 0)
+        return 1;
+    if (test_swapchain_fences_age_damage() != 0)
         return 1;
     printf("METEORITD TEST: PASS\n");
     return 0;

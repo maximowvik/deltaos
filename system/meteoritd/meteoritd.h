@@ -20,6 +20,7 @@
 #define MD_MAX_DAMAGE       16u
 #define MD_MAX_BUFFERS      3u
 #define MD_MAX_PENDING      2u
+#define MD_MAX_FENCES       32u
 #define MD_MAX_BUFFER_BYTES (32u * 1024u * 1024u)
 
 /* Права на поверхности/память (ACL). Владелец по умолчанию имеет все. */
@@ -75,6 +76,7 @@ typedef struct md_buffer {
     uint32_t release_fence_id;
     uint32_t commit_seq;
     uint32_t in_use;
+    uint32_t age;          /* кадров с последнего использования (buffer age) */
 } md_buffer_t;
 
 typedef struct md_surface {
@@ -103,6 +105,7 @@ typedef struct md_surface {
     uint32_t release_fence_id;
     uint32_t release_seq;
     uint32_t frames_presented;
+    uint32_t frame_callback_count;
 
     /* Очередь коммитов (double/triple buffering + backpressure). */
     uint32_t pending_buffer[MD_MAX_PENDING];
@@ -150,6 +153,8 @@ typedef struct md_compositor {
     uint32_t generation;
     uint32_t next_surface_id;
     uint32_t next_fence_id;
+    uint32_t signaled_fences[MD_MAX_FENCES];
+    uint32_t signaled_fence_count;
     uint32_t frame_seq;
 
     md_surface_t surfaces[MD_MAX_SURFACES];
@@ -168,6 +173,8 @@ typedef struct md_compositor {
     uint32_t damage_serial;
 
     uint32_t dropped_commits;
+    uint32_t dropped_events;
+    uint32_t evicted_surfaces;
     uint32_t composed_frames;
     uint32_t composed_rects;
     uint32_t last_compose_rects;
@@ -232,7 +239,14 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
 int md_frame_done(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
                   uint32_t *release_fence_out);
 uint32_t md_next_fence_id(md_compositor_t *c);
+void md_fence_signal(md_compositor_t *c, uint32_t fence_id);
+int md_fence_signaled(const md_compositor_t *c, uint32_t fence_id);
+int md_surface_request_frame(md_compositor_t *c, uint32_t id);
+uint32_t md_buffer_age(const md_compositor_t *c, uint32_t id,
+                       uint32_t buffer_index);
 uint32_t md_dropped_commits(const md_compositor_t *c);
+uint32_t md_dropped_events(const md_compositor_t *c);
+uint32_t md_evicted_surfaces(const md_compositor_t *c);
 int md_process_exit(md_compositor_t *c, int32_t pid);
 int md_process_exit_ex(md_compositor_t *c, int32_t pid, uint32_t *lost_ids,
                        uint32_t max_lost, uint32_t *lost_count);

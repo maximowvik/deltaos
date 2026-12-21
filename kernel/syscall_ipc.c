@@ -46,9 +46,13 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         }
         break;
     }
-    case SYS_SHM_CREATE:
-        ret = (uint32_t)ipc_shm_create(a1, a2);
+    case SYS_SHM_CREATE: {
+        int sid = ipc_shm_create(a1, a2);
+        if (sid > 0)
+            (void)ipc_shm_set_owner(sid, proc_current_pid());
+        ret = (uint32_t)sid;
         break;
+    }
     case SYS_SHM_ATTACH: {
         int id = (int)a1;
         int pid = proc_current_pid();

@@ -936,6 +936,32 @@ fail_new:
     return -1;
 }
 
+static uint32_t md_refresh_period_ns(void);
+static void md_send_frame_done(int32_t dst_pid, uint32_t surface_id,
+                               uint32_t commit_seq, uint64_t present_ts_ns,
+                               uint32_t refresh_period_ns, uint32_t fence);
+
+static void md_notify_frame_done(void)
+{
+    uint64_t now_ns = (uint64_t)delta_uptime_ms() * 1000000ull;
+    uint32_t refresh_ns = md_refresh_period_ns();
+    uint32_t i;
+    for (i = 0; i < MD_MAX_SURFACES; i++) {
+        md_surface_t *s = &g_comp.surfaces[i];
+        uint32_t fence = 0;
+        if (!s->used || s->display_seq == 0u ||
+            s->release_seq == s->display_seq)
+            continue;
+        if (md_frame_done(&g_comp, s->id, s->display_seq, &fence) != MD_OK)
+            continue;
+        if (s->owner_pid > 0 && s->frame_callback_count > 0u) {
+            md_send_frame_done(s->owner_pid, s->id, s->display_seq,
+                               now_ns, refresh_ns, fence);
+            s->frame_callback_count--;
+        }
+    }
+}
+
 /* --- IPC --------------------------------------------------------------- */
 
 static void md_client_register(int32_t pid)
@@ -994,12 +1020,21 @@ static void md_send_surface_lost(int32_t dst_pid, uint32_t surface_id,
     ev.v[0] = surface_id;
     ev.v[1] = (uint32_t)owner_pid;
     ev.v[2] = remaining;
-    (void)md_ipc_send_msg(dst_pid, MD_IPC_EVENT_TYPE, &ev);
+    if (md_ipc_send_msg(dst_pid, MD_IPC_EVENT_TYPE, &ev) != 0)
+        g_comp.dropped_events++;
+}
+
+static uint32_t md_refresh_period_ns(void)
+{
+    unsigned hz = delta_get_refresh_hz();
+    if (!hz)
+        hz = 60u;
+    return 1000000000u / hz;
 }
 
 static void md_send_frame_done(int32_t dst_pid, uint32_t surface_id,
-                                uint32_t commit_seq, uint32_t present_ms,
-                                uint32_t fence)
+                                uint32_t commit_seq, uint64_t present_ts_ns,
+                                uint32_t refresh_period_ns, uint32_t fence)
 {
     md_ipc_msg_t ev;
     md_zero(&ev, (uint32_t)sizeof(ev));
@@ -1010,9 +1045,12 @@ static void md_send_frame_done(int32_t dst_pid, uint32_t surface_id,
     ev.generation = md_generation(&g_comp);
     ev.v[0] = surface_id;
     ev.v[1] = commit_seq;
-    ev.v[2] = present_ms;
-    ev.v[3] = fence;
-    (void)md_ipc_send_msg(dst_pid, MD_IPC_EVENT_TYPE, &ev);
+    ev.v[2] = fence;
+    ev.v[3] = (uint32_t)(present_ts_ns & 0xFFFFFFFFu);
+    ev.v[4] = (uint32_t)(present_ts_ns >> 32);
+    ev.v[5] = refresh_period_ns;
+    if (md_ipc_send_msg(dst_pid, MD_IPC_EVENT_TYPE, &ev) != 0)
+        g_comp.dropped_events++;
 }
 
 static void md_handle_client_exit(int32_t pid)
@@ -1073,23 +1111,9 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     if (!in || sender_pid <= 0)
         return;
     req_local = *in;
-    if (req->pid > 0 && req->pid != sender_pid) {
-        md_ipc_reply(sender_pid, req, MD_ERR_DENIED, 0);
-        return;
-    }
     req_local.pid = sender_pid;
-    if (!md_policy_generation_allowed(req->op, req->generation,
-                                      md_generation(&g_comp))) {
-        md_ipc_reply(sender_pid, req, MD_ERR_STALE_GEN, 0);
-        return;
-    }
-    st = md_policy_validate_request(req);
-    if (st != MD_OK) {
-        md_ipc_reply(sender_pid, req, st, 0);
-        return;
-    }
-    st = md_policy_authorize(&g_comp, sender_pid, req->op, req->v[0],
-                             req->pid);
+    req = &req_local;
+    st = md_policy_check_request(&g_comp, sender_pid, req);
     if (st != MD_OK) {
         md_ipc_reply(sender_pid, req, st, 0);
         return;
@@ -1139,6 +1163,11 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         if (dmem_st == DMEM_OK) {
             /* Zero-copy: DeltaMemObject уже содержит буфер; композитор
              * читает его напрямую, без копирования в attach. */
+            if (dmem_check(&g_dmem, dm.mem_id, sender_pid,
+                           DMEM_DOMAIN_DISPLAY) != DMEM_OK) {
+                st = MD_ERR_DENIED;
+                break;
+            }
             if (dmem_attach(&g_dmem, dm.mem_id, delta_getpid(),
                             DMEM_DOMAIN_DISPLAY) != DMEM_OK) {
                 st = MD_ERR_INVALID;
@@ -1256,6 +1285,15 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     case MD_OP_LOWER:
         st = md_surface_lower_to_bottom(&g_comp, req->v[0]);
         break;
+    case MD_OP_REQUEST_FRAME:
+        st = md_surface_request_frame(&g_comp, req->v[0]);
+        out[0] = md_surface_get(&g_comp, req->v[0]) ?
+                 md_surface_get(&g_comp, req->v[0])->frame_callback_count : 0u;
+        break;
+    case MD_OP_FENCE_SIGNAL:
+        md_fence_signal(&g_comp, req->v[0]);
+        st = MD_OK;
+        break;
     case MD_OP_SET_TITLE: {
         char title[21];
         uint32_t k;
@@ -1314,7 +1352,8 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         (req->op == MD_OP_COMMIT || req->op == MD_OP_MOVE ||
          req->op == MD_OP_RESIZE || req->op == MD_OP_FOCUS ||
          req->op == MD_OP_RAISE || req->op == MD_OP_LOWER)) {
-        (void)md_server_present();
+        if (md_server_present())
+            md_notify_frame_done();
     }
     for (i = 0; i < 6u; i++)
         ;
@@ -1344,7 +1383,8 @@ static void md_dispatch_input_client(const md_input_event_t *ev)
     msg.v[3] = (uint32_t)ev->local_x;
     msg.v[4] = (uint32_t)ev->local_y;
     msg.v[5] = ev->buttons;
-    (void)md_ipc_send_msg(s->owner_pid, MD_IPC_EVENT_TYPE, &msg);
+    if (md_ipc_send_msg(s->owner_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
+        g_comp.dropped_events++;
 }
 
 static void md_poll_input(void)
@@ -1569,21 +1609,8 @@ int delta_main(unsigned drive)
                     (void)md_server_apply_mode(cur.width, cur.height, 0);
             }
             md_poll_input();
-            if (md_server_present()) {
-                uint32_t now = delta_uptime_ms();
-                /* release fences клиентов после успешного кадра */
-                for (uint32_t i = 0; i < MD_MAX_SURFACES; i++) {
-                    md_surface_t *s = &g_comp.surfaces[i];
-                    uint32_t fence = 0;
-                    if (s->used && s->display_seq != 0u &&
-                        s->release_seq != s->display_seq &&
-                        md_frame_done(&g_comp, s->id, s->display_seq,
-                                      &fence) == MD_OK &&
-                        s->owner_pid > 0)
-                        md_send_frame_done(s->owner_pid, s->id,
-                                           s->display_seq, now, fence);
-                }
-            }
+            if (md_server_present())
+                md_notify_frame_done();
         }
         delta_sleep(2);
         delta_yield();

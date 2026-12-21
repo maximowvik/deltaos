@@ -560,7 +560,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-gpu-stress-qemu test-meteorit-baseline-qemu test-meteorit-stage1-qemu test-meteorit-video-recovery-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-meteorit-ipc test-meteorit-ipc-qemu meteoritd-test test-meteoritd-qemu test-meteorit-memory test-meteorit-compute test-gpu-contract test-memipc-qemu test-meteorit-sdk test-meteorit-client-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-gpu-stress-qemu test-meteorit-baseline-qemu test-meteorit-stage1-qemu test-meteorit-video-recovery-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-meteorit-ipc test-meteorit-ipc-qemu meteoritd-test test-meteoritd-qemu test-meteorit-memory test-meteorit-compute test-gpu-contract test-memipc-qemu test-meteorit-sdk test-meteorit-client-qemu test-meteorit-lifecycle-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -1409,6 +1409,9 @@ test-meteorit-sdk: $(BUILD_DIR)/meteorit-sdk-test
 	$<
 test-meteorit-client-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_client_qemu.py
+
+test-meteorit-lifecycle-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_lifecycle_qemu.py
 $(BUILD_DIR)/meteorit-sdk-test: $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteorit/src/meteorit_client.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c -o $@
 $(BUILD_DIR)/meteoritd-test: $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.h | $(BUILD_DIR)
@@ -1618,6 +1621,7 @@ help:
 	@echo "  test-memipc-qemu  - QEMU-тест 4.1.5: межпроцессный DeltaMemObject через kernel shm (75 страниц)"
 	@echo "  test-meteorit-sdk - Host-тест 5.T2: протокол клиента, ответы, ошибки и события meteoritd"
 	@echo "  test-meteorit-client-qemu - QEMU-тест этапа 5: IPC-окно, INPUT_EVENT и рестарт meteoritd"
+	@echo "  test-meteorit-lifecycle-qemu - QEMU-тест 8.1.3: убийство клиента во время COMMIT и очистка слотов"
 	@echo "  test-deltaipc-qemu - Проверка DeltaIPC и /programs/debug/testmenu.elf deltaipctest в QEMU"
 	@echo "  test-wayland      - Host-тест Wayland-протокола (4.2.1/4.2.2): wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell"
 	@echo "  test-wayland-qemu - Проверка Wayland-слоя и /programs/debug/testmenu.elf waylandtest в QEMU"

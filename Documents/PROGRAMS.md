@@ -58,6 +58,10 @@
 - `programs/meteorit-client-test/` — QEMU-тестовый клиент этапа 5: IPC-окно,
   получение `INPUT_EVENT`, переживание рестарта `meteoritd` с
   пересозданием surface; запускается тестом `make test-meteorit-client-qemu`.
+- `programs/meteorit-lifecycle-test/` — QEMU-тест 8.1.3: второй клиент
+  непрерывно коммитит кадры и убивается, проверяются `SurfaceLost`,
+  освобождение слотов и повторный вход; запускается тестом
+  `make test-meteorit-lifecycle-qemu`.
 
 ---
 
@@ -388,7 +392,8 @@ Meteorit SDK (`/system/include/meteorit/{meteorit,mgl}.h`,
 MGL: `mglCreateContextWindow`/`mglAttachWindow`, `mglSwapBuffers` отправляет
 `SURF_COMMIT`; заголовки `GL/*.h` и `mesa/` сохранены как эталон API.
 Подробности — `Documents/os/4.5-meteorit-sdk.md`; тесты —
-`make test-meteorit-sdk`, `make test-meteorit-client-qemu`, `make test-gl-qemu`.
+`make test-meteorit-sdk`, `make test-meteorit-client-qemu`,
+`make test-meteorit-lifecycle-qemu`, `make test-gl-qemu`.
 Input: `kernel/input.h` (`input_device_*`, `input_read`, `input_inject`),
 `programs/common/dinput.h` (keymap EN/RU, IME, `dinput_router_t` и
 multi-seat), `programs/common/libdelta.h` (`delta_input_*`), syscall

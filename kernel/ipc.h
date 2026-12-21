@@ -10,10 +10,10 @@
 
 #define IPC_PIPE_MAX        16
 #define IPC_PIPE_BUF        512
-#define IPC_SHM_MAX         16
+#define IPC_SHM_MAX         32
 #define IPC_SHM_MAX_PAGES   2048
 #define IPC_SHM_MAX_BYTES   (IPC_SHM_MAX_PAGES * 4096u)
-#define IPC_SHM_ATTACH_MAX  22
+#define IPC_SHM_ATTACH_MAX  56
 #define IPC_MQ_MAX          16
 #define IPC_MQ_SLOTS        8
 #define IPC_MSG_MAX         88
@@ -61,6 +61,7 @@ int ipc_shm_find_attach(int pid, uint32_t virt, int *id_out,
 int ipc_shm_remove_attach(int pid, uint32_t virt, int *id_out,
                           uint32_t *pages_out);
 int ipc_shm_destroy(int id);
+int ipc_shm_set_owner(int id, int pid);
 void ipc_shm_process_exit(int pid);
 
 /* --- Message queues ---------------------------------------------------- */

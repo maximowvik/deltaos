@@ -25,6 +25,7 @@ static uint32_t md_policy_right_for_op(uint16_t op)
     case MD_OP_RAISE:
     case MD_OP_LOWER:
     case MD_OP_SET_TITLE:
+    case MD_OP_REQUEST_FRAME:
         return MD_RIGHT_WRITE;
     case MD_OP_FRAME_DONE:
         return MD_RIGHT_DISPLAY;
@@ -65,6 +66,7 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_RAISE:
     case MD_OP_LOWER:
     case MD_OP_SET_TITLE:
+    case MD_OP_REQUEST_FRAME:
         s = md_surface_get_const(c, surface_id);
         if (!s)
             return MD_ERR_NOT_FOUND;
@@ -118,6 +120,9 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     case MD_OP_FRAME_DONE:
         return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
     case MD_OP_SET_TITLE:
+    case MD_OP_REQUEST_FRAME:
+        return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_FENCE_SIGNAL:
         return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
     case MD_OP_ATTACH_MEM:
         if (req->v[0] == 0u || req->v[1] == 0u || req->v[2] == 0u ||
@@ -168,4 +173,24 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     default:
         return MD_ERR_UNSUPPORTED;
     }
+}
+
+int md_policy_check_request(const md_compositor_t *c, int32_t sender_pid,
+                            const md_ipc_msg_t *req)
+{
+    int st;
+    if (!c || !req)
+        return MD_ERR_INVALID;
+    if (sender_pid <= 0)
+        return MD_ERR_DENIED;
+    if (req->pid > 0 && req->pid != sender_pid)
+        return MD_ERR_DENIED;
+    if (!md_policy_generation_allowed(req->op, req->generation,
+                                      md_generation(c)))
+        return MD_ERR_STALE_GEN;
+    st = md_policy_validate_request(req);
+    if (st != MD_OK)
+        return st;
+    return md_policy_authorize(c, sender_pid, req->op, req->v[0],
+                               sender_pid);
 }

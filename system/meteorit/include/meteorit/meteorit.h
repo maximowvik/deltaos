@@ -99,6 +99,9 @@ typedef struct meteorit_event {
     int owner_pid;         /* METEORIT_EVENT_SURFACE_LOST */
     uint32_t commit_seq;   /* METEORIT_EVENT_FRAME_DONE */
     uint32_t present_ms;   /* METEORIT_EVENT_FRAME_DONE */
+    uint64_t present_ts_ns;/* METEORIT_EVENT_FRAME_DONE */
+    uint32_t refresh_period_ns; /* METEORIT_EVENT_FRAME_DONE */
+    uint32_t fence;        /* METEORIT_EVENT_FRAME_DONE */
 } MeteoritEvent;
 
 const char *meteorit_version(void);
@@ -124,6 +127,9 @@ int meteorit_window_present(MeteoritWindow *window, unsigned frame);
 /* Present only a damaged rectangle (local window coordinates). */
 int meteorit_window_present_rect(MeteoritWindow *window, unsigned frame,
                                  int x, int y, unsigned width, unsigned height);
+/* Запросить frame callback и узнать возраст текущего back-буфера. */
+int meteorit_window_request_frame(MeteoritWindow *window);
+int meteorit_window_buffer_age(MeteoritWindow *window);
 /* Последний release-fence и ожидание его завершения (явный опрос). */
 uint32_t meteorit_window_fence(MeteoritWindow *window);
 int meteorit_window_wait_fence(MeteoritWindow *window, unsigned timeout_ms);

@@ -51,7 +51,8 @@ meteorit_window_present(win, 0);
   `surface`, `present` (композитинг DRM-WM).
 * Контекст: `meteorit_context_create`/`destroy`, `make_current`, `swap`,
   `native`; 2D-примитивы `clear`, `fill_rect`, `gradient_rect`, `line`.
-* События: `meteorit_poll_event` (клавиатура, мышь, колесо).
+* События: `meteorit_poll_event` (клавиатура, мышь, колесо,
+  `METEORIT_EVENT_SURFACE_LOST`, `METEORIT_EVENT_FRAME_DONE`).
 * OpenGL/MGL: `#include "meteorit/mgl.h"` (или `GL/gl.h`),
   `mglCreateContext`, `mglCreateContextSurface`, `mglMakeCurrent`,
   `mglSwapBuffers`, `mglAttachSurface`, `mglGetStats`, `mglVersion`.

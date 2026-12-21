@@ -239,6 +239,7 @@ void md_advance_generation(md_compositor_t *c)
         c->surfaces[i].used = 0;
         c->surfaces[i].generation = c->generation;
     }
+    c->signaled_fence_count = 0;
     c->order_count = 0;
     c->focus_surface = 0;
     c->grab_surface = 0;
@@ -351,20 +352,29 @@ int md_damage_get(const md_compositor_t *c, uint32_t index, md_rect_t *out)
 
 int md_damage_union(md_compositor_t *c)
 {
+    uint32_t i, j;
     if (!c)
         return MD_ERR_INVALID;
     if (c->damage_count <= 1u)
         return MD_OK;
-    {
-        md_rect_t merged = c->damage[0];
-        uint32_t i;
-        for (i = 1u; i < c->damage_count; i++) {
-            md_rect_t u;
-            md_rect_union(&merged, &c->damage[i], &u);
-            merged = u;
+    i = 0u;
+    while (i < c->damage_count) {
+        int merged = 0;
+        for (j = i + 1u; j < c->damage_count; j++) {
+            if (md_rect_touch(&c->damage[i], &c->damage[j])) {
+                md_rect_t u;
+                md_rect_union(&c->damage[i], &c->damage[j], &u);
+                c->damage[i] = u;
+                c->damage[j] = c->damage[c->damage_count - 1u];
+                c->damage_count--;
+                merged = 1;
+                break;
+            }
         }
-        c->damage[0] = merged;
-        c->damage_count = 1u;
+        if (!merged && i + 1u >= c->damage_count)
+            break;
+        if (!merged)
+            i++;
     }
     return MD_OK;
 }
@@ -577,8 +587,6 @@ int md_surface_move(md_compositor_t *c, uint32_t id, int32_t x, int32_t y)
     if (s->x == x && s->y == y)
         return MD_OK;
     oldr = md_surface_rect(s);
-    if (s->visible && !s->minimized)
-        md_damage_add(c, oldr);
     s->x = x;
     s->y = y;
     newr = md_surface_rect(s);
@@ -604,6 +612,17 @@ int md_surface_resize(md_compositor_t *c, uint32_t id, uint32_t w, uint32_t h)
         md_damage_add(c, oldr);
     s->width = w;
     s->height = h;
+    /* Старые буферы имеют прежний размер/pitch; до следующего ATTACH_MEM
+     * поверхность не должна читать их по новой геометрии. */
+    md_zero(s->buffers, (uint32_t)sizeof(s->buffers));
+    s->buffer_count = 0u;
+    s->current_buffer = (uint32_t)-1;
+    s->pending_count = 0u;
+    s->display_seq = 0u;
+    s->acquire_fence_id = 0u;
+    s->release_fence_id = 0u;
+    s->release_seq = 0u;
+    s->frame_callback_count = 0u;
     newr = md_surface_rect(s);
     if (s->visible && !s->minimized)
         md_damage_add(c, newr);
@@ -823,6 +842,54 @@ uint32_t md_next_fence_id(md_compositor_t *c)
     return id;
 }
 
+void md_fence_signal(md_compositor_t *c, uint32_t fence_id)
+{
+    uint32_t i;
+    if (!c || fence_id == 0u)
+        return;
+    for (i = 0u; i < c->signaled_fence_count; i++)
+        if (c->signaled_fences[i] == fence_id)
+            return;
+    if (c->signaled_fence_count >= MD_MAX_FENCES) {
+        for (i = 1u; i < MD_MAX_FENCES; i++)
+            c->signaled_fences[i - 1u] = c->signaled_fences[i];
+        c->signaled_fence_count = MD_MAX_FENCES - 1u;
+    }
+    c->signaled_fences[c->signaled_fence_count++] = fence_id;
+}
+
+int md_fence_signaled(const md_compositor_t *c, uint32_t fence_id)
+{
+    uint32_t i;
+    if (!c)
+        return 0;
+    if (fence_id == 0u)
+        return 1;
+    for (i = 0u; i < c->signaled_fence_count; i++)
+        if (c->signaled_fences[i] == fence_id)
+            return 1;
+    return 0;
+}
+
+int md_surface_request_frame(md_compositor_t *c, uint32_t id)
+{
+    md_surface_t *s = md_surface_find(c, id);
+    if (!s)
+        return MD_ERR_NOT_FOUND;
+    if (s->frame_callback_count < 0x7FFFFFFFu)
+        s->frame_callback_count++;
+    return MD_OK;
+}
+
+uint32_t md_buffer_age(const md_compositor_t *c, uint32_t id,
+                       uint32_t buffer_index)
+{
+    const md_surface_t *s = md_surface_find_const(c, id);
+    if (!s || buffer_index >= s->buffer_count)
+        return 0u;
+    return s->buffers[buffer_index].age;
+}
+
 int md_surface_attach_buffer(md_compositor_t *c, uint32_t id,
                              const md_buffer_t *buf)
 {
@@ -867,18 +934,16 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
         return MD_ERR_INVALID;
     if (s->generation != c->generation)
         return MD_ERR_STALE_GEN;
-    if (s->pending_count >= MD_MAX_PENDING) {
-        /* Backpressure: сбрасываем самый старый промежуточный кадр. */
-        for (i = 1u; i < s->pending_count; i++) {
-            s->pending_buffer[i - 1u] = s->pending_buffer[i];
-            s->pending_seq[i - 1u] = s->pending_seq[i];
-            memcpy(s->pending_damage[i - 1u], s->pending_damage[i],
-                   sizeof(s->pending_damage[i]));
-            s->pending_damage_count[i - 1u] =
-                s->pending_damage_count[i];
-        }
-        s->pending_count--;
+    if (acquire_fence_id != 0u &&
+        !md_fence_signaled(c, acquire_fence_id)) {
         c->dropped_commits++;
+        return MD_ERR_BUSY;
+    }
+    if (s->pending_count >= MD_MAX_PENDING) {
+        /* Детерминированный backpressure: новый кадр не принимается,
+         * пока очередь pending не освободится через compose. */
+        c->dropped_commits++;
+        return MD_ERR_QUEUE_FULL;
     }
     {
         uint32_t slot = s->pending_count;
@@ -955,6 +1020,16 @@ uint32_t md_dropped_commits(const md_compositor_t *c)
     return c ? c->dropped_commits : 0u;
 }
 
+uint32_t md_dropped_events(const md_compositor_t *c)
+{
+    return c ? c->dropped_events : 0u;
+}
+
+uint32_t md_evicted_surfaces(const md_compositor_t *c)
+{
+    return c ? c->evicted_surfaces : 0u;
+}
+
 int md_process_exit_ex(md_compositor_t *c, int32_t pid, uint32_t *lost_ids,
                        uint32_t max_lost, uint32_t *lost_count)
 {
@@ -976,6 +1051,7 @@ int md_process_exit_ex(md_compositor_t *c, int32_t pid, uint32_t *lost_ids,
             if (lost_ids && n < max_lost)
                 lost_ids[n++] = sid;
             removed++;
+            c->evicted_surfaces++;
         }
     }
     if (lost_count)
@@ -1241,6 +1317,17 @@ int md_apply_pending_commits(md_compositor_t *c)
         s->current_buffer = s->pending_buffer[0];
         s->display_seq = s->pending_seq[0];
         s->frames_presented++;
+        {
+            uint32_t b;
+            for (b = 0u; b < s->buffer_count; b++) {
+                if (b == s->current_buffer) {
+                    s->buffers[b].age = 1u;
+                } else if (s->buffers[b].age > 0u &&
+                           s->buffers[b].age < 0xFFFFFFFFu) {
+                    s->buffers[b].age++;
+                }
+            }
+        }
         {
             uint32_t k;
             if (s->visible && !s->minimized) {

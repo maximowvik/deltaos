@@ -9,6 +9,20 @@
 #include "libdelta.h"
 #include "meteorit_client.h"
 
+#define MT_MAX_BUFFERS 3u
+#define MT_EVENT_QUEUE 8u
+
+typedef struct mt_window_buffer {
+    uint32_t shm_id;
+    void *pixels;
+    uint32_t pitch;
+    uint32_t size;
+    uint32_t server_index;
+    uint32_t age;
+    uint32_t pending_seq;
+    int pending;
+} mt_window_buffer_t;
+
 struct meteorit_display {
     struct sys_drm_info info;
     unsigned refresh_hz;
@@ -16,6 +30,9 @@ struct meteorit_display {
     int ipc_pid;
     uint32_t ipc_generation;
     uint32_t next_seq;
+    MeteoritWindow *windows;
+    MeteoritEvent evq[MT_EVENT_QUEUE];
+    unsigned evq_head, evq_tail, evq_count;
 };
 
 struct meteorit_window {
@@ -23,16 +40,20 @@ struct meteorit_window {
     MeteoritSurface surface;
     int ipc;
     uint32_t ipc_surface;
-    uint32_t ipc_shm_id;
-    uint32_t ipc_buffer;
     uint32_t ipc_pitch;
     uint32_t ipc_size;
     uint32_t ipc_seq;
+    uint32_t last_frame;
+    int have_frame;
     uint32_t ipc_fence;
     uint32_t ipc_flags;
+    mt_window_buffer_t buffers[MT_MAX_BUFFERS];
+    unsigned buffer_count;
+    unsigned back_buffer;
     int x, y;
     unsigned width, height;
     char title[32];
+    MeteoritWindow *next;
 };
 
 struct meteorit_context {
@@ -230,10 +251,291 @@ static void mt_geometry(MeteoritDisplay *display, const MeteoritWindowDesc *desc
     *ww_out = ww; *hh_out = hh; *sx_out = sx; *sy_out = sy;
 }
 
+static int mt_evdev_to_key(uint32_t code, unsigned mods);
+static int mt_ipc_reload_server(MeteoritDisplay *d);
+static int mt_ipc_recreate_window(MeteoritWindow *w);
+
+static void mt_update_surface(MeteoritWindow *w)
+{
+    mt_window_buffer_t *b;
+    if (!w || w->buffer_count == 0u)
+        return;
+    b = &w->buffers[w->back_buffer % w->buffer_count];
+    w->surface.pixels = b->pixels;
+    w->surface.width = (int)w->width;
+    w->surface.height = (int)w->height;
+    w->surface.pitch = b->pitch;
+    w->surface.format = 0u;
+}
+
+static void mt_window_link(MeteoritWindow *w)
+{
+    if (!w || !w->display)
+        return;
+    w->next = w->display->windows;
+    w->display->windows = w;
+}
+
+static void mt_window_unlink(MeteoritWindow *w)
+{
+    MeteoritWindow **pp;
+    if (!w || !w->display)
+        return;
+    pp = &w->display->windows;
+    while (*pp) {
+        if (*pp == w) {
+            *pp = w->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    w->next = 0;
+}
+
+static MeteoritWindow *mt_find_window(MeteoritDisplay *d, uint32_t surface)
+{
+    MeteoritWindow *w;
+    if (!d || !surface)
+        return 0;
+    for (w = d->windows; w; w = w->next)
+        if (w->ipc_surface == surface)
+            return w;
+    return 0;
+}
+
+static void mt_queue_event(MeteoritDisplay *d, const MeteoritEvent *ev)
+{
+    if (!d || !ev)
+        return;
+    if (d->evq_count >= MT_EVENT_QUEUE) {
+        d->evq_head = (d->evq_head + 1u) % MT_EVENT_QUEUE;
+        d->evq_count--;
+    }
+    d->evq[d->evq_tail] = *ev;
+    d->evq_tail = (d->evq_tail + 1u) % MT_EVENT_QUEUE;
+    d->evq_count++;
+}
+
+static int mt_pop_event(MeteoritDisplay *d, MeteoritEvent *out)
+{
+    if (!d || !out || d->evq_count == 0u)
+        return 0;
+    *out = d->evq[d->evq_head];
+    d->evq_head = (d->evq_head + 1u) % MT_EVENT_QUEUE;
+    d->evq_count--;
+    return 1;
+}
+
+static int mt_decode_public_event(MeteoritDisplay *d, const mcl_event_t *ev,
+                                  MeteoritEvent *event)
+{
+    if (!ev || !event)
+        return 0;
+    if (ev->type == MCL_EVENT_SURFACE_LOST) {
+        event->type = METEORIT_EVENT_SURFACE_LOST;
+        event->surface_id = ev->target_surface;
+        event->owner_pid = (int32_t)ev->code;
+        return 1;
+    }
+    if (ev->type == MCL_EVENT_FRAME_DONE) {
+        MeteoritWindow *w = mt_find_window(d, ev->target_surface);
+        if (w) {
+            unsigned i;
+            for (i = 0u; i < w->buffer_count; i++) {
+                if (w->buffers[i].pending &&
+                    (ev->code == 0u ||
+                     w->buffers[i].pending_seq == ev->code))
+                    w->buffers[i].pending = 0;
+            }
+            w->ipc_fence = ev->fence;
+        }
+        event->type = METEORIT_EVENT_FRAME_DONE;
+        event->surface_id = ev->target_surface;
+        event->commit_seq = ev->code;
+        event->fence = ev->fence;
+        event->present_ts_ns = ev->present_ts_ns;
+        event->refresh_period_ns = ev->refresh_period_ns;
+        event->present_ms = (uint32_t)(ev->present_ts_ns / 1000000ull);
+        return 1;
+    }
+    if (ev->type == MCL_INPUT_KEY) {
+        int key = mt_evdev_to_key(ev->code, (unsigned)ev->value);
+        if (key) {
+            event->type = METEORIT_EVENT_KEY;
+            event->key = key;
+            event->mods = (unsigned)ev->value & 7u;
+            return 1;
+        }
+        return 0;
+    }
+    if (ev->type == MCL_INPUT_WHEEL) {
+        event->type = METEORIT_EVENT_MOUSE_WHEEL;
+        event->wheel = ev->value;
+        return 1;
+    }
+    if (ev->type == MCL_INPUT_REL || ev->type == MCL_INPUT_ABS) {
+        event->x = ev->local_x;
+        event->y = ev->local_y;
+        event->buttons = ev->buttons;
+        if (ev->type == MCL_INPUT_REL && ev->code != 0u)
+            event->type = METEORIT_EVENT_MOUSE_BUTTON;
+        else
+            event->type = METEORIT_EVENT_MOUSE_MOVE;
+        return 1;
+    }
+    return 0;
+}
+
+static int mt_read_raw_event(MeteoritDisplay *d, MeteoritEvent *event)
+{
+    uint8_t buf[MCL_IPC_MAX_WIRE];
+    mcl_msg_t msg;
+    mcl_event_t ev;
+    int n;
+    if (!d || !event || !d->ipc)
+        return 0;
+    n = delta_ipc_recv(MCL_IPC_EVENT_TYPE, buf, (unsigned)sizeof(buf));
+    if (n < (int)MCL_IPC_WIRE_SIZE)
+        return 0;
+    if (mcl_decode(buf, (unsigned)n, &msg) != 0 ||
+        mcl_decode_event(&msg, &ev) != 0)
+        return 0;
+    mt_zero(event, (unsigned)sizeof(*event));
+    return mt_decode_public_event(d, &ev, event);
+}
+
+static void mt_free_buffer(mt_window_buffer_t *b)
+{
+    if (!b)
+        return;
+    if (b->pixels)
+        (void)delta_shm_detach(b->pixels);
+    if (b->shm_id)
+        (void)delta_shm_destroy((int)b->shm_id);
+    mt_zero(b, (unsigned)sizeof(*b));
+}
+
+static void mt_free_buffers(mt_window_buffer_t *bufs, unsigned count)
+{
+    unsigned i;
+    if (!bufs)
+        return;
+    for (i = 0u; i < count; i++)
+        mt_free_buffer(&bufs[i]);
+}
+
+static int mt_alloc_buffers(mt_window_buffer_t *out, unsigned width,
+                            unsigned height, uint32_t *pitch_out,
+                            uint32_t *size_out)
+{
+    uint32_t pitch, size;
+    unsigned i;
+    if (!out || width == 0u || height == 0u)
+        return -1;
+    pitch = ((width * 4u + 255u) & ~255u);
+    if (pitch == 0u)
+        pitch = 256u;
+    size = pitch * height;
+    mt_zero(out, (unsigned)(sizeof(*out) * MT_MAX_BUFFERS));
+    for (i = 0u; i < MT_MAX_BUFFERS; i++) {
+        int shm_id = delta_shm_create(0u, size);
+        void *pixels;
+        if (shm_id <= 0) {
+            mt_free_buffers(out, MT_MAX_BUFFERS);
+            return -1;
+        }
+        pixels = delta_shm_attach(shm_id);
+        if (!pixels) {
+            (void)delta_shm_destroy(shm_id);
+            mt_free_buffers(out, MT_MAX_BUFFERS);
+            return -1;
+        }
+        out[i].shm_id = (uint32_t)shm_id;
+        out[i].pixels = pixels;
+        out[i].pitch = pitch;
+        out[i].size = size;
+        out[i].age = 0u;
+        out[i].pending = 0;
+    }
+    if (pitch_out)
+        *pitch_out = pitch;
+    if (size_out)
+        *size_out = size;
+    return 0;
+}
+
+static int mt_wait_free_buffer(MeteoritWindow *w, unsigned timeout_ms)
+{
+    uint32_t start;
+    if (!w || w->buffer_count == 0u)
+        return MCL_ERR_BUS;
+    start = delta_uptime_ms();
+    for (;;) {
+        unsigned off;
+        for (off = 1u; off <= w->buffer_count; off++) {
+            unsigned i = (w->back_buffer + off) % w->buffer_count;
+            if (!w->buffers[i].pending) {
+                w->back_buffer = i;
+                mt_update_surface(w);
+                return MCL_OK;
+            }
+        }
+        if (delta_uptime_ms() - start >= timeout_ms)
+            return MCL_ERR_TIMEOUT;
+        {
+            MeteoritEvent ev;
+            if (w->display && mt_read_raw_event(w->display, &ev)) {
+                mt_queue_event(w->display, &ev);
+                continue;
+            }
+        }
+        delta_sleep(2);
+        delta_yield();
+    }
+}
+
+static int mt_any_pending_frames(const MeteoritWindow *w)
+{
+    unsigned i;
+    if (!w)
+        return 0;
+    for (i = 0u; i < w->buffer_count; i++)
+        if (w->buffers[i].pending)
+            return 1;
+    return 0;
+}
+
+static int mt_ipc_request_frame_retry(MeteoritWindow *w)
+{
+    unsigned tries;
+    for (tries = 0u; tries < 4u; tries++) {
+        uint32_t args[6] = {0, 0, 0, 0, 0, 0};
+        uint32_t rep[6] = {0, 0, 0, 0, 0, 0};
+        int st;
+        args[0] = w->ipc_surface;
+        st = mt_ipc_call(w->display, MCL_OP_REQUEST_FRAME, args, rep);
+        if (st == MCL_OK)
+            return 0;
+        if (st == MCL_ERR_BUS) {
+            if (mt_ipc_reload_server(w->display) != 0)
+                return -1;
+            continue;
+        }
+        if (st == MCL_ERR_STALE_GEN) {
+            if (mt_ipc_recreate_window(w) != 0)
+                return -1;
+            continue;
+        }
+        return -1;
+    }
+    return -1;
+}
+
 static int mt_ipc_attach_surface(MeteoritWindow *w)
 {
     uint32_t args[6], rep[6];
     int st;
+    unsigned i;
     MeteoritDisplay *d = w->display;
 
     args[0] = 0u; args[1] = 0u; args[2] = 0u;
@@ -241,26 +543,44 @@ static int mt_ipc_attach_surface(MeteoritWindow *w)
     st = mt_ipc_call(d, MCL_OP_ACQUIRE_DISPLAY, args, rep);
     if (st != MCL_OK)
         return st;
-    args[0] = w->surface.width > 0 ? (uint32_t)w->surface.width : 1u;
-    args[1] = w->surface.height > 0 ? (uint32_t)w->surface.height : 1u;
+    args[0] = w->width ? w->width : 1u;
+    args[1] = w->height ? w->height : 1u;
     args[2] = w->ipc_flags;
-    args[3] = 0u; /* MD_FMT_RGB */
+    args[3] = 0u;
     args[4] = 0u; args[5] = 0u;
     st = mt_ipc_call(d, MCL_OP_CREATE_SURFACE, args, rep);
     if (st != MCL_OK)
         return st;
     w->ipc_surface = rep[0];
     d->ipc_generation = rep[1];
-    args[0] = w->ipc_surface;
-    args[1] = w->ipc_shm_id;
-    args[2] = w->ipc_size;
-    args[3] = w->ipc_pitch;
-    args[4] = 0u;
-    args[5] = 0u;
-    st = mt_ipc_call(d, MCL_OP_ATTACH_MEM, args, rep);
-    if (st != MCL_OK)
-        return st;
-    w->ipc_buffer = rep[0];
+    for (i = 0u; i < w->buffer_count; i++) {
+        args[0] = w->ipc_surface;
+        args[1] = w->buffers[i].shm_id;
+        args[2] = w->ipc_size;
+        args[3] = w->ipc_pitch;
+        args[4] = 0u;
+        args[5] = 0u;
+        st = mt_ipc_call(d, MCL_OP_ATTACH_MEM, args, rep);
+        if (st != MCL_OK) {
+            /* Адресное пространство сервера (28 МиБ) может не вместить
+             * три полноэкранных буфера вместе с двумя FB композитора:
+             * оставляем двойную буферизацию (2 буфера). */
+            if (i >= 2u && st == MCL_ERR_SERVER) {
+                unsigned k;
+                for (k = i; k < w->buffer_count; k++)
+                    mt_free_buffer(&w->buffers[k]);
+                w->buffer_count = i;
+                break;
+            }
+            return st;
+        }
+        w->buffers[i].server_index = rep[0];
+        w->buffers[i].pending = 0;
+        w->buffers[i].pending_seq = 0u;
+        w->buffers[i].age = 0u;
+    }
+    w->back_buffer = 0u;
+    mt_update_surface(w);
     args[0] = w->ipc_surface;
     args[1] = 0u; args[2] = 0u; args[3] = 0u; args[4] = 0u; args[5] = 0u;
     (void)mt_ipc_call(d, MCL_OP_FOCUS, args, rep);
@@ -272,20 +592,18 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
                                 MeteoritWindow **out)
 {
     MeteoritWindow *w;
-    unsigned ww, hh, sx, sy;
+    unsigned ww, hh, sx, sy, i;
     uint32_t flags = 0;
-    int shm_id;
-    void *pixels;
 
     if (!display || !desc || !out)
         return -1;
     *out = 0;
     mt_geometry(display, desc, &ww, &hh, &sx, &sy);
     if (desc->flags & METEORIT_WINDOW_FULLSCREEN)
-        flags |= 2u; /* MD_SURF_FULLSCREEN */
+        flags |= 2u;
     if (desc->flags & METEORIT_WINDOW_DECORATED)
-        flags |= 4u; /* MD_SURF_DECORATED */
-    flags |= 1u; /* MD_SURF_FOCUSABLE */
+        flags |= 4u;
+    flags |= 1u;
     w = (MeteoritWindow *)delta_alloc((unsigned)sizeof(*w));
     if (!w)
         return -1;
@@ -293,42 +611,38 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
     w->display = display;
     w->ipc = 1;
     w->ipc_flags = flags;
-    w->ipc_pitch = ((ww * 4u + 255u) & ~255u);
-    if (w->ipc_pitch == 0u) w->ipc_pitch = 256u;
-    w->ipc_size = w->ipc_pitch * hh;
-    shm_id = delta_shm_create(0u, w->ipc_size);
-    if (shm_id <= 0) {
+    w->width = ww;
+    w->height = hh;
+    w->buffer_count = MT_MAX_BUFFERS;
+    if (mt_alloc_buffers(w->buffers, ww, hh, &w->ipc_pitch,
+                         &w->ipc_size) != 0) {
         delta_free(w);
         return -1;
     }
-    pixels = delta_shm_attach(shm_id);
-    if (!pixels) {
-        (void)delta_shm_destroy(shm_id);
-        delta_free(w);
-        return -1;
-    }
-    w->ipc_shm_id = (uint32_t)shm_id;
-    w->surface.pixels = pixels;
-    w->surface.width = (int)ww;
-    w->surface.height = (int)hh;
-    w->surface.pitch = w->ipc_pitch;
-    w->surface.format = 0u;
+    mt_update_surface(w);
     if (mt_ipc_attach_surface(w) != MCL_OK) {
         if (w->ipc_surface)
             (void)mt_ipc_call(display, MCL_OP_DESTROY_SURFACE,
                               (uint32_t[6]){w->ipc_surface, 0, 0, 0, 0, 0}, 0);
-        (void)delta_shm_detach(pixels);
-        (void)delta_shm_destroy(shm_id);
+        mt_free_buffers(w->buffers, MT_MAX_BUFFERS);
         delta_free(w);
         return -1;
     }
     w->x = (int)sx;
     w->y = (int)sy;
-    w->width = ww;
-    w->height = hh;
     mt_copy(w->title, sizeof(w->title), desc->title);
-    if (desc->background != 0u)
-        mt_fill_surface(&w->surface, desc->background);
+    if (desc->background != 0u) {
+        for (i = 0u; i < w->buffer_count; i++) {
+            MeteoritSurface tmp;
+            tmp.pixels = w->buffers[i].pixels;
+            tmp.width = (int)ww;
+            tmp.height = (int)hh;
+            tmp.pitch = w->buffers[i].pitch;
+            tmp.format = 0u;
+            mt_fill_surface(&tmp, desc->background);
+        }
+    }
+    mt_window_link(w);
     *out = w;
     return 0;
 }
@@ -339,7 +653,9 @@ static int mt_ipc_recreate_window(MeteoritWindow *w)
         return -1;
     if (mt_ipc_attach_surface(w) != MCL_OK)
         return -1;
-    w->ipc_seq = 0;
+    w->ipc_seq = 0u;
+    w->ipc_fence = 0u;
+    mt_update_surface(w);
     return 0;
 }
 
@@ -370,11 +686,29 @@ static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
                                    int dx, int dy, unsigned dw, unsigned dh)
 {
     uint32_t args[6], rep[6];
-    int st;
+    int st = MCL_ERR_BUS;
     int32_t dmg[1][4];
     uint32_t dc = 0;
     uint32_t packed_wh = 0u, packed_xy = 0u;
-    (void)frame;
+    unsigned tries, bi;
+    mt_window_buffer_t *b;
+    int swapchain;
+
+    if (!w || !w->display || !w->display->ipc || w->buffer_count == 0u)
+        return -1;
+    swapchain = (frame != 0u);
+    if (swapchain) {
+        if (w->have_frame && frame <= w->last_frame)
+            return -1;
+        w->last_frame = frame;
+        w->have_frame = 1;
+        if (w->buffers[w->back_buffer].pending) {
+            if (mt_wait_free_buffer(w, 1000u) != MCL_OK)
+                return METEORIT_ERR_TIMEOUT;
+        }
+        if (mt_ipc_request_frame_retry(w) != 0)
+            return -1;
+    }
     if (dw && dh) {
         dmg[0][0] = dx;
         dmg[0][1] = dy;
@@ -385,44 +719,53 @@ static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
         packed_xy = ((uint32_t)(uint16_t)(int16_t)dy << 16) |
                     (uint32_t)(uint16_t)(int16_t)dx;
     }
-    args[0] = w->ipc_surface;
-    args[1] = ++w->ipc_seq;
-    args[2] = 0u;
-    args[3] = w->ipc_buffer;
-    args[4] = packed_wh;
-    args[5] = packed_xy;
-    st = mt_ipc_call_damage(w->display, MCL_OP_COMMIT, args, rep, 2000u,
-                            dmg, dc);
-    if (st == MCL_ERR_BUS || st == MCL_ERR_STALE_GEN) {
-        if (mt_ipc_reload_server(w->display) != 0)
-            return METEORIT_ERR_STALE_GEN;
-        if (st == MCL_ERR_BUS) {
-            args[0] = w->ipc_surface;
-            args[3] = w->ipc_buffer;
-            st = mt_ipc_call_damage(w->display, MCL_OP_COMMIT, args, rep,
-                                    2000u, dmg, dc);
-        }
-    }
-    if (st == MCL_ERR_STALE_GEN) {
-        if (mt_ipc_recreate_window(w) != 0)
-            return METEORIT_ERR_STALE_GEN;
+    bi = swapchain ? w->back_buffer : 0u;
+    for (tries = 0u; tries < 4u; tries++) {
+        b = &w->buffers[bi];
         args[0] = w->ipc_surface;
         args[1] = ++w->ipc_seq;
-        args[3] = w->ipc_buffer;
+        args[2] = 0u;
+        args[3] = b->server_index;
+        args[4] = packed_wh;
+        args[5] = packed_xy;
         st = mt_ipc_call_damage(w->display, MCL_OP_COMMIT, args, rep, 2000u,
                                 dmg, dc);
+        if (st == MCL_OK)
+            break;
+        if (st == MCL_ERR_BUS) {
+            if (mt_ipc_reload_server(w->display) != 0)
+                return -1;
+            continue;
+        }
+        if (st == MCL_ERR_STALE_GEN) {
+            if (mt_ipc_recreate_window(w) != 0)
+                return METEORIT_ERR_STALE_GEN;
+            bi = w->back_buffer;
+            if (mt_ipc_request_frame_retry(w) != 0)
+                return -1;
+            continue;
+        }
+        return -1;
     }
     if (st != MCL_OK)
         return -1;
-    args[0] = w->ipc_surface;
-    args[1] = w->ipc_seq;
-    args[2] = 0u; args[3] = 0u; args[4] = 0u; args[5] = 0u;
-    st = mt_ipc_call(w->display, MCL_OP_FRAME_DONE, args, rep);
-    if (st == MCL_ERR_STALE_GEN)
-        return METEORIT_ERR_STALE_GEN;
-    if (st != MCL_OK)
-        return -1;
-    w->ipc_fence = rep[0];
+    if (!swapchain)
+        return 0;
+    b = &w->buffers[bi];
+    b->pending = 1;
+    b->pending_seq = w->ipc_seq;
+    b->age = 1u;
+    {
+        unsigned i;
+        for (i = 0u; i < w->buffer_count; i++) {
+            if (i != bi && w->buffers[i].age > 0u &&
+                w->buffers[i].age < 0xFFFFFFFFu)
+                w->buffers[i].age++;
+        }
+    }
+    w->ipc_fence = 0u;
+    if (mt_wait_free_buffer(w, 1000u) != MCL_OK)
+        return METEORIT_ERR_TIMEOUT;
     return 0;
 }
 
@@ -626,18 +969,18 @@ int meteorit_window_create(MeteoritDisplay *display,
 
 void meteorit_window_destroy(MeteoritWindow *window)
 {
+    unsigned i;
     if (!window)
         return;
+    mt_window_unlink(window);
     if (window->display && window->display->ipc && window->ipc_surface) {
         uint32_t args[6] = {window->ipc_surface, 0, 0, 0, 0, 0};
         uint32_t rep[6];
         (void)mt_ipc_call(window->display, MCL_OP_DESTROY_SURFACE,
                           args, rep);
     }
-    if (window->surface.pixels)
-        (void)delta_shm_detach(window->surface.pixels);
-    if (window->ipc_shm_id)
-        (void)delta_shm_destroy((int)window->ipc_shm_id);
+    for (i = 0u; i < window->buffer_count; i++)
+        mt_free_buffer(&window->buffers[i]);
     delta_free(window);
 }
 
@@ -646,8 +989,25 @@ int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
 {
     uint32_t args[6], rep[6];
     int st;
+    mt_window_buffer_t nb[MT_MAX_BUFFERS];
+    uint32_t npitch = 0u, nsize = 0u;
+    unsigned i;
     if (!window || !window->display || !window->display->ipc ||
-        width == 0 || height == 0)
+        width == 0u || height == 0u)
+        return -1;
+    if (width == window->width && height == window->height) {
+        args[0] = window->ipc_surface;
+        args[1] = (uint32_t)x;
+        args[2] = (uint32_t)y;
+        args[3] = 0u; args[4] = 0u; args[5] = 0u;
+        st = mt_ipc_call(window->display, MCL_OP_MOVE, args, rep);
+        if (st != MCL_OK)
+            return -1;
+        window->x = x;
+        window->y = y;
+        return 0;
+    }
+    if (mt_alloc_buffers(nb, width, height, &npitch, &nsize) != 0)
         return -1;
     args[0] = window->ipc_surface;
     args[1] = (uint32_t)x;
@@ -661,12 +1021,37 @@ int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
         args[3] = 0u; args[4] = 0u; args[5] = 0u;
         st = mt_ipc_call(window->display, MCL_OP_RESIZE, args, rep);
     }
-    if (st != MCL_OK)
+    if (st == MCL_OK) {
+        for (i = 0u; i < MT_MAX_BUFFERS; i++) {
+            args[0] = window->ipc_surface;
+            args[1] = nb[i].shm_id;
+            args[2] = nsize;
+            args[3] = npitch;
+            args[4] = 0u;
+            args[5] = 0u;
+            st = mt_ipc_call(window->display, MCL_OP_ATTACH_MEM, args, rep);
+            if (st != MCL_OK)
+                break;
+            nb[i].server_index = rep[0];
+        }
+    }
+    if (st != MCL_OK) {
+        mt_free_buffers(nb, MT_MAX_BUFFERS);
         return -1;
+    }
+    mt_free_buffers(window->buffers, window->buffer_count);
+    for (i = 0u; i < MT_MAX_BUFFERS; i++)
+        window->buffers[i] = nb[i];
+    window->buffer_count = MT_MAX_BUFFERS;
+    window->back_buffer = 0u;
+    window->ipc_pitch = npitch;
+    window->ipc_size = nsize;
+    window->ipc_fence = 0u;
     window->x = x;
     window->y = y;
     window->width = width;
     window->height = height;
+    mt_update_surface(window);
     return 0;
 }
 
@@ -696,7 +1081,25 @@ int meteorit_window_set_title(MeteoritWindow *window, const char *title)
 
 MeteoritSurface *meteorit_window_surface(MeteoritWindow *window)
 {
-    return window ? &window->surface : 0;
+    if (!window)
+        return 0;
+    mt_update_surface(window);
+    return &window->surface;
+}
+
+int meteorit_window_request_frame(MeteoritWindow *window)
+{
+    if (!window || !window->display || !window->display->ipc ||
+        !window->ipc_surface)
+        return -1;
+    return mt_ipc_request_frame_retry(window);
+}
+
+int meteorit_window_buffer_age(MeteoritWindow *window)
+{
+    if (!window || window->buffer_count == 0u)
+        return 0;
+    return (int)window->buffers[window->back_buffer].age;
 }
 
 int meteorit_window_present(MeteoritWindow *window, unsigned frame)
@@ -806,52 +1209,11 @@ int meteorit_poll_event(MeteoritEvent *event)
     mt_zero(event, (unsigned)sizeof(*event));
     if (!g_ipc_display || !g_ipc_display->ipc)
         return 0;
+    if (mt_pop_event(g_ipc_display, event))
+        return 1;
     for (;;) {
-        uint8_t buf[MCL_IPC_MAX_WIRE];
-        int n = delta_ipc_recv(MCL_IPC_EVENT_TYPE, buf, (unsigned)sizeof(buf));
-        mcl_msg_t msg;
-        mcl_event_t ev;
-        if (n < (int)MCL_IPC_WIRE_SIZE ||
-            mcl_decode(buf, (unsigned)n, &msg) != 0 ||
-            mcl_decode_event(&msg, &ev) != 0)
-            return 0;
-        if (ev.type == MCL_EVENT_SURFACE_LOST) {
-            event->type = METEORIT_EVENT_SURFACE_LOST;
-            event->surface_id = ev.target_surface;
-            event->owner_pid = (int32_t)ev.code;
+        if (mt_read_raw_event(g_ipc_display, event))
             return 1;
-        }
-        if (ev.type == MCL_EVENT_FRAME_DONE) {
-            event->type = METEORIT_EVENT_FRAME_DONE;
-            event->surface_id = ev.target_surface;
-            event->commit_seq = ev.code;
-            event->present_ms = (uint32_t)ev.value;
-            return 1;
-        }
-        if (ev.type == MCL_INPUT_KEY) {
-            int key = mt_evdev_to_key(ev.code, (unsigned)ev.value);
-            if (key) {
-                event->type = METEORIT_EVENT_KEY;
-                event->key = key;
-                event->mods = (unsigned)ev.value & 7u;
-                return 1;
-            }
-            continue;
-        }
-        if (ev.type == MCL_INPUT_WHEEL) {
-            event->type = METEORIT_EVENT_MOUSE_WHEEL;
-            event->wheel = ev.value;
-            return 1;
-        }
-        if (ev.type == MCL_INPUT_REL || ev.type == MCL_INPUT_ABS) {
-            event->x = ev.local_x;
-            event->y = ev.local_y;
-            event->buttons = ev.buttons;
-            if (ev.type == MCL_INPUT_REL && ev.code != 0u)
-                event->type = METEORIT_EVENT_MOUSE_BUTTON;
-            else
-                event->type = METEORIT_EVENT_MOUSE_MOVE;
-            return 1;
-        }
+        return 0;
     }
 }
