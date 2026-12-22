@@ -1,4 +1,3 @@
-# dtty — текстовый терминал (tty): консольный UI и запуск интерпретатора shell.elf.
-level=default
-session=1
+# dtty — legacy-алиас cmd (запускается вручную).
+level=manual
 exec=/system/bin/dtty.elf

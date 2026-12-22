@@ -1,4 +1,4 @@
-# Композитор графической подсистемы запускается отдельно (уровень graphics),
-# после text-mode dtty/shell.
-level=graphics
+# Старый Wayland-композитор запускается вручную; графическую сессию
+# обслуживает meteoritd (Meteorit WM).
+level=manual
 exec=/system/services/compositor/compositor.elf

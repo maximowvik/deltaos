@@ -5,7 +5,6 @@
 #include "meteorit/meteorit.h"
 #include "GL/gl.h"
 #include "GL/dgl.h"
-#include "glcursor.h"
 
 #define TUI_MAX_COLS 160
 #define TUI_MAX_ROWS 60
@@ -25,11 +24,13 @@ static int tui_cw;
 static int tui_ch;
 static int tui_w;
 static int tui_h;
+static int tui_x;
+static int tui_y;
+static unsigned tui_display_w;
+static unsigned tui_display_h;
 static dgl_cell_t *tui_cells;
 static unsigned char tui_row_dirty[TUI_MAX_ROWS];
-static int tui_cursor_x;
-static int tui_cursor_y;
-static int tui_cursor_visible;
+static int tui_close_flag;
 static int tui_keys[TUI_KEYQ];
 static unsigned tui_key_mods[TUI_KEYQ];
 static unsigned tui_qhead;
@@ -161,17 +162,19 @@ static void tui_render(void)
         dglDrawCellsGL(tui_font, 0, y0, tui_cols, 1, src);
         tui_row_dirty[r] = 0;
     }
-    if (tui_cursor_visible && tui_cursor_x >= 0 && tui_cursor_x < tui_cols &&
-        tui_cursor_y >= 0 && tui_cursor_y < tui_rows) {
-        int cx = tui_cursor_x * tui_cw + 1;
-        int cy = tui_cursor_y * tui_ch + tui_ch - 3;
-        tui_fill_rect(cx, cy, cx + tui_cw - 2, cy + 3,
-                      tui_pack_rgb(0xFFD640u));
+    if (tui_cells && tui_cols > 0 && tui_rows > 0) {
+        int used_w = tui_cols * tui_cw;
+        int used_h = tui_rows * tui_ch;
+        if (used_w < tui_w || used_h < tui_h) {
+            uint32_t bg = tui_bg_color(
+                (unsigned short)tui_cells[tui_cols * tui_rows - 1].bg);
+            uint32_t packed = tui_pack_rgb(bg);
+            if (used_w < tui_w)
+                tui_fill_rect(used_w, 0, tui_w, tui_h, packed);
+            if (used_h < tui_h)
+                tui_fill_rect(0, used_h, used_w, tui_h, packed);
+        }
     }
-    if (tui_mouse_seen && tui_surf && tui_surf->pixels)
-        glcursor_draw_pixels(tui_surf->pixels, tui_surf->width,
-                             tui_surf->height, tui_surf->pitch,
-                             tui_surf->format, tui_mouse_x, tui_mouse_y);
     if (tui_win)
         (void)meteorit_window_present(tui_win, 0);
     tui_dirty = 0;
@@ -187,40 +190,22 @@ static void tui_push_key(int key, unsigned mods)
     tui_qcount++;
 }
 
-static void tui_mark_mouse_rows(int mx, int my)
-{
-    int r;
-    int top = my - MOUSE_CURSOR_HOTSPOT_Y;
-    int bottom = top + MOUSE_CURSOR_HEIGHT;
-    if (!tui_active || !tui_rows)
-        return;
-    for (r = 0; r < tui_rows; r++) {
-        int y0 = r * tui_ch;
-        int y1 = y0 + tui_ch;
-        if (y1 > top && y0 < bottom) {
-            tui_row_dirty[r] = 1;
-            tui_dirty = 1;
-        }
-    }
-    (void)mx;
-}
-
 static void tui_pump_events(void)
 {
     MeteoritEvent ev;
     unsigned guard = 0;
     while (guard++ < 64u && meteorit_poll_event(&ev)) {
-        if (ev.type == METEORIT_EVENT_KEY) {
+        if (ev.type == METEORIT_EVENT_CLOSE) {
+            tui_close_flag = 1;
+        } else if (ev.type == METEORIT_EVENT_CONFIGURE) {
+            if (ev.width > 0u && ev.height > 0u)
+                (void)meteorit_tui_set_window_rect(ev.x, ev.y,
+                                                   ev.width, ev.height);
+        } else if (ev.type == METEORIT_EVENT_KEY) {
             tui_push_key(ev.key, ev.mods);
         } else if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
                    ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
-            if (!tui_mouse_seen || ev.x != tui_mouse_x ||
-                ev.y != tui_mouse_y) {
-                if (tui_mouse_seen)
-                    tui_mark_mouse_rows(tui_mouse_x, tui_mouse_y);
-                tui_mark_mouse_rows(ev.x, ev.y);
-                tui_mouse_seen = 1;
-            }
+            tui_mouse_seen = 1;
             tui_mouse_x = ev.x;
             tui_mouse_y = ev.y;
             tui_mouse_buttons = ev.buttons;
@@ -237,7 +222,8 @@ static void tui_pump_events(void)
     }
 }
 
-int meteorit_tui_init(const char *title)
+static int tui_init_common(const char *title, int x, int y,
+                            unsigned width, unsigned height, int fullscreen)
 {
     MeteoritWindowDesc desc;
     MeteoritSurface *ms;
@@ -249,17 +235,51 @@ int meteorit_tui_init(const char *title)
         return 1;
     /* Без запущенного композитора не ждём meteorit_init() десятки секунд:
      * сразу возвращаем 0, и клиент остаётся на legacy VGA/PS2-пути. */
-    if (delta_find_process("meteoritd.elf") <= 0)
+    if (delta_find_process("meteorit-wm.elf") <= 0 &&
+        delta_find_process("meteoritd.elf") <= 0)
         return 0;
     if (meteorit_init(&tui_dpy) != 0 || !tui_dpy)
         return 0;
-    if (meteorit_get_display_info(tui_dpy, &di) != 0 || di.bpp != 32u) {
+    if (meteorit_get_display_info(tui_dpy, &di) != 0 || di.bpp != 32u ||
+        di.width == 0 || di.height == 0) {
         meteorit_shutdown(tui_dpy);
         tui_dpy = 0;
         return 0;
     }
+    tui_display_w = di.width;
+    tui_display_h = di.height;
     tui_zero(&desc, (unsigned)sizeof(desc));
-    desc.flags = METEORIT_WINDOW_FULLSCREEN;
+    if (fullscreen) {
+        desc.flags = METEORIT_WINDOW_FULLSCREEN;
+        tui_x = 0;
+        tui_y = 0;
+        tui_w = (int)di.width;
+        tui_h = (int)di.height;
+    } else {
+        unsigned ww = width ? width : di.width;
+        unsigned hh = height ? height : di.height;
+        int sx = x;
+        int sy = y;
+        if (ww > di.width) ww = di.width;
+        if (hh > di.height) hh = di.height;
+        if (ww == 0) ww = 1;
+        if (hh == 0) hh = 1;
+        if (sx < 0) sx = 0;
+        if (sy < 0) sy = 0;
+        if ((unsigned)sx + ww > di.width)
+            sx = di.width > ww ? (int)(di.width - ww) : 0;
+        if ((unsigned)sy + hh > di.height)
+            sy = di.height > hh ? (int)(di.height - hh) : 0;
+        desc.flags = METEORIT_WINDOW_DECORATED;
+        desc.x = sx;
+        desc.y = sy;
+        desc.width = ww;
+        desc.height = hh;
+        tui_x = sx;
+        tui_y = sy;
+        tui_w = (int)ww;
+        tui_h = (int)hh;
+    }
     tui_copy_str(desc.title, (unsigned)sizeof(desc.title),
                  title ? title : "tui");
     if (meteorit_window_create(tui_dpy, &desc, &tui_win) != 0 || !tui_win) {
@@ -294,6 +314,8 @@ int meteorit_tui_init(const char *title)
     if (!tui_font)
         goto fail;
     (void)dglFontLoadFile(tui_font, "/system/fonts/cyrillic.dfnt");
+    (void)dglFontLoadFile(tui_font, "/system/fonts/symbols.dfnt");
+    (void)dglFontLoadFile(tui_font, "/system/fonts/emoji.dfnt");
     dglBindFont(tui_font);
     tui_cw = dglFontCellW(tui_font);
     tui_ch = dglFontCellH(tui_font);
@@ -316,9 +338,7 @@ int meteorit_tui_init(const char *title)
         tui_cells[i].fg_idx = 1u;
         tui_cells[i].bg_idx = 1u;
     }
-    tui_cursor_x = 0;
-    tui_cursor_y = 0;
-    tui_cursor_visible = 0;
+    tui_close_flag = 0;
     tui_qhead = tui_qtail = tui_qcount = 0;
     tui_last_mods = 0;
     tui_mouse_x = 0;
@@ -355,9 +375,136 @@ fail:
     return 0;
 }
 
+int meteorit_tui_init(const char *title)
+{
+    return tui_init_common(title, 0, 0, 0, 0, 1);
+}
+
+int meteorit_tui_init_window(const char *title, int x, int y,
+                             unsigned width, unsigned height)
+{
+    return tui_init_common(title, x, y, width, height, 0);
+}
+
 int meteorit_tui_active(void) { return tui_active; }
+int meteorit_tui_close_requested(void) { return tui_close_flag; }
 int meteorit_tui_cols(void) { return tui_cols; }
 int meteorit_tui_rows(void) { return tui_rows; }
+int meteorit_tui_cell_width(void) { return tui_cw; }
+int meteorit_tui_cell_height(void) { return tui_ch; }
+
+void meteorit_tui_display_size(unsigned *width, unsigned *height)
+{
+    if (width) *width = tui_display_w;
+    if (height) *height = tui_display_h;
+}
+
+void meteorit_tui_get_window_rect(int *x, int *y, unsigned *width,
+                                  unsigned *height)
+{
+    if (x) *x = tui_x;
+    if (y) *y = tui_y;
+    if (width) *width = tui_w > 0 ? (unsigned)tui_w : 0u;
+    if (height) *height = tui_h > 0 ? (unsigned)tui_h : 0u;
+}
+
+static int tui_rebuild_grid(unsigned surface_w, unsigned surface_h)
+{
+    unsigned cols, rows, total;
+    dgl_cell_t *ncells;
+    dgl_surface_t ds;
+
+    if (!tui_active || !tui_win || !tui_ctx || !tui_font || !tui_surf)
+        return -1;
+    cols = surface_w / (unsigned)tui_cw;
+    rows = surface_h / (unsigned)tui_ch;
+    if (cols > TUI_MAX_COLS) cols = TUI_MAX_COLS;
+    if (rows > TUI_MAX_ROWS) rows = TUI_MAX_ROWS;
+    if (cols == 0u || rows == 0u)
+        return -1;
+    total = cols * rows;
+    ncells = (dgl_cell_t *)delta_alloc(
+        (unsigned)(sizeof(dgl_cell_t) * total));
+    if (!ncells)
+        return -1;
+    for (unsigned i = 0; i < total; i++) {
+        ncells[i].ch = ' ';
+        ncells[i].fg = 7u;
+        ncells[i].bg = 0u;
+        ncells[i].fg_idx = 1u;
+        ncells[i].bg_idx = 1u;
+    }
+    if (tui_cells)
+        delta_free(tui_cells);
+    tui_cells = ncells;
+    tui_cols = (int)cols;
+    tui_rows = (int)rows;
+    tui_w = (int)surface_w;
+    tui_h = (int)surface_h;
+    for (unsigned i = 0; i < TUI_MAX_ROWS; i++)
+        tui_row_dirty[i] = 0;
+    for (unsigned r = 0; r < rows; r++)
+        tui_row_dirty[r] = 1;
+    tui_zero(&ds, (unsigned)sizeof(ds));
+    ds.pixels = tui_surf->pixels;
+    ds.width = tui_surf->width;
+    ds.height = tui_surf->height;
+    ds.pitch = tui_surf->pitch;
+    ds.format = tui_surf->format;
+    if (dglAttachSurface(tui_ctx, &ds, 0) != 0)
+        return -1;
+    dglMakeCurrent(tui_ctx);
+    tui_setup_gl();
+    dglBindFont(tui_font);
+    {
+        uint32_t bg = tui_pack_rgb(dglFontPaletteGet(0));
+        tui_fill_rect(0, 0, tui_w, tui_h, bg);
+    }
+    tui_mouse_seen = 0;
+    tui_dirty = 1;
+    return 0;
+}
+
+int meteorit_tui_set_window_rect(int x, int y, unsigned width, unsigned height)
+{
+    unsigned old_w, old_h;
+    int sx = x, sy = y;
+
+    if (!tui_active || !tui_win || !tui_surf)
+        return -1;
+    if (width == 0u || height == 0u)
+        return -1;
+    if (width > tui_display_w) width = tui_display_w;
+    if (height > tui_display_h) height = tui_display_h;
+    if (sx < 0) sx = 0;
+    if (sy < 0) sy = 0;
+    if ((unsigned)sx + width > tui_display_w)
+        sx = tui_display_w > width ? (int)(tui_display_w - width) : 0;
+    if ((unsigned)sy + height > tui_display_h)
+        sy = tui_display_h > height ? (int)(tui_display_h - height) : 0;
+    old_w = tui_w > 0 ? (unsigned)tui_w : 0u;
+    old_h = tui_h > 0 ? (unsigned)tui_h : 0u;
+    if (meteorit_window_set_rect(tui_win, sx, sy, width, height) != 0)
+        return -1;
+    tui_x = sx;
+    tui_y = sy;
+    tui_surf = meteorit_window_surface(tui_win);
+    if (!tui_surf || !tui_surf->pixels)
+        return -1;
+    tui_format = tui_surf->format;
+    if (width != old_w || height != old_h) {
+        if (tui_rebuild_grid((unsigned)tui_surf->width,
+                             (unsigned)tui_surf->height) != 0)
+            return -1;
+    } else {
+        tui_w = tui_surf->width;
+        tui_h = tui_surf->height;
+        tui_dirty = 1;
+        for (int r = 0; r < tui_rows; r++)
+            tui_row_dirty[r] = 1;
+    }
+    return 0;
+}
 
 void meteorit_tui_clear(void)
 {
@@ -401,35 +548,37 @@ void meteorit_tui_put_cell(int x, int y, char ch,
     tui_dirty = 1;
 }
 
+void meteorit_tui_put_cell_cp(int x, int y, uint32_t cp,
+                              unsigned short fg, unsigned short bg)
+{
+    dgl_cell_t *c;
+    if (!tui_active || !tui_cells || x < 0 || y < 0 ||
+        x >= tui_cols || y >= tui_rows)
+        return;
+    if (cp == 0u) cp = ' ';
+    c = &tui_cells[y * tui_cols + x];
+    if (c->ch == cp && c->fg == (uint32_t)fg && c->bg == (uint32_t)bg)
+        return;
+    c->ch = cp;
+    c->fg = (uint32_t)fg;
+    c->bg = (uint32_t)bg;
+    c->fg_idx = 1u;
+    c->bg_idx = 1u;
+    tui_row_dirty[y] = 1;
+    tui_dirty = 1;
+}
+
 void meteorit_tui_set_cursor(int x, int y, int visible)
 {
-    int vis = visible != 0;
-    if (!tui_active)
-        return;
-    if (x != tui_cursor_x || y != tui_cursor_y ||
-        vis != tui_cursor_visible) {
-        if (tui_cursor_y >= 0 && tui_cursor_y < tui_rows)
-            tui_row_dirty[tui_cursor_y] = 1;
-        if (y >= 0 && y < tui_rows)
-            tui_row_dirty[y] = 1;
-        tui_dirty = 1;
-    }
-    tui_cursor_x = x;
-    tui_cursor_y = y;
-    tui_cursor_visible = vis;
+    (void)x;
+    (void)y;
+    (void)visible;
+    /* Курсор ввода рисует WM поверх клиентских окон. */
 }
 
 void meteorit_tui_cursor_visibility(int visible)
 {
-    int vis = visible != 0;
-    if (!tui_active)
-        return;
-    if (vis != tui_cursor_visible) {
-        if (tui_cursor_y >= 0 && tui_cursor_y < tui_rows)
-            tui_row_dirty[tui_cursor_y] = 1;
-        tui_cursor_visible = vis;
-        tui_dirty = 1;
-    }
+    (void)visible;
 }
 
 void meteorit_tui_present(void)

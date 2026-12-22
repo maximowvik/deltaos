@@ -1,0 +1,36 @@
+/* DeltaOS WM Theme — Windows 98
+ * Стили окна и панели задач meteoritd. Формат: CSS custom properties.
+ * Можно переопределить цветами #RRGGBB или rgb(r, g, b).
+ */
+:root {
+    --desktop-bg: #008080;
+    --window-bg: #c0c0c0;
+    --window-fg: #000000;
+    --window-light: #ffffff;
+    --window-shadow: #808080;
+    --window-dark: #000000;
+
+    --title-active-bg: #000080;
+    --title-active-fg: #ffffff;
+    --title-inactive-bg: #808080;
+    --title-inactive-fg: #c0c0c0;
+
+    --button-bg: #c0c0c0;
+    --button-fg: #000000;
+    --button-light: #ffffff;
+    --button-shadow: #808080;
+    --button-dark: #000000;
+
+    --taskbar-bg: #c0c0c0;
+    --taskbar-fg: #000000;
+    --taskbar-button-bg: #c0c0c0;
+    --taskbar-button-fg: #000000;
+    --taskbar-active-bg: #000080;
+    --taskbar-active-fg: #ffffff;
+
+    --titlebar-h: 28px;
+    --border-w: 3px;
+    --taskbar-h: 28px;
+    --button-w: 22px;
+    --button-h: 20px;
+}

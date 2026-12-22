@@ -15,8 +15,13 @@
 #include "system/meteoritd/meteoritd.h"
 #include "system/meteoritd/meteoritd_ipc.h"
 #include "system/meteoritd/meteoritd_policy.h"
+#include "system/meteoritd/meteoritd_theme.h"
 #include "system/meteorit/delta_mem.h"
 #include "GL/dgl.h"
+#include "meteorit/accel.h"
+
+#define MD_EVENT_CLOSE      0x0103u
+#define MD_EVENT_CONFIGURE  0x0104u
 
 static md_compositor_t g_comp;
 static delta_mem_manager_t g_dmem;
@@ -49,6 +54,10 @@ static uint32_t g_card_format;
 #define MD_MAX_CLIENTS 16u
 static int32_t g_clients[MD_MAX_CLIENTS];
 static uint32_t g_client_count;
+static uint32_t g_drag_id;
+static int32_t g_drag_dx, g_drag_dy;
+static uint32_t g_taskbar_last_ms;
+static char g_taskbar_last[48];
 
 static uint32_t md_new_generation(void)
 {
@@ -1098,6 +1107,95 @@ static void md_send_frame_done(int32_t dst_pid, uint32_t surface_id,
         g_comp.dropped_events++;
 }
 
+static void md_wm_load_theme(void)
+{
+    static char css[4096];
+    unsigned len = 0;
+    md_theme_t t;
+    md_theme_init(&t);
+    if (fs_file_read("/etc/wm.css", css, (unsigned)sizeof(css) - 1u, &len) &&
+        len) {
+        if (len >= sizeof(css))
+            len = (unsigned)sizeof(css) - 1u;
+        css[len] = '\0';
+        (void)md_theme_parse_css(&t, css, len);
+    }
+    md_set_theme(&g_comp, &t);
+    md_set_background(&g_comp, t.desktop_bg);
+    md_set_shell_ui(&g_comp, 1);
+    md_cursor_set_visible(&g_comp, 1);
+    md_set_taskbar_text(&g_comp, "");
+    md_log("METEORIT_ACCEL: 2D SSE2 fill/blit enabled\n");
+}
+
+static void md_wm_update_taskbar(void)
+{
+    struct sys_mem_stats ms;
+    struct sys_proc_info pi;
+    char text[48];
+    unsigned pos = 0, i, procs = 0, used_mb = 0, total_mb = 0;
+    md_zero(text, (uint32_t)sizeof(text));
+    md_zero(&ms, (uint32_t)sizeof(ms));
+    if (delta_mem_stats(&ms) == 1) {
+        used_mb = (unsigned)(ms.used_bytes / (1024ull * 1024ull));
+        total_mb = (unsigned)(ms.total_bytes / (1024ull * 1024ull));
+    }
+    for (i = 0u; i < 32u; i++) {
+        md_zero(&pi, (uint32_t)sizeof(pi));
+        if (delta_proc_info(i, &pi) == 1 && pi.pid > 0 && pi.name[0])
+            procs++;
+    }
+    md_put_str(text, &pos, sizeof(text), "RAM ");
+    md_put_uint(text, &pos, sizeof(text), used_mb);
+    md_put_str(text, &pos, sizeof(text), "/");
+    md_put_uint(text, &pos, sizeof(text), total_mb);
+    md_put_str(text, &pos, sizeof(text), "MB  PROC ");
+    md_put_uint(text, &pos, sizeof(text), procs);
+    {
+        unsigned k = 0u;
+        int changed = 0;
+        while (k < sizeof(g_taskbar_last) &&
+               (text[k] || g_taskbar_last[k])) {
+            if (text[k] != g_taskbar_last[k]) {
+                changed = 1;
+                break;
+            }
+            k++;
+        }
+        if (changed) {
+            k = 0u;
+            while (k + 1u < sizeof(g_taskbar_last) && text[k]) {
+                g_taskbar_last[k] = text[k];
+                k++;
+            }
+            g_taskbar_last[k] = '\0';
+            md_set_taskbar_text(&g_comp, text);
+        }
+    }
+}
+
+static void md_wm_send_event(uint32_t sid, uint32_t type, uint32_t code,
+                             int32_t value, int32_t a, int32_t b)
+{
+    const md_surface_t *s = md_surface_get_const(&g_comp, sid);
+    md_ipc_msg_t msg;
+    if (!s || s->owner_pid <= 0)
+        return;
+    md_zero(&msg, (uint32_t)sizeof(msg));
+    msg.magic = MD_IPC_MAGIC;
+    msg.kind = MD_IPC_KIND_EVENT;
+    msg.generation = md_generation(&g_comp);
+    msg.op = type;
+    msg.pid = delta_getpid();
+    msg.v[0] = sid;
+    msg.v[1] = code;
+    msg.v[2] = (uint32_t)value;
+    msg.v[3] = (uint32_t)a;
+    msg.v[4] = (uint32_t)b;
+    if (md_ipc_send_msg(s->owner_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
+        g_comp.dropped_events++;
+}
+
 static void md_handle_client_exit(int32_t pid)
 {
     uint32_t lost[MD_MAX_SURFACES];
@@ -1379,6 +1477,8 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
                 md_init(&g_comp, aw, ah, ap, af, g_fb_map);
                 md_set_generation(&g_comp, saved_gen ? saved_gen :
                                    md_new_generation());
+                md_wm_load_theme();
+                md_wm_update_taskbar();
                 out[0] = aw;
                 out[1] = ah;
                 st = MD_OK;
@@ -1444,6 +1544,123 @@ static void md_dispatch_input_client(const md_input_event_t *ev)
         g_comp.dropped_events++;
 }
 
+static void md_wm_pointer_move(int32_t x, int32_t y)
+{
+    md_input_event_t out;
+    int dispatch = 1;
+    uint32_t sid = 0;
+    int part = 0;
+    md_pointer_move(&g_comp, x, y, g_comp.buttons, &out);
+    if (!g_comp.shell_ui) {
+        if (out.target_surface_id)
+            md_dispatch_input_client(&out);
+        return;
+    }
+    if (g_drag_id && (g_comp.buttons & 1u)) {
+        md_surface_t *s = md_surface_get(&g_comp, g_drag_id);
+        if (s) {
+            int32_t nx = x - g_drag_dx;
+            int32_t ny = y - g_drag_dy;
+            if (ny < 0) ny = 0;
+            if (nx != s->x || ny != s->y)
+                (void)md_surface_move(&g_comp, g_drag_id, nx, ny);
+        }
+        dispatch = 0;
+    } else if (md_window_hit(&g_comp, x, y, &sid, &part)) {
+        dispatch = (part == MD_HIT_CONTENT);
+    } else if (md_taskbar_hit(&g_comp, x, y, &sid, &part)) {
+        dispatch = 0;
+    }
+    if (dispatch && out.target_surface_id)
+        md_dispatch_input_client(&out);
+}
+
+static void md_wm_pointer_button(uint32_t btn, int pressed)
+{
+    md_input_event_t out;
+    uint32_t bit = 1u << ((btn > 0u ? btn - 1u : 0u) & 15u);
+    uint32_t sid = 0;
+    int kind = 0, part = 0;
+    if (!g_comp.shell_ui) {
+        md_pointer_button(&g_comp, btn, pressed, &out);
+        if (out.target_surface_id)
+            md_dispatch_input_client(&out);
+        return;
+    }
+    if (!pressed) {
+        g_drag_id = 0;
+        if (md_grab_surface(&g_comp)) {
+            md_pointer_button(&g_comp, btn, 0, &out);
+            if (out.target_surface_id)
+                md_dispatch_input_client(&out);
+        } else {
+            g_comp.buttons &= ~bit;
+        }
+        return;
+    }
+    if (btn == 1u) {
+        if (md_taskbar_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
+                           &sid, &kind)) {
+            if (kind == MD_TASKBAR_WINDOW && sid) {
+                md_surface_t *s = md_surface_get(&g_comp, sid);
+                if (s) {
+                    if (s->minimized) {
+                        (void)md_surface_minimize(&g_comp, sid, 0);
+                        (void)md_focus(&g_comp, sid);
+                        (void)md_surface_raise_to_top(&g_comp, sid);
+                    } else if (md_focused(&g_comp) == sid) {
+                        (void)md_surface_minimize(&g_comp, sid, 1);
+                    } else {
+                        (void)md_focus(&g_comp, sid);
+                        (void)md_surface_raise_to_top(&g_comp, sid);
+                    }
+                }
+            }
+            g_comp.buttons |= bit;
+            return;
+        }
+        if (md_window_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
+                          &sid, &part)) {
+            md_surface_t *s = md_surface_get(&g_comp, sid);
+            (void)md_focus(&g_comp, sid);
+            (void)md_surface_raise_to_top(&g_comp, sid);
+            if (part == MD_HIT_TITLE) {
+                if (s) {
+                    g_drag_id = sid;
+                    g_drag_dx = g_comp.pointer_x - s->x;
+                    g_drag_dy = g_comp.pointer_y - s->y;
+                }
+                g_comp.buttons |= bit;
+                return;
+            }
+            if (part == MD_HIT_MIN) {
+                (void)md_surface_minimize(&g_comp, sid, 1);
+                g_comp.buttons |= bit;
+                return;
+            }
+            if (part == MD_HIT_MAX) {
+                if (s)
+                    md_detach_surface_buffers(s);
+                if (md_surface_toggle_maximize(&g_comp, sid) == MD_OK && s)
+                    md_wm_send_event(sid, MD_EVENT_CONFIGURE,
+                                     (uint32_t)s->x, s->y,
+                                     (int32_t)s->width, (int32_t)s->height);
+                g_comp.buttons |= bit;
+                return;
+            }
+            if (part == MD_HIT_CLOSE) {
+                md_wm_send_event(sid, MD_EVENT_CLOSE, 0u, 0, 0, 0);
+                g_comp.buttons |= bit;
+                return;
+            }
+            /* CONTENT: обычная доставка события клиенту. */
+        }
+    }
+    md_pointer_button(&g_comp, btn, 1, &out);
+    if (out.target_surface_id)
+        md_dispatch_input_client(&out);
+}
+
 static void md_poll_input(void)
 {
     int n = delta_input_dev_count();
@@ -1473,9 +1690,7 @@ static void md_poll_input(void)
                 if ((int)ev[k].code >= 0x110 &&
                     (int)ev[k].code <= 0x112) {
                     uint32_t btn = (uint32_t)((int)ev[k].code - 0x110 + 1);
-                    md_pointer_button(&g_comp, btn, ev[k].value != 0,
-                                      &out);
-                    md_dispatch_input_client(&out);
+                    md_wm_pointer_button(btn, ev[k].value != 0);
                 } else if (ev[k].value != 0) {
                     md_key_event(&g_comp, ev[k].code, g_input_mods, &out);
                     md_dispatch_input_client(&out);
@@ -1498,8 +1713,7 @@ static void md_poll_input(void)
                     x = (int32_t)g_comp.width - 1;
                 if (g_comp.height && (uint32_t)y >= g_comp.height)
                     y = (int32_t)g_comp.height - 1;
-                md_pointer_move(&g_comp, x, y, g_comp.buttons, &out);
-                md_dispatch_input_client(&out);
+                md_wm_pointer_move(x, y);
             } else if (ev[k].type == 3u) { /* EV_ABS */
                 int32_t x = g_comp.pointer_x;
                 int32_t y = g_comp.pointer_y;
@@ -1507,8 +1721,7 @@ static void md_poll_input(void)
                     x = ev[k].value;
                 else if (ev[k].code == 1u)
                     y = ev[k].value;
-                md_pointer_move(&g_comp, x, y, g_comp.buttons, &out);
-                md_dispatch_input_client(&out);
+                md_wm_pointer_move(x, y);
             }
         }
     }
@@ -1620,6 +1833,8 @@ int delta_main(unsigned drive)
         g_fb_double = 1;
         if (md_drm_open(&w, &h, &pitch, &format) == 0) {
             md_init(&g_comp, w, h, pitch, format, g_fb_map);
+            md_wm_load_theme();
+            md_wm_update_taskbar();
             md_log_ready(mode_name, g_lease_gen, 1u, w, h);
         } else {
             struct sys_drm_info info;
@@ -1628,6 +1843,7 @@ int delta_main(unsigned drive)
                         md_fmt_from_drm(info.format), 0);
             else
                 md_init(&g_comp, 0, 0, 0, 0, 0);
+            md_wm_load_theme();
             md_log_ready(mode_name, 0u, 0u, g_comp.width, g_comp.height);
         }
         md_set_generation(&g_comp, md_new_generation());
@@ -1664,6 +1880,10 @@ int delta_main(unsigned drive)
                 if (delta_drm_info(0, &cur) == 1 && cur.width && cur.height &&
                     (cur.width != g_comp.width || cur.height != g_comp.height))
                     (void)md_server_apply_mode(cur.width, cur.height, 0);
+            }
+            if (now_ms - g_taskbar_last_ms >= 1000u) {
+                g_taskbar_last_ms = now_ms;
+                md_wm_update_taskbar();
             }
             md_poll_input();
             if (md_server_present())

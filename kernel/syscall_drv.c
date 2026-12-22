@@ -379,6 +379,14 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         usb_external_note_key();
         ret = 0;
         break;
+    case SYS_KEY_INJECT:
+        if ((int)a1 <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        keyboard_inject_key((int)a1, (unsigned)a2);
+        ret = 0;
+        break;
     case SYS_DRV_USB_REPORT:
         if (drv_id <= 0) {
             ret = (uint32_t)-1;

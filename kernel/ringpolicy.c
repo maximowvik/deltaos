@@ -74,13 +74,13 @@ int ringpolicy_classify_path(const char *path)
     if (!path || !path[0])
         return RING_CLASS_USER;
     base = rp_basename(path);
-    if (rp_streq(base, "shell.elf") || rp_streq(base, "dtty.elf"))
+    if (rp_streq(base, "shell.elf") || rp_streq(base, "dtty.elf") || rp_streq(base, "cmd.elf"))
         return RING_CLASS_SYSTEM;
     if (rp_streq(base, "delta-driver.elf"))
         return RING_CLASS_SERVICE;
     if (rp_streq(base, "testmenu.elf"))
         return RING_CLASS_SERVICE;
-    if (rp_streq(base, "meteoritd.elf"))
+    if (rp_streq(base, "meteorit-wm.elf") || rp_streq(base, "meteoritd.elf"))
         return RING_CLASS_SERVICE;
     if (rp_contains(path, "/system/drivers/") || rp_ends_with(base, ".drv"))
         return RING_CLASS_SERVICE;

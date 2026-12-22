@@ -83,7 +83,8 @@ static int lease_process_allowed(int pid)
     p = proc_find(pid);
     if (!p)
         return 0;
-    return lease_streq(p->name, "meteoritd.elf") ||
+    return lease_streq(p->name, "meteorit-wm.elf") ||
+           lease_streq(p->name, "meteoritd.elf") ||
            lease_streq(p->name, "meteoritd");
 }
 

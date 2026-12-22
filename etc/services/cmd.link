@@ -1,0 +1,4 @@
+# cmd — командная строка/терминал в окне Meteorit (отдельное приложение).
+level=default
+session=1
+exec=/system/bin/cmd.elf

@@ -27,7 +27,8 @@ static const gpu_driver_desc_t g_qemu_vga_gpu_desc = {
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
-    GPU_DRIVER_CAP_VBE
+    GPU_DRIVER_CAP_VBE |
+    GPU_DRIVER_CAP_ACCEL2D
 };
 
 static unsigned vbe_read(unsigned index)

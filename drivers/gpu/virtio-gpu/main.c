@@ -20,7 +20,8 @@ static const gpu_driver_desc_t g_virtio_gpu_desc = {
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
-    GPU_DRIVER_CAP_VIRTIO
+    GPU_DRIVER_CAP_VIRTIO |
+    GPU_DRIVER_CAP_ACCEL2D
 };
 
 static char *append_str(char *p, const char *s)

@@ -250,6 +250,7 @@
 #define SYS_NET_STATS                213 /* (index, struct sys_net_info *) -> 1/0 (index = номер сетевого интерфейса) */
 #define SYS_SLEEP_IDLE               214 /* (milliseconds) -> 0; блокирующий сон без сжигания CPU */
 #define SYS_DELTA_IPC_WAIT           215 /* (type, timeout_ms) -> 1/0; блокирующее ожидание сообщения (0 = без таймаута) */
+#define SYS_KEY_INJECT               216 /* (key, mods) -> 0/-1; инъекция декодированной клавиши в консольную очередь (cmd/dtty для legacy-приложений) */
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               32u  /* совпадает с THREAD_MAX */

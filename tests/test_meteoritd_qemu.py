@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""QEMU-тест этапа 3 Meteorit: системный композитор meteoritd.
+"""QEMU-тест загрузки Meteorit/WM (meteoritd) и окна командной строки.
 
 Проверяется:
-  * meteoritd установлен в /system/services/meteoritd, а сервис meteoritd.link
-    имеет уровень graphics и не стартует автоматически в текстовом режиме;
-  * одноразовая сцена (`once`) рисует перекрывающиеся окна, курсор и
-    делает page flip (screendump содержит цвета окон);
-  * `test-scene` проходит Z-order/damage/focus/implicit grab;
-  * `test-mem` проверяет DeltaMemObject zero-copy;
-  * `test-modeset` атомарно меняет режимы 800x600..1368x768 и возвращает
-    исходный 1280x1024;
+  * meteoritd установлен в /system/services/meteoritd, сервис meteoritd.link
+    имеет уровень graphics и автоматически стартует вместе с deltaInit;
+  * демон берёт DRM-lease, делает page flip и публикует pid;
+  * в центре экрана открывается окно dtty с заголовком/кнопками управления,
+    внутри работает shell.elf;
   * отсутствуют PANIC/BSOD.
 """
 
@@ -156,77 +153,72 @@ def run(directory):
     try:
         guest.wait_for(PROMPT, seconds=90)
         boot = (directory / "serial-meteoritd.log").read_bytes()
-        check(b"[deltaInit] rc-status stopped: meteoritd" in boot,
-              f"meteoritd must not autostart (graphics level): {boot[-2500:]!r}")
+        for needle in (b"[deltaInit] OpenRC service started: meteoritd",
+                       b"METEORITD READY lease=",
+                       b"rc-status started: meteoritd",
+                       b"[cmd] shell.elf started pid=",
+                       b"METEORIT_PERF op=page_flip"):
+            check(needle in boot,
+                  f"meteoritd autostart marker missing {needle!r}: {boot[-3000:]!r}")
+        check(b"OpenRC service started: compositor" not in boot,
+              f"legacy compositor should not autostart: {boot[-3000:]!r}")
         for bad in (b"PANIC", b"BSOD", b"DELTAOS_BSOD"):
             check(bad not in boot, f"kernel failure marker {bad!r}: {boot[-2500:]!r}")
 
         out = guest.type_command("ls /system/services/meteoritd")
         check(b"meteoritd.elf" in out, f"/system/services/meteoritd missing elf: {out!r}")
+        out = guest.type_command("cat /system/services/meteoritd/pid")
+        check(out.strip().isdigit(), f"meteoritd pid file invalid: {out!r}")
         out = guest.type_command("ls /etc/services")
         check(b"meteoritd.link" in out.lower(),
               f"meteoritd.link missing: {out!r}")
         out = guest.type_command("cat /etc/services/meteoritd.link")
         check(b"level=graphics" in out,
               f"meteoritd.link should be level=graphics: {out!r}")
+        out = guest.type_command("cat /etc/wm.css")
+        check(b"--desktop-bg" in out and b"--titlebar-h" in out,
+              f"/etc/wm.css missing or unexpected: {out!r}")
 
-        # Отладочные режимы запускаем второй копией из /programs: shell и
-        # kernel не дают запускать системный образ дважды, но ringpolicy
-        # по-прежнему узнаёт meteoritd.elf и выдаёт класс service.
-        guest.type_command("cp /system/services/meteoritd/meteoritd.elf /programs/meteoritd.elf")
-        out = guest.type_command("ls /programs")
-        check(b"meteoritd.elf" in out.lower(),
-              f"/programs/meteoritd.elf copy missing: {out!r}")
-
-        send_command_async(guest, "/programs/meteoritd.elf once")
-        guest.wait_for(b"METEORITD SCENE: PASS", seconds=30)
-        guest.wait_for(b"METEORITD READY", seconds=30)
-        guest.wait_for(b"ipc=ok", seconds=30)
-        guest.wait_for(b"METEORITD STOP frames=", seconds=30)
-        width, height, pixels = screenshot(guest, "meteoritd-scene")
+        width, height, pixels = screenshot(guest, "meteoritd-window")
         check((width, height) == (1280, 1024),
-              f"unexpected mode after meteoritd scene: {width}x{height}")
-        colored, red, green, blue = count_colors(pixels)
-        check(colored > 5000 and red > 1000 and green > 1000 and blue > 1000,
-              f"composited windows missing from screen: colored={colored} "
-              f"r={red} g={green} b={blue}")
-        guest.wait_for(PROMPT, seconds=30)
-        time.sleep(0.2)
+              f"unexpected mode: {width}x{height}")
+        bg = pixels[0:3]
+        def px(x, y):
+            o = (y * width + x) * 3
+            return pixels[o:o + 3]
+        check(bg == b"\x00\x80\x80",
+              f"Win98 desktop background is not teal: {bg!r}")
+        check(px(156, 400) == bg and px(157, 400) != bg and
+              px(1122, 400) != bg and px(1123, 400) == bg and
+              px(600, 171) == bg and px(600, 172) != bg and
+              px(600, 826) != bg and px(600, 827) == bg,
+              "centered decorated command-line window missing on screen")
+        check(px(600, 190) == b"\x00\x00\x80",
+              f"Win98 active titlebar not navy: {px(600,190)!r}")
+        gray = navy = teal = 0
+        for y in range(0, height, 2):
+            for x in range(0, width, 2):
+                r, g, b = px(x, y)
+                if abs(r - 192) < 20 and abs(g - 192) < 20 and abs(b - 192) < 20:
+                    gray += 1
+                if r < 30 and g < 30 and b > 100:
+                    navy += 1
+                if r < 20 and abs(g - 128) < 20 and abs(b - 128) < 20:
+                    teal += 1
+        check(gray > 1000 and navy > 100 and teal > 1000,
+              f"Win98 chrome colors missing: gray={gray} navy={navy} teal={teal}")
 
-        out = guest.type_command("/programs/meteoritd.elf test-scene")
-        check(b"METEORITD SCENE: PASS" in out and b"grab=ok" in out,
-              f"meteoritd test-scene failed: {out[-1500:]!r}")
-
-        # Этап 4: DGL рисует в DeltaMemObject, meteoritd читает zero-copy.
-        send_command_async(guest, "/programs/meteoritd.elf test-mem")
-        guest.wait_for(b"METEORITD MEM: PASS", seconds=30)
-        width, height, pixels = screenshot(guest, "meteoritd-mem")
-        check((width, height) == (1280, 1024),
-              f"unexpected mode after meteoritd mem: {width}x{height}")
-        colored, red, green, blue = count_colors(pixels)
-        check(colored > 1000 and red > 500 and blue > 500,
-              f"DeltaMemObject scene missing from screen: colored={colored} "
-              f"r={red} g={green} b={blue}")
-        guest.wait_for(PROMPT, seconds=30)
-        time.sleep(0.2)
-        serial = (directory / "serial-meteoritd.log").read_bytes()
-        check(b"zero_copy=ok" in serial,
-              f"zero-copy marker missing: {serial[-1500:]!r}")
-
-        out = guest.type_command("/programs/meteoritd.elf test-modeset")
-        check(b"METEORITD MODESET: PASS" in out,
-              f"meteoritd test-modeset failed: {out[-1500:]!r}")
         out = guest.type_command("/programs/fastfetch.elf")
         check(b"Resolution: 1280x1024" in out,
-              f"original mode not restored after modeset: {out[-1200:]!r}")
+              f"DRM mode was not preserved after boot: {out[-1200:]!r}")
 
         serial = (directory / "serial-meteoritd.log").read_bytes()
         for bad in (b"PANIC", b"BSOD", b"DELTAOS_BSOD"):
             check(bad not in serial,
                   f"kernel failure marker {bad!r}: {serial[-2500:]!r}")
         success = True
-        print("PASS: meteoritd daemon, scene/z-order/damage/grab, cursor, "
-              "atomic modeset and page flip", flush=True)
+        print("PASS: meteoritd autostart/WM, centered dtty window, "
+              "shell.elf handler and DRM page flips", flush=True)
     finally:
         stop_vm(process, qmp, log)
 

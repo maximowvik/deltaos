@@ -92,6 +92,7 @@ int keyboard_poll_key(void);
 /* Blocking keyboard read: returns a ps2.h key code (ASCII or KEY_*);
  * modifiers for that key are available via keyboard_mods(). */
 int keyboard_wait_key(void);
+int delta_key_inject(int key, unsigned mods);
 int delta_read_dir(const char *path, struct sys_dirent *entries,
                     unsigned max_entries);
 int delta_mouse_state(struct sys_mouse_info *out);
@@ -136,6 +137,15 @@ unsigned fs_get_cur_drive(void);
 int fs_file_read(const char *path, void *buffer, unsigned capacity,
                  unsigned *out_len);
 int fs_file_write(const char *path, const void *buffer, unsigned length);
+
+/* Настройки программ по умолчанию. Для пользователя ищется
+ * /user/<user>/config/<program>.conf (и <program>), для системы —
+ * /etc/<program>.conf (и /etc/<program>). Если user == NULL/"" или
+ * пользовательский файл отсутствует, читается системный. Возвращает 1 и
+ * длину в *out_len при успехе. Сейчас роли/пользователи ещё не введены,
+ * поэтому рабочий путь — системный /etc. */
+int delta_config_read(const char *program, const char *user,
+                      char *buffer, unsigned capacity, unsigned *out_len);
 
 /* Keyboard modifiers (SYS_GET_MODS). The PS/2 driver returns plain ASCII
  * for Ctrl+letter, so TUI programs read the modifier state separately to

@@ -1,3 +1,4 @@
+#include "meteorit/accel.h"
 /* system/meteorit/src/dgl.c — программная реализация OpenGL 1.1-совместимого
  * конвейера DeltaOS: матрицы, освещение, текстуры, z-буфер, blending,
  * клиппинг, immediate mode, vertex arrays, display lists, 2D-ускоритель.
@@ -624,14 +625,10 @@ void dgl2dBlit(DGLContext *c, int dx, int dy, const void *src,
         u32 *drow = dst + (u64)yy * dstride;
         int sx0 = x0 - dx, sx1 = x1 - dx;
         if (dst_same) {
-            int xx = x0;
-            int sx = sx0;
-            if ((xx & 1) && sx < sx1) { drow[xx++] = srow[sx++]; }
-            while (xx + 1 < x1) {
-                *(volatile u64 *)(drow + xx) = *(const volatile u64 *)(srow + sx);
-                xx += 2; sx += 2;
-            }
-            if (xx < x1) drow[xx] = srow[sx];
+            if (sx1 > sx0)
+                meteorit_accel_copy_row(drow, (unsigned)x0, srow,
+                                        (unsigned)sx0,
+                                        (unsigned)(sx1 - sx0));
         } else {
             for (int xx = x0, sx = sx0; xx < x1; xx++, sx++) {
                 u32 v = srow[sx];
@@ -2990,9 +2987,9 @@ void glCopyPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum type)
 /* ---------------------------------------------------------------------- */
 
 #define DGL_ATLAS_COLS 32
-#define DGL_ATLAS_ROWS 8
+#define DGL_ATLAS_ROWS 32
 #define DGL_ATLAS_SLOTS (DGL_ATLAS_COLS * DGL_ATLAS_ROWS)
-#define DGL_FONT_CP_MAX 0x500
+#define DGL_FONT_CP_MAX 0x1F700
 #define DGL_FONT_CW 12
 #define DGL_FONT_CH 24
 #define DGL_ATLAS_W (DGL_ATLAS_COLS * DGL_FONT_CW)

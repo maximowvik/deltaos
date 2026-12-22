@@ -338,21 +338,50 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 214 | `SYS_SLEEP_IDLE` | `(milliseconds) → 0` | Блокирующий сон: `wait_idle` задачи, тики уходят в простой CPU (`delta_sleep_idle`) |
 | 215 | `SYS_DELTA_IPC_WAIT` | `(type, timeout_ms) → 1/0` | Блокирующее ожидание сообщения в своём ящике без опроса: `type=0` — любое, `timeout_ms=0` — без таймаута (`delta_ipc_wait`) |
 
-**Терминал dtty и shell-обработчик команд.** Цепочка запуска:
-`boot -> kernel -> deltaInit -> dtty -> shell.elf`. Графические сервисы
-(`compositor`, `meteoritd`) переведены на уровень `level=graphics` и на
-этом этапе автоматически не запускаются — `dtty` и `shell.elf` работают в
-текстовой консоли.
+**Терминал dtty, окно WM и shell-обработчик команд.** Цепочка запуска:
+`boot -> kernel -> deltaInit -> meteoritd (WM) -> dtty -> shell.elf`.
+`deltaInit` проходит `sysinit -> boot -> graphics -> default`; на уровне
+`graphics` автоматически стартует `meteoritd` (`etc/services/meteoritd.link`,
+`level=graphics`), а старый `compositor.link` переведён в `level=manual`.
+Сессией остаётся `/system/bin/dtty.elf` (`etc/services/dtty.link`,
+`session=1`).
 
-- `programs/dtty/main.c` (`/system/bin/dtty.elf`) — текстовый tty/консольный
-  хост, запускаемый `deltaInit` как сессия (`etc/services/dtty.link`,
-  `session=1`). Он вызывает `SYS_SHELL_INIT` (очистка экрана, сводка
-  CPU/RAM/диска, баннер и подключение FS-output), владеет prompt'ом
-  `[sda1:/] deltaos> ` (обновляется по `delta_get_cwd_locator`),
-  построчным редактором, историей (10 записей), PgUp/PgDn и прокруткой
-  колесом мыши, затем запускает `/system/bin/shell.elf` через
-  `delta_spawn`.
-- `programs/shell/shell.c` (`/system/bin/shell.elf`) — теперь только
+- `programs/cmd/main.c` (`/system/bin/cmd.elf`) — отдельное системное
+  графическое приложение командной строки (единый исходник с legacy
+  `dtty.elf`, сессия `cmd.link`). При доступном `meteoritd` создаёт через
+  Meteorit GUI/DGL окно с Win98-рамкой; `programs/dtty/main.c`
+  (`/system/bin/dtty.elf`) остаётся ручным legacy-алиасом.
+  При доступном `meteoritd` он создаёт через `meteorit_tui` окно Meteorit
+  (по умолчанию 960×624, по центру экрана). Оформление окна — Windows 98
+  (рамка, заголовок, кнопки `_`/`[]`/`X`, перетаскивание, сворачивание и
+  разворачивание) — рисует и обрабатывает сам `meteoritd`; тема задаётся
+  CSS-файлом `/etc/wm.css`. Содержимое командной строки и вывод shell
+  отображаются из теневой VGA-сетки
+  (`SYS_VGA_SHADOW_MODE`/`SYS_SCREEN_SNAPSHOT`) в ячейки TUI. Ввод идёт
+  через события Meteorit (`METEORIT_EVENT_KEY`/`MOUSE_*`/`CONFIGURE`/
+  `CLOSE`); курсор ввода и указатель мыши рисует только WM, TUI/shell их не
+  отрисовывают. Запуск команды из shell не блокирует цикл окна: cmd
+  продолжает обновлять VGA-снимок, поэтому консольные приложения
+  (`btop.elf`, `mc.elf`, `nano.elf`) отображаются, а ввод пробрасывается
+  в их консольную очередь (syscall `SYS_KEY_INJECT`). Смена размера окна
+  и update CONFIGURE перерисовывают содержимое без белого фона. Если
+  `meteoritd`
+  недоступен, остаётся legacy-текстовый режим через VGA/PS2.
+  Он вызывает `SYS_SHELL_INIT` (очистка экрана, сводка CPU/RAM/диска,
+  баннер и подключение FS-output), владеет prompt'ом `[sda1:/] deltaos> `
+  (обновляется по `delta_get_cwd_locator`), построчным редактором,
+  историей (10 записей), PgUp/PgDn и прокруткой колесом мыши, затем
+  запускает `/system/bin/shell.elf` через `delta_spawn`.
+- Настройки окна dtty по умолчанию читаются из системного
+  `/etc/dtty.conf` (`width`, `height`, опционально `x`, `y`, `title`;
+  без `x`/`y` окно центрируется). Стиль WM хранится в `/etc/wm.css`
+  (CSS custom properties: `--desktop-bg`, `--window-bg`, `--title-active-bg`,
+  `--taskbar-h`, `--border-w` и др.; значения — `#RRGGBB`, `rgb(r,g,b)`,
+  числовые `px`). `delta_config_read()` в
+  `programs/common/libdelta.c` также поддерживает пользовательский путь
+  `/user/<name>/config/<program>.conf` (ищется раньше системного); пока
+  роли/пользователи не реализованы, используется системный файл в `/etc`.
+- `programs/shell/shell.c` (`/system/bin/shell.elf`) — стандартный
   обработчик команд, аналог `sh`/`cmd`: не работает с клавиатурой, экраном,
   prompt'ом и историей. Он принимает готовые строки от `dtty` по DeltaIPC
   (`programs/common/dtty_proto.h`: `DTTY_IPC_CMD` фрагментами до 64 байт с
@@ -361,16 +390,18 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
   ELF-программ по-прежнему реализует kernel-бэкенд `kernel/shell.c`
   (`shell_boot`/`shell_run_command`); диагностика ядра доступна через
   `SYS_SHELL_INFO`.
-- Прежний OpenGL-рендер консоли (`shell_gl.c/.h`) перенесён в
-  `programs/dtty/gfx/` и не активируется, пока не запущены `meteoritd` и
-  композитор. Если `deltaInit`/`dtty` отсутствуют (например, CD-only медиа
-  без системных ELF), ядро откатывается на встроенный цикл `shell_main`.
+- Прежний полноэкранный OpenGL-рендер консоли (`programs/dtty/gfx/shell_gl.c`)
+  оставлен как исторический; окно командной строки рисует общий
+  `meteorit_tui`. Если `deltaInit`/`dtty` отсутствуют (например, CD-only
+  медиа без системных ELF), ядро откатывается на встроенный цикл `shell_main`.
 - Если `dtty` не находит `shell.elf` или обработчик завершился, он
   пересоздаёт его и продолжает обслуживать консоль.
 - Тест цепочки: `make test-dtty-qemu` (`tests/test_dtty_qemu.py`) —
-  проверяет порядок `deltaInit -> dtty -> shell.elf`, отсутствие
-  автозапуска `compositor`/`meteoritd`, обновление prompt'а, историю
-  (Up+Enter), команды `ls`/`cd`/`pwd`/`help`.
+  проверяет автозапуск `meteoritd`, Win98-рамку/заголовок/панель задач,
+  `/etc/wm.css`, курсор WM и отсутствие курсора shell, обновление prompt'а,
+  историю (Up+Enter), команды `ls`/`cd`/`pwd`/`help`; `make test-meteoritd-qemu`
+  проверяет демон WM, pid-файл, page flip, сводку системы/приложений на
+  панели задач и окно на экране.
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Kernel-API процессов (`proc_fork`/`proc_exec`/`proc_start`/`proc_wait`/
@@ -952,4 +983,22 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 включается только rescue-флагом (`rescue` / `delta.rescue` в boot
 cmdline). Подробности и результаты тестов — в
 `Documents/os/4.5-meteorit-clients.md`.
+
+
+## WM, видео-ускорение, шрифты и пример desktop
+
+- WM/compositor вынесен в отдельный бинарник `/system/bin/meteorit-wm.elf`
+  (`programs/meteorit-wm/`); сервис `/etc/services/meteoritd.link` запускает
+  его, `meteoritd`/`meteoritd.elf` сохранены как совместимый пакет.
+- 2D-видео-ускорение Meteorit: заголовок `system/meteorit/include/meteorit/accel.h`
+  (SSE2 128-bit fill/copy строк 32bpp) используется в DGL (`dgl2dFillRect`,
+  `dgl2dBlit`) и композиторе (`md_fill_clip`); GPU-драйверы объявляют
+  `GPU_DRIVER_CAP_ACCEL2D`.
+- Шрифты в `/system/fonts`: `latin.dfnt`, `cyrillic.dfnt`, `symbols.dfnt`
+  (символы/спецсимволы) и `emoji.dfnt` (BMP-пиктограммы и U+1F600..1F64F,
+  генератор `tools/make_emoji_font.py`). Загружаются ядром, `meteorit_tui`
+  и GUI-приложениями (DGL-атлас расширен до 1024 глифов, codepoint до 0x1F700).
+- Пример графического рабочего стола: `/system/bin/env-desktop.elf`
+  (`programs/env-desktop/`) — окно Meteorit GUI/DGL с обоями, значками,
+  панелью задач и надписями, ESC/CLOSE завершает.
 

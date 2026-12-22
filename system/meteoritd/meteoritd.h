@@ -94,6 +94,9 @@ typedef struct md_surface {
     int visible;
     int minimized;
     int focus;
+    int maximized;
+    int32_t saved_x, saved_y;
+    uint32_t saved_w, saved_h;
     char title[32];
 
     md_buffer_t buffers[MD_MAX_BUFFERS];
@@ -143,6 +146,47 @@ typedef struct md_input_event {
     uint64_t ts_ns;
 } md_input_event_t;
 
+/* Оформление WM (загружается из CSS-файлов в /etc). Цвета — 0x00RRGGBB. */
+typedef struct md_theme {
+    uint32_t desktop_bg;
+    uint32_t window_bg;
+    uint32_t window_fg;
+    uint32_t window_light;
+    uint32_t window_shadow;
+    uint32_t window_dark;
+    uint32_t title_active_bg;
+    uint32_t title_active_fg;
+    uint32_t title_inactive_bg;
+    uint32_t title_inactive_fg;
+    uint32_t button_bg;
+    uint32_t button_fg;
+    uint32_t button_light;
+    uint32_t button_shadow;
+    uint32_t button_dark;
+    uint32_t taskbar_bg;
+    uint32_t taskbar_fg;
+    uint32_t taskbar_button_bg;
+    uint32_t taskbar_button_fg;
+    uint32_t taskbar_active_bg;
+    uint32_t taskbar_active_fg;
+    uint32_t titlebar_h;
+    uint32_t border_w;
+    uint32_t taskbar_h;
+    uint32_t button_w;
+    uint32_t button_h;
+} md_theme_t;
+
+/* Части попадания указателя в декорацию окна. */
+#define MD_HIT_NONE    0
+#define MD_HIT_CONTENT 1
+#define MD_HIT_TITLE   2
+#define MD_HIT_MIN     3
+#define MD_HIT_MAX     4
+#define MD_HIT_CLOSE   5
+#define MD_TASKBAR_NONE   0
+#define MD_TASKBAR_START  1
+#define MD_TASKBAR_WINDOW 2
+
 typedef struct md_compositor {
     uint32_t width;
     uint32_t height;
@@ -181,6 +225,10 @@ typedef struct md_compositor {
     uint32_t last_compose_rects;
     uint32_t last_compose_area;
 
+    md_theme_t theme;
+    int shell_ui;           /* рисовать декорации/панель задач (режим WM) */
+    char taskbar_text[48];  /* системная сводка справа на панели задач */
+
     /* Подготовленный, но ещё не применённый режим (атомарный modeset). */
     int modeset_pending;
     uint32_t new_width;
@@ -194,6 +242,17 @@ void md_zero(void *dst, uint32_t n);
 void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
              uint32_t pitch, uint32_t format, void *fb);
 void md_set_background(md_compositor_t *c, uint32_t color);
+void md_theme_init(md_theme_t *t);
+void md_set_theme(md_compositor_t *c, const md_theme_t *t);
+void md_set_shell_ui(md_compositor_t *c, int enabled);
+void md_set_taskbar_text(md_compositor_t *c, const char *text);
+void md_surface_outer_rect(const md_compositor_t *c, const md_surface_t *s,
+                           md_rect_t *out);
+int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                  uint32_t *surface_id, int *part);
+int md_taskbar_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                   uint32_t *surface_id, int *kind);
+int md_surface_toggle_maximize(md_compositor_t *c, uint32_t id);
 void md_set_output(md_compositor_t *c, uint32_t width, uint32_t height,
                    uint32_t pitch, uint32_t format, void *fb);
 /* Переключить только целевой буфер композитинга (double buffering) без

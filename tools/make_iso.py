@@ -488,12 +488,13 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 
 
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
-              system_shell=None, system_dtty=None,
-              system_init=None, system_driver=None,
+              system_shell=None, system_dtty=None, system_cmd=None,
+              system_wm=None, system_desktop=None, system_init=None, system_driver=None,
               drivers_conf=None, etc_services=None, system_fonts=None,
               driver_packages=None,
               system_boot_files=None, compositor_files=None,
-              graphics_files=None, audio_files=None, meteoritd_files=None):
+              graphics_files=None, audio_files=None, meteoritd_files=None,
+              etc_files=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -625,6 +626,19 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         etc_srv_joliet_size = len(pack_directory(dummy_srv_joliet))
         etc_srv_joliet_lba = next_sector
         next_sector += etc_srv_joliet_size // SECTOR
+
+    etc_file_entries = []
+    if etc_files:
+        used_etc = set()
+        if drivers_conf is not None:
+            used_etc.add(plain_iso_name("drivers.conf", used_etc))
+        for fname, fdata in sorted(etc_files, key=lambda item: item[0]):
+            if not fname or "/" in fname or "\\" in fname or fname in (".", ".."):
+                raise ValueError(f"недопустимое имя файла /etc: {fname!r}")
+            pname = plain_iso_name(fname, used_etc)
+            ext = next_sector
+            next_sector += (len(fdata) + SECTOR - 1) // SECTOR
+            etc_file_entries.append((fname, pname, fdata, ext))
 
     boot_file_entries = []
     for bname, bdata in sorted(system_boot_files or [], key=lambda item: item[0]):
@@ -764,6 +778,12 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         bin_files.append(("shell.elf", system_shell))
     if system_dtty is not None:
         bin_files.append(("dtty.elf", system_dtty))
+    if system_cmd is not None:
+        bin_files.append(("cmd.elf", system_cmd))
+    if system_wm is not None:
+        bin_files.append(("meteorit-wm.elf", system_wm))
+    if system_desktop is not None:
+        bin_files.append(("env-desktop.elf", system_desktop))
     if system_init is not None:
         bin_files.append(("deltainit.elf", system_init))
     if system_driver is not None:
@@ -944,7 +964,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     etc_plain_lba = etc_plain_size = 0
     etc_joliet_lba = etc_joliet_size = 0
     etc_plain_name = etc_joliet_name = None
-    has_etc = drivers_conf is not None or bool(etc_services)
+    has_etc = (drivers_conf is not None or bool(etc_services) or
+               bool(etc_file_entries))
     if has_etc:
         etc_plain_used = set()
         if drivers_conf is not None:
@@ -970,6 +991,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             dummy_etc_joliet.append(
                 directory_record(0, etc_srv_joliet_size, 2,
                                  ucs2be("services"), date7))
+        for fname, pname, fdata, _ in etc_file_entries:
+            dummy_etc_plain.append(
+                directory_record(0, len(fdata), 0, pname, date7))
+            dummy_etc_joliet.append(
+                directory_record(0, len(fdata), 0, ucs2be(fname), date7))
         etc_plain_size = len(pack_directory(dummy_etc_plain))
         etc_plain_lba = next_sector
         next_sector += etc_plain_size // SECTOR
@@ -1289,6 +1315,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             etc_joliet_records.append(
                 directory_record(etc_srv_joliet_lba, etc_srv_joliet_size, 2,
                                  ucs2be("services"), date7))
+        for fname, pname, fdata, ext in etc_file_entries:
+            etc_plain_records.append(
+                directory_record(ext, len(fdata), 0, pname, date7))
+            etc_joliet_records.append(
+                directory_record(ext, len(fdata), 0, ucs2be(fname), date7))
         etc_plain_bytes = pack_directory(etc_plain_records)
         etc_joliet_bytes = pack_directory(etc_joliet_records)
         if len(etc_plain_bytes) != etc_plain_size or \
@@ -1354,6 +1385,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         put_sector(etc_srv_joliet_lba, etc_srv_joliet_bytes)
         for _, _, sdata, ext in etc_srv_entries:
             put_sector(ext, sdata)
+    for _, _, fdata, ext in etc_file_entries:
+        put_sector(ext, fdata)
     if has_boot:
         put_sector(boot_plain_lba, boot_plain_bytes)
         put_sector(boot_joliet_lba, boot_joliet_bytes)
@@ -1418,6 +1451,21 @@ def main(argv=None):
         help="ELF dtty для /system/bin/dtty.elf",
     )
     parser.add_argument(
+        "--system-cmd",
+        default=None,
+        help="ELF cmd для /system/bin/cmd.elf",
+    )
+    parser.add_argument(
+        "--system-wm",
+        default=None,
+        help="ELF WM для /system/bin/meteorit-wm.elf",
+    )
+    parser.add_argument(
+        "--system-desktop",
+        default=None,
+        help="ELF примера рабочего стола для /system/bin/env-desktop.elf",
+    )
+    parser.add_argument(
         "--system-init",
         default=None,
         help="ELF deltaInit для /system/bin/deltainit.elf",
@@ -1436,6 +1484,13 @@ def main(argv=None):
         "--etc-services-dir",
         default=None,
         help="каталог *.link сервисов для /etc/services",
+    )
+    parser.add_argument(
+        "--etc-file",
+        action="append",
+        default=[],
+        metavar="NAME=PATH",
+        help="файл PATH в /etc/NAME (можно повторять)",
     )
     parser.add_argument(
         "--system-font",
@@ -1511,6 +1566,15 @@ def main(argv=None):
         system_dtty = (
             Path(args.system_dtty).read_bytes() if args.system_dtty else None
         )
+        system_cmd = (
+            Path(args.system_cmd).read_bytes() if args.system_cmd else None
+        )
+        system_wm = (
+            Path(args.system_wm).read_bytes() if args.system_wm else None
+        )
+        system_desktop = (
+            Path(args.system_desktop).read_bytes() if args.system_desktop else None
+        )
         system_init = (
             Path(args.system_init).read_bytes() if args.system_init else None
         )
@@ -1528,6 +1592,12 @@ def main(argv=None):
             for f in sorted(p for p in srv_root.iterdir()
                             if p.is_file() and p.name.endswith(".link")):
                 etc_services.append((f.name, f.read_bytes()))
+        etc_files = []
+        for spec in args.etc_file:
+            if "=" not in spec:
+                return fail(f"--etc-file: ожидается NAME=PATH, получено {spec!r}")
+            fname, fpath = spec.split("=", 1)
+            etc_files.append((fname, Path(fpath).read_bytes()))
         system_fonts = []
         for font_path in args.system_font:
             path = Path(font_path)
@@ -1598,11 +1668,11 @@ def main(argv=None):
 
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
-                        system_shell, system_dtty,
+                        system_shell, system_dtty, system_cmd, system_wm, system_desktop,
                         system_init, system_driver,
                         drivers_conf, etc_services, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files,
-                        audio_files, meteoritd_files)
+                        audio_files, meteoritd_files, etc_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

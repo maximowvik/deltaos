@@ -142,6 +142,11 @@ int keyboard_wait_key(void)
     return sys_call1(SYS_WAIT_KEY, 0);
 }
 
+int delta_key_inject(int key, unsigned mods)
+{
+    return sys_call2(SYS_KEY_INJECT, (uint32_t)key, mods);
+}
+
 int delta_read_dir(const char *path, struct sys_dirent *entries,
                     unsigned max_entries)
 {
@@ -321,6 +326,75 @@ unsigned delta_prog_args(char *buffer, unsigned capacity)
 {
     return (unsigned)sys_call2(SYS_GET_ARGS, (uint32_t)(uintptr_t)buffer, capacity);
 }
+
+static int cfg_append(char *dst, unsigned cap, unsigned *pos, const char *s)
+{
+    if (!dst || cap == 0 || !pos)
+        return 0;
+    while (s && *s) {
+        if (*pos + 1u >= cap)
+            return 0;
+        dst[(*pos)++] = *s++;
+    }
+    dst[*pos] = '\0';
+    return 1;
+}
+
+static int cfg_try_file(const char *path, char *buffer, unsigned capacity,
+                        unsigned *out_len)
+{
+    unsigned size = 0, len = 0;
+    int is_dir = 0;
+    if (!path || !buffer || capacity == 0)
+        return 0;
+    if (!fs_stat(path, &size, &is_dir) || is_dir || size == 0u)
+        return 0;
+    if (!fs_file_read(path, buffer, capacity, &len) || len == 0u)
+        return 0;
+    if (capacity && len >= capacity)
+        len = capacity - 1u;
+    buffer[len] = '\0';
+    if (out_len)
+        *out_len = len;
+    return 1;
+}
+
+int delta_config_read(const char *program, const char *user,
+                      char *buffer, unsigned capacity, unsigned *out_len)
+{
+    char path[160];
+    unsigned pos;
+    if (!program || !program[0] || !buffer || capacity == 0u)
+        return 0;
+    if (user && user[0]) {
+        pos = 0;
+        cfg_append(path, sizeof(path), &pos, "/user/");
+        cfg_append(path, sizeof(path), &pos, user);
+        cfg_append(path, sizeof(path), &pos, "/config/");
+        cfg_append(path, sizeof(path), &pos, program);
+        cfg_append(path, sizeof(path), &pos, ".conf");
+        if (cfg_try_file(path, buffer, capacity, out_len))
+            return 1;
+        pos = 0;
+        cfg_append(path, sizeof(path), &pos, "/user/");
+        cfg_append(path, sizeof(path), &pos, user);
+        cfg_append(path, sizeof(path), &pos, "/config/");
+        cfg_append(path, sizeof(path), &pos, program);
+        if (cfg_try_file(path, buffer, capacity, out_len))
+            return 1;
+    }
+    pos = 0;
+    cfg_append(path, sizeof(path), &pos, "/etc/");
+    cfg_append(path, sizeof(path), &pos, program);
+    cfg_append(path, sizeof(path), &pos, ".conf");
+    if (cfg_try_file(path, buffer, capacity, out_len))
+        return 1;
+    pos = 0;
+    cfg_append(path, sizeof(path), &pos, "/etc/");
+    cfg_append(path, sizeof(path), &pos, program);
+    return cfg_try_file(path, buffer, capacity, out_len);
+}
+
 
 uint32_t delta_time(void)
 {

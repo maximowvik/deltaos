@@ -2,7 +2,8 @@
  * в стиле OpenRC. Запускается как pid 1; проходит runlevels sysinit ->
  * boot -> default, поднимает сервисы и запускает текстовую сессию dtty
  * (/system/bin/dtty.elf), которая сама запускает интерпретатор shell.elf.
- * Графические сервисы (compositor/meteoritd) на этом этапе не стартуют. */
+ * Графический уровень поднимает meteoritd (WM/композитор), после чего
+ * сессия dtty открывает окно командной строки с обработчиком shell.elf. */
 #include "libdelta.h"
 
 #define DI_MAX_SERVICES 16
@@ -289,7 +290,10 @@ static const char *di_basename(const char *path)
 
 static di_service_t *di_find_session(void)
 {
-    di_service_t *s = di_find_service("dtty");
+    di_service_t *s = di_find_service("cmd");
+    if (s && di_file_exists(s->path))
+        return s;
+    s = di_find_service("dtty");
     if (s && di_file_exists(s->path))
         return s;
     for (int i = 0; i < g_service_count; i++) {
@@ -305,7 +309,7 @@ static int di_run_session(void)
     di_service_t *s = di_find_session();
     const char *base;
     if (!s || !di_file_exists(s->path)) {
-        di_say("[deltaInit] session program (dtty.elf) missing\n");
+        di_say("[deltaInit] session program (cmd.elf) missing\n");
         return -1;
     }
     base = di_basename(s->path);
@@ -399,11 +403,13 @@ int delta_main(unsigned drive)
     di_say("[deltaInit] OpenRC runlevels: sysinit -> boot -> default\n");
     di_run_level("sysinit");
     di_run_level("boot");
-    /* Графические сервисы (compositor/meteoritd) имеют уровень graphics
-     * и на этом этапе не запускаются: сначала text-mode dtty + shell. */
+    /* Графический уровень: meteoritd становится WM/композитором, затем
+     * сессия dtty открывает в нём окно командной строки. */
+    di_run_level("graphics");
     di_cmd_status();
     for (;;) {
         di_run_level("default");
+        di_run_level("graphics");
         if (di_run_session() != 0)
             di_say("[deltaInit] no session available\n");
         delta_sleep(500);

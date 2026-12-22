@@ -48,6 +48,8 @@
 #define MCL_INPUT_WHEEL 4u
 #define MCL_EVENT_SURFACE_LOST 0x0101u
 #define MCL_EVENT_FRAME_DONE   0x0102u
+#define MCL_EVENT_CLOSE        0x0103u
+#define MCL_EVENT_CONFIGURE    0x0104u
 
 #define MCL_OK              0
 #define MCL_ERR_BUS        -1

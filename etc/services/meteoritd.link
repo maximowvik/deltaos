@@ -1,5 +1,3 @@
-# Системный композитор — постоянный эксклюзивный владелец DRM/framebuffer.
-# Графическая подсистема пока не стартует автоматически (уровень graphics),
-# запускается позже; dtty/shell работают в текстовом режиме.
+# meteoritd service: WM/compositor вынесен в /system/bin/meteorit-wm.elf
 level=graphics
-exec=/system/services/meteoritd/meteoritd.elf
+exec=/system/bin/meteorit-wm.elf

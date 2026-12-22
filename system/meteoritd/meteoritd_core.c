@@ -2,12 +2,85 @@
 /* meteoritd_core.c — платформо-независимое ядро композитора meteoritd. */
 
 #include "meteoritd.h"
+#include "meteoritd_font5x12.h"
+#include "meteorit/accel.h"
 
 void md_zero(void *dst, uint32_t n)
 {
     uint8_t *p = (uint8_t *)dst;
     while (n--)
         *p++ = 0;
+}
+
+static void md_copy_str(char *dst, uint32_t cap, const char *src);
+
+void md_theme_init(md_theme_t *t)
+{
+    if (!t)
+        return;
+    md_zero(t, (uint32_t)sizeof(*t));
+    t->desktop_bg = 0x008080u;
+    t->window_bg = 0x00C0C0C0u;
+    t->window_fg = 0x00000000u;
+    t->window_light = 0x00FFFFFFu;
+    t->window_shadow = 0x00808080u;
+    t->window_dark = 0x00000000u;
+    t->title_active_bg = 0x00000080u;
+    t->title_active_fg = 0x00FFFFFFu;
+    t->title_inactive_bg = 0x00808080u;
+    t->title_inactive_fg = 0x00C0C0C0u;
+    t->button_bg = 0x00C0C0C0u;
+    t->button_fg = 0x00000000u;
+    t->button_light = 0x00FFFFFFu;
+    t->button_shadow = 0x00808080u;
+    t->button_dark = 0x00000000u;
+    t->taskbar_bg = 0x00C0C0C0u;
+    t->taskbar_fg = 0x00000000u;
+    t->taskbar_button_bg = 0x00C0C0C0u;
+    t->taskbar_button_fg = 0x00000000u;
+    t->taskbar_active_bg = 0x00000080u;
+    t->taskbar_active_fg = 0x00FFFFFFu;
+    t->titlebar_h = 28u;
+    t->border_w = 3u;
+    t->taskbar_h = 28u;
+    t->button_w = 22u;
+    t->button_h = 20u;
+}
+
+void md_set_theme(md_compositor_t *c, const md_theme_t *t)
+{
+    if (!c)
+        return;
+    if (t)
+        c->theme = *t;
+    else
+        md_theme_init(&c->theme);
+    c->damage_full = 1;
+    c->damage_serial++;
+}
+
+void md_set_shell_ui(md_compositor_t *c, int enabled)
+{
+    if (!c)
+        return;
+    c->shell_ui = enabled ? 1 : 0;
+    c->damage_full = 1;
+    c->damage_serial++;
+}
+
+void md_set_taskbar_text(md_compositor_t *c, const char *text)
+{
+    if (!c)
+        return;
+    md_copy_str(c->taskbar_text, (uint32_t)sizeof(c->taskbar_text), text);
+    if (c->shell_ui && c->width && c->height && c->theme.taskbar_h) {
+        md_rect_t r;
+        r.x = 0;
+        r.y = (int32_t)(c->height - c->theme.taskbar_h);
+        r.w = c->width;
+        r.h = c->theme.taskbar_h;
+        md_damage_add(c, r);
+    }
 }
 
 static int32_t md_min_i32(int32_t a, int32_t b) { return a < b ? a : b; }
@@ -151,6 +224,42 @@ static void md_surface_clip_rect(const md_surface_t *s, md_rect_t *r)
         r->w = r->h = 0;
 }
 
+void md_surface_outer_rect(const md_compositor_t *c, const md_surface_t *s,
+                           md_rect_t *out)
+{
+    if (!out || !s)
+        return;
+    *out = md_surface_rect(s);
+    if (!c || !s || !(s->flags & MD_SURF_DECORATED) ||
+        (s->flags & MD_SURF_FULLSCREEN))
+        return;
+    out->x -= (int32_t)c->theme.border_w;
+    out->y -= (int32_t)c->theme.titlebar_h;
+    out->w += c->theme.border_w * 2u;
+    out->h += c->theme.titlebar_h + c->theme.border_w;
+}
+
+static void md_surface_damage_bounds(md_compositor_t *c, const md_surface_t *s)
+{
+    md_rect_t r;
+    if (!c || !s)
+        return;
+    md_surface_outer_rect(c, s, &r);
+    md_damage_add(c, r);
+}
+
+static void md_taskbar_damage(md_compositor_t *c)
+{
+    md_rect_t r;
+    if (!c || !c->shell_ui || !c->width || !c->height || !c->theme.taskbar_h)
+        return;
+    r.x = 0;
+    r.y = (int32_t)(c->height - c->theme.taskbar_h);
+    r.w = c->width;
+    r.h = c->theme.taskbar_h;
+    md_damage_add(c, r);
+}
+
 /* --- Инициализация ----------------------------------------------------- */
 
 void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
@@ -169,6 +278,7 @@ void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
     c->next_surface_id = 1u;
     c->next_fence_id = 1u;
     c->damage_full = 1;
+    md_theme_init(&c->theme);
     md_cursor_init(&c->cursor);
     c->cursor.visible = 0;
     if (width && height) {
@@ -538,10 +648,8 @@ int md_surface_create(md_compositor_t *c, int32_t owner_pid,
     }
     if (id_out)
         *id_out = s->id;
-    {
-        md_rect_t r = md_surface_rect(s);
-        md_damage_add(c, r);
-    }
+    md_surface_damage_bounds(c, s);
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -551,7 +659,7 @@ int md_surface_destroy(md_compositor_t *c, uint32_t id)
     md_rect_t r;
     if (!s)
         return MD_ERR_NOT_FOUND;
-    r = md_surface_rect(s);
+    md_surface_outer_rect(c, s, &r);
     if (s->visible && !s->minimized)
         md_damage_add(c, r);
     md_order_remove(c, id);
@@ -560,6 +668,7 @@ int md_surface_destroy(md_compositor_t *c, uint32_t id)
     if (c->grab_surface == id)
         c->grab_surface = 0;
     md_zero(s, (uint32_t)sizeof(*s));
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -586,10 +695,10 @@ int md_surface_move(md_compositor_t *c, uint32_t id, int32_t x, int32_t y)
         return MD_ERR_NOT_FOUND;
     if (s->x == x && s->y == y)
         return MD_OK;
-    oldr = md_surface_rect(s);
+    md_surface_outer_rect(c, s, &oldr);
     s->x = x;
     s->y = y;
-    newr = md_surface_rect(s);
+    md_surface_outer_rect(c, s, &newr);
     if (s->visible && !s->minimized) {
         md_damage_add(c, oldr);
         md_damage_add(c, newr);
@@ -607,7 +716,7 @@ int md_surface_resize(md_compositor_t *c, uint32_t id, uint32_t w, uint32_t h)
         return MD_ERR_INVALID;
     if (s->width == w && s->height == h)
         return MD_OK;
-    oldr = md_surface_rect(s);
+    md_surface_outer_rect(c, s, &oldr);
     if (s->visible && !s->minimized)
         md_damage_add(c, oldr);
     s->width = w;
@@ -623,9 +732,10 @@ int md_surface_resize(md_compositor_t *c, uint32_t id, uint32_t w, uint32_t h)
     s->release_fence_id = 0u;
     s->release_seq = 0u;
     s->frame_callback_count = 0u;
-    newr = md_surface_rect(s);
+    md_surface_outer_rect(c, s, &newr);
     if (s->visible && !s->minimized)
         md_damage_add(c, newr);
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -638,7 +748,7 @@ int md_surface_minimize(md_compositor_t *c, uint32_t id, int minimized)
     minimized = minimized ? 1 : 0;
     if (s->minimized == minimized)
         return MD_OK;
-    r = md_surface_rect(s);
+    md_surface_outer_rect(c, s, &r);
     if (s->visible)
         md_damage_add(c, r);
     s->minimized = minimized;
@@ -650,6 +760,7 @@ int md_surface_minimize(md_compositor_t *c, uint32_t id, int minimized)
     } else if (s->visible) {
         md_damage_add(c, r);
     }
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -662,21 +773,29 @@ int md_surface_set_visible(md_compositor_t *c, uint32_t id, int visible)
     visible = visible ? 1 : 0;
     if (s->visible == visible)
         return MD_OK;
-    r = md_surface_rect(s);
+    md_surface_outer_rect(c, s, &r);
     if (s->minimized == 0)
         md_damage_add(c, r);
     s->visible = visible;
     if (visible && !s->minimized)
         md_damage_add(c, r);
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
 int md_surface_set_flags(md_compositor_t *c, uint32_t id, uint32_t flags)
 {
     md_surface_t *s = md_surface_find(c, id);
+    md_rect_t oldr;
     if (!s)
         return MD_ERR_NOT_FOUND;
+    if (s->flags == flags)
+        return MD_OK;
+    md_surface_outer_rect(c, s, &oldr);
+    if (s->visible && !s->minimized)
+        md_damage_add(c, oldr);
     s->flags = flags;
+    md_surface_damage_bounds(c, s);
     return MD_OK;
 }
 
@@ -686,6 +805,8 @@ int md_surface_set_title(md_compositor_t *c, uint32_t id, const char *title)
     if (!s)
         return MD_ERR_NOT_FOUND;
     md_copy_str(s->title, (uint32_t)sizeof(s->title), title);
+    md_surface_damage_bounds(c, s);
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -709,7 +830,8 @@ int md_surface_raise(md_compositor_t *c, uint32_t id)
     c->order[(uint32_t)idx + 1u] = id;
     s = md_surface_find(c, id);
     if (s && s->visible && !s->minimized)
-        md_damage_add(c, md_surface_rect(s));
+        md_surface_damage_bounds(c, s);
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -725,12 +847,13 @@ int md_surface_lower(md_compositor_t *c, uint32_t id)
     c->order[(uint32_t)idx - 1u] = id;
     s = md_surface_find(c, id);
     if (s && s->visible && !s->minimized)
-        md_damage_add(c, md_surface_rect(s));
+        md_surface_damage_bounds(c, s);
     {
         md_surface_t *o = md_surface_find(c, other);
         if (o && o->visible && !o->minimized)
-            md_damage_add(c, md_surface_rect(o));
+            md_surface_damage_bounds(c, o);
     }
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -765,7 +888,8 @@ int md_surface_place_above(md_compositor_t *c, uint32_t id, uint32_t ref)
     (void)md_order_insert_at(c, id, (uint32_t)ridx + 1u);
     s = md_surface_find(c, id);
     if (s && s->visible && !s->minimized)
-        md_damage_add(c, md_surface_rect(s));
+        md_surface_damage_bounds(c, s);
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -783,7 +907,8 @@ int md_surface_place_below(md_compositor_t *c, uint32_t id, uint32_t ref)
     (void)md_order_insert_at(c, id, (uint32_t)ridx);
     s = md_surface_find(c, id);
     if (s && s->visible && !s->minimized)
-        md_damage_add(c, md_surface_rect(s));
+        md_surface_damage_bounds(c, s);
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -796,11 +921,13 @@ uint32_t md_surface_z(const md_compositor_t *c, uint32_t id)
 int md_focus(md_compositor_t *c, uint32_t id)
 {
     uint32_t i;
+    uint32_t old_id;
     md_surface_t *s;
     if (!c)
         return MD_ERR_INVALID;
     if (id != 0u && !(s = md_surface_find(c, id)))
         return MD_ERR_NOT_FOUND;
+    old_id = c->focus_surface;
     for (i = 0; i < MD_MAX_SURFACES; i++)
         c->surfaces[i].focus = 0;
     c->focus_surface = id;
@@ -808,8 +935,14 @@ int md_focus(md_compositor_t *c, uint32_t id)
     if (s) {
         s->focus = 1;
         if (s->visible && !s->minimized)
-            md_damage_add(c, md_surface_rect(s));
+            md_surface_damage_bounds(c, s);
     }
+    if (old_id && old_id != id) {
+        md_surface_t *o = md_surface_find(c, old_id);
+        if (o && o->visible && !o->minimized)
+            md_surface_damage_bounds(c, o);
+    }
+    md_taskbar_damage(c);
     return MD_OK;
 }
 
@@ -825,14 +958,224 @@ uint32_t md_surface_at(const md_compositor_t *c, int32_t x, int32_t y)
         return 0u;
     for (i = (int)c->order_count - 1; i >= 0; i--) {
         const md_surface_t *s = md_surface_find_const(c, c->order[i]);
+        md_rect_t r;
         if (!s || !s->visible || s->minimized)
             continue;
-        if (x >= s->x && y >= s->y &&
-            (uint32_t)(x - s->x) < s->width &&
-            (uint32_t)(y - s->y) < s->height)
+        md_surface_outer_rect(c, s, &r);
+        if (x >= r.x && y >= r.y &&
+            (uint32_t)(x - r.x) < r.w && (uint32_t)(y - r.y) < r.h)
             return s->id;
     }
     return 0u;
+}
+
+static void md_title_button_rects(const md_compositor_t *c,
+                                  const md_surface_t *s,
+                                  md_rect_t *min_r, md_rect_t *max_r,
+                                  md_rect_t *close_r)
+{
+    int32_t tx = s->x - (int32_t)c->theme.border_w;
+    int32_t ty = s->y - (int32_t)c->theme.titlebar_h;
+    int32_t bw = (int32_t)c->theme.button_w;
+    int32_t bh = (int32_t)c->theme.button_h;
+    int32_t by = ty + ((int32_t)c->theme.titlebar_h - bh) / 2;
+    int32_t right = tx + (int32_t)s->width - 2 + (int32_t)c->theme.border_w;
+    close_r->x = right - bw; close_r->y = by; close_r->w = (uint32_t)bw; close_r->h = (uint32_t)bh;
+    max_r->x = close_r->x - 2 - bw; max_r->y = by; max_r->w = (uint32_t)bw; max_r->h = (uint32_t)bh;
+    min_r->x = max_r->x - 2 - bw; min_r->y = by; min_r->w = (uint32_t)bw; min_r->h = (uint32_t)bh;
+}
+
+static int md_rect_contains(const md_rect_t *r, int32_t x, int32_t y)
+{
+    return r && x >= r->x && y >= r->y &&
+           (uint32_t)(x - r->x) < r->w && (uint32_t)(y - r->y) < r->h;
+}
+
+int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                  uint32_t *surface_id, int *part)
+{
+    int i;
+    if (surface_id)
+        *surface_id = 0u;
+    if (part)
+        *part = MD_HIT_NONE;
+    if (!c)
+        return 0;
+    if (c->shell_ui && c->height && c->theme.taskbar_h &&
+        (uint32_t)y >= c->height - c->theme.taskbar_h)
+        return 0;
+    for (i = (int)c->order_count - 1; i >= 0; i--) {
+        const md_surface_t *s = md_surface_find_const(c, c->order[i]);
+        md_rect_t outer, content;
+        if (!s || !s->visible || s->minimized)
+            continue;
+        md_surface_outer_rect(c, s, &outer);
+        if (!md_rect_contains(&outer, x, y))
+            continue;
+        content = md_surface_rect(s);
+        if (!(s->flags & MD_SURF_DECORATED) ||
+            (s->flags & MD_SURF_FULLSCREEN)) {
+            if (surface_id) *surface_id = s->id;
+            if (part) *part = MD_HIT_CONTENT;
+            return 1;
+        }
+        if (md_rect_contains(&content, x, y)) {
+            if (surface_id) *surface_id = s->id;
+            if (part) *part = MD_HIT_CONTENT;
+            return 1;
+        }
+        {
+            md_rect_t min_r, max_r, close_r;
+            md_rect_t title = { outer.x + (int32_t)c->theme.border_w,
+                                outer.y, s->width, c->theme.titlebar_h };
+            md_title_button_rects(c, s, &min_r, &max_r, &close_r);
+            if (md_rect_contains(&close_r, x, y)) {
+                if (surface_id) *surface_id = s->id;
+                if (part) *part = MD_HIT_CLOSE;
+                return 1;
+            }
+            if (md_rect_contains(&max_r, x, y)) {
+                if (surface_id) *surface_id = s->id;
+                if (part) *part = MD_HIT_MAX;
+                return 1;
+            }
+            if (md_rect_contains(&min_r, x, y)) {
+                if (surface_id) *surface_id = s->id;
+                if (part) *part = MD_HIT_MIN;
+                return 1;
+            }
+            if (md_rect_contains(&title, x, y)) {
+                if (surface_id) *surface_id = s->id;
+                if (part) *part = MD_HIT_TITLE;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static uint32_t md_taskbar_window_count(const md_compositor_t *c)
+{
+    uint32_t i, n = 0;
+    if (!c)
+        return 0;
+    for (i = 0; i < MD_MAX_SURFACES; i++)
+        if (c->surfaces[i].used && c->surfaces[i].visible)
+            n++;
+    return n;
+}
+
+static int md_taskbar_item_rect(const md_compositor_t *c, uint32_t id,
+                                md_rect_t *out)
+{
+    uint32_t i, idx = 0, total;
+    md_rect_t r;
+    if (!c || !out || !c->shell_ui || !c->width || !c->height ||
+        !c->theme.taskbar_h)
+        return 0;
+    total = md_taskbar_window_count(c);
+    if (!total)
+        return 0;
+    for (i = 0; i < MD_MAX_SURFACES; i++) {
+        const md_surface_t *s = &c->surfaces[i];
+        if (!s->used || !s->visible)
+            continue;
+        if (s->id == id)
+            break;
+        idx++;
+    }
+    if (i >= MD_MAX_SURFACES)
+        return 0;
+    {
+        int32_t start_w = 64;
+        int32_t tray_w = c->taskbar_text[0] ? 150 : 8;
+        int32_t avail = (int32_t)c->width - start_w - tray_w;
+        int32_t bw;
+        if (avail < 48)
+            avail = 48;
+        bw = avail / (int32_t)total;
+        if (bw > 132) bw = 132;
+        if (bw < 44) bw = 44;
+        r.x = start_w + (int32_t)idx * bw;
+        r.y = (int32_t)c->height - (int32_t)c->theme.taskbar_h + 3;
+        r.w = (uint32_t)bw;
+        r.h = c->theme.taskbar_h > 6 ? c->theme.taskbar_h - 6 : c->theme.taskbar_h;
+        *out = r;
+    }
+    return 1;
+}
+
+int md_taskbar_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                   uint32_t *surface_id, int *kind)
+{
+    uint32_t i;
+    if (surface_id) *surface_id = 0u;
+    if (kind) *kind = MD_TASKBAR_NONE;
+    if (!c || !c->shell_ui || !c->width || !c->height ||
+        !c->theme.taskbar_h)
+        return 0;
+    if ((uint32_t)y < c->height - c->theme.taskbar_h || y < 0 ||
+        (uint32_t)x >= c->width)
+        return 0;
+    if (x >= 2 && x < 2 + 60) {
+        if (kind) *kind = MD_TASKBAR_START;
+        return 1;
+    }
+    for (i = 0; i < MD_MAX_SURFACES; i++) {
+        const md_surface_t *s = &c->surfaces[i];
+        md_rect_t r;
+        if (!s->used || !s->visible)
+            continue;
+        if (!md_taskbar_item_rect(c, s->id, &r))
+            continue;
+        if (md_rect_contains(&r, x, y)) {
+            if (surface_id) *surface_id = s->id;
+            if (kind) *kind = MD_TASKBAR_WINDOW;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int md_surface_toggle_maximize(md_compositor_t *c, uint32_t id)
+{
+    md_surface_t *s = md_surface_find(c, id);
+    int32_t nx, ny;
+    uint32_t nw, nh;
+    if (!c || !s)
+        return MD_ERR_NOT_FOUND;
+    if (!(s->flags & MD_SURF_DECORATED) || (s->flags & MD_SURF_FULLSCREEN))
+        return MD_ERR_UNSUPPORTED;
+    if (!s->maximized) {
+        uint32_t bx = c->theme.border_w;
+        uint32_t by = c->theme.titlebar_h;
+        uint32_t bw = c->width > bx * 2u ? c->width - bx * 2u : 1u;
+        uint32_t bh = c->height > by + c->theme.taskbar_h + c->theme.border_w
+                          ? c->height - by - c->theme.taskbar_h - c->theme.border_w
+                          : 1u;
+        if (!bw) bw = 1u;
+        if (!bh) bh = 1u;
+        s->saved_x = s->x;
+        s->saved_y = s->y;
+        s->saved_w = s->width;
+        s->saved_h = s->height;
+        s->maximized = 1;
+        nx = (int32_t)bx;
+        ny = (int32_t)by;
+        nw = bw;
+        nh = bh;
+    } else {
+        s->maximized = 0;
+        nx = s->saved_x;
+        ny = s->saved_y;
+        nw = s->saved_w ? s->saved_w : s->width;
+        nh = s->saved_h ? s->saved_h : s->height;
+    }
+    (void)md_surface_move(c, id, nx, ny);
+    if (nw != s->width || nh != s->height)
+        (void)md_surface_resize(c, id, nw, nh);
+    md_taskbar_damage(c);
+    return MD_OK;
 }
 
 /* --- Буферы и коммиты -------------------------------------------------- */
@@ -1146,6 +1489,252 @@ static uint32_t md_blend(uint32_t dst, uint32_t src)
 }
 
 static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
+                            md_rect_t clip);
+
+static void md_fill_clip(md_compositor_t *c, md_rect_t r, uint32_t color,
+                        md_rect_t clip)
+{
+    md_rect_t out;
+    uint32_t raw;
+    int32_t y;
+    if (!c || !c->fb)
+        return;
+    if (!md_rect_intersect(&r, &clip, &out))
+        return;
+    if (out.x < 0) {
+        out.w += (uint32_t)out.x;
+        out.x = 0;
+    }
+    if (out.y < 0) {
+        out.h += (uint32_t)out.y;
+        out.y = 0;
+    }
+    if ((uint32_t)out.x >= c->width || (uint32_t)out.y >= c->height ||
+        out.w == 0u || out.h == 0u)
+        return;
+    if ((uint32_t)out.x + out.w > c->width)
+        out.w = c->width - (uint32_t)out.x;
+    if ((uint32_t)out.y + out.h > c->height)
+        out.h = c->height - (uint32_t)out.y;
+    raw = meteorit_accel_pack(color, c->format == MD_FMT_BGR ? 1u : 0u);
+    for (y = out.y; y < out.y + (int32_t)out.h; y++) {
+        uint32_t *dst = (uint32_t *)
+            ((uint8_t *)c->fb + (uint64_t)(uint32_t)y * c->pitch) + out.x;
+        meteorit_accel_fill_row(dst, 0u, out.w, raw);
+    }
+}
+
+static void md_bevel_clip(md_compositor_t *c, md_rect_t r, uint32_t bg,
+                          uint32_t light, uint32_t shadow, uint32_t dark,
+                          int sunken, md_rect_t clip)
+{
+    md_rect_t t;
+    if (!c || r.w < 2u || r.h < 2u)
+        return;
+    md_fill_clip(c, r, bg, clip);
+    if (!sunken) {
+        md_fill_clip(c, (md_rect_t){r.x, r.y, r.w, 1}, light, clip);
+        md_fill_clip(c, (md_rect_t){r.x, r.y, 1, r.h}, light, clip);
+        md_fill_clip(c, (md_rect_t){r.x, r.y + (int32_t)r.h - 2,
+                                     r.w, 2}, shadow, clip);
+        md_fill_clip(c, (md_rect_t){r.x + (int32_t)r.w - 2, r.y,
+                                     2, r.h}, dark, clip);
+    } else {
+        md_fill_clip(c, (md_rect_t){r.x, r.y, r.w, 1}, shadow, clip);
+        md_fill_clip(c, (md_rect_t){r.x, r.y, 1, r.h}, shadow, clip);
+        md_fill_clip(c, (md_rect_t){r.x, r.y + (int32_t)r.h - 1,
+                                     r.w, 1}, light, clip);
+        md_fill_clip(c, (md_rect_t){r.x + (int32_t)r.w - 1, r.y,
+                                     1, r.h}, light, clip);
+    }
+    (void)t;
+}
+
+static int32_t md_text_width(const char *str)
+{
+    uint32_t n = 0;
+    while (str && str[n])
+        n++;
+    return (int32_t)(n ? n * 6u - 1u : 0u);
+}
+
+static void md_draw_text_clip(md_compositor_t *c, int32_t x, int32_t y,
+                              const char *str, uint32_t fg, md_rect_t clip,
+                              int32_t max_w)
+{
+    int32_t cx = x;
+    if (!c || !c->fb || !str)
+        return;
+    while (*str && (max_w <= 0 || cx + 5 <= x + max_w)) {
+        unsigned char ch = (unsigned char)*str++;
+        uint32_t idx;
+        int row, bit;
+        if (ch < 0x20u || ch > 0x7Eu)
+            ch = '?';
+        idx = (uint32_t)(ch - 0x20u);
+        if (ch == ' ') {
+            cx += 6;
+            continue;
+        }
+        for (row = 0; row < 12; row++) {
+            uint8_t bits = wm_font5x12[idx][row];
+            for (bit = 0; bit < 5; bit++) {
+                int32_t px = cx + bit;
+                int32_t py = y + row;
+                if ((bits & (1u << bit)) &&
+                    px >= clip.x && py >= clip.y &&
+                    px < clip.x + (int32_t)clip.w &&
+                    py < clip.y + (int32_t)clip.h &&
+                    px >= 0 && py >= 0 &&
+                    (uint32_t)px < c->width && (uint32_t)py < c->height)
+                    md_fb_write(c->fb, c->pitch, c->format, px, py,
+                                fg | 0xFF000000u);
+            }
+        }
+        cx += 6;
+    }
+}
+
+static void md_draw_button(md_compositor_t *c, md_rect_t r, uint32_t face,
+                           uint32_t fg, uint32_t light, uint32_t shadow,
+                           uint32_t dark, const char *label, int sunken,
+                           int centered, md_rect_t clip)
+{
+    md_bevel_clip(c, r, face, light, shadow, dark, sunken, clip);
+    if (label && label[0]) {
+        int32_t tw = md_text_width(label);
+        int32_t tx = centered ? r.x + ((int32_t)r.w - tw) / 2 : r.x + 4;
+        int32_t ty = r.y + ((int32_t)r.h - 12) / 2;
+        md_draw_text_clip(c, tx, ty, label, fg, clip, (int32_t)r.w - 4);
+    }
+}
+
+static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
+                           md_rect_t clip)
+{
+    md_rect_t outer, title, btn;
+    md_rect_t min_r, max_r, close_r;
+    uint32_t title_bg, title_fg;
+    int active;
+    const char *label;
+    char fallback[24];
+    if (!c || !s || !s->visible || s->minimized)
+        return;
+    md_surface_outer_rect(c, s, &outer);
+    /* Внешняя рамка окна Win98: светлая сверху/слева, тёмная снизу/справа. */
+    md_bevel_clip(c, outer, c->theme.window_bg, c->theme.window_light,
+                  c->theme.window_shadow, c->theme.window_dark, 0, clip);
+    title.x = outer.x + (int32_t)c->theme.border_w;
+    title.y = outer.y + (int32_t)c->theme.border_w;
+    title.w = outer.w > c->theme.border_w * 2u ?
+              outer.w - c->theme.border_w * 2u : 1u;
+    title.h = c->theme.titlebar_h > c->theme.border_w ?
+              c->theme.titlebar_h - c->theme.border_w : 1u;
+    active = (c->focus_surface == s->id);
+    title_bg = active ? c->theme.title_active_bg : c->theme.title_inactive_bg;
+    title_fg = active ? c->theme.title_active_fg : c->theme.title_inactive_fg;
+    md_fill_clip(c, title, title_bg, clip);
+    md_title_button_rects(c, s, &min_r, &max_r, &close_r);
+    md_draw_button(c, min_r, c->theme.button_bg, c->theme.button_fg,
+                   c->theme.button_light, c->theme.button_shadow,
+                   c->theme.button_dark, "_", 0, 1, clip);
+    md_draw_button(c, max_r, c->theme.button_bg, c->theme.button_fg,
+                   c->theme.button_light, c->theme.button_shadow,
+                   c->theme.button_dark, "[]", 0, 1, clip);
+    md_draw_button(c, close_r, c->theme.button_bg, c->theme.button_fg,
+                   c->theme.button_light, c->theme.button_shadow,
+                   c->theme.button_dark, "X", 0, 1, clip);
+    label = s->title;
+    if (!label || !label[0]) {
+        md_copy_str(fallback, sizeof(fallback), "window ");
+        md_zero(fallback + sizeof(fallback) - 2u, 1u);
+        {
+            uint32_t id = s->id;
+            char num[8];
+            uint32_t n = 0;
+            if (!id) num[n++] = '0';
+            while (id && n < sizeof(num)) {
+                num[n++] = (char)('0' + (id % 10u));
+                id /= 10u;
+            }
+            {
+                uint32_t pos = 0;
+                char tmp[24];
+                while (fallback[pos]) { tmp[pos] = fallback[pos]; pos++; }
+                while (n && pos + 1u < sizeof(tmp)) tmp[pos++] = num[--n];
+                tmp[pos] = '\0';
+                md_copy_str(fallback, sizeof(fallback), tmp);
+            }
+        }
+        label = fallback;
+    }
+    {
+        int32_t max_w = (int32_t)title.w - 3 * ((int32_t)c->theme.button_w + 4);
+        if (max_w < 8)
+            max_w = 8;
+        md_draw_text_clip(c, title.x + 4,
+                          title.y + ((int32_t)title.h - 12) / 2,
+                          label, title_fg, clip, max_w);
+    }
+    md_draw_surface(c, s, clip);
+    (void)btn;
+}
+
+static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
+{
+    md_rect_t bar, start, item;
+    uint32_t i;
+    int32_t tray_w = c->taskbar_text[0] ? 150 : 8;
+    if (!c || !c->shell_ui || !c->width || !c->height ||
+        !c->theme.taskbar_h)
+        return;
+    bar.x = 0;
+    bar.y = (int32_t)(c->height - c->theme.taskbar_h);
+    bar.w = c->width;
+    bar.h = c->theme.taskbar_h;
+    md_fill_clip(c, bar, c->theme.taskbar_bg, clip);
+    md_fill_clip(c, (md_rect_t){0, bar.y, c->width, 2},
+                 c->theme.window_light, clip);
+    md_fill_clip(c, (md_rect_t){0, bar.y + 2, c->width, 1},
+                 c->theme.window_shadow, clip);
+    start.x = 2;
+    start.y = bar.y + 3;
+    start.w = 60;
+    start.h = c->theme.taskbar_h > 6 ? c->theme.taskbar_h - 6 : 1;
+    md_draw_button(c, start, c->theme.taskbar_button_bg,
+                   c->theme.taskbar_button_fg, c->theme.button_light,
+                   c->theme.button_shadow, c->theme.button_dark,
+                   "Start", 0, 1, clip);
+    for (i = 0; i < MD_MAX_SURFACES; i++) {
+        const md_surface_t *s = &c->surfaces[i];
+        uint32_t fg, bg;
+        if (!s->used || !s->visible)
+            continue;
+        if (!md_taskbar_item_rect(c, s->id, &item))
+            continue;
+        if (item.x + (int32_t)item.w > (int32_t)c->width - tray_w &&
+            (int32_t)c->width > tray_w)
+            continue;
+        bg = (c->focus_surface == s->id) ? c->theme.taskbar_active_bg
+                                         : c->theme.taskbar_button_bg;
+        fg = (c->focus_surface == s->id) ? c->theme.taskbar_active_fg
+                                         : c->theme.taskbar_button_fg;
+        md_draw_button(c, item, bg, fg, c->theme.button_light,
+                       c->theme.button_shadow, c->theme.button_dark,
+                       s->title[0] ? s->title : "window",
+                       c->focus_surface == s->id, 0, clip);
+    }
+    if (c->taskbar_text[0]) {
+        int32_t tw = md_text_width(c->taskbar_text);
+        int32_t x = (int32_t)c->width - tray_w + (tray_w - tw) / 2;
+        int32_t y = bar.y + ((int32_t)c->theme.taskbar_h - 12) / 2;
+        if (x < 66) x = 66;
+        md_draw_text_clip(c, x, y, c->taskbar_text, c->theme.taskbar_fg,
+                          clip, (int32_t)c->width - x - 4);
+    }
+}
+
+static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
                             md_rect_t clip)
 {
     const md_buffer_t *b;
@@ -1255,25 +1844,27 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
     if (!c->fb || !md_rect_intersect(&r, &screen, &r))
         return;
     /* One-level occlusion: непрозрачное масштабированное 1:1 RGB/BGR-окно,
-     * покрывающее весь damage rect, скрывает всё под собой. Начинаем
-     * обход с него и не заливаем фон/нижние окна. */
-    for (j = c->order_count; j > 0u; j--) {
-        md_surface_t *s = md_surface_find(c, c->order[j - 1u]);
-        if (!s || !s->visible || s->minimized ||
-            s->current_buffer >= s->buffer_count)
-            continue;
-        if (s->buffers[s->current_buffer].width != s->width ||
-            s->buffers[s->current_buffer].height != s->height)
-            continue;
-        if (s->buffers[s->current_buffer].format != MD_FMT_RGB &&
-            s->buffers[s->current_buffer].format != MD_FMT_BGR)
-            continue;
-        if (s->x <= r.x && s->y <= r.y &&
-            (int64_t)s->x + s->width >= (int64_t)r.x + r.w &&
-            (int64_t)s->y + s->height >= (int64_t)r.y + r.h) {
-            start = j - 1u;
-            occluded = 1;
-            break;
+     * покрывающее весь damage rect, скрывает всё под собой. В режиме WM с
+     * декорациями/панелью задач отключаем оптимизацию. */
+    if (!c->shell_ui) {
+        for (j = c->order_count; j > 0u; j--) {
+            md_surface_t *s = md_surface_find(c, c->order[j - 1u]);
+            if (!s || !s->visible || s->minimized ||
+                s->current_buffer >= s->buffer_count)
+                continue;
+            if (s->buffers[s->current_buffer].width != s->width ||
+                s->buffers[s->current_buffer].height != s->height)
+                continue;
+            if (s->buffers[s->current_buffer].format != MD_FMT_RGB &&
+                s->buffers[s->current_buffer].format != MD_FMT_BGR)
+                continue;
+            if (s->x <= r.x && s->y <= r.y &&
+                (int64_t)s->x + s->width >= (int64_t)r.x + r.w &&
+                (int64_t)s->y + s->height >= (int64_t)r.y + r.h) {
+                start = j - 1u;
+                occluded = 1;
+                break;
+            }
         }
     }
     if (!occluded) {
@@ -1304,9 +1895,16 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
     }
     for (j = start; j < c->order_count; j++) {
         md_surface_t *s = md_surface_find(c, c->order[j]);
-        if (s)
+        if (!s)
+            continue;
+        if (c->shell_ui && (s->flags & MD_SURF_DECORATED) &&
+            !(s->flags & MD_SURF_FULLSCREEN))
+            md_draw_window(c, s, r);
+        else
             md_draw_surface(c, s, r);
     }
+    if (c->shell_ui)
+        md_draw_taskbar(c, r);
     md_draw_cursor(c, r);
     (void)i;
 }

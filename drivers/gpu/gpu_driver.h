@@ -24,6 +24,7 @@
 #define GPU_DRIVER_CAP_MMIO          128u
 #define GPU_DRIVER_CAP_VBE           256u
 #define GPU_DRIVER_CAP_VIRTIO        512u
+#define GPU_DRIVER_CAP_ACCEL2D       1024u
 #define GPU_DRIVER_CAP_ALL           (GPU_DRIVER_CAP_MODESET | \
                                       GPU_DRIVER_CAP_PAGE_FLIP | \
                                       GPU_DRIVER_CAP_MAP_FB | \
@@ -33,7 +34,8 @@
                                       GPU_DRIVER_CAP_HOTPLUG | \
                                       GPU_DRIVER_CAP_MMIO | \
                                       GPU_DRIVER_CAP_VBE | \
-                                      GPU_DRIVER_CAP_VIRTIO)
+                                      GPU_DRIVER_CAP_VIRTIO | \
+                                      GPU_DRIVER_CAP_ACCEL2D)
 
 #define GPU_DRIVER_MIN_WIDTH         320u
 #define GPU_DRIVER_MIN_HEIGHT        200u

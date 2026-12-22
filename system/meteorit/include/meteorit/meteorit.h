@@ -46,6 +46,8 @@ extern "C" {
 #define METEORIT_EVENT_MOUSE_WHEEL  4u
 #define METEORIT_EVENT_SURFACE_LOST 5u
 #define METEORIT_EVENT_FRAME_DONE   6u
+#define METEORIT_EVENT_CLOSE        7u
+#define METEORIT_EVENT_CONFIGURE    8u
 
 typedef struct meteorit_display MeteoritDisplay;
 typedef struct meteorit_window MeteoritWindow;
@@ -92,7 +94,8 @@ typedef struct meteorit_event {
     unsigned type;
     int key;               /* METEORIT_EVENT_KEY: код клавиши */
     unsigned mods;         /* METEORIT_EVENT_KEY: MOD_CTRL|MOD_SHIFT|MOD_CAPS */
-    int x, y;              /* METEORIT_EVENT_MOUSE_* */
+    int x, y;              /* METEORIT_EVENT_MOUSE_* / CONFIGURE origin */
+    unsigned width, height;/* METEORIT_EVENT_CONFIGURE size */
     unsigned buttons;
     int wheel;             /* METEORIT_EVENT_MOUSE_WHEEL */
     unsigned surface_id;   /* SURFACE_LOST / FRAME_DONE */

@@ -4,3 +4,4 @@ system/meteoritd/meteoritd_policy.c
 system/meteorit/delta_mem.c
 system/meteorit/delta_mem_os.c
 system/meteorit/src/dgl.c
+system/meteoritd/meteoritd_theme.c

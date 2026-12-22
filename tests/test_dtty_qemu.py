@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""QEMU-тест разделения shell и tty: boot -> kernel -> deltaInit -> dtty -> shell.
+"""QEMU-тест графической сессии: boot -> deltaInit -> meteoritd/WM -> dtty -> shell.
 
 Проверяет:
-  * deltaInit запускает сессию dtty.elf, dtty запускает shell.elf;
-  * shell.elf — отдельный процесс-обработчик команд (является потомком dtty);
-  * графические сервисы (compositor/meteoritd) не стартуют автоматически;
+  * deltaInit автоматически запускает meteoritd (WM) на уровне graphics;
+  * dtty открывает центрированное окно командной строки с заголовком и
+    кнопками управления, используя /etc/dtty.conf;
+  * shell.elf — отдельный стандартный обработчик команд (потомок dtty);
   * prompt и история команд принадлежат dtty (обновление пути, Up+Enter);
   * команды через shell работают (ls, cd, pwd, help).
 """
@@ -59,53 +60,130 @@ def run(directory):
         guest = T.Guest(qmp, serial, process, directory)
         guest.wait_for(PROMPT, seconds=90)
         boot = serial.read_bytes()
-        for needle in (b"[deltaInit] session=dtty.elf",
-                       b"[dtty] starting",
-                       b"[dtty] shell.elf started pid="):
+        for needle in (b"[deltaInit] session=cmd.elf",
+                       b"[cmd] starting",
+                       b"[cmd] shell.elf started pid="):
             check(needle in boot,
                   f"boot chain marker missing {needle!r}: {boot[-3000:]!r}")
         order = [
-            boot.find(b"[deltaInit] session=dtty.elf"),
-            boot.find(b"[dtty] starting"),
-            boot.find(b"[dtty] shell.elf started pid="),
+            boot.find(b"[deltaInit] session=cmd.elf"),
+            boot.find(b"[cmd] starting"),
+            boot.find(b"[cmd] shell.elf started pid="),
         ]
         check(order == sorted(order) and all(x >= 0 for x in order),
               f"boot chain order incorrect: {order!r}")
-        for forbidden in (b"[deltaInit] OpenRC service started: meteoritd",
-                          b"[deltaInit] OpenRC service started: compositor",
-                          b"METEORITD READY"):
-            check(forbidden not in boot,
-                  f"graphics started automatically: {forbidden!r}")
-        check(b"rc-status stopped: meteoritd" in boot,
-              f"meteoritd should be reported stopped: {boot[-3000:]!r}")
+        for needle in (b"[deltaInit] OpenRC service started: meteoritd",
+                       b"METEORITD READY",
+                       b"[deltaInit] session=cmd.elf",
+                       b"[cmd] starting",
+                       b"[cmd] shell.elf started pid="):
+            check(needle in boot,
+                  f"graphics chain marker missing {needle!r}: {boot[-3000:]!r}")
+        chain = [
+            boot.find(b"[deltaInit] OpenRC service started: meteoritd"),
+            boot.find(b"METEORITD READY"),
+            boot.find(b"[deltaInit] session=cmd.elf"),
+            boot.find(b"[cmd] starting"),
+            boot.find(b"[cmd] shell.elf started pid="),
+        ]
+        check(chain == sorted(chain) and all(x >= 0 for x in chain),
+              f"graphics chain order incorrect: {chain!r}")
+        check(b"OpenRC service started: compositor" not in boot,
+              f"legacy compositor should not autostart: {boot[-3000:]!r}")
+        check(b"rc-status stopped: compositor" in boot and
+              b"rc-status started: meteoritd" in boot,
+              f"rc-status for graphics services unexpected: {boot[-3000:]!r}")
+
+        out = guest.type_command("cat /etc/dtty.conf")
+        check(b"width=960" in out and b"height=624" in out and
+              b"title=DeltaOS Terminal" in out,
+              f"/etc/dtty.conf missing or unexpected: {out!r}")
+        out = guest.type_command("cat /etc/wm.css")
+        check(b"--desktop-bg" in out and b"--title-active-bg" in out and
+              b"--taskbar-bg" in out,
+              f"/etc/wm.css missing or unexpected: {out!r}")
+
+        pix = guest.screenshot()
+        w = T.SCREEN_W
+        bg = pix[0:3]
+        def px(x, y):
+            o = (y * w + x) * 3
+            return pix[o:o + 3]
+        # Win98 decorations: content 960x624 at (160,200), рамка 3px и
+        # заголовок 28px сверху => внешний прямоугольник (157,172)-(1123,827).
+        check(px(156, 400) == bg and px(157, 400) != bg and
+              px(1122, 400) != bg and px(1123, 400) == bg and
+              px(600, 171) == bg and px(600, 172) != bg and
+              px(600, 826) != bg and px(600, 827) == bg,
+              "WM window with Win98 border/titlebar is not at expected rect")
+        title_navy = title_gray = glyph_dark = 0
+        for y in range(183, 198):
+            for x in range(1098, 1118):
+                r, g, b = px(x, y)
+                if b > 100 and r < 40 and g < 40:
+                    title_navy += 1
+                if abs(r - 192) < 20 and abs(g - 192) < 20 and abs(b - 192) < 20:
+                    title_gray += 1
+                if r < 40 and g < 40 and b < 40:
+                    glyph_dark += 1
+        check(title_gray > 40 and glyph_dark > 5,
+              f"Win98 title-bar buttons missing: gray={title_gray} dark={glyph_dark}")
+        taskbar_gray = taskbar_navy = taskbar_text = 0
+        for y in range(996, 1024):
+            for x in range(0, w):
+                r, g, b = px(x, y)
+                if abs(r - 192) < 20 and abs(g - 192) < 20 and abs(b - 192) < 20:
+                    taskbar_gray += 1
+                if b > 100 and r < 40 and g < 40:
+                    taskbar_navy += 1
+                if x > 1050 and r < 60 and g < 60 and b < 60:
+                    taskbar_text += 1
+        check(taskbar_gray > 10000 and taskbar_navy > 500 and taskbar_text > 30,
+              f"Win98 taskbar/system summary missing: gray={taskbar_gray} "
+              f"navy={taskbar_navy} text={taskbar_text}")
+        cursor_px = yellow_cursor = 0
+        for y in range(480, 545):
+            for x in range(610, 675):
+                r, g, b = px(x, y)
+                if r > 230 and g > 230 and b > 230:
+                    cursor_px += 1
+                if r > 240 and 190 < g < 230 and b < 90:
+                    yellow_cursor += 1
+        for y in range(200, 824):
+            for x in range(160, 1120):
+                r, g, b = px(x, y)
+                if r > 240 and 190 < g < 230 and b < 90:
+                    yellow_cursor += 1
+        check(cursor_px > 20, f"WM cursor not visible at pointer: {cursor_px}")
+        check(yellow_cursor == 0, f"legacy shell cursor still drawn: {yellow_cursor}")
 
         dmesg = guest.type_command("dmesg")
         for needle in (b"[prog] pid=1 start /system/bin/deltainit.elf",
-                       b"start /system/bin/dtty.elf",
+                       b"start /system/bin/meteorit-wm.elf",
+                       b"start /system/bin/cmd.elf",
                        b"start /system/bin/shell.elf"):
             check(needle in dmesg,
                   f"program start marker missing {needle!r}: {dmesg[-3000:]!r}")
         prog_order = [
             dmesg.find(b"start /system/bin/deltainit.elf"),
-            dmesg.find(b"start /system/bin/dtty.elf"),
+            dmesg.find(b"start /system/bin/meteorit-wm.elf"),
+            dmesg.find(b"start /system/bin/cmd.elf"),
             dmesg.find(b"start /system/bin/shell.elf"),
         ]
         check(prog_order == sorted(prog_order) and all(x >= 0 for x in prog_order),
               f"program start order incorrect: {prog_order!r}")
-        for forbidden in (b"start /system/services/meteoritd",
-                          b"start /system/services/compositor"):
-            check(forbidden not in dmesg,
-                  f"graphics program started automatically: {forbidden!r}")
+        check(b"start /system/services/compositor" not in dmesg,
+              f"legacy compositor should not autostart: {dmesg[-3000:]!r}")
 
         out = guest.type_command("ls /system/bin")
-        check(b"dtty.elf" in out and b"shell.elf" in out,
-              f"/system/bin lacks dtty/shell: {out!r}")
+        check(b"cmd.elf" in out and b"shell.elf" in out,
+              f"/system/bin lacks cmd/shell: {out!r}")
         out = guest.type_command("ls /etc/services")
-        check(b"dtty.link" in out and b"shell.link" in out,
-              f"/etc/services lacks dtty/shell links: {out!r}")
-        out = guest.type_command("cat /etc/services/dtty.link")
-        check(b"exec=/system/bin/dtty.elf" in out and b"session=1" in out,
-              f"dtty.link content unexpected: {out!r}")
+        check(b"cmd.link" in out and b"shell.link" in out,
+              f"/etc/services lacks cmd/shell links: {out!r}")
+        out = guest.type_command("cat /etc/services/cmd.link")
+        check(b"exec=/system/bin/cmd.elf" in out and b"session=1" in out,
+              f"cmd.link content unexpected: {out!r}")
 
         out = guest.type_command("help")
         check(b"Available commands:" in out, f"help failed: {out!r}")
@@ -128,8 +206,8 @@ def run(directory):
         data = serial.read_bytes()
         for bad in (b"PANIC", b"BSOD", b"DELTAOS_BSOD"):
             check(bad not in data, f"kernel failure marker {bad!r}")
-        print("PASS: deltaInit -> dtty -> shell, text tty and command handler",
-              flush=True)
+        print("PASS: deltaInit -> meteoritd/WM -> dtty -> shell, centered "
+              "window and command handler", flush=True)
     finally:
         if qmp is not None:
             try:

@@ -4,9 +4,16 @@
  * баннер (SYS_SHELL_INIT), prompt с путём, построчный редактор, историю,
  * прокрутку и мышиное колесо. shell.elf получает готовые строки через
  * DeltaIPC и выполняет их как обработчик команд.
- * Графическая подсистема (композитор/meteoritd) на этом этапе не стартует. */
+ * Если запущен meteoritd (WM), dtty открывает центрированное окно командной
+ * строки с заголовком/кнопками управления; иначе остаётся текстовый fallback.
+ */
 #include "libdelta.h"
 #include "dtty_proto.h"
+#include "meteorit_tui.h"
+
+#ifndef DTTY_TAG
+#define DTTY_TAG "[dtty]"
+#endif
 
 #define DTTY_HISTORY_MAX 10
 
@@ -24,6 +31,7 @@ static int cmd_origin_x;
 static int cmd_origin_y;
 static int cmd_drawn;
 static int shell_pid;
+static int shell_busy;
 
 static void say_serial(const char *s)
 {
@@ -275,10 +283,10 @@ static int dtty_spawn_shell(void)
     shell_pid = delta_spawn("/system/bin/shell.elf", 0);
     if (shell_pid <= 0) {
         shell_pid = 0;
-        say_serial("[dtty] shell.elf failed to start\n");
+        say_serial(DTTY_TAG " shell.elf failed to start\n");
         return -1;
     }
-    say_serial("[dtty] shell.elf started pid=");
+    say_serial(DTTY_TAG " shell.elf started pid=");
     {
         char num[16];
         unsigned v = (unsigned)shell_pid, k = 0, j;
@@ -318,36 +326,40 @@ static int dtty_send_line(const char *line)
     return 0;
 }
 
-static int dtty_wait_done(void)
+static int dtty_poll_shell_done(void)
 {
+    int32_t status = 0;
+    int from = 0;
     for (;;) {
-        int32_t status = 0;
-        int from = 0;
         int n = delta_ipc_recv_from(DTTY_IPC_DONE, &status,
                                     (unsigned)sizeof(status), &from);
-        if (n >= (int)sizeof(status)) {
-            if (from == shell_pid)
-                return 0;
-            continue;
+        if (n < (int)sizeof(status))
+            break;
+        if (from == shell_pid) {
+            shell_busy = 0;
+            return 1;
         }
-        if (delta_find_process("shell.elf") <= 0) {
-            shell_pid = 0;
-            return -1;
-        }
-        (void)delta_ipc_wait(DTTY_IPC_DONE, 100u);
     }
+    if (shell_busy && shell_pid > 0 &&
+        delta_find_process("shell.elf") <= 0) {
+        shell_pid = 0;
+        shell_busy = 0;
+        return -1;
+    }
+    return 0;
 }
 
 static int dtty_exec_shell(const char *line)
 {
     if (shell_pid <= 0 || delta_find_process("shell.elf") <= 0) {
-        say_serial("[dtty] shell.elf absent; respawning\n");
+        say_serial(DTTY_TAG " shell.elf absent; respawning\n");
         if (dtty_spawn_shell() != 0)
             return -1;
     }
     if (dtty_send_line(line) != 0)
         return -1;
-    return dtty_wait_done();
+    shell_busy = 1;
+    return 0;
 }
 
 static void dtty_handle_key(int key)
@@ -370,15 +382,18 @@ static void dtty_handle_key(int key)
             dtty_out("Command too long; not executed.\n");
         } else {
             dtty_history_add(cmd_line);
-            if (dtty_exec_shell(cmd_line) != 0)
-                dtty_out("[dtty] shell execution failed\n");
+            if (dtty_exec_shell(cmd_line) != 0) {
+                dtty_out(DTTY_TAG " shell execution failed\n");
+                shell_busy = 0;
+            }
         }
         cmd_len = 0;
         cmd_pos = 0;
         cmd_overflow = 0;
         cmd_history_pos = -1;
         cmd_draft[0] = '\0';
-        dtty_prompt();
+        if (!shell_busy)
+            dtty_prompt();
         return;
     }
     if (key == '\b' || key == 0x7F) {
@@ -419,19 +434,282 @@ static void dtty_handle_key(int key)
         dtty_insert_char((char)key);
 }
 
+
+/* --- Графическое окно командной строки (Meteorit/Meteoritd WM) --- */
+
+typedef struct dtty_cfg {
+    unsigned width;
+    unsigned height;
+    int x;
+    int y;
+    int has_x;
+    int has_y;
+    char title[48];
+} dtty_cfg_t;
+
+static int g_gfx;
+static unsigned char *g_snap_buf;
+static int g_close_requested;
+static char g_title[48];
+
+static int dtty_key_eq(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == 0 && *b == 0;
+}
+
+static void dtty_cfg_defaults(dtty_cfg_t *cfg)
+{
+    cfg->width = 960u;
+    cfg->height = 624u;
+    cfg->x = 0;
+    cfg->y = 0;
+    cfg->has_x = 0;
+    cfg->has_y = 0;
+    dtty_strncpy(cfg->title, "DeltaOS Terminal", sizeof(cfg->title));
+}
+
+static int dtty_parse_int(const char *s, int *out)
+{
+    int sign = 1, v = 0, any = 0;
+    if (!s || !out) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '-') { sign = -1; s++; }
+    else if (*s == '+') s++;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (int)(*s - '0');
+        any = 1;
+        s++;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    if (!any || *s) return 0;
+    *out = sign * v;
+    return 1;
+}
+
+static void dtty_cfg_parse_line(dtty_cfg_t *cfg, char *line)
+{
+    char *eq;
+    char *key;
+    char *val;
+    unsigned i = 0;
+    while (line[i]) i++;
+    while (i > 0 && (line[i - 1] == '\n' || line[i - 1] == '\r' ||
+                     line[i - 1] == ' ' || line[i - 1] == '\t'))
+        line[--i] = '\0';
+    while (*line == ' ' || *line == '\t') line++;
+    if (!*line || *line == '#') return;
+    eq = line;
+    while (*eq && *eq != '=') eq++;
+    if (*eq != '=') return;
+    *eq = '\0';
+    key = line;
+    val = eq + 1;
+    while (*val == ' ' || *val == '\t') val++;
+    while (eq > key && (eq[-1] == ' ' || eq[-1] == '\t')) *--eq = '\0';
+    {
+        int iv;
+        if (dtty_key_eq(key, "width")) {
+            if (dtty_parse_int(val, &iv) && iv > 0) cfg->width = (unsigned)iv;
+        } else if (dtty_key_eq(key, "height")) {
+            if (dtty_parse_int(val, &iv) && iv > 0) cfg->height = (unsigned)iv;
+        } else if (dtty_key_eq(key, "x")) {
+            if (dtty_parse_int(val, &iv)) { cfg->x = iv; cfg->has_x = 1; }
+        } else if (dtty_key_eq(key, "y")) {
+            if (dtty_parse_int(val, &iv)) { cfg->y = iv; cfg->has_y = 1; }
+        } else if (dtty_key_eq(key, "title")) {
+            dtty_strncpy(cfg->title, val, sizeof(cfg->title));
+        }
+    }
+}
+
+static void dtty_load_config(dtty_cfg_t *cfg)
+{
+    char buf[512];
+    unsigned len = 0, i = 0, start = 0;
+    dtty_cfg_defaults(cfg);
+    if (!delta_config_read("dtty", 0, buf, sizeof(buf), &len))
+        return;
+    buf[sizeof(buf) - 1u] = '\0';
+    for (i = 0; i <= len; i++) {
+        if (buf[i] == '\n' || buf[i] == '\0') {
+            if (i > start) {
+                char line[512];
+                unsigned n = i - start;
+                if (n >= sizeof(line)) n = sizeof(line) - 1u;
+                for (unsigned k = 0; k < n; k++) line[k] = buf[start + k];
+                line[n] = '\0';
+                dtty_cfg_parse_line(cfg, line);
+            }
+            start = i + 1u;
+            if (buf[i] == '\0') break;
+        }
+    }
+}
+
+static void dtty_gfx_sync(void)
+{
+    uint32_t need;
+    struct sys_screen_snapshot *hdr;
+    struct sys_screen_cell *cells;
+    int cols = meteorit_tui_cols();
+    int rows = meteorit_tui_rows();
+    int term_cols, term_rows, grid_rows, live_rows, top, r, c;
+    uint32_t hist, snap_cols;
+    if (!g_snap_buf || cols <= 0 || rows <= 0)
+        return;
+    need = delta_screen_snapshot(g_snap_buf, 131072u);
+    if (!need || need > 131072u)
+        return;
+    hdr = (struct sys_screen_snapshot *)g_snap_buf;
+    if (hdr->magic != SCREEN_SNAPSHOT_MAGIC ||
+        hdr->version != SCREEN_SNAPSHOT_VERSION ||
+        hdr->cols == 0u || hdr->rows == 0u ||
+        hdr->cell_count > (uint32_t)((131072u - sizeof(*hdr)) /
+                                     sizeof(struct sys_screen_cell)))
+        return;
+    cells = (struct sys_screen_cell *)(hdr + 1);
+    if (rows < 1) {
+        meteorit_tui_present();
+        return;
+    }
+    term_cols = cols;
+    term_rows = rows;
+    grid_rows = (int)hdr->rows;
+    live_rows = grid_rows > 1 ? grid_rows - 1 : 0;
+    snap_cols = hdr->cols;
+    hist = hdr->history_rows;
+    top = 1;
+    if (live_rows > term_rows) {
+        int cur = (int)hdr->cursor_y;
+        int max_top = grid_rows - term_rows;
+        if (max_top < 1) max_top = 1;
+        top = cur - term_rows + 1;
+        if (top < 1) top = 1;
+        if (top > max_top) top = max_top;
+    }
+    for (r = 0; r < term_rows; r++) {
+        int gy = top + r;
+        if (gy < 1 || gy >= grid_rows) {
+            for (c = 0; c < term_cols; c++)
+                meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
+            continue;
+        }
+        {
+            uint32_t row_idx = hist + (uint32_t)(gy - 1);
+            if (row_idx >= hdr->cell_count / snap_cols) {
+                for (c = 0; c < term_cols; c++)
+                    meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
+                continue;
+            }
+            for (c = 0; c < term_cols; c++) {
+                if ((uint32_t)c < snap_cols) {
+                    struct sys_screen_cell *sc = &cells[row_idx * snap_cols + (uint32_t)c];
+                    meteorit_tui_put_cell_cp(c, r, sc->ch,
+                                             sc->fg, sc->bg);
+                } else {
+                    meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
+                }
+            }
+        }
+    }
+    meteorit_tui_present();
+}
+
+static void dtty_gfx_loop(void)
+{
+    while (!g_close_requested && !meteorit_tui_close_requested()) {
+        int key = meteorit_tui_poll_key();
+        if (key) {
+            if (shell_busy) {
+                unsigned mods = meteorit_tui_mods();
+                (void)delta_key_inject(key, mods);
+            } else {
+                dtty_handle_key(key);
+            }
+        }
+        {
+            int done = dtty_poll_shell_done();
+            if (done == 1)
+                dtty_prompt();
+            else if (done < 0) {
+                dtty_out(DTTY_TAG " shell execution failed\n");
+                dtty_prompt();
+            }
+        }
+        dtty_gfx_sync();
+        delta_sleep_idle(8);
+    }
+    meteorit_tui_shutdown();
+    g_gfx = 0;
+    delta_vga_shadow_mode(0);
+}
+
 int delta_main(unsigned drive)
 {
+    dtty_cfg_t cfg;
+    int gx, gy;
+    unsigned dw = 0, dh = 0;
     (void)drive;
-    say_serial("[dtty] starting\n");
+    say_serial(DTTY_TAG " starting\n");
+    dtty_load_config(&cfg);
+    dtty_strncpy(g_title, cfg.title, sizeof(g_title));
+    g_gfx = 0;
+    if (delta_find_process("meteorit-wm.elf") > 0 ||
+        delta_find_process("meteoritd.elf") > 0) {
+        unsigned ww = cfg.width, hh = cfg.height;
+        if (ww < 320u) ww = 320u;
+        if (hh < 200u) hh = 200u;
+        gx = cfg.has_x ? cfg.x : -1;
+        gy = cfg.has_y ? cfg.y : -1;
+        if (meteorit_tui_init_window(g_title, gx, gy, ww, hh)) {
+            meteorit_tui_display_size(&dw, &dh);
+            if ((!cfg.has_x || !cfg.has_y) && dw && dh) {
+                int cx = cfg.has_x ? cfg.x : ((int)dw - meteorit_tui_cols() *
+                             meteorit_tui_cell_width()) / 2;
+                int cy = cfg.has_y ? cfg.y : ((int)dh - meteorit_tui_rows() *
+                             meteorit_tui_cell_height()) / 2;
+                if (cx < 0) cx = 0;
+                if (cy < 0) cy = 0;
+                (void)meteorit_tui_set_window_rect(cx, cy,
+                        (unsigned)(meteorit_tui_cols() * meteorit_tui_cell_width()),
+                        (unsigned)(meteorit_tui_rows() * meteorit_tui_cell_height()));
+            }
+            g_snap_buf = (unsigned char *)delta_alloc(131072u);
+            if (g_snap_buf) {
+                g_gfx = 1;
+                delta_vga_shadow_mode(1);
+                delta_shell_init();
+                (void)dtty_spawn_shell();
+                dtty_prompt();
+                dtty_gfx_loop();
+                if (g_snap_buf) { delta_free(g_snap_buf); g_snap_buf = 0; }
+                return 0;
+            }
+            meteorit_tui_shutdown();
+        }
+    }
     delta_shell_init();
     (void)dtty_spawn_shell();
     dtty_prompt();
 
     for (;;) {
-        int key = keyboard_poll_key();
+        int key;
         int wheel;
-        if (key)
-            dtty_handle_key(key);
+        int done;
+        if (!shell_busy) {
+            key = keyboard_poll_key();
+            if (key)
+                dtty_handle_key(key);
+        }
+        done = dtty_poll_shell_done();
+        if (done == 1)
+            dtty_prompt();
+        else if (done < 0) {
+            dtty_out(DTTY_TAG " shell execution failed\n");
+            dtty_prompt();
+        }
         wheel = delta_ui_poll();
         if (wheel)
             (void)delta_scroll(wheel);
