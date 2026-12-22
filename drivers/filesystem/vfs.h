@@ -9,6 +9,8 @@
 #define VFS_NAME_MAX      64
 #define VFS_PREFIX_MAX    32
 #define VFS_MAX_MOUNTS    16
+#define VFS_CACHE_MAX     8
+#define VFS_CACHE_PATH_MAX 64
 
 typedef enum object_type {
     OBJ_TYPE_UNKNOWN = 0,
@@ -67,6 +69,7 @@ typedef struct vfs_ops {
 } vfs_ops_t;
 
 void vfs_init(void);
+void vfs_cache_invalidate(const char *prefix);
 void vfs_object_info_init(object_info_t *info);
 const char *vfs_type_name(object_type_t type);
 

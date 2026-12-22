@@ -336,8 +336,9 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `drivers/audio/qemu-ac97/` (Intel 82801AA AC'97, PCI bus master DMA,
   48 кГц stereo S16); syscall `SYS_DRV_PCI_*`, `SYS_DRV_IO_*`,
   `SYS_DRV_MMIO_MAP`, `SYS_DRV_DMA_ALLOC`, `SYS_DRV_FB_*` только для
-  `driver_id > 0`; `driver_entry.c` использует `delta_yield()`;
-  QEMU-тест `make test-video-audio-qemu`.
+  `driver_id > 0`; `driver_entry.c` использует блокирующий
+  `delta_ipc_wait()` (`SYS_DELTA_IPC_WAIT`); QEMU-тест
+  `make test-video-audio-qemu`.
 
 ## Внешние драйверы VirtualBox (VMMDev и VBoxVideo)
 

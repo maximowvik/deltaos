@@ -4,6 +4,7 @@
 
 #include "printk.h"
 #include "timer.h"
+#include "heap.h"
 
 static inline uint8_t perf_inb(uint16_t port)
 {
@@ -17,10 +18,68 @@ static inline void perf_outb(uint16_t port, uint8_t v)
     __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(port));
 }
 
+/* Асинхронный COM1-вывод: события perf складываются в кольцевой
+ * буфер, а в UART пишутся только когда THRE уже поднят. busy-wait в
+ * горячем пути кадров/ввода больше нет. */
+#define PERF_SERIAL_RING 4096u
+static char *g_serial_ring;
+static volatile uint16_t g_serial_head;
+static volatile uint16_t g_serial_tail;
+static volatile uint32_t g_serial_dropped;
+static int g_perf_serial_ready;
+
+static int perf_uart_tx_ready(void)
+{
+    return (perf_inb(0x3F8 + 5u) & 0x20u) != 0u;
+}
+
+static uint64_t perf_irq_save(void)
+{
+    uint64_t flags;
+    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void perf_irq_restore(uint64_t flags)
+{
+    __asm__ volatile("pushq %0; popfq" : : "r"(flags) : "memory");
+}
+
+static void perf_serial_flush(void)
+{
+    uint64_t flags;
+
+    if (!g_perf_serial_ready || !g_serial_ring)
+        return;
+    /* Дренаж вызывается и из IRQ0, и из perf_serial_putc. Без запрета
+     * прерываний вложенный flush между чтением tail и записью нового
+     * значения терял инкремент и мог «перепрыгнуть» head, после чего
+     * цикл навсегда зацикливался на буфере. */
+    flags = perf_irq_save();
+    while (g_serial_tail != g_serial_head && perf_uart_tx_ready()) {
+        perf_outb(0x3F8, (uint8_t)g_serial_ring[g_serial_tail]);
+        g_serial_tail = (uint16_t)((g_serial_tail + 1u) % PERF_SERIAL_RING);
+    }
+    perf_irq_restore(flags);
+}
+
 static void perf_serial_putc(char c)
 {
-    while (!(perf_inb(0x3F8 + 5u) & 0x20u)) { }
-    perf_outb(0x3F8, (uint8_t)c);
+    uint16_t next;
+
+    if (!g_perf_serial_ready || !g_serial_ring)
+        return;
+    next = (uint16_t)((g_serial_head + 1u) % PERF_SERIAL_RING);
+    if (next == g_serial_tail) {
+        perf_serial_flush();
+        if (next == g_serial_tail) {
+            g_serial_dropped++;
+            return;
+        }
+    }
+    g_serial_ring[g_serial_head] = c;
+    g_serial_head = next;
+    perf_serial_flush();
 }
 
 static void perf_serial_puts(const char *s)
@@ -28,6 +87,11 @@ static void perf_serial_puts(const char *s)
     if (!s) return;
     while (*s)
         perf_serial_putc(*s++);
+}
+
+void meteorit_perf_poll(void)
+{
+    perf_serial_flush();
 }
 
 static inline uint64_t perf_rdtsc(void)
@@ -107,6 +171,11 @@ void meteorit_perf_init(void)
         }
     }
     meteorit_perf_reset();
+    g_serial_ring = (char *)kmalloc(PERF_SERIAL_RING);
+    g_serial_head = 0;
+    g_serial_tail = 0;
+    g_serial_dropped = 0;
+    g_perf_serial_ready = g_serial_ring ? 1 : 0;
     g_perf_ready = 1;
     {
         char line[192];

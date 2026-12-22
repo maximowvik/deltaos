@@ -15,6 +15,8 @@
 #include "vfs.h"
 #include "kernel/input.h"
 
+#include <stddef.h>
+
 #define DEVFS_FD_MAX        19u
 #define DEVFS_FD_FIRST      3u
 #define DEVFS_KIND_BLOCK    1u
@@ -734,6 +736,7 @@ int devfs_create_device(const char *path, uint32_t dev, uint32_t mode,
     devfs_nodes[idx].driver_id = driver_id;
     devfs_nodes[idx].open_refs = 0;
     devfs_nodes[idx].ram_id = -1;
+    vfs_cache_invalidate("/dev");
     return 0;
 }
 
@@ -772,6 +775,7 @@ int devfs_create_blockdev(const char *path, uint32_t dev, uint32_t mode,
     devfs_nodes[idx].driver_id = driver_id;
     devfs_nodes[idx].open_refs = 0;
     devfs_nodes[idx].ram_id = ram;
+    vfs_cache_invalidate(NULL);
     return 0;
 }
 
@@ -803,6 +807,8 @@ int devfs_remove_driver_nodes(int driver_id)
         devfs_zero(n, sizeof(*n));
         removed = 1;
     }
+    if (removed)
+        vfs_cache_invalidate(NULL);
     return removed ? 0 : -1;
 }
 

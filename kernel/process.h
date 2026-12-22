@@ -19,6 +19,8 @@
 #define PROC_PID_INIT   1
 #define PROC_MMAP_MAX   16
 #define PROC_USER_HEAP_MAX 16
+#define PROC_EXT_MAP_MAX 32
+#define PROC_DMA_MAX    16
 
 typedef struct proc_mmap_region {
     uint32_t base;
@@ -31,6 +33,18 @@ typedef struct proc_heap_block {
     uint32_t pages;
     uint32_t size;
 } proc_heap_block_t;
+
+/* Учёт физических MMIO/framebuffer-диапазонов, отображённых в процесс. */
+typedef struct proc_ext_map_region {
+    uint32_t base;
+    uint32_t pages;
+} proc_ext_map_region_t;
+
+/* DMA-блоки, выделенные процессу: освобождаются при его завершении. */
+typedef struct proc_dma_block {
+    uint64_t phys;
+    uint32_t pages;
+} proc_dma_block_t;
 
 typedef enum {
     PROC_STATE_FREE = 0,
@@ -64,6 +78,10 @@ typedef struct process {
     uint32_t mmap_count;
     proc_heap_block_t heap[PROC_USER_HEAP_MAX];
     uint32_t heap_count;
+    proc_ext_map_region_t *ext_maps;
+    uint32_t ext_map_count;
+    proc_dma_block_t *dma_blocks;
+    uint32_t dma_count;
 } process_t;
 
 /* Reset table and create init/shell process pid=1 (ppid=0, pgid=1,

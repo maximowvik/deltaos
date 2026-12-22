@@ -11,7 +11,98 @@ typedef struct vfs_mount {
     void *ctx;
 } vfs_mount_t;
 
+typedef struct vfs_meta_cache_entry {
+    int used;
+    char path[VFS_CACHE_PATH_MAX];
+    object_info_t info;
+} vfs_meta_cache_entry_t;
+
 static vfs_mount_t vfs_mounts[VFS_MAX_MOUNTS];
+static vfs_meta_cache_entry_t vfs_cache[VFS_CACHE_MAX];
+static uint32_t vfs_cache_next;
+
+static void vfs_zero(void *dst, uint32_t n);
+static void vfs_copy(char *dst, uint32_t cap, const char *src);
+static uint32_t vfs_strlen(const char *s);
+static int vfs_str_eq(const char *a, const char *b);
+
+static int vfs_cache_is_cached_path(const char *path)
+{
+    /* Виртуальные метаданные /dev* меняются только через devfs; их
+     * повторный stat не должен каждый раз обходить devfs-таблицы. */
+    if (!path)
+        return 0;
+    if (path[0] != '/' || path[1] != 'd' || path[2] != 'e' || path[3] != 'v')
+        return 0;
+    return path[4] == '\0' || path[4] == '/';
+}
+
+void vfs_cache_invalidate(const char *prefix)
+{
+    uint32_t i;
+    uint32_t plen = prefix ? vfs_strlen(prefix) : 0;
+
+    for (i = 0; i < VFS_CACHE_MAX; i++) {
+        if (!vfs_cache[i].used)
+            continue;
+        if (!prefix || !*prefix) {
+            vfs_cache[i].used = 0;
+            continue;
+        }
+        if (vfs_str_eq(vfs_cache[i].path, prefix) ||
+            (vfs_strlen(vfs_cache[i].path) > plen &&
+             vfs_cache[i].path[plen] == '/')) {
+            uint32_t k;
+            int match = 1;
+            for (k = 0; k < plen; k++) {
+                if (vfs_cache[i].path[k] != prefix[k]) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match)
+                vfs_cache[i].used = 0;
+        }
+    }
+}
+
+static int vfs_cache_get(const char *path, object_info_t *out)
+{
+    uint32_t i;
+
+    if (!vfs_cache_is_cached_path(path) || !out)
+        return 0;
+    for (i = 0; i < VFS_CACHE_MAX; i++) {
+        if (vfs_cache[i].used && vfs_str_eq(vfs_cache[i].path, path)) {
+            *out = vfs_cache[i].info;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void vfs_cache_put(const char *path, const object_info_t *info)
+{
+    uint32_t i, slot = VFS_CACHE_MAX;
+
+    if (!vfs_cache_is_cached_path(path) || !info)
+        return;
+    for (i = 0; i < VFS_CACHE_MAX; i++) {
+        if (vfs_cache[i].used && vfs_str_eq(vfs_cache[i].path, path)) {
+            slot = i;
+            break;
+        }
+        if (!vfs_cache[i].used && slot == VFS_CACHE_MAX)
+            slot = i;
+    }
+    if (slot == VFS_CACHE_MAX) {
+        slot = vfs_cache_next % VFS_CACHE_MAX;
+        vfs_cache_next++;
+    }
+    vfs_cache[slot].used = 1;
+    vfs_copy(vfs_cache[slot].path, sizeof(vfs_cache[slot].path), path);
+    vfs_cache[slot].info = *info;
+}
 
 static void vfs_zero(void *dst, uint32_t n)
 {
@@ -292,6 +383,7 @@ int vfs_mount(const char *prefix, const vfs_ops_t *ops, void *ctx)
                      prefix);
             vfs_mounts[i].ops = ops;
             vfs_mounts[i].ctx = ctx;
+            vfs_cache_invalidate(prefix);
             return 0;
         }
     }
@@ -308,6 +400,7 @@ int vfs_unmount(const char *prefix)
     if (!m)
         return -1;
     vfs_zero(m, sizeof(*m));
+    vfs_cache_invalidate(prefix);
     return 0;
 }
 
@@ -367,11 +460,14 @@ int vfs_stat(const char *path, object_info_t *out)
     m = vfs_find_mount(path);
     if (!m || !m->ops || !m->ops->stat)
         return 0;
+    if (vfs_cache_get(path, out))
+        return 1;
     if (m->ops->stat(m->ctx, path, out)) {
         out->reserved = 0;
         out->name[VFS_NAME_MAX - 1] = '\0';
         if (!out->name[0])
             vfs_basename(path, out->name);
+        vfs_cache_put(path, out);
         return 1;
     }
     vfs_object_info_init(out);

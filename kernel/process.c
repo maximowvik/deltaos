@@ -24,6 +24,7 @@ static int g_host_current_pid = 1;
 #include "ipc.h"
 #include "syscall.h"
 #include "usrdrv.h"
+#include "drm.h"
 #include "drm_lease.h"
 #include "drm_fence.h"
 #include "gdt.h"
@@ -129,7 +130,90 @@ static void proc_clear_slot(process_t *p)
     }
     p->mmap_count = 0;
     p->heap_count = 0;
+#ifndef PROC_HOST_TEST
+    if (p->ext_maps) {
+        kfree(p->ext_maps);
+        p->ext_maps = 0;
+    }
+    if (p->dma_blocks) {
+        kfree(p->dma_blocks);
+        p->dma_blocks = 0;
+    }
+#else
+    p->ext_maps = 0;
+    p->dma_blocks = 0;
+#endif
+    p->ext_map_count = 0;
+    p->dma_count = 0;
 }
+
+#ifndef PROC_HOST_TEST
+static int proc_record_ext_map(process_t *p, uint32_t base, uint32_t pages)
+{
+    if (!p || pages == 0 || p->ext_map_count >= PROC_EXT_MAP_MAX)
+        return -1;
+    if (!p->ext_maps) {
+        p->ext_maps = (proc_ext_map_region_t *)kmalloc(
+            sizeof(proc_ext_map_region_t) * PROC_EXT_MAP_MAX);
+        if (!p->ext_maps)
+            return -1;
+    }
+    p->ext_maps[p->ext_map_count].base = base;
+    p->ext_maps[p->ext_map_count].pages = pages;
+    p->ext_map_count++;
+    return 0;
+}
+
+static void proc_forget_ext_map(process_t *p, uint32_t base, uint32_t pages)
+{
+    uint32_t i;
+
+    if (!p || !p->ext_maps || pages == 0)
+        return;
+    for (i = 0; i < p->ext_map_count; ) {
+        uint32_t eb = p->ext_maps[i].base;
+        uint32_t ep = p->ext_maps[i].pages;
+        uint32_t ee = eb + ep * VM_PAGE_SIZE;
+        uint32_t re = base + pages * VM_PAGE_SIZE;
+        if (base < ee && re > eb) {
+            for (uint32_t j = i; j + 1 < p->ext_map_count; j++)
+                p->ext_maps[j] = p->ext_maps[j + 1];
+            p->ext_map_count--;
+            continue;
+        }
+        i++;
+    }
+}
+
+static void proc_release_external_maps(process_t *p, vm_space_t *vm)
+{
+    uint32_t i;
+
+    if (!p)
+        return;
+    if (vm && p->ext_maps) {
+        for (i = 0; i < p->ext_map_count; i++)
+            (void)vm_unmap_range(vm, p->ext_maps[i].base,
+                                 p->ext_maps[i].pages);
+    }
+    p->ext_map_count = 0;
+    if (p->dma_blocks) {
+        for (i = 0; i < p->dma_count; i++) {
+            if (p->dma_blocks[i].phys && p->dma_blocks[i].pages)
+                free_pages(p->dma_blocks[i].phys, p->dma_blocks[i].pages);
+            p->dma_blocks[i].phys = 0;
+            p->dma_blocks[i].pages = 0;
+        }
+        kfree(p->dma_blocks);
+        p->dma_blocks = 0;
+    }
+    p->dma_count = 0;
+    if (p->ext_maps) {
+        kfree(p->ext_maps);
+        p->ext_maps = 0;
+    }
+}
+#endif
 
 static void proc_release_user_vm(process_t *p)
 {
@@ -141,6 +225,7 @@ static void proc_release_user_vm(process_t *p)
     ipc_process_exit(p->pid);
     thread_free_pid(p->pid);
     if (p->vm) {
+        proc_release_external_maps(p, (vm_space_t *)p->vm);
         vm_space_destroy((vm_space_t *)p->vm);
         kfree(p->vm);
         p->vm = 0;
@@ -473,6 +558,7 @@ int proc_exit(int pid, int status)
 #ifndef PROC_HOST_TEST
     sys_fd_cleanup_pid(pid);
     usrdrv_on_process_exit(pid, status);
+    drm_map_release_pid(pid);
     drm_lease_on_process_exit(pid);
     drm_fence_release_pid(pid);
     ipc_mail_notify_process_exit(pid, status);
@@ -1347,7 +1433,10 @@ int proc_user_exec_current(const char *path, unsigned drive,
         return -1;
     }
     old = (vm_space_t *)p->vm;
+    proc_release_external_maps(p, old);
     p->vm = nvm;
+    p->ext_map_count = 0;
+    p->dma_count = 0;
     p->page_dir = nvm->pd_phys;
     p->vm_old = old;
     p->is_user = 1;
@@ -1465,7 +1554,10 @@ int proc_user_unmap_shared(int pid, uint32_t virt, uint32_t pages)
     if (!p || !p->is_user || !p->vm || pages == 0)
         return -1;
     vm = (vm_space_t *)p->vm;
-    return vm_unmap_range(vm, virt, pages) == VM_OK ? 0 : -1;
+    if (vm_unmap_range(vm, virt, pages) != VM_OK)
+        return -1;
+    proc_forget_ext_map(p, virt, pages);
+    return 0;
 }
 
 int proc_user_map_phys_current(uint64_t phys, uint32_t length,
@@ -1502,6 +1594,10 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
             return -1;
         }
     }
+    if (proc_record_ext_map(p, base, pages) != 0) {
+        (void)vm_unmap_range(vm, base, pages);
+        return -1;
+    }
     *addr_out = base;
     return 0;
 }
@@ -1521,6 +1617,9 @@ int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
     pages = (uint32_t)(((uint64_t)length + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE);
     if (pages == 0 || pages > 64)
         return -1;
+    if (p->dma_count >= PROC_DMA_MAX ||
+        p->ext_map_count >= PROC_EXT_MAP_MAX)
+        return -1;
     phys = alloc_pages(pages);
     if (!phys)
         return -1;
@@ -1538,6 +1637,23 @@ int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
         free_pages(phys, pages);
         return -1;
     }
+    if (proc_record_ext_map(p, *virt_out, pages) != 0) {
+        (void)proc_user_unmap_shared(p->pid, *virt_out, pages);
+        free_pages(phys, pages);
+        return -1;
+    }
+    if (!p->dma_blocks) {
+        p->dma_blocks = (proc_dma_block_t *)kmalloc(
+            sizeof(proc_dma_block_t) * PROC_DMA_MAX);
+        if (!p->dma_blocks) {
+            (void)proc_user_unmap_shared(p->pid, *virt_out, pages);
+            free_pages(phys, pages);
+            return -1;
+        }
+    }
+    p->dma_blocks[p->dma_count].phys = phys;
+    p->dma_blocks[p->dma_count].pages = pages;
+    p->dma_count++;
     *phys_out = phys;
     return 0;
 }

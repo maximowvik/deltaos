@@ -163,6 +163,29 @@ static int test_cooperative_yield(void)
     return 0;
 }
 
+static int test_loadavg_waiting(void)
+{
+    uint64_t frame[23] = {0};
+    uint32_t l1, l5, l15, running;
+
+    reset_host_stacks();
+    sched_init();
+    CHECK(sched_create_task("a", worker_a, 0) == 2, "create A for loadavg");
+    sched_handle_yield_trap(frame);
+    CHECK(sched_current_id() == 2, "yield to A for loadavg");
+    sched_switch_esp = 0;
+
+    sched_loadavg(&l1, &l5, &l15, &running);
+    CHECK(running == 1, "active task counted in loadavg");
+    sched_set_waiting(1);
+    sched_loadavg(&l1, &l5, &l15, &running);
+    CHECK(running == 0, "wait_idle task excluded from loadavg");
+    sched_set_waiting(0);
+    sched_loadavg(&l1, &l5, &l15, &running);
+    CHECK(running == 1, "woken task counted in loadavg again");
+    return 0;
+}
+
 static int test_mlfq_priority_queues(void)
 {
     uint64_t frame[23] = {0};
@@ -455,6 +478,8 @@ int main(void)
     if (test_timer_preemption() != 0)
         return 1;
     if (test_cooperative_yield() != 0)
+        return 1;
+    if (test_loadavg_waiting() != 0)
         return 1;
     if (test_mlfq_priority_queues() != 0)
         return 1;

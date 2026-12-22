@@ -230,7 +230,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 23 | `SYS_GET_TIME` | — → seconds | Unix-время по локальным часам RTC (0 при ошибке) |
 | 24 | `SYS_GET_DATETIME` | (`struct sys_datetime *`) → 1/0 | Календарная дата/время и день недели (0=вс) |
 | 25 | `SYS_GETPID` | — → pid | Идентификатор текущего процесса (shell/init — 1, дочерние ELF — ≥ 2) |
-| 26 | `SYS_SLEEP` | (milliseconds) | Ожидание на PIT channel 2 |
+| 26 | `SYS_SLEEP` | (milliseconds) → 0 | Блокирующий сон: `wait_idle` задачи, тики уходят в простой CPU (как `SYS_SLEEP_IDLE`) |
 | 27 | `SYS_YIELD` | — → 0 | Уступить процессор другой READY-задаче (кооперативный yield, `int 0x81`) |
 | 28 | `SYS_MEM_ALLOC` | (size) → ptr/0 | Выделить память из кучи ядра |
 | 29 | `SYS_MEM_FREE` | (ptr) | Освободить память кучи (`NULL` — no-op) |
@@ -326,6 +326,8 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 180 | `SYS_INPUT_INJECT` | `(index, type, code, value) → 0/-1` | Инъекция события в виртуальное устройство (`delta_input_inject`) |
 | 181 | `SYS_INPUT_DEV_CREATE` | `(name, type, seat) → index/-1` | Создать виртуальное устройство ввода (`delta_input_dev_create`) |
 | 182 | `SYS_INPUT_DEV_DESTROY` | `(index) → 0/-1` | Удалить виртуальное устройство (`delta_input_dev_destroy`) |
+| 205 | `SYS_DELTA_IPC_RECV_FROM` | `(type, data, capacity, *sender) → len/-1` | Неблокирующе принять сообщение и узнать отправителя (`delta_ipc_recv_from`) |
+| 206 | `SYS_DELTA_IPC_WATCH_EXIT` | `(enable) → 0/-1` | Получать `IPC_MAIL_TYPE_PROC_EXIT` о завершении процессов (`delta_ipc_watch_exit`) |
 | 207 | `SYS_SYSINFO` | `(struct sys_system_info *) → 1/0` | Сводка OS/CPU/RAM/диска/дисплея для fastfetch (`delta_sysinfo`) |
 | 208 | `SYS_CPU_STATS` | `(index, struct sys_cpu_stat *) → 1/0` | Per-CPU тики busy/idle, switches/preempts, current_task, ready (`delta_cpu_stats`) |
 | 209 | `SYS_LOADAVG` | `(struct sys_load_avg *) → 1/0` | Средние загрузки 1/5/15 (сотые доли) и running (`delta_loadavg`) |
@@ -334,6 +336,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 212 | `SYS_DISK_STATS` | `(index, struct sys_disk_info *) → 1/0` | Присутствующий диск: имя/модель/объём/ФС/метка/заполнение/I-O-статистика (`delta_disk_stats`) |
 | 213 | `SYS_NET_STATS` | `(index, struct sys_net_info *) → 1/0` | Netdev: имя/MAC/MTU/up/rx/tx байты/пакеты/ошибки (`delta_net_stats`) |
 | 214 | `SYS_SLEEP_IDLE` | `(milliseconds) → 0` | Блокирующий сон: `wait_idle` задачи, тики уходят в простой CPU (`delta_sleep_idle`) |
+| 215 | `SYS_DELTA_IPC_WAIT` | `(type, timeout_ms) → 1/0` | Блокирующее ожидание сообщения в своём ящике без опроса: `type=0` — любое, `timeout_ms=0` — без таймаута (`delta_ipc_wait`) |
 
 **Терминал dtty и shell-обработчик команд.** Цепочка запуска:
 `boot -> kernel -> deltaInit -> dtty -> shell.elf`. Графические сервисы

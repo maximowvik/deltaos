@@ -15,8 +15,10 @@
  *   - после завершения процесса перезапускает драйвер до max_restarts
  *     (crash recovery) либо переводит его в FAILED.
  *
- * Восстановление выполняется отложенно на следующей точке входа в ядро
- * (usrdrv_poll() в syscall_dispatch()), без постоянного kernel-потока. */
+ * Восстановление выполняет низкоприоритетная фоновая задача drvwatch
+ * (usrdrv_watchdog_start), которая раз в 100 мс вызывает usrdrv_poll() и
+ * lcompat_poll(); путь системных вызовов больше не опрашивает драйверы.
+ * Перед перезапуском упавшего драйвера применяется экспоненциальный backoff. */
 
 #define USRDRV_MAX 20u
 
@@ -50,6 +52,8 @@ int usrdrv_is_display_pid(int pid);
 void usrdrv_sandbox_deny(int id);
 void usrdrv_on_process_exit(int pid, int status);
 void usrdrv_poll(void);
+/* Запустить фоновую задачу обслуживания/перезапуска драйверов. */
+void usrdrv_watchdog_start(void);
 /* Request unload of every running user-space driver and wait/reap them. */
 void usrdrv_shutdown_all(void);
 

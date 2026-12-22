@@ -29,8 +29,8 @@ void syscall_dispatch(struct syscall_regs *regs)
     int cur_pid = proc_current_pid();
     int drv_id;
 
-    usrdrv_poll();
-    lcompat_poll();
+    /* usrdrv_poll()/lcompat_poll() обслуживает фоновая задача drvwatch;
+     * в горячем пути syscall их больше нет. */
     drv_id = proc_driver_id(cur_pid);
     {
         const uint64_t *raw = (const uint64_t *)(const void *)regs;

@@ -87,6 +87,22 @@ static int drm_map_untrack(int pid, uint32_t virt)
     return 0;
 }
 
+void drm_map_release_pid(int pid)
+{
+    unsigned i;
+
+    if (pid <= 0)
+        return;
+    for (i = 0; i < DRM_MAP_MAX; i++) {
+        if (g_drm_maps[i].used && g_drm_maps[i].pid == pid) {
+            g_drm_maps[i].used = 0;
+            g_drm_maps[i].pages = 0;
+            g_drm_maps[i].virt = 0;
+            g_drm_maps[i].pid = 0;
+        }
+    }
+}
+
 static uint32_t g_drm_seq = 1u;
 static int g_drm_ready;
 

@@ -37,6 +37,8 @@ void meteorit_perf_driver_event(const char *driver, const char *event,
                                 int status);
 void meteorit_perf_snapshot(meteorit_perf_snapshot_t *out);
 void meteorit_perf_report(void);
+/* Неблокирующе дописать кольцевой буфер в COM1 (вызывается из таймера). */
+void meteorit_perf_poll(void);
 const char *meteorit_perf_op_name(int op);
 
 #endif

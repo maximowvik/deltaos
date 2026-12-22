@@ -135,16 +135,21 @@ static int test_mailbox(void)
     ipc_init();
     CHECK(ipc_mail_recv(7, 0, &msg) == -1, "mailbox absent");
     CHECK(ipc_mail_send(0, 1, "x", 1) == -1, "mailbox bad pid");
+    CHECK(ipc_mail_has(7, 0) == 0, "mailbox has empty");
     CHECK(ipc_mail_send(7, 1, "one", 3) == 0, "mailbox send");
     CHECK(ipc_mail_send_ex(7, 2, "two", 3, 42) == 0, "mailbox send ex");
     CHECK(ipc_mail_send(7, 1, "x", IPC_MSG_MAX + 1u) == -1,
           "mailbox oversize rejected");
+    CHECK(ipc_mail_has(7, 0) == 1 && ipc_mail_has(7, 1) == 1 &&
+          ipc_mail_has(7, 2) == 1 && ipc_mail_has(7, 99) == 0,
+          "mailbox has by type without consuming");
     CHECK(ipc_mail_recv_from(7, 2, &msg, &sender) == 1 && msg.type == 2 &&
           msg.len == 3 && sender == 42 && memcmp(msg.data, "two", 3) == 0,
           "mailbox recv from preserves sender");
     CHECK(ipc_mail_recv(7, 0, &msg) == 1 && msg.type == 1 &&
           memcmp(msg.data, "one", 3) == 0, "mailbox recv remaining");
     CHECK(ipc_mail_recv(7, 0, &msg) == 0, "mailbox empty");
+    CHECK(ipc_mail_has(7, 0) == 0, "mailbox has empty after recv");
     CHECK(ipc_mail_watch_exit(9) == 0, "exit watcher register");
     ipc_mail_notify_process_exit(42, 7);
     CHECK(ipc_mail_recv_from(9, IPC_MAIL_TYPE_PROC_EXIT, &msg, &sender) == 1 &&

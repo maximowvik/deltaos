@@ -34,5 +34,7 @@ int drm_kms_fb_unmap(uint32_t card, uint32_t id, uint32_t virt);
 int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags);
 /* Destroy framebuffers owned by a dead process (lifecycle cleanup). */
 int drm_kms_release_owner(int pid);
+/* Снять записи о framebuffer-маппингах завершившегося процесса. */
+void drm_map_release_pid(int pid);
 
 #endif /* DELTA_DRM_H */

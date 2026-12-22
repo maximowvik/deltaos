@@ -985,6 +985,7 @@ int main(void)
     lcompat_init(); /* Linux Driver Compatibility Layer (2.2.1) */
     lcompat_types_init(); /* типы драйверов: input/drm/alsa/net (2.2.2) */
     driverpkg_init(); /* внешние пакеты /system/drivers/<name>/ (2.3.2) */
+    usrdrv_watchdog_start(); /* низкоприоритетное обслуживание/перезапуск драйверов */
 
     /* Boot self-test runs in monochrome VGA text mode before the graphical
      * mode is enabled, mirroring the Linux initcall/load stages. */

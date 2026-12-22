@@ -13,8 +13,11 @@
 #include "driver_event.h"
 #include "driverpkg.h"
 #include "drm.h"
+#include "lcompat.h"
 #include "timer.h"
 #include "printk.h"
+
+extern void sys_sleep_idle_ms(uint32_t ms);
 
 typedef struct usrdrv_entry {
     int used;
@@ -36,6 +39,7 @@ typedef struct usrdrv_entry {
     int unload_requested;
     int critical;
     unsigned ring;
+    uint32_t restart_at_ticks;
 } usrdrv_entry_t;
 
 static usrdrv_entry_t g_usrdrv[USRDRV_MAX];
@@ -88,6 +92,7 @@ static void usrdrv_clear_entry(usrdrv_entry_t *e)
     e->unload_requested = 0;
     e->critical = 0;
     e->ring = RING_CLASS_SERVICE;
+    e->restart_at_ticks = 0;
 }
 
 static uint64_t usrdrv_irq_save(void)
@@ -238,6 +243,7 @@ int usrdrv_register(const char *name, const char *version, const char *path,
         e->last_status = 0;
         e->unload_requested = 0;
         e->critical = 0;
+        e->restart_at_ticks = 0;
         e->ring = RING_CLASS_SERVICE;
         e->state = USRDRV_STATE_STOPPED;
         return idx + 1;
@@ -288,12 +294,15 @@ int usrdrv_load(const char *name, unsigned arg)
     e->sandbox_denials = 0;
     e->last_status = 0;
     e->unload_requested = 0;
+    e->restart_at_ticks = 0;
     e->arg = arg;
+    /* ELF-загрузка и I/O могут быть длительными — не держим прерывания
+     * отключёнными вокруг proc_spawn; atomic-обновление записи короткое. */
+    pid = proc_spawn_elf_driver_ring(PROC_PID_INIT, e->path, arg,
+                                     idx + 1, (int)e->ring);
     {
         uint64_t flags = usrdrv_irq_save();
 
-        pid = proc_spawn_elf_driver_ring(PROC_PID_INIT, e->path, arg,
-                                         idx + 1, (int)e->ring);
         if (pid <= 0) {
             e->state = USRDRV_STATE_FAILED;
             e->pid = 0;
@@ -483,13 +492,43 @@ void usrdrv_on_process_exit(int pid, int status)
     }
 }
 
+static uint32_t usrdrv_backoff_ticks(uint32_t crashes)
+{
+    uint32_t shift = crashes > 1u ? crashes - 1u : 0u;
+    uint32_t ms;
+
+    if (shift > 5u)
+        shift = 5u;
+    ms = 200u << shift;
+    if (ms > 5000u)
+        ms = 5000u;
+    return ms;
+}
+
+static void usrdrv_remember_fallback(char *fallback_name, unsigned cap,
+                                     const usrdrv_entry_t *e)
+{
+    unsigned k = 0;
+
+    if (!fallback_name || fallback_name[0] != '\0' || !e ||
+        !driverpkg_is_display_name(e->name))
+        return;
+    while (e->name[k] && k + 1u < cap) {
+        fallback_name[k] = e->name[k];
+        k++;
+    }
+    fallback_name[k] = '\0';
+}
+
 void usrdrv_poll(void)
 {
     unsigned i;
     char fallback_name[DRIVERPKG_NAME_MAX];
+    uint32_t now;
 
     if (!g_usrdrv_ready)
         return;
+    now = timer_get_ticks();
     fallback_name[0] = '\0';
     for (i = 0; i < USRDRV_MAX; i++) {
         usrdrv_entry_t *e = &g_usrdrv[i];
@@ -498,32 +537,55 @@ void usrdrv_poll(void)
         int status;
         int newpid;
 
-        if (!e->used || e->state != USRDRV_STATE_CRASHED ||
-            e->pid <= 0)
+        if (!e->used || e->state != USRDRV_STATE_CRASHED)
             continue;
-        pid = e->pid;
-        p = proc_find(pid);
-        if (p && p->state != PROC_STATE_ZOMBIE)
+        if (e->pid > 0) {
+            pid = e->pid;
+            p = proc_find(pid);
+            if (p && p->state != PROC_STATE_ZOMBIE)
+                continue;
+            status = p ? p->exit_code : e->last_status;
+            (void)proc_reap_pid(pid, &status);
+            e->last_status = status;
+            e->pid = 0;
+            if (e->unload_requested) {
+                e->state = USRDRV_STATE_STOPPED;
+                e->unload_requested = 0;
+                e->restart_at_ticks = 0;
+                driver_event_emit(e->name, DRIVER_EVENT_UNLOAD, 0u, 0);
+                continue;
+            }
+            e->crashes++;
+            if (e->restarts >= e->max_restarts) {
+                e->state = USRDRV_STATE_FAILED;
+                e->restart_at_ticks = 0;
+                driver_event_emit(e->name, DRIVER_EVENT_FAILED, 0u, 0);
+                usrdrv_remember_fallback(fallback_name,
+                                         sizeof(fallback_name), e);
+                continue;
+            }
+            e->restart_at_ticks = now + usrdrv_backoff_ticks(e->crashes);
             continue;
-        status = p ? p->exit_code : e->last_status;
-        (void)proc_reap_pid(pid, &status);
-        e->last_status = status;
-        e->pid = 0;
+        }
         if (e->unload_requested) {
             e->state = USRDRV_STATE_STOPPED;
             e->unload_requested = 0;
+            e->restart_at_ticks = 0;
             driver_event_emit(e->name, DRIVER_EVENT_UNLOAD, 0u, 0);
             continue;
         }
-        e->crashes++;
+        if (e->restart_at_ticks != 0 &&
+            (int32_t)(now - e->restart_at_ticks) < 0)
+            continue;
+        e->restart_at_ticks = 0;
         if (e->restarts < e->max_restarts) {
-            uint64_t flags = usrdrv_irq_save();
-
             e->restarts++;
             newpid = proc_spawn_elf_driver_ring(PROC_PID_INIT, e->path,
                                                 e->arg, (int)i + 1,
                                                 (int)e->ring);
             if (newpid > 0) {
+                uint64_t flags = usrdrv_irq_save();
+
                 e->state = USRDRV_STATE_RUNNING;
                 e->pid = newpid;
                 usrdrv_irq_restore(flags);
@@ -531,37 +593,46 @@ void usrdrv_poll(void)
                                   (uint32_t)newpid, newpid);
                 drm_kms_driver_changed(e->name);
             } else {
+                uint64_t flags = usrdrv_irq_save();
+
                 e->state = USRDRV_STATE_FAILED;
                 e->pid = 0;
                 usrdrv_irq_restore(flags);
                 driver_event_emit(e->name, DRIVER_EVENT_FAILED, 0u, 0);
-                if (driverpkg_is_display_name(e->name) &&
-                    fallback_name[0] == '\0') {
-                    unsigned k = 0;
-                    while (e->name[k] && k + 1u < sizeof(fallback_name)) {
-                        fallback_name[k] = e->name[k];
-                        k++;
-                    }
-                    fallback_name[k] = '\0';
-                }
+                usrdrv_remember_fallback(fallback_name,
+                                         sizeof(fallback_name), e);
             }
         } else {
             e->state = USRDRV_STATE_FAILED;
             e->pid = 0;
             driver_event_emit(e->name, DRIVER_EVENT_FAILED, 0u, 0);
-            if (driverpkg_is_display_name(e->name) &&
-                fallback_name[0] == '\0') {
-                unsigned k = 0;
-                while (e->name[k] && k + 1u < sizeof(fallback_name)) {
-                    fallback_name[k] = e->name[k];
-                    k++;
-                }
-                fallback_name[k] = '\0';
-            }
+            usrdrv_remember_fallback(fallback_name,
+                                     sizeof(fallback_name), e);
         }
     }
     if (fallback_name[0])
         (void)driverpkg_display_fallback(fallback_name);
+}
+
+static void usrdrv_watchdog(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        usrdrv_poll();
+        lcompat_poll();
+        sys_sleep_idle_ms(100u);
+    }
+}
+
+void usrdrv_watchdog_start(void)
+{
+    static int started;
+
+    if (started || !g_usrdrv_ready)
+        return;
+    if (sched_create_task_prio("drvwatch", usrdrv_watchdog, 0,
+                               SCHED_PRIO_MAX) >= 0)
+        started = 1;
 }
 
 void usrdrv_shutdown_all(void)
