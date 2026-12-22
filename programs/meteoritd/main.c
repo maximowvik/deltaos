@@ -19,6 +19,7 @@
 #include "system/meteorit/delta_mem.h"
 #include "GL/dgl.h"
 #include "meteorit/accel.h"
+#include "resources.h"
 
 #define MD_EVENT_CLOSE      0x0103u
 #define MD_EVENT_CONFIGURE  0x0104u
@@ -63,6 +64,323 @@ static int32_t g_resize_x, g_resize_y;
 static uint32_t g_resize_w, g_resize_h;
 static uint32_t g_taskbar_last_ms;
 static char g_taskbar_last[48];
+
+/* --- Ресурсы WM: ClearType-шрифт, курсорная тема и иконки окон --- */
+static res_font_t *g_wm_font;
+static int g_wm_res_started;
+static int g_wm_res_font_tried;
+static int g_wm_res_cursor_i;
+static int g_wm_res_done;
+static res_image_t g_wm_cursors[MD_CURSOR_COUNT];
+static int g_wm_cursor_ok[MD_CURSOR_COUNT];
+static char g_wm_cursor_theme[32] = "default";
+static char g_wm_cursor_files[MD_CURSOR_COUNT][32] = {
+    "arrow.cur", "text.cur", "hand.cur", "wait.cur", "wait.cur",
+    "help.cur", "cross.cur", "size_we.cur", "size_ns.cur",
+    "size_nwse.cur", "size_nesw.cur", "move.cur", "unavailable.cur"
+};
+static res_image_t g_wm_icon_cache[16];
+static char g_wm_icon_names[16][32];
+static int g_wm_icon_count;
+
+/* Кэш ClearType-глифов: 12px-глифы OpenSans обычно <=32x32, поэтому
+ * каждый глиф растеризуется один раз, а compose только копирует маску. */
+#define WM_GLYPH_CACHE 128
+#define WM_GLYPH_MAX 32
+typedef struct wm_glyph_entry {
+    uint32_t cp;
+    int px, w, h, adv, bx, by;
+    unsigned char rgb[WM_GLYPH_MAX * WM_GLYPH_MAX * 3];
+} wm_glyph_entry_t;
+static wm_glyph_entry_t g_wm_glyphs[WM_GLYPH_CACHE];
+static int g_wm_glyph_count;
+
+static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
+                            int *w, int *h, int *adv, int *bx, int *by);
+static int wm_font_ascent_cb(void *ctx, int px);
+static int wm_font_descent_cb(void *ctx, int px);
+static int wm_icon_resolve_cb(void *ctx, const char *name,
+                              const uint32_t **pixels, int *w, int *h);
+static const md_font_ops_t g_wm_fops = {
+    wm_font_glyph_cb, wm_font_ascent_cb, wm_font_descent_cb
+};
+static const md_icon_ops_t g_wm_iops = { wm_icon_resolve_cb };
+
+static int wm_ncmp(const char *a, const char *b, unsigned n);
+static void wm_copy(char *dst, unsigned cap, const char *src)
+{
+    unsigned i = 0;
+    if (!dst || cap == 0) return;
+    while (src && src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
+    dst[i] = 0;
+}
+static void wm_append(char *dst, unsigned cap, const char *src)
+{
+    unsigned n = 0;
+    if (!dst || cap == 0) return;
+    while (n < cap && dst[n]) n++;
+    while (src && *src && n + 1 < cap) dst[n++] = *src++;
+    dst[n] = 0;
+}
+static int wm_ncmp(const char *a, const char *b, unsigned n)
+{
+    unsigned i;
+    for (i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
+        if (ca != cb) return ca < cb ? -1 : 1;
+        if (!ca) return 0;
+    }
+    return 0;
+}
+static int wm_ends_with(const char *s, const char *suf)
+{
+    unsigned a = 0, b = 0;
+    while (s && s[a]) a++;
+    while (suf && suf[b]) b++;
+    if (b > a) return 0;
+    return wm_ncmp(s + a - b, suf, b) == 0;
+}
+static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
+                            int *w, int *h, int *adv, int *bx, int *by)
+{
+    int i, k, n;
+    res_font_t *f = (res_font_t *)ctx;
+    if (!f) return 0;
+    for (i = 0; i < g_wm_glyph_count; i++) {
+        wm_glyph_entry_t *e = &g_wm_glyphs[i];
+        if (e->cp != cp || e->px != px) continue;
+        if (w) *w = e->w;
+        if (h) *h = e->h;
+        if (adv) *adv = e->adv;
+        if (bx) *bx = e->bx;
+        if (by) *by = e->by;
+        n = e->w * e->h * 3;
+        for (k = 0; k < n; k++) rgb[k] = e->rgb[k];
+        return 1;
+    }
+    if (!res_font_glyph_lcd(f, cp, px, rgb, w, h, adv, bx, by))
+        return 0;
+    if (w && h && *w > 0 && *h > 0 && *w <= WM_GLYPH_MAX &&
+        *h <= WM_GLYPH_MAX && g_wm_glyph_count < WM_GLYPH_CACHE) {
+        wm_glyph_entry_t *e = &g_wm_glyphs[g_wm_glyph_count++];
+        e->cp = cp; e->px = px;
+        e->w = *w; e->h = *h;
+        e->adv = adv ? *adv : 0;
+        e->bx = bx ? *bx : 0;
+        e->by = by ? *by : 0;
+        n = e->w * e->h * 3;
+        for (k = 0; k < n; k++) e->rgb[k] = rgb[k];
+    }
+    return 1;
+}
+static int wm_font_ascent_cb(void *ctx, int px)
+{
+    return res_font_ascent((res_font_t *)ctx, px);
+}
+static int wm_font_descent_cb(void *ctx, int px)
+{
+    return res_font_descent((res_font_t *)ctx, px);
+}
+static int wm_icon_resolve_cb(void *ctx, const char *name,
+                              const uint32_t **pixels, int *w, int *h)
+{
+    int i;
+    const char *exts[] = { "", ".svg", ".png", ".ico", ".jpg" };
+    char path[192];
+    (void)ctx;
+    if (!name || !name[0] || !pixels || !w || !h) return 0;
+    for (i = 0; i < g_wm_icon_count; i++) {
+        if (wm_ncmp(g_wm_icon_names[i], name, 31) == 0) {
+            if (!g_wm_icon_cache[i].pixels) return 0;
+            *pixels = g_wm_icon_cache[i].pixels;
+            *w = g_wm_icon_cache[i].width; *h = g_wm_icon_cache[i].height;
+            return 1;
+        }
+    }
+    for (i = 0; i < (int)(sizeof(exts)/sizeof(exts[0])); i++) {
+        res_image_t img;
+        path[0] = 0;
+        if (name[0] == '/') wm_copy(path, sizeof(path), name);
+        else {
+            wm_copy(path, sizeof(path), "/system/resources/icons/");
+            wm_append(path, sizeof(path), name);
+        }
+        if (wm_ends_with(path, ".svg") || wm_ends_with(path, ".png") ||
+            wm_ends_with(path, ".ico") || wm_ends_with(path, ".jpg")) {
+            if (i > 0) continue;
+        } else wm_append(path, sizeof(path), exts[i]);
+        memset(&img, 0, sizeof(img));
+        if (!res_load_image(path, &img) || !img.pixels) continue;
+        if (g_wm_icon_count >= 16) { res_free_image(&img); return 0; }
+        g_wm_icon_cache[g_wm_icon_count] = img;
+        wm_copy(g_wm_icon_names[g_wm_icon_count], 32, name);
+        *pixels = img.pixels; *w = img.width; *h = img.height;
+        g_wm_icon_count++;
+        return 1;
+    }
+    return 0;
+}
+static void md_wm_apply_cursor_shape(uint32_t shape)
+{
+    res_image_t *im = 0;
+    int changed = 0;
+    if (shape >= MD_CURSOR_COUNT) shape = MD_CURSOR_ARROW;
+    if (g_wm_cursor_ok[shape] && g_wm_cursors[shape].pixels) {
+        im = &g_wm_cursors[shape];
+        changed = res_cursor_advance(im, delta_uptime_ms());
+    }
+    if (g_comp.cursor.shape == shape && g_comp.cursor.has_pixels && !changed)
+        return;
+    md_cursor_set_shape(&g_comp, shape);
+    if (im) {
+        md_cursor_set_bitmap(&g_comp, im->pixels, (uint32_t)im->width,
+                             (uint32_t)im->height, im->hot_x, im->hot_y);
+    } else {
+        md_cursor_set_bitmap(&g_comp, 0, 0, 0, 0, 0);
+    }
+}
+static void md_wm_apply_resources(void)
+{
+    if (g_wm_font) md_set_font(&g_comp, &g_wm_fops, g_wm_font, 12u);
+    md_set_icon_ops(&g_comp, &g_wm_iops, 0);
+    md_wm_apply_cursor_shape(MD_CURSOR_ARROW);
+}
+static void md_wm_animation_tick(void)
+{
+    if (!g_wm_res_done || !g_comp.cursor.visible) return;
+    md_wm_apply_cursor_shape(g_comp.cursor.shape);
+}
+static uint32_t md_wm_shape_for_part(int part)
+{
+    switch (part) {
+    case MD_HIT_MIN: case MD_HIT_MAX: case MD_HIT_CLOSE: return MD_CURSOR_HAND;
+    case MD_HIT_RESIZE_E: case MD_HIT_RESIZE_W: return MD_CURSOR_SIZE_WE;
+    case MD_HIT_RESIZE_N: case MD_HIT_RESIZE_S: return MD_CURSOR_SIZE_NS;
+    case MD_HIT_RESIZE_NW: case MD_HIT_RESIZE_SE: return MD_CURSOR_SIZE_NWSE;
+    case MD_HIT_RESIZE_NE: case MD_HIT_RESIZE_SW: return MD_CURSOR_SIZE_NESW;
+    case MD_HIT_TITLE: return MD_CURSOR_ARROW;
+    case MD_HIT_CONTENT: return MD_CURSOR_TEXT;
+    default: return MD_CURSOR_ARROW;
+    }
+}
+static void md_wm_load_cursor_config(void)
+{
+    char conf[1024], line[128], path[192];
+    unsigned len = 0, i = 0;
+    if (!fs_file_read("/etc/theme.conf", conf, sizeof(conf) - 1, &len) || !len)
+        return;
+    conf[len] = 0;
+    while (i < len) {
+        unsigned p = 0, k, v, e;
+        while (i < len && conf[i] != '\n' && p + 1 < sizeof(line)) line[p++] = conf[i++];
+        if (i < len && conf[i] == '\n') i++;
+        line[p] = 0;
+        k = 0; while (line[k] == ' ' || line[k] == '\t') k++;
+        if (line[k] == '#' || !line[k]) continue;
+        v = k; while (line[v] && line[v] != '=') v++;
+        if (!line[v]) continue;
+        line[v++] = 0;
+        while (line[v] == ' ' || line[v] == '\t') v++;
+        e = v; while (line[e]) e++;
+        while (e > v && (line[e-1] == ' ' || line[e-1] == '\t' || line[e-1] == '\r')) line[--e] = 0;
+        if (e > v + 1 && ((line[v] == '"' && line[e-1] == '"') ||
+                          (line[v] == '\'' && line[e-1] == '\''))) {
+            line[e-1] = 0;
+            v++;
+        }
+        if (wm_ncmp(line + k, "theme_cursor", 12) == 0 && !line[k+12])
+            wm_copy(g_wm_cursor_theme, sizeof(g_wm_cursor_theme), line + v);
+    }
+    path[0] = 0;
+    wm_copy(path, sizeof(path), "/system/resources/cursors/");
+    wm_append(path, sizeof(path), g_wm_cursor_theme);
+    wm_append(path, sizeof(path), "/theme_cursor.conf");
+    len = 0;
+    if (!fs_file_read(path, conf, sizeof(conf) - 1, &len) || !len)
+        return;
+    conf[len] = 0;
+    i = 0;
+    while (i < len) {
+        unsigned p = 0, k, v, e;
+        while (i < len && conf[i] != '\n' && p + 1 < sizeof(line)) line[p++] = conf[i++];
+        if (i < len && conf[i] == '\n') i++;
+        line[p] = 0;
+        k = 0; while (line[k] == ' ' || line[k] == '\t') k++;
+        if (line[k] == '#' || !line[k]) continue;
+        v = k; while (line[v] && line[v] != '=') v++;
+        if (!line[v]) continue;
+        line[v++] = 0;
+        while (line[v] == ' ' || line[v] == '\t') v++;
+        e = v; while (line[e]) e++;
+        while (e > v && (line[e-1] == ' ' || line[e-1] == '\t' || line[e-1] == '\r')) line[--e] = 0;
+        if (e > v + 1 && ((line[v] == '"' && line[e-1] == '"') ||
+                          (line[v] == '\'' && line[e-1] == '\''))) {
+            line[e-1] = 0;
+            v++;
+        }
+        {
+            int idx = -1;
+            if (wm_ncmp(line+k,"arrow",5)==0) idx=MD_CURSOR_ARROW;
+            else if (wm_ncmp(line+k,"text",4)==0) idx=MD_CURSOR_TEXT;
+            else if (wm_ncmp(line+k,"hand",4)==0) idx=MD_CURSOR_HAND;
+            else if (wm_ncmp(line+k,"wait",4)==0) idx=MD_CURSOR_WAIT;
+            else if (wm_ncmp(line+k,"working",7)==0) idx=MD_CURSOR_WORKING;
+            else if (wm_ncmp(line+k,"help",4)==0) idx=MD_CURSOR_HELP;
+            else if (wm_ncmp(line+k,"cross",5)==0) idx=MD_CURSOR_CROSS;
+            else if (wm_ncmp(line+k,"size_we",7)==0) idx=MD_CURSOR_SIZE_WE;
+            else if (wm_ncmp(line+k,"size_ns",7)==0) idx=MD_CURSOR_SIZE_NS;
+            else if (wm_ncmp(line+k,"size_nwse",9)==0) idx=MD_CURSOR_SIZE_NWSE;
+            else if (wm_ncmp(line+k,"size_nesw",9)==0) idx=MD_CURSOR_SIZE_NESW;
+            else if (wm_ncmp(line+k,"move",4)==0) idx=MD_CURSOR_MOVE;
+            else if (wm_ncmp(line+k,"unavailable",11)==0) idx=MD_CURSOR_UNAVAIL;
+            if (idx >= 0) wm_copy(g_wm_cursor_files[idx], sizeof(g_wm_cursor_files[0]), line + v);
+        }
+    }
+}
+/* Пошаговая загрузка: WM отвечает на IPC между шагами, не блокируя
+ * запуск клиентов на всё время чтения TTF и курсоров. */
+static void md_wm_load_resources_step(void)
+{
+    if (g_wm_res_done) return;
+    if (!g_wm_res_started) {
+        g_wm_res_started = 1;
+        md_wm_load_cursor_config();
+        return;
+    }
+    if (!g_wm_res_font_tried) {
+        g_wm_res_font_tried = 1;
+        g_wm_font = res_font_load("/system/resources/fonts/OpenSans-Regular.ttf");
+        if (!g_wm_font) g_wm_font = res_font_load("/system/resources/fonts/OpenSans-SemiBold.ttf");
+        delta_serial_print(g_wm_font ? "METEORIT_WM: ClearType font OpenSans\n"
+                                     : "METEORIT_WM: font fallback\n");
+        if (g_wm_font) md_set_font(&g_comp, &g_wm_fops, g_wm_font, 12u);
+        md_set_icon_ops(&g_comp, &g_wm_iops, 0);
+        return;
+    }
+    if (g_wm_res_cursor_i < (int)MD_CURSOR_COUNT) {
+        int i = g_wm_res_cursor_i++;
+        char path[192];
+        res_image_t img;
+        path[0] = 0;
+        wm_copy(path, sizeof(path), "/system/resources/cursors/");
+        wm_append(path, sizeof(path), g_wm_cursor_theme);
+        wm_append(path, sizeof(path), "/");
+        wm_append(path, sizeof(path), g_wm_cursor_files[i]);
+        memset(&img, 0, sizeof(img));
+        if (!res_load_cursor(path, &img) || !img.pixels) {
+            memset(&img, 0, sizeof(img));
+            (void)res_load_cursor("/system/resources/cursors/default/default.cur", &img);
+        }
+        if (img.pixels) { g_wm_cursors[i] = img; g_wm_cursor_ok[i] = 1; }
+        if (i == (int)MD_CURSOR_ARROW)
+            md_wm_apply_cursor_shape(MD_CURSOR_ARROW);
+        return;
+    }
+    g_wm_res_done = 1;
+    delta_serial_print(g_wm_cursor_ok[MD_CURSOR_ARROW] ? "METEORIT_WM: cursor theme loaded\n"
+                                                       : "METEORIT_WM: cursor fallback\n");
+    md_wm_apply_cursor_shape(MD_CURSOR_ARROW);
+}
 
 static uint32_t md_new_generation(void)
 {
@@ -1167,6 +1485,8 @@ static void md_wm_load_theme(void)
     md_cursor_set_visible(&g_comp, 1);
     md_set_taskbar_text(&g_comp, "");
     md_log("METEORIT_ACCEL: 2D SSE2 fill/blit enabled\n");
+    if (g_wm_res_done)
+        md_wm_apply_resources();
 }
 
 static void md_wm_update_taskbar(void)
@@ -1504,6 +1824,21 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         st = md_surface_set_title(&g_comp, req->v[0], title);
         break;
     }
+    case MD_OP_SET_ICON: {
+        char icon[21];
+        uint32_t k;
+        for (k = 0u; k < 20u; k++) {
+            char c = (char)((req->v[1u + k / 4u] >> ((k % 4u) * 8u)) & 0xFFu);
+            icon[k] = c;
+            if (!c) break;
+        }
+        if (k == 20u) icon[20] = '\0';
+        st = md_surface_set_icon(&g_comp, req->v[0], icon);
+        break;
+    }
+    case MD_OP_SET_BUTTONS:
+        st = md_surface_set_buttons(&g_comp, req->v[0], req->v[1]);
+        break;
     case MD_OP_ACQUIRE_DISPLAY: {
         if (g_drm_active) {
             out[0] = g_comp.width;
@@ -1549,7 +1884,8 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     if (st == MD_OK && g_comp.fb && g_drm_active &&
         (req->op == MD_OP_COMMIT || req->op == MD_OP_MOVE ||
          req->op == MD_OP_RESIZE || req->op == MD_OP_FOCUS ||
-         req->op == MD_OP_RAISE || req->op == MD_OP_LOWER)) {
+         req->op == MD_OP_RAISE || req->op == MD_OP_LOWER ||
+         req->op == MD_OP_SET_ICON || req->op == MD_OP_SET_BUTTONS)) {
         if (md_server_present())
             md_notify_frame_done();
     }
@@ -1637,6 +1973,17 @@ static void md_wm_pointer_move(int32_t x, int32_t y)
         dispatch = (part == MD_HIT_CONTENT);
     } else if (md_taskbar_hit(&g_comp, x, y, &sid, &part)) {
         dispatch = 0;
+    }
+    {
+        uint32_t shape = MD_CURSOR_ARROW;
+        if (g_resize_id) shape = md_wm_shape_for_part(g_resize_edge);
+        else if (g_drag_id) shape = MD_CURSOR_ARROW;
+        else if (md_window_hit(&g_comp, x, y, &sid, &part))
+            shape = md_wm_shape_for_part(part);
+        else if (md_taskbar_hit(&g_comp, x, y, &sid, &part))
+            shape = (part == MD_TASKBAR_START || part == MD_TASKBAR_WINDOW)
+                        ? MD_CURSOR_HAND : MD_CURSOR_ARROW;
+        md_wm_apply_cursor_shape(shape);
     }
     if (dispatch && out.target_surface_id)
         md_dispatch_input_client(&out);
@@ -1938,6 +2285,8 @@ int delta_main(unsigned drive)
     uint32_t last_acquire_ms = 0;
     for (;;) {
         uint32_t now_ms = delta_uptime_ms();
+        md_wm_load_resources_step();
+        md_wm_animation_tick();
         md_poll_exit_events();
         md_poll_ipc();
         if (!g_drm_active && now_ms - last_acquire_ms >= 100u) {

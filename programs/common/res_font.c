@@ -52,8 +52,8 @@ static void path_add(path_t *p, float x0, float y0, float x1, float y1)
 static void path_quad(path_t *p, float x0,float y0,float cx,float cy,float x1,float y1)
 {
     int i; float px=x0, py=y0;
-    for (i=1;i<=8;i++) {
-        float t=(float)i/8.0f, mt=1.0f-t;
+    for (i=1;i<=5;i++) {
+        float t=(float)i/5.0f, mt=1.0f-t;
         float qx=mt*mt*x0+2*mt*t*cx+t*t*x1;
         float qy=mt*mt*y0+2*mt*t*cy+t*t*y1;
         path_add(p,px,py,qx,qy); px=qx; py=qy;
@@ -62,8 +62,8 @@ static void path_quad(path_t *p, float x0,float y0,float cx,float cy,float x1,fl
 static void path_cubic(path_t *p, float x0,float y0,float x1,float y1,float x2,float y2,float x3,float y3)
 {
     int i; float px=x0, py=y0;
-    for (i=1;i<=10;i++) {
-        float t=(float)i/10.0f, mt=1.0f-t;
+    for (i=1;i<=7;i++) {
+        float t=(float)i/7.0f, mt=1.0f-t;
         float qx=mt*mt*mt*x0+3*mt*mt*t*x1+3*mt*t*t*x2+t*t*t*x3;
         float qy=mt*mt*mt*y0+3*mt*mt*t*y1+3*mt*t*t*y2+t*t*t*y3;
         path_add(p,px,py,qx,qy); px=qx; py=qy;
@@ -603,6 +603,76 @@ int res_font_glyph(res_font_t *f, uint32_t cp, int px, unsigned char *alpha, int
                 if (wn != 0) cov++;
             }
             alpha[y * w + x] = (unsigned char)(cov * 255 / 16);
+        }
+        if (out_w) *out_w = w; if (out_h) *out_h = h;
+        if (advance) *advance = (int)((long)font_advance_units(f, gid) * px / (int)f->upem);
+        if (bear_x) *bear_x = left; if (bear_y) *bear_y = top;
+    }
+    return 1;
+}
+
+/* ClearType-растеризация: 3 горизонтальных субпиксельных сэмпла на
+ * пиксель (R/G/B) и 4 вертикальных (сглаживание по вертикали). */
+int res_font_glyph_lcd(res_font_t *f, uint32_t cp, int px, unsigned char *rgb,
+                       int *out_w, int *out_h, int *advance,
+                       int *bear_x, int *bear_y)
+{
+    static path_t path; mat_t m; int gid; float minx=0,miny=0,maxx=0,maxy=0; int i, w, h, x, y;
+    if (!f || !rgb || px < 6 || px > 64) return 0;
+    gid = font_gid(f, cp);
+    if (!gid) return 0;
+    path.n = 0; path.overflow = 0;
+    mat_identity(&m);
+    if (f->glyf) tt_glyph_path(f, gid, &path, &m, 0);
+    else if (f->cff) cff_glyph_path(f, gid, &path);
+    if (path.n <= 0) {
+        if (out_w) *out_w=0; if (out_h) *out_h=0;
+        if (advance) *advance=(int)((long)font_advance_units(f,gid)*px/(int)f->upem);
+        return 1;
+    }
+    minx = maxx = path.s[0].x0; miny = maxy = path.s[0].y0;
+    for (i = 0; i < path.n; i++) {
+        float xs[2] = { path.s[i].x0, path.s[i].x1 }, ys[2] = { path.s[i].y0, path.s[i].y1 }; int k;
+        for (k = 0; k < 2; k++) {
+            if (xs[k]<minx) minx=xs[k]; if (xs[k]>maxx) maxx=xs[k];
+            if (ys[k]<miny) miny=ys[k]; if (ys[k]>maxy) maxy=ys[k];
+        }
+    }
+    {
+        float s = (float)px / (float)f->upem;
+        float asc = (float)f->ascender * s;
+        int left = (int)(minx * s) - 1, right = (int)(maxx * s) + 2;
+        int top = (int)(asc - maxy * s) - 1, bottom = (int)(asc - miny * s) + 2;
+        w = right - left; h = bottom - top;
+        if (w < 1) w = 1; if (h < 1) h = 1;
+        if (w > MAX_W) { left = (int)(minx*s); w = MAX_W; }
+        if (h > MAX_H) { top = (int)(asc - maxy*s); h = MAX_H; }
+        if (w > MAX_W || h > MAX_H) return 0;
+        mzero(rgb, (unsigned)(w * h * 3));
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+            int ch, sy, cov[3] = {0,0,0};
+            for (sy = 0; sy < 3; sy++) {
+                for (ch = 0; ch < 3; ch++) {
+                    float fx = ((float)x + ((float)ch + 0.5f)/3.0f + (float)left) / s;
+                    float fy_u = asc - ((float)y + ((float)sy + 0.5f)/3.0f + (float)top);
+                    fy_u /= s;
+                    int wn = 0;
+                    for (i = 0; i < path.n; i++) {
+                        float x0 = path.s[i].x0, y0 = path.s[i].y0, x1 = path.s[i].x1, y1 = path.s[i].y1;
+                        if (y0 <= fy_u && y1 > fy_u) {
+                            float cross = (x1 - x0) * (fy_u - y0) - (fx - x0) * (y1 - y0);
+                            if (cross > 0) wn++;
+                        } else if (y1 <= fy_u && y0 > fy_u) {
+                            float cross = (x1 - x0) * (fy_u - y0) - (fx - x0) * (y1 - y0);
+                            if (cross < 0) wn--;
+                        }
+                    }
+                    if (wn != 0) cov[ch]++;
+                }
+            }
+            rgb[(y * w + x) * 3 + 0] = (unsigned char)(cov[0] * 255 / 3);
+            rgb[(y * w + x) * 3 + 1] = (unsigned char)(cov[1] * 255 / 3);
+            rgb[(y * w + x) * 3 + 2] = (unsigned char)(cov[2] * 255 / 3);
         }
         if (out_w) *out_w = w; if (out_h) *out_h = h;
         if (advance) *advance = (int)((long)font_advance_units(f, gid) * px / (int)f->upem);

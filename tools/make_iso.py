@@ -1621,8 +1621,9 @@ def main(argv=None):
         if args.system_cursor_dir:
             d = Path(args.system_cursor_dir)
             if d.is_dir():
-                for f in sorted(p for p in d.iterdir() if p.is_file()):
-                    cursor_files.append((f"cursor/{f.name}", f.read_bytes()))
+                for f in sorted(p for p in d.rglob("*") if p.is_file()):
+                    rel = f.relative_to(d).as_posix()
+                    cursor_files.append((f"cursors/{rel}", f.read_bytes()))
         resource_files = audio_files + icon_files + cursor_files
         for name, data in system_fonts:
             resource_files.append((f"fonts/{name}", data))

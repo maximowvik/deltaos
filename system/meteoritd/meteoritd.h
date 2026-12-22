@@ -98,6 +98,8 @@ typedef struct md_surface {
     int32_t saved_x, saved_y;
     uint32_t saved_w, saved_h;
     char title[32];
+    char icon[32];
+    uint32_t buttons;      /* MD_BUTTON_* */
 
     md_buffer_t buffers[MD_MAX_BUFFERS];
     uint32_t buffer_count;
@@ -119,6 +121,37 @@ typedef struct md_surface {
     uint32_t pending_damage_count[MD_MAX_PENDING];
 } md_surface_t;
 
+#define MD_BUTTON_MIN   1u
+#define MD_BUTTON_MAX   2u
+#define MD_BUTTON_CLOSE 4u
+#define MD_BUTTON_ALL   7u
+
+typedef struct md_font_ops {
+    int (*glyph)(void *ctx, uint32_t cp, int px, unsigned char *rgb,
+                 int *w, int *h, int *adv, int *bx, int *by);
+    int (*ascent)(void *ctx, int px);
+    int (*descent)(void *ctx, int px);
+} md_font_ops_t;
+typedef struct md_icon_ops {
+    int (*resolve)(void *ctx, const char *name, const uint32_t **pixels,
+                   int *w, int *h);
+} md_icon_ops_t;
+
+#define MD_CURSOR_ARROW     0u
+#define MD_CURSOR_TEXT      1u
+#define MD_CURSOR_HAND      2u
+#define MD_CURSOR_WAIT      3u
+#define MD_CURSOR_WORKING   4u
+#define MD_CURSOR_HELP      5u
+#define MD_CURSOR_CROSS     6u
+#define MD_CURSOR_SIZE_WE   7u
+#define MD_CURSOR_SIZE_NS   8u
+#define MD_CURSOR_SIZE_NWSE 9u
+#define MD_CURSOR_SIZE_NESW 10u
+#define MD_CURSOR_MOVE      11u
+#define MD_CURSOR_UNAVAIL   12u
+#define MD_CURSOR_COUNT     13u
+
 typedef struct md_cursor {
     int visible;
     int32_t x;
@@ -131,6 +164,8 @@ typedef struct md_cursor {
     uint32_t color;
     uint32_t outline;
     uint8_t bitmap[20][16];
+    int has_pixels;
+    uint32_t pixels[32 * 32];
 } md_cursor_t;
 
 typedef struct md_input_event {
@@ -220,6 +255,11 @@ typedef struct md_compositor {
     int32_t pointer_y;
 
     md_cursor_t cursor;
+    md_font_ops_t font;
+    void *font_ctx;
+    uint32_t font_px;
+    md_icon_ops_t icon_ops;
+    void *icon_ctx;
     md_rect_t damage[MD_MAX_DAMAGE];
     uint32_t damage_count;
     int damage_full;
@@ -255,6 +295,9 @@ void md_theme_init(md_theme_t *t);
 void md_set_theme(md_compositor_t *c, const md_theme_t *t);
 void md_set_shell_ui(md_compositor_t *c, int enabled);
 void md_set_taskbar_text(md_compositor_t *c, const char *text);
+void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,
+                 void *ctx, uint32_t px);
+void md_set_icon_ops(md_compositor_t *c, const md_icon_ops_t *ops, void *ctx);
 void md_surface_outer_rect(const md_compositor_t *c, const md_surface_t *s,
                            md_rect_t *out);
 int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
@@ -289,6 +332,8 @@ int md_surface_minimize(md_compositor_t *c, uint32_t id, int minimized);
 int md_surface_set_visible(md_compositor_t *c, uint32_t id, int visible);
 int md_surface_set_flags(md_compositor_t *c, uint32_t id, uint32_t flags);
 int md_surface_set_title(md_compositor_t *c, uint32_t id, const char *title);
+int md_surface_set_icon(md_compositor_t *c, uint32_t id, const char *icon);
+int md_surface_set_buttons(md_compositor_t *c, uint32_t id, uint32_t buttons);
 const char *md_surface_title(const md_compositor_t *c, uint32_t id);
 int md_surface_raise(md_compositor_t *c, uint32_t id);
 int md_surface_lower(md_compositor_t *c, uint32_t id);
@@ -338,6 +383,8 @@ void md_cursor_init(md_cursor_t *cur);
 void md_cursor_set_visible(md_compositor_t *c, int visible);
 void md_cursor_set_position(md_compositor_t *c, int32_t x, int32_t y);
 void md_cursor_set_shape(md_compositor_t *c, uint32_t shape);
+void md_cursor_set_bitmap(md_compositor_t *c, const uint32_t *pixels,
+                          uint32_t w, uint32_t h, int32_t hot_x, int32_t hot_y);
 void md_cursor_rect(const md_cursor_t *cur, md_rect_t *out);
 
 /* --- Композитинг и атомарный modeset ---------------------------------- */

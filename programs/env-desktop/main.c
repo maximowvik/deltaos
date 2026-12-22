@@ -148,11 +148,19 @@ int delta_main(unsigned drive)
         wd.height = hh;
     }
     copy_str(wd.title, sizeof(wd.title), "DeltaOS Desktop");
+    copy_str(wd.icon, sizeof(wd.icon), "apps.svg");
+    wd.buttons = METEORIT_WINDOW_BUTTON_MIN | METEORIT_WINDOW_BUTTON_MAX |
+                 METEORIT_WINDOW_BUTTON_CLOSE;
     if (meteorit_window_create(dpy, &wd, &win) != 0 || !win) {
         delta_serial_print("ENV-DESKTOP: FAIL window\n");
         meteorit_shutdown(dpy);
         return 1;
     }
+    (void)meteorit_window_set_title(win, "DeltaOS Desktop");
+    (void)meteorit_window_set_icon(win, "terminal.svg");
+    (void)meteorit_window_set_buttons(win, METEORIT_WINDOW_BUTTON_MIN |
+                                           METEORIT_WINDOW_BUTTON_MAX |
+                                           METEORIT_WINDOW_BUTTON_CLOSE);
     ws = meteorit_window_surface(win);
     if (!ws || !ws->pixels || ws->width <= 0 || ws->height <= 0) {
         meteorit_window_destroy(win);
@@ -238,19 +246,6 @@ int delta_main(unsigned drive)
                 draw_ttf_text(ctx, tf, w / 2 - 150, h / 2 + 60,
                               "DeltaOS TTF/OTF", 24);
                 res_font_free(tf);
-            }
-        }
-        {
-            char cp[160];
-            if (res_path(RES_KIND_CURSOR, "default.cur", cp, sizeof(cp))) {
-                res_image_t cur;
-                memset(&cur, 0, sizeof(cur));
-                if (res_load_cursor(cp, &cur) && cur.pixels) {
-                    dgl2dBlitAlpha(ctx, w - 80, h - taskbar_h - 30,
-                                   cur.pixels, cur.width, cur.height,
-                                   cur.width * 4, 0);
-                    res_free_image(&cur);
-                }
             }
         }
         /* Панель задач */

@@ -5,7 +5,7 @@ const char *res_dir(unsigned kind)
 {
     switch (kind) {
     case RES_KIND_ICON: return "/system/resources/icons";
-    case RES_KIND_CURSOR: return "/system/resources/cursor";
+    case RES_KIND_CURSOR: return "/system/resources/cursors/windows10";
     case RES_KIND_FONT: return "/system/resources/fonts";
     case RES_KIND_AUDIO: return "/system/resources/audio";
     default: return "";

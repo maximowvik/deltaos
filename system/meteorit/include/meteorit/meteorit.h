@@ -34,6 +34,10 @@ extern "C" {
 /* Флаги окна (совместимы с DRM_WIN_F_*). */
 #define METEORIT_WINDOW_DECORATED   0x0001u
 #define METEORIT_WINDOW_FULLSCREEN  0x0002u
+#define METEORIT_WINDOW_BUTTON_MIN   1u
+#define METEORIT_WINDOW_BUTTON_MAX   2u
+#define METEORIT_WINDOW_BUTTON_CLOSE 4u
+#define METEORIT_WINDOW_BUTTON_ALL   7u
 
 /* Флаги контекста. */
 #define METEORIT_CONTEXT_DEPTH      0x0001u
@@ -88,6 +92,8 @@ typedef struct meteorit_window_desc {
     unsigned flags;        /* METEORIT_WINDOW_* */
     uint32_t background;   /* 0xAARRGGBB (0 — не заполнять) */
     char title[32];
+    char icon[32];         /* имя/путь иконки в /system/resources/icons */
+    unsigned buttons;      /* METEORIT_WINDOW_BUTTON_* (0 — все кнопки) */
 } MeteoritWindowDesc;
 
 typedef struct meteorit_event {
@@ -136,6 +142,8 @@ void meteorit_window_destroy(MeteoritWindow *window);
 int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
                              unsigned width, unsigned height);
 int meteorit_window_set_title(MeteoritWindow *window, const char *title);
+int meteorit_window_set_icon(MeteoritWindow *window, const char *icon);
+int meteorit_window_set_buttons(MeteoritWindow *window, unsigned buttons);
 MeteoritSurface *meteorit_window_surface(MeteoritWindow *window);
 int meteorit_window_present(MeteoritWindow *window, unsigned frame);
 /* Present only a damaged rectangle (local window coordinates). */

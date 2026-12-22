@@ -16,7 +16,7 @@
 #define IPC_SHM_ATTACH_MAX  56
 #define IPC_MQ_MAX          16
 #define IPC_MQ_SLOTS        8
-#define IPC_MSG_MAX         88
+#define IPC_MSG_MAX         512
 #define IPC_MAX_PROCS       32
 #define IPC_NSIG            16
 

@@ -25,6 +25,8 @@ static uint32_t md_policy_right_for_op(uint16_t op)
     case MD_OP_RAISE:
     case MD_OP_LOWER:
     case MD_OP_SET_TITLE:
+    case MD_OP_SET_ICON:
+    case MD_OP_SET_BUTTONS:
     case MD_OP_REQUEST_FRAME:
         return MD_RIGHT_WRITE;
     case MD_OP_FRAME_DONE:
@@ -69,6 +71,8 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_RAISE:
     case MD_OP_LOWER:
     case MD_OP_SET_TITLE:
+    case MD_OP_SET_ICON:
+    case MD_OP_SET_BUTTONS:
     case MD_OP_REQUEST_FRAME:
         s = md_surface_get_const(c, surface_id);
         if (!s)
@@ -124,6 +128,10 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     case MD_OP_FRAME_DONE:
         return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
     case MD_OP_SET_TITLE:
+    case MD_OP_SET_ICON:
+        return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_SET_BUTTONS:
+        return (req->v[0] != 0u && req->v[1] <= 7u) ? MD_OK : MD_ERR_INVALID;
     case MD_OP_REQUEST_FRAME:
         return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
     case MD_OP_FENCE_SIGNAL:

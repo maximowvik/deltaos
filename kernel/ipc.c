@@ -66,6 +66,27 @@ static void ipc_yield(void)
 }
 #endif
 
+/* Очереди сообщений хранят слоты в куче: статические массивы
+ * g_mails/g_mqs при IPC_MSG_MAX=512 раздували BSS ядра сверх
+ * ограничения 0x9F000. */
+static ipc_msg_t *ipc_msg_array_alloc(void)
+{
+#ifdef IPC_HOST_TEST
+    return (ipc_msg_t *)calloc(IPC_MQ_SLOTS, sizeof(ipc_msg_t));
+#else
+    return (ipc_msg_t *)kzalloc(IPC_MQ_SLOTS * (uint32_t)sizeof(ipc_msg_t));
+#endif
+}
+
+static void ipc_msg_array_free(ipc_msg_t *arr)
+{
+#ifdef IPC_HOST_TEST
+    free(arr);
+#else
+    kfree(arr);
+#endif
+}
+
 /* --- Pipes ------------------------------------------------------------- */
 
 typedef struct ipc_pipe {
@@ -603,7 +624,7 @@ typedef struct ipc_mq {
     int owner_pid;
     uint32_t key;
     uint32_t count;
-    ipc_msg_t msgs[IPC_MQ_SLOTS];
+    ipc_msg_t *msgs;
 } ipc_mq_t;
 
 static ipc_mq_t g_mqs[IPC_MQ_MAX];
@@ -612,7 +633,7 @@ typedef struct ipc_mail {
     int used;
     int pid;
     uint32_t count;
-    ipc_msg_t msgs[IPC_MQ_SLOTS];
+    ipc_msg_t *msgs;
 } ipc_mail_t;
 
 static ipc_mail_t g_mails[IPC_MAX_PROCS];
@@ -621,7 +642,7 @@ static ipc_mq_t *mq_lookup(int id)
 {
     if (id < 1 || id > IPC_MQ_MAX)
         return 0;
-    if (!g_mqs[id - 1].used)
+    if (!g_mqs[id - 1].used || !g_mqs[id - 1].msgs)
         return 0;
     return &g_mqs[id - 1];
 }
@@ -631,6 +652,10 @@ int ipc_mq_create(uint32_t key, int owner_pid)
     for (int i = 0; i < IPC_MQ_MAX; i++) {
         if (!g_mqs[i].used) {
             ipc_mq_t *q = &g_mqs[i];
+            ipc_msg_t *msgs = ipc_msg_array_alloc();
+            if (!msgs)
+                return -1;
+            q->msgs = msgs;
             q->used = 1;
             q->key = key;
             q->owner_pid = owner_pid;
@@ -648,7 +673,7 @@ int ipc_mq_send(int id, uint32_t type, const void *data, uint32_t len)
     uint32_t i;
     const uint8_t *src = (const uint8_t *)data;
 
-    if (!q || len > IPC_MSG_MAX || (len && !data))
+    if (!q || !q->msgs || len > IPC_MSG_MAX || (len && !data))
         return -1;
     if (q->count >= IPC_MQ_SLOTS)
         return -1;
@@ -670,7 +695,7 @@ int ipc_mq_recv(int id, uint32_t type, ipc_msg_t *out)
     uint32_t i, j;
     int found = -1;
 
-    if (!q || !out)
+    if (!q || !q->msgs || !out)
         return -1;
     for (i = 0; i < q->count; i++) {
         if (type == 0 || q->msgs[i].type == type) {
@@ -692,6 +717,8 @@ int ipc_mq_destroy(int id)
     ipc_mq_t *q = mq_lookup(id);
     if (!q)
         return -1;
+    ipc_msg_array_free(q->msgs);
+    q->msgs = 0;
     q->used = 0;
     q->count = 0;
     return 0;
@@ -701,6 +728,8 @@ void ipc_mq_process_exit(int pid)
 {
     for (int i = 0; i < IPC_MQ_MAX; i++) {
         if (g_mqs[i].used && g_mqs[i].owner_pid == pid) {
+            ipc_msg_array_free(g_mqs[i].msgs);
+            g_mqs[i].msgs = 0;
             g_mqs[i].used = 0;
             g_mqs[i].count = 0;
         }
@@ -733,6 +762,10 @@ static ipc_mail_t *mail_find(int pid, int create)
     }
     if (!create || free_idx < 0)
         return 0;
+    ipc_msg_t *msgs = ipc_msg_array_alloc();
+    if (!msgs)
+        return 0;
+    g_mails[free_idx].msgs = msgs;
     g_mails[free_idx].used = 1;
     g_mails[free_idx].pid = pid;
     g_mails[free_idx].count = 0;
@@ -750,7 +783,7 @@ int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
     if (dst_pid <= 0 || len > IPC_MSG_MAX || (len && !data))
         return -1;
     m = mail_find(dst_pid, 1);
-    if (!m || m->count >= IPC_MQ_SLOTS)
+    if (!m || !m->msgs || m->count >= IPC_MQ_SLOTS)
         return -1;
     slot = &m->msgs[m->count];
     slot->type = type;
@@ -776,7 +809,7 @@ int ipc_mail_recv_from(int pid, uint32_t type, ipc_msg_t *out,
     uint32_t i, j;
     int found = -1;
 
-    if (!m || !out)
+    if (!m || !m->msgs || !out)
         return -1;
     for (i = 0; i < m->count; i++) {
         if (type == 0 || m->msgs[i].type == type) {
@@ -805,7 +838,7 @@ int ipc_mail_has(int pid, uint32_t type)
     ipc_mail_t *m = mail_find(pid, 0);
     uint32_t i;
 
-    if (!m)
+    if (!m || !m->msgs)
         return 0;
     for (i = 0; i < m->count; i++) {
         if (type == 0 || m->msgs[i].type == type)
@@ -848,6 +881,8 @@ void ipc_mail_process_exit(int pid)
 {
     ipc_mail_t *m = mail_find(pid, 0);
     if (m) {
+        ipc_msg_array_free(m->msgs);
+        m->msgs = 0;
         m->used = 0;
         m->pid = 0;
         m->count = 0;
@@ -877,10 +912,16 @@ void ipc_init(void)
     for (i = 0; i < IPC_SHM_ATTACH_MAX; i++)
         g_shm_attaches[i].used = 0;
     for (i = 0; i < IPC_MQ_MAX; i++) {
+        if (g_mqs[i].msgs)
+            ipc_msg_array_free(g_mqs[i].msgs);
+        g_mqs[i].msgs = 0;
         g_mqs[i].used = 0;
         g_mqs[i].count = 0;
     }
     for (i = 0; i < IPC_MAX_PROCS; i++) {
+        if (g_mails[i].msgs)
+            ipc_msg_array_free(g_mails[i].msgs);
+        g_mails[i].msgs = 0;
         g_mails[i].used = 0;
         g_mails[i].pid = 0;
         g_mails[i].count = 0;

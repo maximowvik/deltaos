@@ -54,6 +54,8 @@ struct meteorit_window {
     int x, y;
     unsigned width, height;
     char title[32];
+    char icon[32];
+    unsigned buttons;
     MeteoritWindow *next;
 };
 
@@ -658,6 +660,8 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
     w->x = (int)sx;
     w->y = (int)sy;
     mt_copy(w->title, sizeof(w->title), desc->title);
+    mt_copy(w->icon, sizeof(w->icon), desc->icon);
+    w->buttons = desc->buttons ? desc->buttons : METEORIT_WINDOW_BUTTON_ALL;
     if (desc->background != 0u) {
         for (i = 0u; i < w->buffer_count; i++) {
             MeteoritSurface tmp;
@@ -671,6 +675,8 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
     }
     mt_window_link(w);
     (void)meteorit_window_set_title(w, desc->title);
+    if (w->icon[0]) (void)meteorit_window_set_icon(w, w->icon);
+    (void)meteorit_window_set_buttons(w, w->buttons);
     *out = w;
     return 0;
 }
@@ -1197,6 +1203,45 @@ int meteorit_window_set_title(MeteoritWindow *window, const char *title)
                 (uint32_t)(unsigned char)title[k] << ((k % 4u) * 8u);
     }
     if (mt_ipc_call(window->display, MCL_OP_SET_TITLE, args, rep) != MCL_OK)
+        return -1;
+    return 0;
+}
+
+static int mt_encode_short(uint32_t args[6], const char *s)
+{
+    unsigned len = 0u, k;
+    while (s && s[len] && len < 20u) len++;
+    for (k = 0u; k < len; k++)
+        args[1u + k / 4u] |= (uint32_t)(unsigned char)s[k] << ((k % 4u) * 8u);
+    return 0;
+}
+
+int meteorit_window_set_icon(MeteoritWindow *window, const char *icon)
+{
+    uint32_t args[6] = {0, 0, 0, 0, 0, 0};
+    uint32_t rep[6] = {0, 0, 0, 0, 0, 0};
+    if (!window) return -1;
+    mt_copy(window->icon, sizeof(window->icon), icon);
+    if (!window->display || !window->display->ipc || !window->ipc_surface)
+        return 0;
+    args[0] = window->ipc_surface;
+    (void)mt_encode_short(args, icon);
+    if (mt_ipc_call(window->display, MCL_OP_SET_ICON, args, rep) != MCL_OK)
+        return -1;
+    return 0;
+}
+
+int meteorit_window_set_buttons(MeteoritWindow *window, unsigned buttons)
+{
+    uint32_t args[6] = {0, 0, 0, 0, 0, 0};
+    uint32_t rep[6] = {0, 0, 0, 0, 0, 0};
+    if (!window) return -1;
+    window->buttons = buttons & METEORIT_WINDOW_BUTTON_ALL;
+    if (!window->display || !window->display->ipc || !window->ipc_surface)
+        return 0;
+    args[0] = window->ipc_surface;
+    args[1] = window->buttons;
+    if (mt_ipc_call(window->display, MCL_OP_SET_BUTTONS, args, rep) != MCL_OK)
         return -1;
     return 0;
 }

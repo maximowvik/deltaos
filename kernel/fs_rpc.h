@@ -14,7 +14,7 @@
 #define FS_RPC_DATA_TYPE    0x46530003u
 #define FS_RPC_RESP_TYPE    0x46530004u
 
-#define FS_RPC_MSG_MAX      64u
+#define FS_RPC_MSG_MAX      512u
 #define FS_RPC_CHUNK_HDR    16u
 #define FS_RPC_CHUNK_DATA   (FS_RPC_MSG_MAX - FS_RPC_CHUNK_HDR)
 #define FS_RPC_MAX_PATH     127u

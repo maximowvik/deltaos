@@ -19,13 +19,19 @@ static int alloc_image(res_image_t *out, int w, int h)
     out->pixels = (uint32_t *)delta_alloc(n);
     if (!out->pixels) return 0;
     out->width = w; out->height = h; out->hot_x = 0; out->hot_y = 0;
+    out->is_animated = 0; out->frame_count = 0; out->frame_index = 0;
+    out->frame_delay_ms = 0; out->frame_last_ms = 0; out->anim_pixels = 0;
     return 1;
 }
 void res_free_image(res_image_t *img)
 {
     if (!img) return;
-    if (img->pixels) delta_free(img->pixels);
-    img->pixels = 0; img->width = 0; img->height = 0;
+    if (img->anim_pixels) delta_free(img->anim_pixels);
+    else if (img->pixels) delta_free(img->pixels);
+    img->pixels = 0; img->anim_pixels = 0;
+    img->width = 0; img->height = 0;
+    img->is_animated = 0; img->frame_count = 0; img->frame_index = 0;
+    img->frame_delay_ms = 0; img->frame_last_ms = 0;
 }
 static int read_file_all(const char *path, unsigned char **buf, unsigned *size, unsigned limit)
 {
@@ -524,10 +530,13 @@ static int ico_decode_mem(const unsigned char *data, unsigned size, res_image_t 
     if (count < 1 || count > 64) return 0;
     for (i = 0; i < count; i++) {
         const unsigned char *e = data + 6 + i * 16;
-        unsigned ew, eh, area;
+        unsigned ew, eh, area, score;
         if (6 + (i + 1) * 16 > size) return 0;
         ew = e[0] ? e[0] : 256; eh = e[1] ? e[1] : 256; area = ew * eh;
-        if (area > best_area) { best_area = area; best = i; }
+        /* Для курсора WM берём ближайший размер к 32x32, иначе — наибольший. */
+        if (is_cur && ew <= 32 && eh <= 32) score = area + 1000000u;
+        else score = area;
+        if (score > best_area) { best_area = score; best = i; }
     }
     {
         const unsigned char *e = data + 6 + best * 16;
@@ -592,6 +601,118 @@ static int ico_decode_mem(const unsigned char *data, unsigned size, res_image_t 
     }
 }
 
+/* ------------------------ Анимированные CUR (.ani) -------------------- */
+static int ani_decode_mem(const unsigned char *data, unsigned size, res_image_t *out)
+{
+    unsigned pos, count = 0, seen = 0, w = 0, h = 0;
+    uint32_t *pixbuf = 0;
+    if (!data || !out || size < 12) return 0;
+    if (memcmp_p(data, "RIFF", 4) != 0 || memcmp_p(data + 8, "ACON", 4) != 0)
+        return 0;
+    memset_p(out, 0, (unsigned)sizeof(*out));
+    pos = 12;
+    while (pos + 8 <= size) {
+        unsigned csz = rd32(data + pos + 4);
+        unsigned total = pos + 8 + csz + (csz & 1u);
+        if (total < pos || total > size) break;
+        if (memcmp_p(data + pos, "LIST", 4) == 0 && csz >= 4 &&
+            memcmp_p(data + pos + 8, "fram", 4) == 0) {
+            unsigned ip = pos + 12, iend = pos + 8 + csz;
+            while (ip + 8 <= iend) {
+                unsigned isz = rd32(data + ip + 4);
+                unsigned inext = ip + 8 + isz + (isz & 1u);
+                if (inext < ip || inext > iend) break;
+                if (memcmp_p(data + ip, "icon", 4) == 0) count++;
+                ip = inext;
+            }
+        }
+        pos = total;
+    }
+    if (count == 0 || count > RES_ANIM_MAX_FRAMES) return 0;
+    pos = 12;
+    while (pos + 8 <= size && seen < count) {
+        unsigned csz = rd32(data + pos + 4);
+        unsigned total = pos + 8 + csz + (csz & 1u);
+        if (total < pos || total > size) break;
+        if (memcmp_p(data + pos, "LIST", 4) == 0 && csz >= 4 &&
+            memcmp_p(data + pos + 8, "fram", 4) == 0) {
+            unsigned ip = pos + 12, iend = pos + 8 + csz;
+            while (ip + 8 <= iend && seen < count) {
+                unsigned isz = rd32(data + ip + 4);
+                unsigned inext = ip + 8 + isz + (isz & 1u);
+                if (inext < ip || inext > iend) break;
+                if (memcmp_p(data + ip, "icon", 4) == 0) {
+                    res_image_t fr;
+                    int hx = 0, hy = 0;
+                    memset_p(&fr, 0, (unsigned)sizeof(fr));
+                    if (!ico_decode_mem(data + ip + 8, isz, &fr, &hx, &hy) ||
+                        !fr.pixels) {
+                        res_free_image(&fr);
+                        if (pixbuf) delta_free(pixbuf);
+                        return 0;
+                    }
+                    if (!pixbuf) {
+                        w = (unsigned)fr.width; h = (unsigned)fr.height;
+                        if (!w || !h) {
+                            res_free_image(&fr);
+                            return 0;
+                        }
+                        pixbuf = (uint32_t *)delta_alloc(count * w * h * 4u);
+                        if (!pixbuf) { res_free_image(&fr); return 0; }
+                    } else if ((unsigned)fr.width != w || (unsigned)fr.height != h) {
+                        res_free_image(&fr);
+                        delta_free(pixbuf);
+                        return 0;
+                    }
+                    memcpy_p(pixbuf + seen * w * h, fr.pixels, w * h * 4u);
+                    out->frame_hot_x[seen] = hx;
+                    out->frame_hot_y[seen] = hy;
+                    res_free_image(&fr);
+                    seen++;
+                }
+                ip = inext;
+            }
+        }
+        pos = total;
+    }
+    if (seen == 0 || seen != count) {
+        if (pixbuf) delta_free(pixbuf);
+        return 0;
+    }
+    out->width = (int)w; out->height = (int)h;
+    out->pixels = pixbuf;
+    out->anim_pixels = pixbuf;
+    out->is_animated = count > 1u ? 1 : 0;
+    out->frame_count = (int)count;
+    out->frame_index = 0;
+    out->frame_delay_ms = 100u;
+    out->frame_last_ms = 0;
+    out->hot_x = out->frame_hot_x[0];
+    out->hot_y = out->frame_hot_y[0];
+    return 1;
+}
+
+int res_cursor_advance(res_image_t *img, uint32_t now_ms)
+{
+    uint32_t delay;
+    if (!img || !img->is_animated || img->frame_count < 2 || !img->anim_pixels)
+        return 0;
+    delay = img->frame_delay_ms ? img->frame_delay_ms : 100u;
+    if (img->frame_last_ms == 0u) {
+        img->frame_last_ms = now_ms ? now_ms : 1u;
+        return 0;
+    }
+    if ((uint32_t)(now_ms - img->frame_last_ms) < delay) return 0;
+    img->frame_last_ms = now_ms;
+    img->frame_index = (img->frame_index + 1) % img->frame_count;
+    img->pixels = img->anim_pixels +
+                  (uint32_t)img->frame_index *
+                  (uint32_t)img->width * (uint32_t)img->height;
+    img->hot_x = img->frame_hot_x[img->frame_index];
+    img->hot_y = img->frame_hot_y[img->frame_index];
+    return 1;
+}
+
 /* ------------------------- Загрузка изображений ----------------------- */
 int res_load_image_mem(const unsigned char *data, unsigned size,
                        const char *hint_name, res_image_t *out)
@@ -643,9 +764,16 @@ int res_load_image(const char *path, res_image_t *out)
 int res_load_cursor(const char *path, res_image_t *out)
 {
     unsigned char *buf = 0; unsigned size = 0; int hx = 0, hy = 0, ok;
-    if (!path || !out || !read_file_all(path, &buf, &size, 1024u * 1024u)) return 0;
-    ok = ico_decode_mem(buf, size, out, &hx, &hy);
+    if (!path || !out ||
+        !read_file_all(path, &buf, &size, 8u * 1024u * 1024u))
+        return 0;
+    if (size >= 12 && memcmp_p(buf, "RIFF", 4) == 0 &&
+        memcmp_p(buf + 8, "ACON", 4) == 0) {
+        ok = ani_decode_mem(buf, size, out);
+    } else {
+        ok = ico_decode_mem(buf, size, out, &hx, &hy);
+        if (ok) { out->hot_x = hx; out->hot_y = hy; }
+    }
     delta_free(buf);
-    if (ok) { out->hot_x = hx; out->hot_y = hy; }
     return ok;
 }
