@@ -770,6 +770,46 @@ int linuxk_netdev_stats(const char *name, linuxk_netdev_stats_t *out)
     return 1;
 }
 
+int linuxk_netdev_count(void)
+{
+    unsigned i;
+    int n = 0;
+
+    for (i = 0; i < LINUXK_TYPE_MAX; i++)
+        if (g_nets[i].used)
+            n++;
+    return n;
+}
+
+int linuxk_netdev_get(unsigned index, linuxk_netdev_info_t *info,
+                      linuxk_netdev_stats_t *stats)
+{
+    unsigned i, j;
+    unsigned seen = 0;
+
+    for (i = 0; i < LINUXK_TYPE_MAX; i++) {
+        lx_net_slot_t *slot = &g_nets[i];
+        if (!slot->used)
+            continue;
+        if (seen != index) {
+            seen++;
+            continue;
+        }
+        if (info) {
+            lx_zero(info, sizeof(*info));
+            lx_copy(info->name, sizeof(info->name), slot->name);
+            for (j = 0; j < 6u; j++)
+                info->mac[j] = slot->mac[j];
+            info->mtu = slot->mtu;
+            info->up = slot->up;
+        }
+        if (stats)
+            *stats = slot->stats;
+        return 1;
+    }
+    return 0;
+}
+
 /* --- Встроенные виртуальные драйверы ----------------------------------- */
 
 static int lx_snd_open(void *ctx, int flags)

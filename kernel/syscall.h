@@ -241,6 +241,19 @@
 #define SYS_DELTA_IPC_WATCH_EXIT     206 /* (enable) -> 0 / -1; receive IPC_MAIL_TYPE_PROC_EXIT */
 #define SYS_SYSINFO                  207 /* (struct sys_system_info *) -> 1/0; OS/CPU/RAM/disk summary */
 
+/* Системный монитор (btop). Номера добавляются только в конец. */
+#define SYS_CPU_STATS                208 /* (index, struct sys_cpu_stat *) -> 1/0 */
+#define SYS_LOADAVG                  209 /* (struct sys_load_avg *) -> 1/0 */
+#define SYS_PROC_INFO                210 /* (index, struct sys_proc_info *) -> 1/0 (index = слот 0..SYS_PROC_MAX-1) */
+#define SYS_MEM_STATS                211 /* (struct sys_mem_stats *) -> 1/0 */
+#define SYS_DISK_STATS               212 /* (index, struct sys_disk_info *) -> 1/0 (index = номер присутствующего диска) */
+#define SYS_NET_STATS                213 /* (index, struct sys_net_info *) -> 1/0 (index = номер сетевого интерфейса) */
+#define SYS_SLEEP_IDLE               214 /* (milliseconds) -> 0; блокирующий сон без сжигания CPU */
+#define SYS_DELTA_IPC_WAIT           215 /* (type, timeout_ms) -> 1/0; блокирующее ожидание сообщения (0 = без таймаута) */
+
+#define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
+#define SYS_THREAD_MAX               32u  /* совпадает с THREAD_MAX */
+
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are
  * struct sys_input_event records. Virtual devices (touch, test seats)
@@ -828,6 +841,99 @@ struct sys_driver_event {
     int32_t status;
     uint32_t ts_ms;
     char driver[DRIVER_EVENT_NAME_MAX];
+};
+
+/* Системный монитор (btop): CPU, load average, процессы, память, диски, сеть. */
+struct sys_cpu_stat {
+    uint32_t cpu;
+    uint32_t total_ticks;   /* все тики таймера на этом CPU */
+    uint32_t idle_ticks;    /* простой (нет задачи/фоновая петля ядра) */
+    uint32_t busy_ticks;    /* total_ticks - idle_ticks */
+    uint32_t switches;
+    uint32_t preempts;
+    uint32_t current_task;  /* 1-based id задачи или 0 */
+    uint32_t ready;         /* задач в очереди READY на CPU */
+};
+
+struct sys_load_avg {
+    uint32_t load1;    /* средние загрузки в сотых (100 = 1.00) */
+    uint32_t load5;
+    uint32_t load15;
+    uint32_t running;  /* ready + running (без фоновой задачи ядра) */
+};
+
+struct sys_proc_info {
+    int32_t pid;
+    int32_t ppid;
+    int32_t pgid;
+    int32_t task_id;
+    uint32_t state;       /* proc_state_t (0 free, 1 ready, 2 running, 3 zombie) */
+    int32_t priority;
+    uint32_t ring;
+    uint32_t is_user;
+    uint32_t driver_id;
+    uint32_t threads;
+    uint32_t reserved;
+    uint64_t cpu_ticks;
+    uint64_t mem_bytes;
+    char name[32];
+};
+
+struct sys_mem_stats {
+    uint64_t total_bytes;
+    uint64_t used_bytes;
+    uint64_t free_bytes;
+    uint64_t available_bytes;
+    uint64_t cached_bytes;
+    uint64_t heap_total_bytes;
+    uint64_t heap_used_bytes;
+    uint64_t swap_total_bytes;
+    uint64_t swap_used_bytes;
+    uint32_t page_size;
+    uint32_t total_pages;
+    uint32_t used_pages;
+    uint32_t free_pages;
+    uint32_t processes;
+    uint32_t threads;
+};
+
+struct sys_disk_info {
+    uint32_t drive;
+    uint32_t kind;
+    uint32_t present;
+    uint32_t volume;       /* 1 если найден том ФС */
+    uint32_t fs_kind;
+    uint32_t readonly;
+    uint32_t sector_size;
+    uint32_t part_count;
+    uint64_t sectors;
+    uint64_t size_bytes;
+    uint64_t used_bytes;
+    uint64_t free_bytes;
+    uint64_t read_ops;
+    uint64_t write_ops;
+    uint64_t read_bytes;
+    uint64_t write_bytes;
+    char name[16];
+    char model[48];
+    char label[32];
+    char fs_name[16];
+};
+
+struct sys_net_info {
+    uint32_t index;
+    uint32_t up;
+    uint32_t mtu;
+    uint32_t tx_packets;
+    uint32_t rx_packets;
+    uint32_t tx_errors;
+    uint32_t rx_errors;
+    uint32_t reserved;
+    uint64_t tx_bytes;
+    uint64_t rx_bytes;
+    uint8_t mac[6];
+    uint8_t pad[2];
+    char name[32];
 };
 
 struct sys_drm_win_req {

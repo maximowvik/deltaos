@@ -28,6 +28,11 @@ struct block_device {
     char model[48];
     char name[8];          /* "sda", "fd0", "md0" */
     char letter;           /* 'A'..'Z' or 0 */
+    /* Статистика ввода-вывода (SYS_DISK_STATS для btop). */
+    uint64_t read_ops;
+    uint64_t write_ops;
+    uint64_t read_bytes;
+    uint64_t write_bytes;
 };
 
 static uint32_t g_block_rpc_seq = 1u;
@@ -604,40 +609,64 @@ void block_model(unsigned drive, char *buffer, unsigned capacity)
 
 int block_read(unsigned drive, uint32_t lba, void *buffer)
 {
+    int ok;
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !buffer)
         return 0;
     if (lba >= devices[drive].sectors) return 0;
-    return dispatch_read(&devices[drive], lba, buffer);
+    ok = dispatch_read(&devices[drive], lba, buffer);
+    if (ok) {
+        devices[drive].read_ops++;
+        devices[drive].read_bytes += 512u;
+    }
+    return ok;
 }
 
 int block_write(unsigned drive, uint32_t lba, const void *buffer)
 {
+    int ok;
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !buffer)
         return 0;
     if (lba >= devices[drive].sectors) return 0;
-    return dispatch_write(&devices[drive], lba, buffer);
+    ok = dispatch_write(&devices[drive], lba, buffer);
+    if (ok) {
+        devices[drive].write_ops++;
+        devices[drive].write_bytes += 512u;
+    }
+    return ok;
 }
 
 int block_phys_read(unsigned drive, uint32_t lba, void *buffer)
 {
+    int ok;
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !buffer)
         return 0;
     if (devices[drive].kind == BLOCK_KIND_RAID) return 0;
     if (lba >= devices[drive].sectors) return 0;
-    return dispatch_read(&devices[drive], lba, buffer);
+    ok = dispatch_read(&devices[drive], lba, buffer);
+    if (ok) {
+        devices[drive].read_ops++;
+        devices[drive].read_bytes += 512u;
+    }
+    return ok;
 }
 
 int block_phys_write(unsigned drive, uint32_t lba, const void *buffer)
 {
+    int ok;
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !buffer)
         return 0;
     if (devices[drive].kind == BLOCK_KIND_RAID) return 0;
     if (lba >= devices[drive].sectors) return 0;
-    return dispatch_write(&devices[drive], lba, buffer);
+    ok = dispatch_write(&devices[drive], lba, buffer);
+    if (ok) {
+        devices[drive].write_ops++;
+        devices[drive].write_bytes += 512u;
+    }
+    return ok;
 }
 
 int block_kind(unsigned drive)
@@ -645,6 +674,22 @@ int block_kind(unsigned drive)
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT) return BLOCK_KIND_NONE;
     return devices[drive].present ? devices[drive].kind : BLOCK_KIND_NONE;
+}
+
+void block_io_stats(unsigned drive, uint64_t *read_ops, uint64_t *write_ops,
+                    uint64_t *read_bytes, uint64_t *write_bytes)
+{
+    ensure_init();
+    if (read_ops) *read_ops = 0;
+    if (write_ops) *write_ops = 0;
+    if (read_bytes) *read_bytes = 0;
+    if (write_bytes) *write_bytes = 0;
+    if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present)
+        return;
+    if (read_ops) *read_ops = devices[drive].read_ops;
+    if (write_ops) *write_ops = devices[drive].write_ops;
+    if (read_bytes) *read_bytes = devices[drive].read_bytes;
+    if (write_bytes) *write_bytes = devices[drive].write_bytes;
 }
 
 void block_name(unsigned drive, char *buffer, unsigned capacity)
@@ -812,22 +857,32 @@ int block_read2048(unsigned drive, uint32_t lba, void *buffer)
 {
     uint8_t *bytes = buffer;
     unsigned i;
+    int ok = 0;
     ensure_init();
     if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present || !bytes)
         return 0;
-    if (devices[drive].external)
-        return block_ext_read4(&devices[drive], lba * 4u, bytes);
-    if (devices[drive].kind == BLOCK_KIND_ATAPI && !devices[drive].is_ram) {
+    if (devices[drive].external) {
+        ok = block_ext_read4(&devices[drive], lba * 4u, bytes);
+    } else if (devices[drive].kind == BLOCK_KIND_ATAPI && !devices[drive].is_ram) {
         if (lba >= devices[drive].sectors / 4u) return 0;
         if (devices[drive].ahci_atapi)
-            return ahci_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);
-        return ata_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);
+            ok = ahci_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);
+        else
+            ok = ata_atapi_read_blocks(devices[drive].sub, lba, 1, bytes);
+    } else {
+        ok = 1;
+        for (i = 0; i < 4; ++i) {
+            uint32_t sector = lba * 4u + i;
+            if (sector >= devices[drive].sectors ||
+                !dispatch_read(&devices[drive], sector, bytes + (size_t)i * 512u)) {
+                ok = 0;
+                break;
+            }
+        }
     }
-    for (i = 0; i < 4; ++i) {
-        uint32_t sector = lba * 4u + i;
-        if (sector >= devices[drive].sectors ||
-            !dispatch_read(&devices[drive], sector, bytes + (size_t)i * 512u))
-            return 0;
+    if (ok) {
+        devices[drive].read_ops++;
+        devices[drive].read_bytes += 2048u;
     }
-    return 1;
+    return ok;
 }

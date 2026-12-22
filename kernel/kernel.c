@@ -522,12 +522,13 @@ static int boot_probe_fonts(void)
 {
     int latin = font_load_file("/system/fonts/latin.dfnt");
     int cyrillic = font_load_file("/system/fonts/cyrillic.dfnt");
+    int symbols = font_load_file("/system/fonts/symbols.dfnt");
 
     klog_print(KLOG_INFO,
-               "[font] latin=%d cyrillic=%d loaded=%u files=%u builtin=%u cell=%ux%u\n",
-               latin, cyrillic, font_glyph_count(), font_file_count(),
+               "[font] latin=%d cyrillic=%d symbols=%d loaded=%u files=%u builtin=%u cell=%ux%u\n",
+               latin, cyrillic, symbols, font_glyph_count(), font_file_count(),
                font_builtin_count(), font_cell_w(), font_cell_h());
-    return (latin && cyrillic) ? 0 : 2;
+    return (latin && cyrillic && symbols) ? 0 : 2;
 }
 
 static int boot_probe_drivers(void)

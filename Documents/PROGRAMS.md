@@ -34,6 +34,18 @@
   Resolution, Terminal, CPU, GPU, Memory, Colors берутся через новый
   `SYS_SYSINFO` (`delta_sysinfo()`); запуск — `./fastfetch.elf` или
   `/programs/fastfetch.elf`;
+- `programs/btop/` — полноэкранный системный монитор в стиле btop++ на C:
+  блоки CPU (суммарно и по ядрам, графики загрузки), памяти (RAM/куча),
+  дисков (тома ФС, заполнение, скорость I/O), сети (netdev-интерфейсы
+  `lcompat`) и процессов (PID, программа, потоки, CPU%, память, состояние;
+  сортировка, фильтр, дерево, детали, SIGTERM/SIGKILL); меню (Esc/m),
+  помощь (h/?, F1), опции (o/F2), пресеты 0–4 (p/P), темы
+  Default/Dracula/Light/Mono, мышь, пауза и блокирующий `SYS_SLEEP_IDLE`.
+  Данные берутся syscalls 208–214 через `delta_cpu_stats`/`delta_loadavg`/
+  `delta_proc_info`/`delta_mem_stats`/`delta_disk_stats`/`delta_net_stats`/
+  `delta_sleep_idle`; рамки/блоки/графики рисуются глифами `symbols.dfnt`.
+  Запуск — `./btop.elf` или `/programs/btop.elf`; тест
+  `make test-btop-qemu`;
 - `programs/glcube/` — демонстрация OpenGL 1.1 (2D-фон + вращающийся
   освещённый текстурированный куб): в клиентском режиме этапа 5 создаёт
   полноэкранное окно Meteorit через `meteorit_init`/`meteorit_window_create`,
@@ -315,6 +327,13 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 181 | `SYS_INPUT_DEV_CREATE` | `(name, type, seat) → index/-1` | Создать виртуальное устройство ввода (`delta_input_dev_create`) |
 | 182 | `SYS_INPUT_DEV_DESTROY` | `(index) → 0/-1` | Удалить виртуальное устройство (`delta_input_dev_destroy`) |
 | 207 | `SYS_SYSINFO` | `(struct sys_system_info *) → 1/0` | Сводка OS/CPU/RAM/диска/дисплея для fastfetch (`delta_sysinfo`) |
+| 208 | `SYS_CPU_STATS` | `(index, struct sys_cpu_stat *) → 1/0` | Per-CPU тики busy/idle, switches/preempts, current_task, ready (`delta_cpu_stats`) |
+| 209 | `SYS_LOADAVG` | `(struct sys_load_avg *) → 1/0` | Средние загрузки 1/5/15 (сотые доли) и running (`delta_loadavg`) |
+| 210 | `SYS_PROC_INFO` | `(index, struct sys_proc_info *) → 1/0` | Слот процесса: pid/ppid/pgid/state/priority/ring/threads/cpu_ticks/mem_bytes/name (`delta_proc_info`) |
+| 211 | `SYS_MEM_STATS` | `(struct sys_mem_stats *) → 1/0` | Память: total/used/free/available/cached/heap/swap, процессы/потоки (`delta_mem_stats`) |
+| 212 | `SYS_DISK_STATS` | `(index, struct sys_disk_info *) → 1/0` | Присутствующий диск: имя/модель/объём/ФС/метка/заполнение/I-O-статистика (`delta_disk_stats`) |
+| 213 | `SYS_NET_STATS` | `(index, struct sys_net_info *) → 1/0` | Netdev: имя/MAC/MTU/up/rx/tx байты/пакеты/ошибки (`delta_net_stats`) |
+| 214 | `SYS_SLEEP_IDLE` | `(milliseconds) → 0` | Блокирующий сон: `wait_idle` задачи, тики уходят в простой CPU (`delta_sleep_idle`) |
 
 **Терминал dtty и shell-обработчик команд.** Цепочка запуска:
 `boot -> kernel -> deltaInit -> dtty -> shell.elf`. Графические сервисы
@@ -455,7 +474,8 @@ int delta_get_cwd(char *buffer, unsigned capacity); /* текущий катал
 - полноэкранные программы не должны хардкодить 80×25: `cfdisk` пересчитывает
   заголовок/таблицу/меню/подсказки от `vga_screen_cols()/rows()`, `mc`
   пересчитывает геометрию (`update_geometry()`, буфер 160×50) при старте и
-  изменении размера, `nano` берёт `LINES`/`COLS` из VGA и поддерживает
+  изменении размера, `btop` строит сетку 96×42 из `vga_put_cell_cp` и
+  перерисовывает только изменившиеся ячейки, `nano` берёт `LINES`/`COLS` из VGA и поддерживает
   `wresize`/`resizeterm`, а shell корректирует перенос строки ввода при
   прокрутке консоли; строка 0 остаётся статус-баром shell.
 

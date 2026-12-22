@@ -889,5 +889,10 @@ int delta_driver_service(void)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return g_ready ? 10u : 0u;
+}
+
 DELTA_DRIVER_REGISTER("usb-xhci", "1.0.0", "input",
                       usb_xhci_init, usb_xhci_exit);

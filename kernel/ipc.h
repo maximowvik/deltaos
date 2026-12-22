@@ -81,6 +81,8 @@ int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
 int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out);
 int ipc_mail_recv_from(int pid, uint32_t type, ipc_msg_t *out,
                        int32_t *sender_pid_out);
+/* 1 если в ящике pid есть подходящее сообщение, не извлекая его. */
+int ipc_mail_has(int pid, uint32_t type);
 /* Single kernel watcher receives IPC_MAIL_TYPE_PROC_EXIT for every process
  * exit (except its own); watcher_pid <= 0 clears registration. */
 int ipc_mail_watch_exit(int watcher_pid);

@@ -217,6 +217,16 @@ int delta_ioctl(int fd, int request, void *arg);
 /* System summary (OS/CPU/RAM/disk/display) for monitor programs. */
 int delta_sysinfo(struct sys_system_info *out);
 
+/* Системный монитор (btop): CPU, load avg, процессы, память, диски, сеть. */
+int delta_cpu_stats(unsigned index, struct sys_cpu_stat *out);
+int delta_loadavg(struct sys_load_avg *out);
+int delta_proc_info(unsigned slot, struct sys_proc_info *out);
+int delta_mem_stats(struct sys_mem_stats *out);
+int delta_disk_stats(unsigned index, struct sys_disk_info *out);
+int delta_net_stats(unsigned index, struct sys_net_info *out);
+/* Блокирующий сон на ms миллисекунд: задача спит, CPU учитывается как простой. */
+void delta_sleep_idle(unsigned milliseconds);
+
 /* VFS typed objects (TODO 1.7.1). delta_stat() returns a pointer to an
  * internal per-program object_info_t (valid until the next delta_stat),
  * or NULL when missing. delta_get_type() returns OBJ_TYPE_UNKNOWN when
@@ -279,6 +289,10 @@ int delta_ipc_send(int pid, unsigned type, const void *data, unsigned len);
 int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
 int delta_ipc_recv_from(unsigned type, void *data, unsigned capacity,
                         int *sender_pid_out);
+/* Блокирующее ожидание сообщения в своём mailbox без опроса.
+ * type == 0 — любое сообщение; timeout_ms == 0 — без таймаута.
+ * Возвращает 1, если сообщение есть, и 0 при истечении таймаута. */
+int delta_ipc_wait(unsigned type, unsigned timeout_ms);
 int delta_ipc_watch_exit(int enable);
 int delta_create_file(const char *path, unsigned mode);
 int delta_create_directory(const char *path, unsigned mode);

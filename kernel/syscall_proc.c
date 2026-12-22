@@ -55,7 +55,11 @@ int syscall_proc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
         break;
     }
     case SYS_SLEEP:
-        sys_sleep_ms(a1);
+        sys_sleep_idle_ms((uint32_t)a1);
+        ret = 0;
+        break;
+    case SYS_SLEEP_IDLE:
+        sys_sleep_idle_ms((uint32_t)a1);
         ret = 0;
         break;
     case SYS_YIELD:

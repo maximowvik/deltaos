@@ -73,7 +73,7 @@ ETC_DRIVERS_CONF := $(SRC_DIR)/etc/drivers.conf
 ETC_SERVICES_DIR := $(SRC_DIR)/etc/services
 ETC_SERVICES := $(sort $(wildcard $(ETC_SERVICES_DIR)/*.link))
 SYSTEM_FONTS_DIR := $(SRC_DIR)/assets/fonts
-SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt
+SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt $(SYSTEM_FONTS_DIR)/symbols.dfnt
 SYSTEM_AUDIO_DIR := $(SRC_DIR)/system/resources/audio
 SYSTEM_AUDIO_FILES := $(sort $(wildcard $(SYSTEM_AUDIO_DIR)/*))
 SYSTEM_METEORIT_SRC := $(SRC_DIR)/system/meteorit
@@ -587,7 +587,7 @@ test-qemu: \
 	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
 	test-physmem-qemu test-vmem-qemu test-heap-qemu test-shell-qemu \
 	test-shell-commands-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
-	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-meteoritd-qemu
+	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-btop-qemu test-meteoritd-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -816,6 +816,9 @@ test-nano:
 test-mc-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_mc_qemu.py
 
+test-btop-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_btop_qemu.py
+
 test-rtc: $(BUILD_DIR)/rtc-test
 	$<
 
@@ -1008,6 +1011,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    put "$(SYSTEM_DRIVER_ELF)" /system/bin/delta-driver.elf; \
 	    put "$(SYSTEM_FONTS_DIR)/latin.dfnt" /system/fonts/latin.dfnt; \
 	    put "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" /system/fonts/cyrillic.dfnt; \
+	    put "$(SYSTEM_FONTS_DIR)/symbols.dfnt" /system/fonts/symbols.dfnt; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do put "$$audio" "/system/resources/audio/$$(basename $$audio)"; done; \
 	    put "$(ETC_DRIVERS_CONF)" /etc/drivers.conf; \
 	    for svc in $(ETC_SERVICES); do put "$$svc" "/etc/services/$$(basename $$svc)"; done; \
@@ -1046,7 +1050,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 $(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-dtty "$(SYSTEM_DTTY_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-dtty "$(SYSTEM_DTTY_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1093,6 +1097,7 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DT
 	    mmd -i "$$img@@1048576" ::system/fonts </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/symbols.dfnt" ::system/fonts/symbols.dfnt </dev/null; \
 	    mmd -i "$$img@@1048576" ::system/resources </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/audio </dev/null || true; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img@@1048576" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
@@ -1139,6 +1144,7 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    mmd -i "$$img" ::system/fonts </dev/null || true; \
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/latin.dfnt" ::system/fonts/latin.dfnt </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" ::system/fonts/cyrillic.dfnt </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/symbols.dfnt" ::system/fonts/symbols.dfnt </dev/null; \
 	    mmd -i "$$img" ::system/resources </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/audio </dev/null || true; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
@@ -1486,6 +1492,7 @@ help:
 	@echo "  test-shell-commands-qemu - Проверка lsblk/lsusb/cp/mv/rename/dmesg и help shell"
 	@echo "  test-dtty-qemu - Проверка цепочки deltaInit -> dtty -> shell без автозапуска графики"
 	@echo "  test-mc-qemu      - Проверка mc (две панели, мышь, просмотр, выход) в QEMU"
+	@echo "  test-btop-qemu    - Проверка btop (UI, графики, мышь, меню, фильтр, выход) в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"
 	@echo "  clean             - Удалить артефакты сборки (готовые programs/*.elf не трогает)"

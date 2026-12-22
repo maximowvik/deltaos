@@ -656,4 +656,9 @@ int delta_driver_service(void)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return g_ready ? 1000u : 0u;
+}
+
 DELTA_DRIVER_REGISTER("acpi", "1.0.0", "generic", acpi_driver_init, 0);

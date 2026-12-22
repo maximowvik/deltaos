@@ -381,8 +381,9 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 
 - [Система шрифтов](font-system.md) — `drivers/video/font.{h,c}`:
   встроенный Latin fallback `fbfont.h` и подгружаемые `.dfnt`-шрифты
-  `/system/fonts/latin.dfnt` и `cyrillic.dfnt` (генератор `tools/make_font.c`,
-  DejaVu Sans Mono 12x24); UTF-8-декодер, Unicode BMP-ячейки консоли,
+  `/system/fonts/latin.dfnt`, `cyrillic.dfnt` и `symbols.dfnt` (рамки,
+  блоки и стрелки для btop; генератор `tools/make_font.c`, DejaVu Sans
+  Mono 12x24); UTF-8-декодер, Unicode BMP-ячейки консоли,
   `SYS_PUT_CELL_CP` (153) / `vga_put_cell_cp`, boot-этап `fonts`, команды
   shell `fonts` и `fonttest`; QEMU-тест `make test-fonts-qemu`.
 
@@ -515,6 +516,13 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `programs/mc/mc.c`: каталоги/файлы, просмотрщик, `F1..F10`, мышь через
   `SYS_MOUSE_STATE`, новые сисколлы `SYS_READ_DIR`/`SYS_GET_CWD`;
   тест `make test-mc-qemu`.
+- **btop++** — системный монитор `programs/btop/btop.c` на новых syscall
+  мониторинга 208–214 (`SYS_CPU_STATS`, `SYS_LOADAVG`, `SYS_PROC_INFO`,
+  `SYS_MEM_STATS`, `SYS_DISK_STATS`, `SYS_NET_STATS`, `SYS_SLEEP_IDLE`):
+  блоки CPU/Mem/Disks/Net/Proc с графиками и метрами на глифах
+  `symbols.dfnt`, темы, пресеты, меню/помощь/опции, мышь, сортировка,
+  фильтр, дерево процессов, детали и SIGTERM/SIGKILL; тест
+  `make test-btop-qemu`.
 - **Терминал dtty и shell как обработчик команд** — цепочка
   `boot -> kernel -> deltaInit -> dtty -> shell.elf`. `deltaInit`
   запускает сессию `/system/bin/dtty.elf` (`etc/services/dtty.link`),
@@ -600,6 +608,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
 | `make test-mc-qemu` | `tests/test_mc_qemu.py` | QEMU: mc — две панели, выбор мышью, курсор, просмотр файла, F3/ESC/F10 |
+| `make test-btop-qemu` | `tests/test_btop_qemu.py` | QEMU: btop — RGB-UI CPU/Mem/Disks/Net/Proc, мышь, пресеты, помощь, опции/тема, сортировка, дерево, фильтр, детали, пауза, kill-диалог, выход |
 | `make test-sched` | `tests/test_sched.c` | host: PCB, кадры, MLFQ-очереди 0–139, выбор приоритета, demotion, aging, SMP per-CPU/affinity/balance |
 | `make test-sched-qemu` | `tests/test_sched_qemu.py` | QEMU: `sched`, `./testmenu.elf schedtest|mlfqtest`, преемпция, приоритеты, demotion/aging и отзывчивость shell |
 | `make test-testmenu-qemu` | `tests/test_testmenu_qemu.py` | QEMU: удаление тестовых команд из shell, интерактивное меню `testmenu.elf` (выбор теста, возврат в меню, выход `q`) |

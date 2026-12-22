@@ -90,6 +90,8 @@ int vm_unmap_range(vm_space_t *space, uintptr_t virt, uint32_t pages);
 bool vm_translate(const vm_space_t *space, uintptr_t virt,
                   uint64_t *phys_out, uint32_t *flags_out);
 uint32_t vm_mapped_pages(const vm_space_t *space);
+/* Число present-страниц с флагом USER (память пользовательского процесса). */
+uint32_t vm_user_pages(const vm_space_t *space);
 uint16_t vm_frame_refcount(const vm_space_t *space, uint64_t phys);
 int vm_cow_mark_shared(vm_space_t *space, uintptr_t virt);
 int vm_cow_resolve(vm_space_t *space, uintptr_t virt);

@@ -1375,5 +1375,10 @@ int delta_driver_service(void)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return g_uhci_ready ? 10u : 0u;
+}
+
 DELTA_DRIVER_REGISTER("usb-uhci", "1.0.0", "input",
                       usb_uhci_init, usb_uhci_exit);

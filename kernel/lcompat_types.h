@@ -228,6 +228,13 @@ int linuxk_netdev_send(const char *name, const void *data, uint32_t len);
 int linuxk_netdev_receive(const char *name, void *buf, uint32_t capacity);
 int linuxk_netdev_info(const char *name, linuxk_netdev_info_t *out);
 int linuxk_netdev_stats(const char *name, linuxk_netdev_stats_t *out);
+/* Перечисление зарегистрированных netdev-интерфейсов (SYS_NET_STATS).
+ * index — порядковый номер среди используемых слотов (0..count-1).
+ * Возвращает 1 и заполняет info/stats (любой указатель может быть NULL),
+ * либо 0 за пределами списка. */
+int linuxk_netdev_count(void);
+int linuxk_netdev_get(unsigned index, linuxk_netdev_info_t *info,
+                      linuxk_netdev_stats_t *stats);
 
 /* Общая инициализация слоя типов драйверов. */
 void lcompat_types_init(void);

@@ -72,6 +72,9 @@ int block_register_ramdisk(uint64_t base, uint64_t size);
 uint32_t block_sector_count(unsigned drive); /* 0 when absent */
 int block_present(unsigned drive);
 void block_model(unsigned drive, char *buffer, unsigned capacity);
+/* Накопленная статистика ввода-вывода с момента загрузки (SYS_DISK_STATS). */
+void block_io_stats(unsigned drive, uint64_t *read_ops, uint64_t *write_ops,
+                    uint64_t *read_bytes, uint64_t *write_bytes);
 int block_read(unsigned drive, uint32_t lba, void *buffer);        /* 1 ok */
 int block_write(unsigned drive, uint32_t lba, const void *buffer);  /* 1 ok */
 /* One native 2048-byte block: a single ATAPI packet read on CD/DVD

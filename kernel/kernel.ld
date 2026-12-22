@@ -49,12 +49,13 @@ SECTIONS
         _stack_guard_start = .;
         . = . + 0x1000; /* 4 KiB guard-страница */
 
-        /* Ядерный стек: 40 KiB. entry.asm ставит ESP = _stack_end
+        /* Ядерный стек: 28 KiB. entry.asm ставит ESP = _stack_end
          * (верх стека; стек растёт вниз от этой точки к _stack_start).
-         * Размер уменьшен с 48 KiB из-за роста .bss (пути/алиасы и
-         * IPC-сервер delta-driver); 40 KiB оставляют запас под TUI. */
+         * Размер уменьшен с 40 KiB из-за роста .text/.bss (syscall
+         * мониторинга btop и статистика дисков); 28 KiB всё ещё с
+         * большим запасом покрывают вложенность syscall/IRQ. */
         _stack_start = .;
-        . = . + 0xA000; /* 40 KiB стека */
+        . = . + 0x7000; /* 28 KiB стека */
         _stack_end = .;
     } :data
 

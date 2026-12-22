@@ -153,4 +153,9 @@ static int ntfs_init(unsigned arg)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return DELTA_DRIVER_SERVICE_WAIT;
+}
+
 DELTA_DRIVER_REGISTER("ntfs", "1.0.0", "generic", ntfs_init, 0);

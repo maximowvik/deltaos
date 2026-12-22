@@ -940,6 +940,11 @@ int delta_ipc_recv_from(unsigned type, void *data, unsigned capacity,
                      (uint32_t)(uintptr_t)sender_pid_out);
 }
 
+int delta_ipc_wait(unsigned type, unsigned timeout_ms)
+{
+    return (int)sys_call2(SYS_DELTA_IPC_WAIT, type, timeout_ms);
+}
+
 int delta_ipc_watch_exit(int enable)
 {
     return sys_call1(SYS_DELTA_IPC_WATCH_EXIT, enable ? 1u : 0u) == 0 ? 0 : -1;
@@ -1126,6 +1131,41 @@ void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out)
 int delta_sysinfo(struct sys_system_info *out)
 {
     return sys_call1(SYS_SYSINFO, (uint32_t)(uintptr_t)out);
+}
+
+int delta_cpu_stats(unsigned index, struct sys_cpu_stat *out)
+{
+    return sys_call2(SYS_CPU_STATS, index, (uint32_t)(uintptr_t)out);
+}
+
+int delta_loadavg(struct sys_load_avg *out)
+{
+    return sys_call1(SYS_LOADAVG, (uint32_t)(uintptr_t)out);
+}
+
+int delta_proc_info(unsigned slot, struct sys_proc_info *out)
+{
+    return sys_call2(SYS_PROC_INFO, slot, (uint32_t)(uintptr_t)out);
+}
+
+int delta_mem_stats(struct sys_mem_stats *out)
+{
+    return sys_call1(SYS_MEM_STATS, (uint32_t)(uintptr_t)out);
+}
+
+int delta_disk_stats(unsigned index, struct sys_disk_info *out)
+{
+    return sys_call2(SYS_DISK_STATS, index, (uint32_t)(uintptr_t)out);
+}
+
+int delta_net_stats(unsigned index, struct sys_net_info *out)
+{
+    return sys_call2(SYS_NET_STATS, index, (uint32_t)(uintptr_t)out);
+}
+
+void delta_sleep_idle(unsigned milliseconds)
+{
+    (void)sys_call1(SYS_SLEEP_IDLE, milliseconds);
 }
 
 int delta_drv_fb_get(struct sys_drv_fb_info *out)

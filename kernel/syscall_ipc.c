@@ -202,6 +202,35 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         }
         break;
     }
+    case SYS_DELTA_IPC_WAIT: {
+        uint32_t type = (uint32_t)a1;
+        uint32_t timeout = (uint32_t)a2;
+        int pid = proc_current_pid();
+        uint32_t start = timer_get_ticks();
+        int found = 0;
+
+        if (ipc_mail_has(pid, type)) {
+            found = 1;
+        } else {
+            sched_set_waiting(1);
+            for (;;) {
+                if (ipc_mail_has(pid, type)) {
+                    found = 1;
+                    break;
+                }
+                if (timeout != 0u &&
+                    (uint32_t)(timer_get_ticks() - start) >= timeout)
+                    break;
+#ifndef DELTA_HOST_TEST
+                __asm__ volatile("sti\n\thlt" ::: "memory");
+#endif
+                sched_yield();
+            }
+            sched_set_waiting(0);
+        }
+        ret = found ? 1u : 0u;
+        break;
+    }
     case SYS_DELTA_IPC_WATCH_EXIT:
         ret = ipc_mail_watch_exit(a1 ? proc_current_pid() : 0) == 0
                   ? 0u : (uint32_t)-1;

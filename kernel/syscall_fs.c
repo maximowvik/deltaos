@@ -696,6 +696,257 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
         break;
     }
+    case SYS_CPU_STATS: {
+        struct sys_cpu_stat out;
+        uint32_t idx = (uint32_t)a1;
+        uint32_t i;
+        int ncpu = sched_cpu_count();
+
+        if (!a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(out)) ||
+            ncpu < 1) {
+            ret = 0;
+            break;
+        }
+        if (idx >= (uint32_t)ncpu) {
+            ret = 0;
+            break;
+        }
+        for (i = 0; i < sizeof(out); ++i)
+            ((unsigned char *)&out)[i] = 0;
+        out.cpu = idx;
+        out.total_ticks = sched_cpu_total_ticks((int)idx);
+        out.idle_ticks = sched_cpu_idle_ticks((int)idx);
+        if (out.idle_ticks > out.total_ticks)
+            out.idle_ticks = out.total_ticks;
+        out.busy_ticks = out.total_ticks - out.idle_ticks;
+        out.switches = sched_cpu_switch_count((int)idx);
+        out.preempts = sched_cpu_preempt_count((int)idx);
+        out.current_task = (uint32_t)sched_cpu_current_id((int)idx);
+        out.ready = (uint32_t)sched_cpu_ready_count((int)idx);
+        ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_LOADAVG: {
+        struct sys_load_avg out;
+        uint32_t i;
+
+        if (!a1 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(out))) {
+            ret = 0;
+            break;
+        }
+        for (i = 0; i < sizeof(out); ++i)
+            ((unsigned char *)&out)[i] = 0;
+        sched_loadavg(&out.load1, &out.load5, &out.load15, &out.running);
+        ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_PROC_INFO: {
+        struct sys_proc_info out;
+        const process_t *p;
+        uint32_t idx = (uint32_t)a1;
+        uint32_t i;
+        uint32_t threads = 0;
+        uint64_t ticks = 0;
+
+        if (!a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(out))) {
+            ret = 0;
+            break;
+        }
+        p = idx < SYS_PROC_MAX ? proc_at((int)idx) : 0;
+        if (!p || p->state == PROC_STATE_FREE) {
+            ret = 0;
+            break;
+        }
+        for (i = 0; i < sizeof(out); ++i)
+            ((unsigned char *)&out)[i] = 0;
+        out.pid = p->pid;
+        out.ppid = p->ppid;
+        out.pgid = p->pgid;
+        out.task_id = p->task_id;
+        out.state = (uint32_t)p->state;
+        out.priority = p->priority;
+        out.ring = (uint32_t)p->ring;
+        out.is_user = p->is_user ? 1u : 0u;
+        out.driver_id = (uint32_t)p->driver_id;
+        for (i = 0; i < sizeof(out.name) - 1 && p->name[i]; ++i)
+            out.name[i] = p->name[i];
+        {
+            int t;
+            for (t = 1; t <= (int)SYS_THREAD_MAX; ++t) {
+                thread_t *th = thread_find(t);
+                const sched_task_t *st;
+                if (!th || th->pid != p->pid ||
+                    th->state == THREAD_STATE_FREE)
+                    continue;
+                threads++;
+                if (th->task_id > 0) {
+                    st = sched_task_at(th->task_id - 1);
+                    if (st)
+                        ticks += st->ticks;
+                }
+            }
+        }
+        if (threads == 0 && p->task_id > 0) {
+            const sched_task_t *st = sched_task_at(p->task_id - 1);
+            if (st) {
+                ticks += st->ticks;
+                threads = 1u;
+            }
+        }
+        out.threads = threads;
+        out.cpu_ticks = ticks;
+        if (p->is_user && p->vm)
+            out.mem_bytes = (uint64_t)vm_user_pages(
+                                (const vm_space_t *)p->vm) * 4096u;
+        ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_MEM_STATS: {
+        struct sys_mem_stats out;
+        heap_stats_t hs;
+        uint32_t i;
+        uint32_t procs = 0, threads = 0;
+
+        if (!a1 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(out))) {
+            ret = 0;
+            break;
+        }
+        for (i = 0; i < sizeof(out); ++i)
+            ((unsigned char *)&out)[i] = 0;
+        heap_get_stats(&hs);
+        out.total_bytes = physmem_installed_bytes();
+        if (out.total_bytes == 0)
+            out.total_bytes = (uint64_t)physmem_total_pages() * 4096u;
+        out.used_pages = physmem_used_pages();
+        out.free_pages = physmem_free_pages();
+        out.total_pages = physmem_total_pages();
+        out.used_bytes = (uint64_t)out.used_pages * 4096u;
+        out.free_bytes = (uint64_t)out.free_pages * 4096u;
+        out.available_bytes = out.free_bytes;
+        out.heap_total_bytes = (uint64_t)hs.bytes_total;
+        out.heap_used_bytes = (uint64_t)hs.bytes_used;
+        out.cached_bytes = (uint64_t)hs.bytes_used;
+        out.page_size = 4096u;
+        for (i = 0; i < SYS_PROC_MAX; ++i) {
+            const process_t *p = proc_at((int)i);
+            if (p && p->state != PROC_STATE_FREE)
+                procs++;
+        }
+        for (i = 0; i < SYS_THREAD_MAX; ++i) {
+            int t = (int)i + 1;
+            thread_t *th = thread_find(t);
+            if (th && th->state != THREAD_STATE_FREE)
+                threads++;
+        }
+        out.processes = procs;
+        out.threads = threads;
+        ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_DISK_STATS: {
+        struct sys_disk_info out;
+        unsigned want = (unsigned)a1;
+        unsigned seen = 0, d;
+        uint32_t i;
+        int found = 0;
+
+        if (!a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(out))) {
+            ret = 0;
+            break;
+        }
+        for (d = 0; d < BLOCK_DRIVE_COUNT; ++d) {
+            fs_volume_stat_t vs;
+            part_table_t pt;
+            uint64_t used = 0, total = 0;
+            uint64_t rops = 0, wops = 0, rbytes = 0, wbytes = 0;
+
+            if (!block_present(d))
+                continue;
+            if (seen++ != want)
+                continue;
+            for (i = 0; i < sizeof(out); ++i)
+                ((unsigned char *)&out)[i] = 0;
+            out.drive = d;
+            out.present = 1;
+            out.sector_size = 512u;
+            out.kind = (uint32_t)block_kind(d);
+            out.sectors = block_sector_count(d);
+            out.size_bytes = out.sectors * 512u;
+            block_name(d, out.name, sizeof(out.name));
+            block_model(d, out.model, sizeof(out.model));
+            block_io_stats(d, &rops, &wops, &rbytes, &wbytes);
+            out.read_ops = rops;
+            out.write_ops = wops;
+            out.read_bytes = rbytes;
+            out.write_bytes = wbytes;
+            if (part_read_table(d, &pt) && pt.present)
+                out.part_count = pt.count;
+            if (fs_volume_stat(d, 0, &vs)) {
+                out.volume = 1;
+                out.fs_kind = vs.kind;
+                out.readonly = vs.readonly ? 1u : 0u;
+                for (i = 0; i < sizeof(out.label) - 1 && vs.label[i]; ++i)
+                    out.label[i] = vs.label[i];
+                {
+                    const char *fname = part_fs_name((int)vs.kind);
+                    for (i = 0; i < sizeof(out.fs_name) - 1 && fname[i]; ++i)
+                        out.fs_name[i] = fname[i];
+                }
+            }
+            if (fs_drive_usage(d, &used, &total)) {
+                out.used_bytes = used;
+                out.free_bytes = total >= used ? total - used : 0;
+                if (out.size_bytes == 0 || total > out.size_bytes)
+                    out.size_bytes = total;
+            }
+            found = 1;
+            break;
+        }
+        if (!found) {
+            ret = 0;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_NET_STATS: {
+        struct sys_net_info out;
+        linuxk_netdev_info_t ni;
+        linuxk_netdev_stats_t ns;
+        uint32_t i;
+
+        if (!a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(out))) {
+            ret = 0;
+            break;
+        }
+        if (!linuxk_netdev_get((uint32_t)a1, &ni, &ns)) {
+            ret = 0;
+            break;
+        }
+        for (i = 0; i < sizeof(out); ++i)
+            ((unsigned char *)&out)[i] = 0;
+        out.index = (uint32_t)a1;
+        out.up = ni.up ? 1u : 0u;
+        out.mtu = ni.mtu;
+        for (i = 0; i < 6u; ++i)
+            out.mac[i] = ni.mac[i];
+        for (i = 0; i < sizeof(out.name) - 1 && ni.name[i]; ++i)
+            out.name[i] = ni.name[i];
+        out.tx_packets = ns.tx_packets;
+        out.rx_packets = ns.rx_packets;
+        out.tx_bytes = ns.tx_bytes;
+        out.rx_bytes = ns.rx_bytes;
+        out.tx_errors = ns.tx_errors;
+        out.rx_errors = ns.rx_errors;
+        ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
     default:
         return 0;
     }

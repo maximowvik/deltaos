@@ -692,5 +692,10 @@ int delta_driver_service(void)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return DELTA_DRIVER_SERVICE_WAIT;
+}
+
 DELTA_DRIVER_REGISTER("drm-kms", "1.0.0", "drm_kms",
                       drm_kms_driver_init, 0);

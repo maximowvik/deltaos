@@ -800,6 +800,20 @@ int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out)
     return ipc_mail_recv_from(pid, type, out, 0);
 }
 
+int ipc_mail_has(int pid, uint32_t type)
+{
+    ipc_mail_t *m = mail_find(pid, 0);
+    uint32_t i;
+
+    if (!m)
+        return 0;
+    for (i = 0; i < m->count; i++) {
+        if (type == 0 || m->msgs[i].type == type)
+            return 1;
+    }
+    return 0;
+}
+
 int ipc_mail_watch_exit(int watcher_pid)
 {
     if (watcher_pid <= 0) {

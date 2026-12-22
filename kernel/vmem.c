@@ -439,6 +439,36 @@ uint32_t vm_mapped_pages(const vm_space_t *space)
     return (uint32_t)count_table_pages(space, space->pd_phys, 3);
 }
 
+static uint32_t count_user_pages(const vm_space_t *space, uint64_t table_phys,
+                                 int level)
+{
+    vm_page_table_t *t = table_of(space, table_phys);
+    uint32_t n = 0;
+    uint32_t i;
+    if (!t) return 0;
+    for (i = 0; i < VM_TABLE_ENTRIES; i++) {
+        uint64_t e = t->entries[i];
+        if (!(e & VM_PAGE_PRESENT)) continue;
+        if (level == 0) {
+            if (e & VM_PAGE_USER) n++;
+            continue;
+        }
+        if (e & VM_PAGE_PS) {
+            if (e & VM_PAGE_USER)
+                n += (level == 1) ? 512u : 262144u;
+            continue;
+        }
+        n += count_user_pages(space, e & VM_PAGE_MASK, level - 1);
+    }
+    return n;
+}
+
+uint32_t vm_user_pages(const vm_space_t *space)
+{
+    if (!space || !space->ready) return 0;
+    return count_user_pages(space, space->pd_phys, 3);
+}
+
 uint16_t vm_frame_refcount(const vm_space_t *space, uint64_t phys)
 {
     uint16_t *ref;

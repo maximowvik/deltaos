@@ -50,7 +50,7 @@ static unsigned g_vmm_io;
 static int g_vmm_ready;
 static uint32_t g_video_width;
 static uint32_t g_video_height;
-static unsigned g_vmm_poll_count;
+static uint32_t g_vmm_next_poll;
 
 static char *append_str(char *p, const char *s);
 static char *append_uint(char *p, unsigned value);
@@ -97,6 +97,7 @@ static int vbox_vmmdev_init(void)
         return 0;
     }
     g_vmm_ready = 1;
+    g_vmm_next_poll = delta_uptime_ms() + 1000u;
     {
         char line[96];
         char *p = line;
@@ -410,12 +411,14 @@ static int vboxvideo_init(unsigned arg)
 int delta_driver_service(void)
 {
     unsigned w = 0, h = 0, bpp = 0;
+    uint32_t now;
 
     if (!g_vmm_ready || g_video_width == 0 || g_video_height == 0)
         return 0;
-    g_vmm_poll_count++;
-    if ((g_vmm_poll_count & 1023u) != 0u)
+    now = delta_uptime_ms();
+    if ((int32_t)(now - g_vmm_next_poll) < 0)
         return 0;
+    g_vmm_next_poll = now + 1000u;
     if (!vbox_vmmdev_display_request(&w, &h, &bpp, 1))
         return 0;
     if (w == g_video_width && h == g_video_height)
@@ -434,6 +437,11 @@ int delta_driver_service(void)
         g_video_height = h;
     }
     return 0;
+}
+
+unsigned delta_driver_service_interval_ms(void)
+{
+    return (g_vmm_ready && g_video_width && g_video_height) ? 1000u : 0u;
 }
 
 DELTA_DRIVER_REGISTER("vboxvideo", "1.0.0", "drm_kms", vboxvideo_init, 0);

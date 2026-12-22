@@ -11,8 +11,14 @@ typedef void (*delta_driver_exit_fn)(void);
 
 /* Необязательный сервисный callback: драйвер может определить
  * delta_driver_service() (сильную функцию) для обработки входящих
- * IPC-запросов между итерациями ожидания USRDRV_MSG_UNLOAD. */
+ * IPC-запросов между итерациями ожидания USRDRV_MSG_UNLOAD.
+ * Периодичность задаёт delta_driver_service_interval_ms():
+ *   0          — сервис не нужен (ожидание только UNLOAD);
+ *   0xFFFFFFFF — сервис по любому IPC-сообщению (RPC), без таймаута;
+ *   N > 0      — пробуждать сервис по IPC или раз в N мс. */
+#define DELTA_DRIVER_SERVICE_WAIT 0xFFFFFFFFu
 int delta_driver_service(void);
+unsigned delta_driver_service_interval_ms(void);
 
 typedef struct delta_driver_desc {
     const char *name;

@@ -334,8 +334,7 @@ static int dtty_wait_done(void)
             shell_pid = 0;
             return -1;
         }
-        delta_sleep(2);
-        delta_yield();
+        (void)delta_ipc_wait(DTTY_IPC_DONE, 100u);
     }
 }
 
@@ -436,7 +435,7 @@ int delta_main(unsigned drive)
         wheel = delta_ui_poll();
         if (wheel)
             (void)delta_scroll(wheel);
-        delta_sleep(50);
+        delta_sleep_idle(10);
     }
     return 0;
 }

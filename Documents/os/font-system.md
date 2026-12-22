@@ -4,7 +4,7 @@
 `drivers/video/vga.c`, `drivers/video/vga.h`, `kernel/kernel.c`,
 `kernel/syscall.{h,c}`, `kernel/shell.c`, `programs/common/libdelta.{h,c}`,
 `assets/fonts/latin.dfnt`, `assets/fonts/cyrillic.dfnt`,
-`tools/make_font.c`, `tools/make_iso.py`, `Makefile`,
+`assets/fonts/symbols.dfnt`, `programs/btop/btop.c`, `tools/make_font.c`, `tools/make_iso.py`, `Makefile`,
 `tests/test_fonts_qemu.py`.
 
 ## Архитектура
@@ -51,7 +51,13 @@ gcc -O2 tools/make_font.c $(pkg-config --cflags --libs freetype2) -o make_font
 
 ASCII-глифы `latin.dfnt` пиксель-в-пиксель совпадают с `fbfont.h`;
 `cyrillic.dfnt` содержит 102 глифа (русская/расширенная кириллица,
-ё/Ё, №, тире, многоточие).
+ё/Ё, №, тире, многоточие). `symbols.dfnt` (208 глифов) — рамки и
+блочные элементы для TUI btop:
+
+```sh
+./make_font /usr/share/fonts/TTF/DejaVuSansMono.ttf 12 24 20 \
+    assets/fonts/symbols.dfnt 0x2500-0x257F 0x2580-0x259F 0x25A0-0x25CF
+```
 
 ## Консоль и UTF-8
 
@@ -68,11 +74,12 @@ ASCII-глифы `latin.dfnt` пиксель-в-пиксель совпадаю�
 
 ## Загрузка при старте
 
-- Boot-этап `fonts` (опциональный) в `kernel/kernel.c` загружает
-  `/system/fonts/latin.dfnt` и `/system/fonts/cyrillic.dfnt`.
+- Boot-этап `fonts` в `kernel/kernel.c` загружает
+  `/system/fonts/latin.dfnt`, `/system/fonts/cyrillic.dfnt` и
+  `/system/fonts/symbols.dfnt`; проба требует все три файла (при
+  отсутствии этап получает `[fail]`).
 - Образы FAT32/ESP/ISO содержат `/system/fonts/` (в ISO — вложенный
-  каталог в PVD и Joliet). Если файлов нет, остаётся встроенный Latin
-  fallback, этап получает `[skip]`, загрузка продолжается.
+  каталог в PVD и Joliet): `latin.dfnt`, `cyrillic.dfnt`, `symbols.dfnt`.
 - Команды shell:
   - `fonts` — `FONTS: builtin=... loaded=... files=... cell=12x24`;
   - `fonttest` — очищает экран, выводит UTF-8 образец

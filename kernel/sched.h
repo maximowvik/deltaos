@@ -55,6 +55,7 @@ typedef struct sched_task {
     uint32_t demotions;             /* quantum-expiry demotions */
     uint32_t switches;              /* how often this task was scheduled */
     uint32_t ticks;                 /* timer ticks spent running */
+    uint32_t wait_idle;             /* 1 = задача спит в SYS_SLEEP_IDLE */
     int cpu;                        /* CPU index owning this task */
     uint32_t affinity_mask;         /* allowed CPU bitmask */
     int migrate_pending;            /* RUNNING task must move when preempted */
@@ -150,6 +151,10 @@ int sched_yield_cpu(int cpu);
 /* Cooperative yield: executes int 0x81; returns after this task is
  * scheduled again. Does not demote the yielding task. */
 void sched_yield(void);
+/* Пометка текущей задачи как ожидающей (SYS_SLEEP_IDLE): её тики
+ * учитываются как простой CPU и не идут в процессорное время процесса. */
+void sched_set_waiting(int waiting);
+int sched_current_waiting(void);
 /* Forcibly mark a non-current task TERMINATED and remove it from READY queues. */
 int sched_terminate_task(int task_id);
 
@@ -184,6 +189,11 @@ int sched_cpu_highest_ready_priority(int cpu);
 uint32_t sched_cpu_ticks(int cpu);
 uint32_t sched_cpu_switch_count(int cpu);
 uint32_t sched_cpu_preempt_count(int cpu);
+uint32_t sched_cpu_total_ticks(int cpu); /* все тики, включая простой */
+uint32_t sched_cpu_idle_ticks(int cpu);  /* тики простоя/фоновой петли */
+/* Средние загрузки (сотые доли 100=1.00) и текущее число готовых задач. */
+void sched_loadavg(uint32_t *load1, uint32_t *load5, uint32_t *load15,
+                   uint32_t *running);
 
 /* Assembly entry (kernel/sched_asm.S); also stubbed by host tests. */
 void sched_task_trampoline(void);

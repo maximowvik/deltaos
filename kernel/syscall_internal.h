@@ -25,6 +25,7 @@
 #include "driver.h"
 #include "usrdrv.h"
 #include "lcompat.h"
+#include "lcompat_types.h"
 #include "driverpkg.h"
 #include "drivers/bus/pci.h"
 #include "drivers/usb/usb.h"
@@ -48,6 +49,10 @@ extern volatile int syscall_exit_requested;
 extern volatile uint64_t syscall_redirect_esp;
 extern volatile uint64_t syscall_redirect_cr3;
 extern volatile void *syscall_redirect_space;
+
+/* Блокирующий сон до истечения ms тиков: задача помечается wait_idle,
+ * тики уходят в простой CPU, а не в busy-wait PIT. */
+void sys_sleep_idle_ms(uint32_t ms);
 
 int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
                         uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,

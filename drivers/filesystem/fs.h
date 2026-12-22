@@ -38,6 +38,8 @@ int fs_write_file_full(const char *path, const void *buffer, unsigned length);
  * outputs on success; NTFS (no free-space query) and empty drives are
  * skipped. Used by the boot summary and shell. */
 int fs_usage(unsigned *drive, uint64_t *used_bytes, uint64_t *total_bytes);
+/* То же для конкретного физического диска (auto-том FAT): 1 при успехе. */
+int fs_drive_usage(unsigned drive, uint64_t *used_bytes, uint64_t *total_bytes);
 /* Path metadata on the current or prefixed volume: fills *size and
  * *is_dir (either may be NULL). Returns 1 when the path exists. Works
  * on FAT, NTFS and ISO9660 (read-only for the latter two). */

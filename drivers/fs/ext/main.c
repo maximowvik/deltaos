@@ -419,4 +419,9 @@ static int ext_init(unsigned arg)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return DELTA_DRIVER_SERVICE_WAIT;
+}
+
 DELTA_DRIVER_REGISTER("ext", "1.0.0", "generic", ext_init, 0);

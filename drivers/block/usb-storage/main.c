@@ -296,4 +296,9 @@ static int storage_init(unsigned arg)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return DELTA_DRIVER_SERVICE_WAIT;
+}
+
 DELTA_DRIVER_REGISTER("usb-storage", "1.0.0", "generic", storage_init, 0);

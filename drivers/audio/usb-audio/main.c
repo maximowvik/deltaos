@@ -14,6 +14,8 @@ static uint8_t g_startup_buf[AUDIO_STARTUP_MAX_WAV];
 static audio_startup_wav_t g_startup;
 static int g_startup_loaded;
 static uint32_t g_startup_frame;
+static uint32_t g_stream_sent;
+static uint32_t g_stream_total;
 
 static void zero_bytes(void *p, unsigned n)
 {
@@ -98,6 +100,13 @@ static int audio_init(unsigned arg)
             for (unsigned i = 0; i < 2048u; i++)
                 g_dma[64u + i] = 0;
         }
+        g_stream_sent = 0;
+        g_stream_total = 512u;
+        if (g_startup_loaded) {
+            uint32_t total = audio_startup_total_frames(&g_startup, 48000u);
+            if (total != 0u)
+                g_stream_total = total;
+        }
         g_stream = 1;
         g_next_tick = delta_uptime_ms() + 5u;
     }
@@ -137,8 +146,16 @@ int delta_driver_service(void)
         x.timeout_ms = 10;
         if (delta_drv_usb_xfer(&x) >= 0)
             g_packets++;
+        g_stream_sent += len / 4u;
+        if (g_stream_sent >= g_stream_total)
+            g_stream = 0;
     }
     return 0;
+}
+
+unsigned delta_driver_service_interval_ms(void)
+{
+    return (g_ready && g_stream) ? 1u : 0u;
 }
 
 DELTA_DRIVER_REGISTER("usb-audio", "1.0.0", "alsa", audio_init, 0);

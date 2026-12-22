@@ -20,6 +20,13 @@ int delta_ipc_recv(unsigned type, void *data, unsigned capacity)
     return ipc_calls >= 2 ? 0 : -1;
 }
 
+int delta_ipc_wait(unsigned type, unsigned timeout_ms)
+{
+    (void)type;
+    (void)timeout_ms;
+    return 1;
+}
+
 void delta_sleep(unsigned milliseconds)
 {
     (void)milliseconds;

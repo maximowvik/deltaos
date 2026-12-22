@@ -106,4 +106,9 @@ int delta_driver_service(void)
     return 0;
 }
 
+unsigned delta_driver_service_interval_ms(void)
+{
+    return g_attached ? 10u : 0u;
+}
+
 DELTA_DRIVER_REGISTER("usb-mouse", "1.0.0", "input", mouse_init, 0);

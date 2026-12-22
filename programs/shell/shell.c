@@ -21,8 +21,7 @@ int delta_main(unsigned drive)
                                     (unsigned)sizeof(buf), &from);
         unsigned i;
         if (n <= 0) {
-            delta_sleep(2);
-            delta_yield();
+            (void)delta_ipc_wait(DTTY_IPC_CMD, 0u);
             continue;
         }
         for (i = 0u; i < (unsigned)n; i++) {

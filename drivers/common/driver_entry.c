@@ -9,11 +9,16 @@
 #include "kernel/syscall.h"
 
 extern int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
-extern void delta_yield(void);
+extern int delta_ipc_wait(unsigned type, unsigned timeout_ms);
 
 __attribute__((weak)) int delta_driver_service(void)
 {
     return 0;
+}
+
+__attribute__((weak)) unsigned delta_driver_service_interval_ms(void)
+{
+    return 0u;
 }
 
 extern const delta_driver_desc_t delta_driver_descriptor;
@@ -30,10 +35,20 @@ int delta_main(unsigned arg)
         return rc;
 
     for (;;) {
-        (void)delta_driver_service();
-        if (delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0) >= 0)
+        unsigned interval = delta_driver_service_interval_ms();
+        uint32_t timeout;
+
+        if (interval == 0u) {
+            if (delta_ipc_wait(USRDRV_MSG_UNLOAD, 0u) > 0 &&
+                delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0) >= 0)
+                break;
+            continue;
+        }
+        timeout = interval == DELTA_DRIVER_SERVICE_WAIT ? 0u : interval;
+        if (delta_ipc_wait(0u, timeout) > 0 &&
+            delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0) >= 0)
             break;
-        delta_yield();
+        (void)delta_driver_service();
     }
     if (desc->exit)
         desc->exit();

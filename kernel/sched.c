@@ -53,6 +53,8 @@ typedef struct {
     uint32_t ticks;
     uint32_t switches;
     uint32_t preempts;
+    uint32_t total_ticks;               /* все тики таймера, включая простой */
+    uint32_t idle_ticks;                /* простой: нет задачи или фоновая петля ядра */
 } sched_cpu_t;
 
 static sched_task_t g_tasks[SCHED_MAX_TASKS];
@@ -73,6 +75,9 @@ static uint32_t g_demotions;
 static uint32_t g_promotions;
 static uint32_t g_aging;
 static uint32_t g_balance_moves;
+static uint32_t g_load1;
+static uint32_t g_load5;
+static uint32_t g_load15;
 static uint64_t *g_irq_frame;
 
 volatile uint64_t sched_switch_cr3;
@@ -246,6 +251,8 @@ static void sched_queue_init(void)
         g_cpus[cpu].ticks = 0;
         g_cpus[cpu].switches = 0;
         g_cpus[cpu].preempts = 0;
+        g_cpus[cpu].total_ticks = 0;
+        g_cpus[cpu].idle_ticks = 0;
         for (int p = 0; p < SCHED_PRIO_COUNT; p++) {
             g_cpus[cpu].queues[p].head = -1;
             g_cpus[cpu].queues[p].tail = -1;
@@ -398,6 +405,7 @@ static void sched_reset_task(sched_task_t *t)
     t->demotions = 0;
     t->switches = 0;
     t->ticks = 0;
+    t->wait_idle = 0;
     t->cpu = 0;
     t->affinity_mask = 1u;
     t->migrate_pending = 0;
@@ -627,6 +635,9 @@ void sched_init(void)
     g_promotions = 0;
     g_aging = 0;
     g_balance_moves = 0;
+    g_load1 = 0;
+    g_load5 = 0;
+    g_load15 = 0;
     g_irq_frame = 0;
     sched_switch_esp = 0;
     sched_switch_cr3 = 0;
@@ -691,6 +702,7 @@ int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
     g_tasks[slot].demotions = 0;
     g_tasks[slot].switches = 0;
     g_tasks[slot].ticks = 0;
+    g_tasks[slot].wait_idle = 0;
     g_tasks[slot].cpu = cpu;
     g_tasks[slot].affinity_mask = mask;
     g_tasks[slot].migrate_pending = 0;
@@ -782,6 +794,7 @@ int sched_create_user_task(const char *name, const uint64_t *user_frame,
     g_tasks[slot].demotions = 0;
     g_tasks[slot].switches = 0;
     g_tasks[slot].ticks = 0;
+    g_tasks[slot].wait_idle = 0;
     g_tasks[slot].cpu = cpu;
     g_tasks[slot].affinity_mask = mask;
     g_tasks[slot].migrate_pending = 0;
@@ -996,6 +1009,46 @@ void sched_set_irq_frame(uint64_t *regs)
     g_irq_frame = regs;
 }
 
+/* Число реально готовых/исполняемых пользовательских задач: idle-петля
+ * ядра (slot 0) и задачи в SYS_SLEEP/SYS_SLEEP_IDLE/IPC-wait не должны
+ * раздувать loadavg. */
+static uint32_t sched_active_tasks(void)
+{
+    uint32_t active = 0;
+    int cpu, slot;
+
+    for (slot = 1; slot < SCHED_MAX_TASKS; slot++) {
+        sched_task_t *t = &g_tasks[slot];
+        if (t->state == SCHED_STATE_READY && !t->wait_idle)
+            active++;
+    }
+    for (cpu = 0; cpu < g_cpu_count && cpu < SCHED_MAX_CPUS; cpu++) {
+        int cur = g_cpus[cpu].current;
+        if (cur > 0 && g_tasks[cur].state == SCHED_STATE_RUNNING &&
+            !g_tasks[cur].wait_idle)
+            active++;
+    }
+    return active;
+}
+
+/* Экспоненциальное среднее числа готовых/исполняемых задач (сотые доли)
+ * обновляется раз в секунду по тикам CPU 0. */
+static void sched_update_loadavg(void)
+{
+    uint32_t active;
+
+    if (!g_initialized || g_cpu_count <= 0)
+        return;
+    if ((g_cpus[0].total_ticks % 1000u) != 0u)
+        return;
+    active = sched_active_tasks();
+    if (active > 1000u)
+        active = 1000u;
+    g_load1 = (g_load1 * 59u + active * 100u) / 60u;
+    g_load5 = (g_load5 * 299u + active * 100u) / 300u;
+    g_load15 = (g_load15 * 899u + active * 100u) / 900u;
+}
+
 static int sched_tick_on(int cpu, int hard)
 {
     sched_task_t *cur;
@@ -1004,13 +1057,21 @@ static int sched_tick_on(int cpu, int hard)
 
     if (!g_initialized || !sched_cpu_valid(cpu))
         return 0;
-    if (g_cpus[cpu].current < 0)
+    g_cpus[cpu].total_ticks++;
+    if (g_cpus[cpu].current < 0) {
+        g_cpus[cpu].idle_ticks++;
+        sched_update_loadavg();
         return sched_idle_start(cpu, hard);
+    }
     cur_idx = g_cpus[cpu].current;
     cur = &g_tasks[cur_idx];
+    if (cur_idx == 0 || cur->wait_idle)
+        g_cpus[cpu].idle_ticks++; /* фоновая петля ядра или SYS_SLEEP_IDLE */
     g_ticks++;
     g_cpus[cpu].ticks++;
-    cur->ticks++;
+    if (!cur->wait_idle)
+        cur->ticks++;
+    sched_update_loadavg();
     sched_age_ready_tasks(cpu);
     if (g_cpu_count > 1 && (g_ticks % SCHED_BALANCE_INTERVAL) == 0)
         (void)sched_balance();
@@ -1119,6 +1180,30 @@ void sched_handle_yield_trap(uint64_t *regs)
 int sched_yield_cpu(int cpu)
 {
     return sched_yield_on(cpu, 0, 0);
+}
+
+void sched_set_waiting(int waiting)
+{
+    int slot;
+
+    if (!g_initialized)
+        return;
+    slot = g_cpus[0].current;
+    if (slot < 0 || slot >= SCHED_MAX_TASKS)
+        return;
+    g_tasks[slot].wait_idle = waiting ? 1u : 0u;
+}
+
+int sched_current_waiting(void)
+{
+    int slot;
+
+    if (!g_initialized)
+        return 0;
+    slot = g_cpus[0].current;
+    if (slot < 0 || slot >= SCHED_MAX_TASKS)
+        return 0;
+    return (int)g_tasks[slot].wait_idle;
 }
 
 void sched_yield(void)
@@ -1344,6 +1429,37 @@ uint32_t sched_cpu_preempt_count(int cpu)
     if (!g_initialized || !sched_cpu_valid(cpu))
         return 0;
     return g_cpus[cpu].preempts;
+}
+
+uint32_t sched_cpu_total_ticks(int cpu)
+{
+    if (!g_initialized || !sched_cpu_valid(cpu))
+        return 0;
+    return g_cpus[cpu].total_ticks;
+}
+
+uint32_t sched_cpu_idle_ticks(int cpu)
+{
+    if (!g_initialized || !sched_cpu_valid(cpu))
+        return 0;
+    return g_cpus[cpu].idle_ticks;
+}
+
+void sched_loadavg(uint32_t *load1, uint32_t *load5, uint32_t *load15,
+                   uint32_t *running)
+{
+    uint32_t active = 0;
+
+    if (g_initialized)
+        active = sched_active_tasks();
+    if (load1)
+        *load1 = g_load1;
+    if (load5)
+        *load5 = g_load5;
+    if (load15)
+        *load15 = g_load15;
+    if (running)
+        *running = active;
 }
 
 const char *sched_state_name(sched_state_t state)
