@@ -23,12 +23,84 @@
 
 #define MD_EVENT_CLOSE      0x0103u
 #define MD_EVENT_CONFIGURE  0x0104u
+#define MD_EVENT_FOCUS_IN   0x0105u
+#define MD_EVENT_FOCUS_OUT  0x0106u
+#define MD_EVENT_POINTER_ENTER 0x0107u
+#define MD_EVENT_POINTER_LEAVE 0x0108u
+#define MD_EVENT_PROPERTY_NOTIFY 0x0109u
 
 static md_compositor_t g_comp;
 static delta_mem_manager_t g_dmem;
 static mbus_bus_t g_bus;
 static int g_drm_active;
 static uint32_t g_input_mods;
+static uint32_t g_focus_notified;
+static uint32_t g_pointer_notified;
+static int g_need_present;
+static int g_repeat_active;
+static uint32_t g_repeat_code;
+static uint32_t g_repeat_mods;
+static uint32_t g_repeat_next_ms;
+static uint8_t g_key_down[256];
+static uint32_t g_key_mods[256];
+static uint32_t g_last_present_ms;
+static uint32_t g_perf_input_events;
+static uint32_t g_perf_ipc_calls;
+static uint32_t g_perf_last_report_ms;
+static uint32_t g_perf_win_frames;
+static uint32_t g_perf_ipc_msgs;
+static uint32_t g_perf_ipc_us;
+static uint32_t g_perf_apply_us;
+static uint32_t g_perf_apply_calls;
+static uint32_t g_perf_compose_us;
+static uint32_t g_perf_compose_calls;
+static uint32_t g_perf_flip_us;
+static uint32_t g_perf_flip_calls;
+static uint32_t g_perf_wait_us;
+static uint32_t g_perf_wait_calls;
+static uint32_t g_perf_damage_rects;
+static uint32_t g_perf_damage_pixels;
+static uint32_t g_perf_lat_us;
+static uint32_t g_perf_lat_count;
+static uint64_t g_perf_input_ts_us;
+static uint64_t g_perf_cycles_per_ms;
+
+static inline uint64_t md_perf_rdtsc(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+
+static uint64_t md_perf_now_us(void)
+{
+    if (g_perf_cycles_per_ms) {
+        uint64_t c = md_perf_rdtsc();
+        return (c * 1000ull) / g_perf_cycles_per_ms;
+    }
+    return (uint64_t)delta_uptime_ms() * 1000ull;
+}
+
+static void md_perf_calibrate(void)
+{
+    uint32_t t0, t1, guard = 0;
+    uint64_t c0, c1;
+    if (g_perf_cycles_per_ms)
+        return;
+    t0 = delta_uptime_ms();
+    c0 = md_perf_rdtsc();
+    do {
+        t1 = delta_uptime_ms();
+        guard++;
+    } while ((uint32_t)(t1 - t0) < 10u && guard < 200000000u);
+    c1 = md_perf_rdtsc();
+    if (t1 > t0 && c1 > c0)
+        g_perf_cycles_per_ms = (c1 - c0) / (uint64_t)(t1 - t0);
+    if (!g_perf_cycles_per_ms)
+        g_perf_cycles_per_ms = 1u;
+}
+
+static int md_wm_set_focus(uint32_t sid);
 static int g_frames;
 static uint32_t g_fb_id;
 static void *g_fb_map;
@@ -241,7 +313,9 @@ static void md_wm_apply_cursor_shape(uint32_t shape)
 }
 static void md_wm_apply_resources(void)
 {
-    if (g_wm_font) md_set_font(&g_comp, &g_wm_fops, g_wm_font, 12u);
+    uint32_t fpx = g_comp.theme.title_font_px ?
+                   g_comp.theme.title_font_px : 12u;
+    if (g_wm_font) md_set_font(&g_comp, &g_wm_fops, g_wm_font, fpx);
     md_set_icon_ops(&g_comp, &g_wm_iops, 0);
     md_wm_apply_cursor_shape(MD_CURSOR_ARROW);
 }
@@ -349,11 +423,26 @@ static void md_wm_load_resources_step(void)
     }
     if (!g_wm_res_font_tried) {
         g_wm_res_font_tried = 1;
-        g_wm_font = res_font_load("/system/resources/fonts/OpenSans-Regular.ttf");
-        if (!g_wm_font) g_wm_font = res_font_load("/system/resources/fonts/OpenSans-SemiBold.ttf");
-        delta_serial_print(g_wm_font ? "METEORIT_WM: ClearType font OpenSans\n"
+        {
+            char fpath[192];
+            const char *fam = g_comp.theme.font_family[0] ?
+                              g_comp.theme.font_family :
+                              "OpenSans-Regular.ttf";
+            wm_copy(fpath, sizeof(fpath), "/system/resources/fonts/");
+            wm_append(fpath, sizeof(fpath), fam);
+            g_wm_font = res_font_load(fpath);
+            if (!g_wm_font)
+                g_wm_font = res_font_load("/system/resources/fonts/OpenSans-Regular.ttf");
+            if (!g_wm_font)
+                g_wm_font = res_font_load("/system/resources/fonts/OpenSans-SemiBold.ttf");
+        }
+        delta_serial_print(g_wm_font ? "METEORIT_WM: ClearType font loaded\n"
                                      : "METEORIT_WM: font fallback\n");
-        if (g_wm_font) md_set_font(&g_comp, &g_wm_fops, g_wm_font, 12u);
+        {
+            uint32_t fpx = g_comp.theme.title_font_px ?
+                           g_comp.theme.title_font_px : 12u;
+            if (g_wm_font) md_set_font(&g_comp, &g_wm_fops, g_wm_font, fpx);
+        }
         md_set_icon_ops(&g_comp, &g_wm_iops, 0);
         return;
     }
@@ -379,7 +468,7 @@ static void md_wm_load_resources_step(void)
     g_wm_res_done = 1;
     delta_serial_print(g_wm_cursor_ok[MD_CURSOR_ARROW] ? "METEORIT_WM: cursor theme loaded\n"
                                                        : "METEORIT_WM: cursor fallback\n");
-    md_wm_apply_cursor_shape(MD_CURSOR_ARROW);
+    md_wm_apply_resources();
 }
 
 static uint32_t md_new_generation(void)
@@ -695,12 +784,34 @@ static int md_server_present(void)
     uint32_t back_id;
     void *back_map;
 
+    uint64_t perf_t0;
+    uint32_t perf_applied;
     if (!g_drm_active || !g_comp.fb)
         return 0;
-    (void)md_apply_pending_commits(&g_comp);
+    perf_t0 = md_perf_now_us();
+    perf_applied = (uint32_t)md_apply_pending_commits(&g_comp);
+    if (perf_applied) {
+        g_perf_apply_us += (uint32_t)(md_perf_now_us() - perf_t0);
+        g_perf_apply_calls += perf_applied;
+    }
     if (!g_fb_double || !g_fb_map_b) {
+        perf_t0 = md_perf_now_us();
         if (md_compose(&g_comp) == 1) {
+            g_perf_compose_us += (uint32_t)(md_perf_now_us() - perf_t0);
+            g_perf_compose_calls++;
+            g_perf_damage_rects += g_comp.last_compose_rects;
+            g_perf_damage_pixels += g_comp.last_compose_area;
+            perf_t0 = md_perf_now_us();
             md_drm_flip();
+            g_perf_flip_us += (uint32_t)(md_perf_now_us() - perf_t0);
+            g_perf_flip_calls++;
+            if (g_perf_input_ts_us) {
+                uint64_t now = md_perf_now_us();
+                if (now >= g_perf_input_ts_us)
+                    g_perf_lat_us += (uint32_t)(now - g_perf_input_ts_us);
+                g_perf_lat_count++;
+                g_perf_input_ts_us = 0;
+            }
             return 1;
         }
         return 0;
@@ -739,9 +850,24 @@ static int md_server_present(void)
         g_ret_count[back] = 0u;
     }
     md_set_target(&g_comp, back_map, g_card_pitch, g_card_format);
+    perf_t0 = md_perf_now_us();
     if (md_compose(&g_comp) != 1)
         return 0;
+    g_perf_compose_us += (uint32_t)(md_perf_now_us() - perf_t0);
+    g_perf_compose_calls++;
+    g_perf_damage_rects += g_comp.last_compose_rects;
+    g_perf_damage_pixels += g_comp.last_compose_area;
+    perf_t0 = md_perf_now_us();
     md_drm_flip_to(back_id);
+    g_perf_flip_us += (uint32_t)(md_perf_now_us() - perf_t0);
+    g_perf_flip_calls++;
+    if (g_perf_input_ts_us) {
+        uint64_t now = md_perf_now_us();
+        if (now >= g_perf_input_ts_us)
+            g_perf_lat_us += (uint32_t)(now - g_perf_input_ts_us);
+        g_perf_lat_count++;
+        g_perf_input_ts_us = 0;
+    }
     g_fb_front = back;
     g_ret_count[back] = 0u;
     g_ret_full[back] = 0;
@@ -836,7 +962,7 @@ static int md_scene_init(uint32_t w, uint32_t h)
         if (md_surface_commit(&g_comp, c, 1u, 0u, (uint32_t)ic, 0, 0u) != MD_OK)
             return -5;
     }
-    md_focus(&g_comp, b);
+    md_wm_set_focus(b);
     md_cursor_init(&g_comp.cursor);
     md_cursor_set_visible(&g_comp, 1);
     md_cursor_set_position(&g_comp, 130, 100);
@@ -981,11 +1107,18 @@ static int md_test_modeset(void)
         void *new_map;
         uint32_t old_id = g_fb_id;
         void *old_map = g_fb_map;
+        uint32_t old_gen = 0;
+        int have_old_gen = 0;
 
-        /* Снимаем userspace-маппинг старого FB до set_mode: после смены
-         * режима драйвер сбрасывает таблицу FB, и fb_unmap по старому id
-         * уже не сможет определить размер. Сам FB остаётся в VRAM до
-         * успешного flip нового. */
+        if (old_id) {
+            struct sys_drm_fb_info old_fi;
+            if (delta_drm_fb_info(0, old_id, &old_fi) == 1) {
+                old_gen = old_fi.generation;
+                have_old_gen = 1;
+            }
+        }
+        /* Снимаем userspace-маппинг старого FB до set_mode. Сам FB
+         * остаётся в VRAM до успешного flip нового. */
         if (old_map) {
             (void)delta_drm_fb_unmap(0, old_id, old_map);
             old_map = 0;
@@ -1050,11 +1183,14 @@ static int md_test_modeset(void)
                 break;
             }
         }
-        /* Атомарный шаг 3: старый FB освобождаем только после fence.
-         * После set_mode драйвер сбрасывает пул FB, поэтому id мог
-         * совпасть с только что созданным — такой FB не трогаем. */
-        if (old_id && old_id != new_id)
-            delta_drm_fb_destroy(0, old_id);
+        /* Атомарный шаг 3: старый FB освобождаем только после fence,
+         * сверяя поколение (id мог быть переиспользован драйвером). */
+        if (old_id && old_id != new_id && have_old_gen) {
+            struct sys_drm_fb_info cur_old;
+            if (delta_drm_fb_info(0, old_id, &cur_old) == 1 &&
+                cur_old.generation == old_gen)
+                delta_drm_fb_destroy(0, old_id);
+        }
         g_fb_id = new_id;
         g_fb_map = new_map;
         g_card_w = info.width;
@@ -1079,6 +1215,15 @@ static int md_test_modeset(void)
                 struct sys_drm_flip_req req;
                 uint32_t old_id = g_fb_id;
                 void *old_map = g_fb_map;
+                uint32_t old_gen = 0;
+                int have_old_gen = 0;
+                if (old_id) {
+                    struct sys_drm_fb_info old_fi;
+                    if (delta_drm_fb_info(0, old_id, &old_fi) == 1) {
+                        old_gen = old_fi.generation;
+                        have_old_gen = 1;
+                    }
+                }
                 md_modeset_release(&g_comp);
                 md_set_output(&g_comp, orig_w, orig_h, fi.pitch,
                               md_fmt_from_drm(orig_format), map);
@@ -1091,8 +1236,12 @@ static int md_test_modeset(void)
                 if (delta_drm_flip_fence(&req) == 0) {
                     if (old_map)
                         delta_drm_fb_unmap(0, old_id, old_map);
-                    if (old_id && old_id != new_id)
-                        delta_drm_fb_destroy(0, old_id);
+                    if (old_id && old_id != new_id && have_old_gen) {
+                        struct sys_drm_fb_info cur_old;
+                        if (delta_drm_fb_info(0, old_id, &cur_old) == 1 &&
+                            cur_old.generation == old_gen)
+                            delta_drm_fb_destroy(0, old_id);
+                    }
                     g_fb_id = new_id;
                     g_fb_map = map;
                     g_frames++;
@@ -1265,6 +1414,8 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     struct sys_drm_info info;
     struct sys_drm_fb_info fi, fi_b;
     uint32_t old_id = g_fb_id, old_id_b = g_fb_id_b;
+    uint32_t old_gen = 0, old_gen_b = 0;
+    int have_old_gen = 0, have_old_gen_b = 0;
     uint32_t new_id = 0, new_id_b = 0;
     void *old_map = g_fb_map, *old_map_b = g_fb_map_b;
     void *new_map = 0, *new_map_b = 0;
@@ -1272,6 +1423,20 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
 
     if (!g_drm_active)
         return -1;
+    if (old_id) {
+        struct sys_drm_fb_info ofi;
+        if (delta_drm_fb_info(0, old_id, &ofi) == 1) {
+            old_gen = ofi.generation;
+            have_old_gen = 1;
+        }
+    }
+    if (old_id_b) {
+        struct sys_drm_fb_info ofi;
+        if (delta_drm_fb_info(0, old_id_b, &ofi) == 1) {
+            old_gen_b = ofi.generation;
+            have_old_gen_b = 1;
+        }
+    }
     if (old_map) {
         (void)delta_drm_fb_unmap(0, old_id, old_map);
         old_map = 0;
@@ -1316,13 +1481,20 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     }
     (void)md_compose(&g_comp);
     md_drm_flip_to(new_id);
-    /* После set_mode драйвер сбросил пул FB, и старые id могли совпасть
-     * с только что созданными. Уничтожаем старые FB только если режим
-     * не менялся (call_set == 0) и id не совпадают с новыми. */
-    if (!call_set) {
-        if (old_id && old_id != new_id && old_id != new_id_b)
+    /* Старые FB освобождаем после успешного flip, сверяя поколение
+     * вместо эвристики по id (8.3.1). */
+    if (old_id && old_id != new_id && old_id != new_id_b &&
+        have_old_gen) {
+        struct sys_drm_fb_info cur_old;
+        if (delta_drm_fb_info(0, old_id, &cur_old) == 1 &&
+            cur_old.generation == old_gen)
             (void)delta_drm_fb_destroy(0, old_id);
-        if (old_id_b && old_id_b != new_id && old_id_b != new_id_b)
+    }
+    if (old_id_b && old_id_b != new_id_b && old_id_b != new_id &&
+        have_old_gen_b) {
+        struct sys_drm_fb_info cur_old;
+        if (delta_drm_fb_info(0, old_id_b, &cur_old) == 1 &&
+            cur_old.generation == old_gen_b)
             (void)delta_drm_fb_destroy(0, old_id_b);
     }
     g_fb_id = new_id;
@@ -1485,8 +1657,7 @@ static void md_wm_load_theme(void)
     md_cursor_set_visible(&g_comp, 1);
     md_set_taskbar_text(&g_comp, "");
     md_log("METEORIT_ACCEL: 2D SSE2 fill/blit enabled\n");
-    if (g_wm_res_done)
-        md_wm_apply_resources();
+    md_wm_apply_resources();
 }
 
 static void md_wm_update_taskbar(void)
@@ -1779,7 +1950,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         break;
     }
     case MD_OP_FOCUS:
-        st = md_focus(&g_comp, req->v[0]);
+        st = md_wm_set_focus(req->v[0]);
         break;
     case MD_OP_MOVE:
         st = md_surface_move(&g_comp, req->v[0], (int32_t)req->v[1],
@@ -1881,13 +2052,23 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         st = MD_ERR_UNSUPPORTED;
         break;
     }
-    if (st == MD_OK && g_comp.fb && g_drm_active &&
-        (req->op == MD_OP_COMMIT || req->op == MD_OP_MOVE ||
-         req->op == MD_OP_RESIZE || req->op == MD_OP_FOCUS ||
-         req->op == MD_OP_RAISE || req->op == MD_OP_LOWER ||
-         req->op == MD_OP_SET_ICON || req->op == MD_OP_SET_BUTTONS)) {
-        if (md_server_present())
-            md_notify_frame_done();
+    if (st == MD_OK && g_comp.fb && g_drm_active) {
+        if (req->op == MD_OP_COMMIT || req->op == MD_OP_MOVE ||
+            req->op == MD_OP_RESIZE || req->op == MD_OP_FOCUS ||
+            req->op == MD_OP_RAISE || req->op == MD_OP_LOWER ||
+            req->op == MD_OP_SET_ICON || req->op == MD_OP_SET_BUTTONS)
+            g_need_present = 1;
+        if (req->op == MD_OP_SET_TITLE || req->op == MD_OP_SET_ICON ||
+            req->op == MD_OP_SET_BUTTONS)
+            md_wm_send_event(req->v[0], MD_EVENT_PROPERTY_NOTIFY, req->op,
+                             (int32_t)req->v[1], 0, 0);
+        if (req->op == MD_OP_MOVE || req->op == MD_OP_RESIZE) {
+            const md_surface_t *ms = md_surface_get_const(&g_comp, req->v[0]);
+            if (ms)
+                md_wm_send_event(req->v[0], MD_EVENT_CONFIGURE,
+                                 (uint32_t)ms->x, ms->y,
+                                 (int32_t)ms->width, (int32_t)ms->height);
+        }
     }
     for (i = 0; i < 6u; i++)
         ;
@@ -1917,20 +2098,80 @@ static void md_dispatch_input_client(const md_input_event_t *ev)
     msg.v[3] = (uint32_t)ev->local_x;
     msg.v[4] = (uint32_t)ev->local_y;
     msg.v[5] = ev->buttons;
+    /* Для событий ввода seq/flags несут младшие/старшие 32 бита ts_ns. */
+    msg.seq = (uint32_t)ev->ts_ns;
+    msg.flags = (uint32_t)(ev->ts_ns >> 32);
     if (md_ipc_send_msg(s->owner_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
         g_comp.dropped_events++;
 }
 
-static void md_wm_pointer_move(int32_t x, int32_t y)
+static void md_wm_release_held_keys(void)
 {
-    md_input_event_t out;
+    uint32_t code;
+    md_input_event_t key;
+    for (code = 0u; code < 256u; code++) {
+        if (!g_key_down[code])
+            continue;
+        g_key_down[code] = 0u;
+        md_key_event_ex(&g_comp, code, g_key_mods[code], 0, 0, &key, 0);
+        if (key.target_surface_id)
+            md_dispatch_input_client(&key);
+    }
+    g_repeat_active = 0;
+}
+
+static int md_wm_set_focus(uint32_t sid)
+{
+    uint32_t old = md_focused(&g_comp);
+    int st;
+    if (old == sid)
+        return MD_OK;
+    md_wm_release_held_keys();
+    st = md_focus(&g_comp, sid);
+    if (st != MD_OK)
+        return st;
+    if (old)
+        md_wm_send_event(old, MD_EVENT_FOCUS_OUT, 0, 0, 0, 0);
+    if (sid)
+        md_wm_send_event(sid, MD_EVENT_FOCUS_IN, 0, 0, 0, 0);
+    g_focus_notified = sid;
+    return MD_OK;
+}
+
+static void md_wm_pointer_enter_notify(uint32_t sid)
+{
+    if (sid == g_pointer_notified)
+        return;
+    if (g_pointer_notified)
+        md_wm_send_event(g_pointer_notified, MD_EVENT_POINTER_LEAVE, 0, 0, 0, 0);
+    g_pointer_notified = sid;
+    if (sid)
+        md_wm_send_event(sid, MD_EVENT_POINTER_ENTER, 0, 0, 0, 0);
+}
+
+static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
+{
+    md_input_event_t out, out2;
     int dispatch = 1;
+    int have_second = 0;
     uint32_t sid = 0;
     int part = 0;
-    md_pointer_move(&g_comp, x, y, g_comp.buttons, &out);
+    md_zero(&out, (uint32_t)sizeof(out));
+    md_zero(&out2, (uint32_t)sizeof(out2));
+    if (is_abs) {
+        if (md_pointer_move_abs(&g_comp, x, y, g_comp.buttons, &out) != MD_OK)
+            return;
+    } else {
+        md_pointer_move2(&g_comp, x, y, g_comp.buttons, &out, &out2);
+        have_second = 1;
+    }
     if (!g_comp.shell_ui) {
-        if (out.target_surface_id)
+        if (out.target_surface_id) {
             md_dispatch_input_client(&out);
+            if (have_second)
+                md_dispatch_input_client(&out2);
+        }
+        md_wm_pointer_enter_notify(out.target_surface_id);
         return;
     }
     if (g_drag_id && (g_comp.buttons & 1u)) {
@@ -1985,8 +2226,22 @@ static void md_wm_pointer_move(int32_t x, int32_t y)
                         ? MD_CURSOR_HAND : MD_CURSOR_ARROW;
         md_wm_apply_cursor_shape(shape);
     }
-    if (dispatch && out.target_surface_id)
+    if (dispatch && out.target_surface_id) {
         md_dispatch_input_client(&out);
+        if (have_second)
+            md_dispatch_input_client(&out2);
+    }
+    md_wm_pointer_enter_notify(out.target_surface_id);
+}
+
+static void md_wm_pointer_move(int32_t x, int32_t y)
+{
+    md_wm_pointer_move_common(x, y, 0);
+}
+
+static void md_wm_pointer_move_abs(int32_t x, int32_t y)
+{
+    md_wm_pointer_move_common(x, y, 1);
 }
 
 static void md_wm_pointer_button(uint32_t btn, int pressed)
@@ -2001,9 +2256,18 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
             md_dispatch_input_client(&out);
         return;
     }
+    (void)md_button_damage_at(&g_comp, g_comp.pointer_x, g_comp.pointer_y);
     if (!pressed) {
+        uint32_t moved = g_drag_id ? g_drag_id : g_resize_id;
         g_drag_id = 0;
         g_resize_id = 0;
+        if (moved) {
+            md_surface_t *ms = md_surface_get(&g_comp, moved);
+            if (ms)
+                md_wm_send_event(moved, MD_EVENT_CONFIGURE,
+                                 (uint32_t)ms->x, ms->y,
+                                 (int32_t)ms->width, (int32_t)ms->height);
+        }
         if (md_grab_surface(&g_comp)) {
             md_pointer_button(&g_comp, btn, 0, &out);
             if (out.target_surface_id)
@@ -2021,12 +2285,12 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                 if (s) {
                     if (s->minimized) {
                         (void)md_surface_minimize(&g_comp, sid, 0);
-                        (void)md_focus(&g_comp, sid);
+                        md_wm_set_focus(sid);
                         (void)md_surface_raise_to_top(&g_comp, sid);
                     } else if (md_focused(&g_comp) == sid) {
                         (void)md_surface_minimize(&g_comp, sid, 1);
                     } else {
-                        (void)md_focus(&g_comp, sid);
+                        md_wm_set_focus(sid);
                         (void)md_surface_raise_to_top(&g_comp, sid);
                     }
                 }
@@ -2037,7 +2301,7 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
         if (md_window_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
                           &sid, &part)) {
             md_surface_t *s = md_surface_get(&g_comp, sid);
-            (void)md_focus(&g_comp, sid);
+            md_wm_set_focus(sid);
             (void)md_surface_raise_to_top(&g_comp, sid);
             if (part >= MD_HIT_RESIZE_E && part <= MD_HIT_RESIZE_NE) {
                 if (s) {
@@ -2090,67 +2354,183 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
         md_dispatch_input_client(&out);
 }
 
+static void md_poll_repeat(uint32_t now_ms)
+{
+    md_input_event_t key, text;
+    if (!g_repeat_active)
+        return;
+    if ((int32_t)(now_ms - g_repeat_next_ms) < 0)
+        return;
+    md_key_event_ex(&g_comp, g_repeat_code, g_repeat_mods, 1, 1,
+                    &key, &text);
+    md_dispatch_input_client(&key);
+    if (text.text_len)
+        md_dispatch_input_client(&text);
+    g_repeat_next_ms = now_ms + 35u;
+}
+
+static void md_cycle_focus(int forward)
+{
+    uint32_t i, n = g_comp.order_count;
+    uint32_t cur = md_focused(&g_comp);
+    int idx = -1;
+    for (i = 0; i < n; i++)
+        if (g_comp.order[i] == cur) { idx = (int)i; break; }
+    for (i = 1; i <= n; i++) {
+        int j = idx < 0 ? (forward ? (int)n - 1 : 0) :
+                (forward ? (int)((idx + i) % (int)n) :
+                           (int)((idx + (int)n - (int)i % (int)n) % (int)n));
+        md_surface_t *s = md_surface_get(&g_comp, g_comp.order[j]);
+        if (s && !s->minimized && s->visible &&
+            !(s->flags & MD_SURF_OVERRIDE_REDIRECT)) {
+            md_wm_set_focus(s->id);
+            (void)md_surface_raise_to_top(&g_comp, s->id);
+            return;
+        }
+    }
+}
+
 static void md_poll_input(void)
 {
     int n = delta_input_dev_count();
     int i;
+    md_set_input_time(&g_comp,
+                      (uint64_t)delta_uptime_ms() * 1000000ull);
     for (i = 0; i < n; i++) {
-        struct sys_input_event ev[8];
-        int got = delta_input_read((unsigned)i, ev, 8u);
-        int k;
-        for (k = 0; k < got; k++) {
-            md_input_event_t out;
-            if (ev[k].type == 1u) { /* EV_KEY */
-                uint32_t code = (uint32_t)ev[k].code;
-                if (code == 42u || code == 54u) { /* LEFTSHIFT/RIGHTSHIFT */
-                    if (ev[k].value != 0) g_input_mods |= 2u;
-                    else g_input_mods &= ~2u;
-                    continue;
-                }
-                if (code == 29u || code == 97u) { /* LEFTCTRL/RIGHTCTRL */
-                    if (ev[k].value != 0) g_input_mods |= 1u;
-                    else g_input_mods &= ~1u;
-                    continue;
-                }
-                if (code == 58u) { /* CAPSLOCK: toggle edge */
-                    if (ev[k].value != 0) g_input_mods ^= 4u;
-                    continue;
-                }
-                if ((int)ev[k].code >= 0x110 &&
-                    (int)ev[k].code <= 0x112) {
-                    uint32_t btn = (uint32_t)((int)ev[k].code - 0x110 + 1);
-                    md_wm_pointer_button(btn, ev[k].value != 0);
-                } else if (ev[k].value != 0) {
-                    md_key_event(&g_comp, ev[k].code, g_input_mods, &out);
+        for (;;) {
+            struct sys_input_event ev[32];
+            int got = delta_input_read((unsigned)i, ev, 32u);
+            int k;
+            if (got <= 0)
+                break;
+            g_perf_input_events += (uint32_t)got;
+            if (!g_perf_input_ts_us)
+                g_perf_input_ts_us = md_perf_now_us();
+            for (k = 0; k < got; k++) {
+                md_input_event_t out, text;
+                if (ev[k].type == 1u) { /* EV_KEY */
+                    uint32_t code = (uint32_t)ev[k].code;
+                    int val = ev[k].value;
+                    int down = val != 0;
+                    if (code >= 0x110u && code <= 0x112u) {
+                        uint32_t btn = code - 0x110u + 1u;
+                        if (val == 1 || val == 0)
+                            md_wm_pointer_button(btn, down);
+                        continue;
+                    }
+                    if (code == 0x14au) { /* BTN_TOUCH */
+                        if (val == 1 || val == 0)
+                            md_wm_pointer_button(1u, down);
+                        continue;
+                    }
+                    /* Ядро может присылать value=2; автоповтор делает сам
+                     * композитор по таймеру, поэтому не дублируем его. */
+                    if (val == 2)
+                        continue;
+                    if (code == 42u || code == 54u) {
+                        int was = (g_input_mods & MD_MOD_SHIFT) != 0u;
+                        if (down) {
+                            if (!was && (g_input_mods & MD_MOD_ALT))
+                                md_set_keyboard_layout(&g_comp,
+                                    g_comp.keyboard_layout == MD_KEY_LAYOUT_US ?
+                                    MD_KEY_LAYOUT_RU : MD_KEY_LAYOUT_US);
+                            g_input_mods |= MD_MOD_SHIFT;
+                        } else {
+                            g_input_mods &= ~MD_MOD_SHIFT;
+                        }
+                        continue;
+                    }
+                    if (code == 29u || code == 97u) {
+                        if (down) g_input_mods |= MD_MOD_CTRL;
+                        else g_input_mods &= ~MD_MOD_CTRL;
+                        continue;
+                    }
+                    if (code == 56u) {
+                        int was = (g_input_mods & MD_MOD_ALT) != 0u;
+                        if (down) {
+                            if (!was && (g_input_mods & MD_MOD_SHIFT))
+                                md_set_keyboard_layout(&g_comp,
+                                    g_comp.keyboard_layout == MD_KEY_LAYOUT_US ?
+                                    MD_KEY_LAYOUT_RU : MD_KEY_LAYOUT_US);
+                            g_input_mods |= MD_MOD_ALT;
+                        } else {
+                            g_input_mods &= ~MD_MOD_ALT;
+                        }
+                        continue;
+                    }
+                    if (code == 100u) { /* правый Alt -> AltGr */
+                        if (down) g_input_mods |= MD_MOD_ALTGR;
+                        else g_input_mods &= ~MD_MOD_ALTGR;
+                        continue;
+                    }
+                    if (code == 58u) {
+                        if (down) g_input_mods ^= MD_MOD_CAPS;
+                        continue;
+                    }
+                    if (down && (g_input_mods & MD_MOD_ALT) && code == 15u) {
+                        md_cycle_focus(!(g_input_mods & MD_MOD_SHIFT));
+                        continue;
+                    }
+                    if (down && (g_input_mods & MD_MOD_ALT) && code == 62u) {
+                        uint32_t f = md_focused(&g_comp);
+                        if (f)
+                            md_wm_send_event(f, MD_EVENT_CLOSE, 0, 0, 0, 0);
+                        continue;
+                    }
+                    if (code < 256u) {
+                        if (down) {
+                            g_key_down[code] = 1u;
+                            g_key_mods[code] = g_input_mods;
+                        } else {
+                            g_key_down[code] = 0u;
+                        }
+                    }
+                    md_key_event_ex(&g_comp, code, g_input_mods, down, 0,
+                                    &out, &text);
                     md_dispatch_input_client(&out);
+                    if (down && text.text_len)
+                        md_dispatch_input_client(&text);
+                    if (down) {
+                        g_repeat_active = 1;
+                        g_repeat_code = code;
+                        g_repeat_mods = g_input_mods;
+                        g_repeat_next_ms = delta_uptime_ms() + 450u;
+                    } else if (g_repeat_active &&
+                               g_repeat_code == code) {
+                        g_repeat_active = 0;
+                    }
+                } else if (ev[k].type == 2u) { /* EV_REL */
+                    int32_t x = g_comp.pointer_x;
+                    int32_t y = g_comp.pointer_y;
+                    if (ev[k].code == 0u)
+                        x += ev[k].value;
+                    else if (ev[k].code == 1u)
+                        y += ev[k].value;
+                    else if (ev[k].code == 8u) {
+                        md_pointer_wheel(&g_comp, ev[k].value, &out);
+                        md_dispatch_input_client(&out);
+                        continue;
+                    }
+                    if (x < 0) x = 0;
+                    if (y < 0) y = 0;
+                    if (g_comp.width && (uint32_t)x >= g_comp.width)
+                        x = (int32_t)g_comp.width - 1;
+                    if (g_comp.height && (uint32_t)y >= g_comp.height)
+                        y = (int32_t)g_comp.height - 1;
+                    md_wm_pointer_move(x, y);
+                } else if (ev[k].type == 3u) { /* EV_ABS */
+                    int32_t x = g_comp.pointer_x;
+                    int32_t y = g_comp.pointer_y;
+                    if (ev[k].code == 0u) x = ev[k].value;
+                    else if (ev[k].code == 1u) y = ev[k].value;
+                    if (x < 0) x = 0;
+                    if (y < 0) y = 0;
+                    if (g_comp.width && (uint32_t)x >= g_comp.width)
+                        x = (int32_t)g_comp.width - 1;
+                    if (g_comp.height && (uint32_t)y >= g_comp.height)
+                        y = (int32_t)g_comp.height - 1;
+                    md_wm_pointer_move_abs(x, y);
                 }
-            } else if (ev[k].type == 2u) { /* EV_REL */
-                int32_t x = g_comp.pointer_x;
-                int32_t y = g_comp.pointer_y;
-                if (ev[k].code == 0u)
-                    x += ev[k].value;
-                else if (ev[k].code == 1u)
-                    y += ev[k].value;
-                else if (ev[k].code == 8u) {
-                    md_pointer_wheel(&g_comp, ev[k].value, &out);
-                    md_dispatch_input_client(&out);
-                    continue;
-                }
-                if (x < 0) x = 0;
-                if (y < 0) y = 0;
-                if (g_comp.width && (uint32_t)x >= g_comp.width)
-                    x = (int32_t)g_comp.width - 1;
-                if (g_comp.height && (uint32_t)y >= g_comp.height)
-                    y = (int32_t)g_comp.height - 1;
-                md_wm_pointer_move(x, y);
-            } else if (ev[k].type == 3u) { /* EV_ABS */
-                int32_t x = g_comp.pointer_x;
-                int32_t y = g_comp.pointer_y;
-                if (ev[k].code == 0u)
-                    x = ev[k].value;
-                else if (ev[k].code == 1u)
-                    y = ev[k].value;
-                md_wm_pointer_move(x, y);
             }
         }
     }
@@ -2160,13 +2540,18 @@ static void md_poll_ipc(void)
 {
     md_ipc_msg_t req;
     int guard = 0;
-    while (guard++ < 8) {
+    uint64_t t0;
+    g_perf_ipc_calls++;
+    while (guard++ < 128) {
         int32_t sender = 0;
         if (md_ipc_recv_msg_from(MD_IPC_REQ_TYPE, &req, &sender) != 0)
             break;
         if (req.kind != MD_IPC_KIND_REQ || sender <= 0)
             continue;
+        t0 = md_perf_now_us();
         md_ipc_handle(&req, sender);
+        g_perf_ipc_us += (uint32_t)(md_perf_now_us() - t0);
+        g_perf_ipc_msgs++;
     }
 }
 
@@ -2276,12 +2661,13 @@ int delta_main(unsigned drive)
             md_log_ready(mode_name, 0u, 0u, g_comp.width, g_comp.height);
         }
         md_set_generation(&g_comp, md_new_generation());
+        vga_cursor_set_visibility(0);
+        md_perf_calibrate();
         (void)delta_ipc_watch_exit(1);
         md_write_pid_file();
     }
 
     {
-    uint32_t last_mode_ms = 0;
     uint32_t last_acquire_ms = 0;
     for (;;) {
         uint32_t now_ms = delta_uptime_ms();
@@ -2300,28 +2686,102 @@ int delta_main(unsigned drive)
                     md_init(&g_comp, aw, ah, ap, af, g_fb_map);
                     md_set_generation(&g_comp, saved_gen ? saved_gen :
                                        md_new_generation());
+                    md_wm_load_theme();
                 }
                 md_log_ready("acquire", g_lease_gen, 1u, aw, ah);
             }
         }
         if (g_drm_active) {
-            if (now_ms - last_mode_ms >= 250u) {
-                struct sys_drm_info cur;
-                last_mode_ms = now_ms;
-                if (delta_drm_info(0, &cur) == 1 && cur.width && cur.height &&
-                    (cur.width != g_comp.width || cur.height != g_comp.height))
-                    (void)md_server_apply_mode(cur.width, cur.height, 0);
+            struct sys_driver_event dev;
+            while (delta_drv_event_poll(&dev)) {
+                if (dev.type == DRIVER_EVENT_OUTPUT_CHANGED) {
+                    struct sys_drm_info cur;
+                    if (delta_drm_info(0, &cur) == 1 && cur.width &&
+                        cur.height &&
+                        (cur.width != g_comp.width ||
+                         cur.height != g_comp.height))
+                        (void)md_server_apply_mode(cur.width, cur.height, 0);
+                }
             }
             if (now_ms - g_taskbar_last_ms >= 1000u) {
                 g_taskbar_last_ms = now_ms;
                 md_wm_update_taskbar();
             }
             md_poll_input();
-            if (md_server_present())
-                md_notify_frame_done();
+            md_poll_repeat(now_ms);
+            if (g_need_present || now_ms - g_last_present_ms >= 16u) {
+                g_need_present = 0;
+                g_last_present_ms = now_ms;
+                if (md_server_present())
+                    md_notify_frame_done();
+            }
         }
-        delta_sleep(2);
-        delta_yield();
+        if (now_ms - g_perf_last_report_ms >= 1000u) {
+            char line[512];
+            unsigned pos = 0;
+            uint32_t df = g_comp.composed_frames - g_perf_win_frames;
+            g_perf_last_report_ms = now_ms;
+            g_perf_win_frames = g_comp.composed_frames;
+            md_put_str(line, &pos, sizeof(line),
+                       "METEORIT_PERF op=meteoritd frames=");
+            md_put_uint(line, &pos, sizeof(line), g_comp.composed_frames);
+            md_put_str(line, &pos, sizeof(line), " fps=");
+            md_put_uint(line, &pos, sizeof(line), df);
+            md_put_str(line, &pos, sizeof(line), " damage=");
+            md_put_uint(line, &pos, sizeof(line), g_comp.damage_count);
+            md_put_str(line, &pos, sizeof(line), " damage_rects=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_damage_rects);
+            md_put_str(line, &pos, sizeof(line), " damage_pixels=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_damage_pixels);
+            md_put_str(line, &pos, sizeof(line), " ipc=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_ipc_calls);
+            md_put_str(line, &pos, sizeof(line), " ipc_msgs=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_ipc_msgs);
+            md_put_str(line, &pos, sizeof(line), " ipc_us=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_ipc_us);
+            md_put_str(line, &pos, sizeof(line), " apply_us=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_apply_us);
+            md_put_str(line, &pos, sizeof(line), " compose_us=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_compose_us);
+            md_put_str(line, &pos, sizeof(line), " flip_us=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_flip_us);
+            md_put_str(line, &pos, sizeof(line), " copy_us=0 wait_us=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_wait_us);
+            md_put_str(line, &pos, sizeof(line), " input=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_input_events);
+            md_put_str(line, &pos, sizeof(line), " input_lat_us=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_lat_us);
+            md_put_str(line, &pos, sizeof(line), " input_lat_n=");
+            md_put_uint(line, &pos, sizeof(line), g_perf_lat_count);
+            md_put_str(line, &pos, sizeof(line), " dropped_commits=");
+            md_put_uint(line, &pos, sizeof(line), g_comp.dropped_commits);
+            md_put_str(line, &pos, sizeof(line), " dropped_events=");
+            md_put_uint(line, &pos, sizeof(line), g_comp.dropped_events);
+            md_put_str(line, &pos, sizeof(line), "\n");
+            delta_serial_print(line);
+            g_perf_ipc_msgs = 0u;
+            g_perf_ipc_us = 0u;
+            g_perf_apply_us = 0u;
+            g_perf_apply_calls = 0u;
+            g_perf_compose_us = 0u;
+            g_perf_compose_calls = 0u;
+            g_perf_flip_us = 0u;
+            g_perf_flip_calls = 0u;
+            g_perf_wait_us = 0u;
+            g_perf_wait_calls = 0u;
+            g_perf_damage_rects = 0u;
+            g_perf_damage_pixels = 0u;
+            g_perf_lat_us = 0u;
+            g_perf_lat_count = 0u;
+            g_perf_input_events = 0u;
+            g_perf_ipc_calls = 0u;
+        }
+        if (!g_need_present) {
+            uint64_t wt0 = md_perf_now_us();
+            (void)delta_ipc_wait(0u, g_drm_active ? 1u : 50u);
+            g_perf_wait_us += (uint32_t)(md_perf_now_us() - wt0);
+            g_perf_wait_calls++;
+        }
     }
     }
     return 0;

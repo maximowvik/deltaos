@@ -418,7 +418,18 @@ struct sys_screen_snapshot {
 #define INPUT_DEV_NAME_MAX           24u
 #define INPUT_DEV_PATH_MAX           28u
 
-#define DRM_MAX_FBS                  8u
+/* Canonical pixel formats (8.3.2): explicit memory byte order, little-endian.
+ * Values 0/1 stay compatible with FB_FORMAT_BGR/RGB and MD_FMT_RGB/BGR. */
+#define DELTA_FMT_XRGB8888_LE        0u /* bytes B,G,R,X; 32-bit word 0x00RRGGBB */
+#define DELTA_FMT_XBGR8888_LE        1u /* bytes R,G,B,X; 32-bit word 0x00BBGGRR */
+#define DELTA_FMT_ARGB8888_LE        2u /* bytes B,G,R,A; 32-bit word 0xAARRGGBB */
+#define DELTA_FMT_RGB565_LE          3u /* 16-bit LE (R<<11)|(G<<5)|B; 2 bytes/px */
+#define DELTA_PIXEL_FORMAT_XRGB8888_LE DELTA_FMT_XRGB8888_LE
+#define DELTA_PIXEL_FORMAT_XBGR8888_LE DELTA_FMT_XBGR8888_LE
+#define DELTA_PIXEL_FORMAT_ARGB8888_LE DELTA_FMT_ARGB8888_LE
+#define DELTA_PIXEL_FORMAT_RGB565_LE   DELTA_FMT_RGB565_LE
+
+#define DRM_MAX_FBS                  16u
 #define DRM_WIN_MAX                  (DRM_MAX_FBS - 1u)
 #define DRM_WIN_TITLE_MAX            32u
 #define DRM_WIN_F_DECORATED          1u
@@ -448,6 +459,14 @@ struct sys_screen_snapshot {
 #define DRM_CAP_FENCE                16u
 #define DRM_FB_SCANOUT               1u
 #define DRM_FB_ACTIVE                2u
+#define DRM_FB_CURSOR                4u
+#define DRM_FB_RENDER                8u
+#define DRM_FB_SHAREABLE             16u
+
+/* Домены размещения/использования BO (8.3.2). */
+#define DELTA_BO_DOMAIN_CPU          1u
+#define DELTA_BO_DOMAIN_GPU          2u
+#define DELTA_BO_DOMAIN_DISPLAY      4u
 
 #define DRM_LEASE_OWNER_MAX          32u
 #define DRM_LEASE_FLAG_STRICT        1u
@@ -461,6 +480,7 @@ struct sys_screen_snapshot {
 #define DRIVER_EVENT_LEASE_REVOKE    7u
 #define DRIVER_EVENT_FRAME_DONE      8u
 #define DRIVER_EVENT_FALLBACK        9u
+#define DRIVER_EVENT_OUTPUT_CHANGED  10u
 
 #define LCOMPAT_MODULE_MAX           20u
 #define LCOMPAT_NAME_MAX             32u
@@ -762,6 +782,7 @@ struct sys_drm_info {
     uint32_t caps;
     char name[16];
     char driver[16];
+    uint32_t pool_generation;
 };
 
 struct sys_drm_mode {
@@ -801,6 +822,9 @@ struct sys_drm_fb_info {
     uint32_t phys_hi;
     uint32_t owner;
     uint32_t flags;
+    uint32_t generation;
+    uint32_t domain;
+    uint32_t refcount;
 };
 
 /* Window/compositor request: content source is a sub-rect of fb_id
@@ -833,6 +857,7 @@ struct sys_drm_fence_info {
     uint32_t seq;
     int32_t owner_pid;
     uint32_t reserved;
+    uint32_t signaled_seq;
 };
 
 struct sys_driver_event {

@@ -9,12 +9,15 @@
 #include "sched.h"
 #include "timer.h"
 
+extern void sys_sleep_idle_ms(uint32_t ms);
+
 typedef struct drm_fence_slot {
     int used;
     uint32_t id;
     uint32_t seq;
     uint32_t generation;
     uint32_t signaled;
+    uint32_t signaled_seq;
     int32_t owner_pid;
     uint32_t created_ticks;
 } drm_fence_slot_t;
@@ -32,6 +35,7 @@ void drm_fence_init(void)
         g_fences[i].seq = 0;
         g_fences[i].generation = 0;
         g_fences[i].signaled = 0;
+        g_fences[i].signaled_seq = 0;
         g_fences[i].owner_pid = 0;
         g_fences[i].created_ticks = 0;
     }
@@ -82,6 +86,7 @@ uint32_t drm_fence_create(int pid, uint32_t generation)
         g_fence_seq = 1u;
     slot->generation = generation;
     slot->signaled = 0;
+    slot->signaled_seq = 0;
     slot->owner_pid = pid;
     slot->created_ticks = timer_get_ticks();
     return slot->id;
@@ -94,6 +99,7 @@ int drm_fence_signal(uint32_t id, uint32_t generation)
     if (!f || f->generation != generation)
         return -1;
     f->signaled = 1u;
+    f->signaled_seq = f->seq;
     return 0;
 }
 
@@ -113,7 +119,7 @@ int drm_fence_wait(uint32_t id, uint32_t generation, uint32_t timeout_ms)
             drm_lease_trace("fence_timeout", f->owner_pid, (int)f->id);
             return -1;
         }
-        sched_yield();
+        sys_sleep_idle_ms(1);
         if (f->generation != generation)
             return -1;
     }
@@ -132,6 +138,7 @@ int drm_fence_info(uint32_t id, struct sys_drm_fence_info *out)
     out->seq = f->seq;
     out->owner_pid = f->owner_pid;
     out->reserved = 0;
+    out->signaled_seq = f->signaled_seq;
     return 1;
 }
 

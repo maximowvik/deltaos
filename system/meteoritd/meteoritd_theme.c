@@ -147,6 +147,36 @@ static int th_uint(const char *v, uint32_t len, uint32_t *out)
     return 1;
 }
 
+static int th_eq(const char *a, uint32_t nlen, const char *lit)
+{
+    uint32_t i = 0;
+    while (lit[i]) {
+        if (i >= nlen || a[i] != lit[i])
+            return 0;
+        i++;
+    }
+    return i == nlen;
+}
+
+static int th_string(const char *v, uint32_t len, char *out, uint32_t cap)
+{
+    uint32_t i = 0, j = 0, n = len;
+    while (i < n && th_is_space(v[i])) i++;
+    while (n > i && th_is_space(v[n - 1])) n--;
+    if (n >= i + 2u &&
+        ((v[i] == '"' && v[n - 1] == '"') ||
+         (v[i] == '\'' && v[n - 1] == '\''))) {
+        i++;
+        n--;
+    }
+    if (!out || cap < 2u)
+        return 0;
+    while (i < n && j + 1u < cap)
+        out[j++] = v[i++];
+    out[j] = 0;
+    return j > 0u;
+}
+
 static void th_apply_color(const char *name, uint32_t nlen, const char *v,
                            uint32_t vlen, md_theme_t *t, int *applied)
 {
@@ -185,6 +215,20 @@ static void th_apply_color(const char *name, uint32_t nlen, const char *v,
         dst = &t->button_shadow;
     else if (nlen == 13 && th_ncmp(name + 2, "button-dark", 11) == 0)
         dst = &t->button_dark;
+    else if (th_eq(name, nlen, "--button-border"))
+        dst = &t->button_border;
+    else if (th_eq(name, nlen, "--button-hover-bg"))
+        dst = &t->button_hover_bg;
+    else if (th_eq(name, nlen, "--button-hover-fg"))
+        dst = &t->button_hover_fg;
+    else if (th_eq(name, nlen, "--button-hover-border"))
+        dst = &t->button_hover_border;
+    else if (th_eq(name, nlen, "--button-active-bg"))
+        dst = &t->button_active_bg;
+    else if (th_eq(name, nlen, "--button-active-fg"))
+        dst = &t->button_active_fg;
+    else if (th_eq(name, nlen, "--button-active-border"))
+        dst = &t->button_active_border;
     else if (nlen == 12 && th_ncmp(name + 2, "taskbar-bg", 10) == 0)
         dst = &t->taskbar_bg;
     else if (nlen == 12 && th_ncmp(name + 2, "taskbar-fg", 10) == 0)
@@ -212,6 +256,12 @@ static int th_apply_prop(const char *name, uint32_t nlen, const char *v,
     int applied = 0;
     if (nlen < 3 || name[0] != '-' || name[1] != '-')
         return 0;
+    if (th_eq(name, nlen, "--font-family")) {
+        if (th_string(v, vlen, t->font_family,
+                      (uint32_t)sizeof(t->font_family)))
+            return 1;
+        return 0;
+    }
     th_apply_color(name, nlen, v, vlen, t, &applied);
     if (applied)
         return 1;
@@ -225,6 +275,24 @@ static int th_apply_prop(const char *name, uint32_t nlen, const char *v,
         num = &t->button_w;
     else if (nlen == 10 && th_ncmp(name + 2, "button-h", 8) == 0)
         num = &t->button_h;
+    else if (th_eq(name, nlen, "--title-font-size"))
+        num = &t->title_font_px;
+    else if (th_eq(name, nlen, "--button-font-size"))
+        num = &t->button_font_px;
+    else if (th_eq(name, nlen, "--taskbar-font-size"))
+        num = &t->taskbar_font_px;
+    else if (th_eq(name, nlen, "--title-pad"))
+        num = &t->title_pad;
+    else if (th_eq(name, nlen, "--button-pad"))
+        num = &t->button_pad;
+    else if (th_eq(name, nlen, "--button-gap"))
+        num = &t->button_gap;
+    else if (th_eq(name, nlen, "--taskbar-pad"))
+        num = &t->taskbar_pad;
+    else if (th_eq(name, nlen, "--taskbar-gap"))
+        num = &t->taskbar_gap;
+    else if (th_eq(name, nlen, "--taskbar-start-w"))
+        num = &t->taskbar_start_w;
     if (!num || !th_uint(v, vlen, &n))
         return 0;
     if (n < 1u) n = 1u;

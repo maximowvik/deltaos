@@ -334,15 +334,15 @@ static void x_poll_events(Display *d)
                 }
             }
         } else if (ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
-            xe.type = (ev.buttons & 1u) ? ButtonPress : ButtonRelease;
+            xe.type = ev.pressed ? ButtonPress : ButtonRelease;
             xe.xbutton.window = 1;
             xe.xbutton.display = d;
             xe.xbutton.x = ev.x; xe.xbutton.y = ev.y;
             xe.xbutton.x_root = ev.x; xe.xbutton.y_root = ev.y;
-            xe.xbutton.button = (ev.buttons & 1u) ? 1u : 1u;
+            xe.xbutton.button = (unsigned)(ev.button > 0 ? ev.button : 1);
             xe.xbutton.state = ev.buttons;
             xq_push(d, &xe);
-        } else if (ev.type == METEORIT_EVENT_KEY) {
+        } else if (ev.type == METEORIT_EVENT_KEY && ev.pressed) {
             xe.type = KeyPress;
             xe.xkey.display = d;
             xe.xkey.window = 1;

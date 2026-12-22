@@ -48,10 +48,17 @@
 #define MCL_INPUT_REL   2u
 #define MCL_INPUT_ABS   3u
 #define MCL_INPUT_WHEEL 4u
+#define MCL_INPUT_BUTTON 5u
+#define MCL_INPUT_TEXT  6u
 #define MCL_EVENT_SURFACE_LOST 0x0101u
 #define MCL_EVENT_FRAME_DONE   0x0102u
 #define MCL_EVENT_CLOSE        0x0103u
 #define MCL_EVENT_CONFIGURE    0x0104u
+#define MCL_EVENT_FOCUS_IN     0x0105u
+#define MCL_EVENT_FOCUS_OUT    0x0106u
+#define MCL_EVENT_POINTER_ENTER 0x0107u
+#define MCL_EVENT_POINTER_LEAVE 0x0108u
+#define MCL_EVENT_PROPERTY_NOTIFY 0x0109u
 
 #define MCL_OK              0
 #define MCL_ERR_BUS        -1
@@ -86,6 +93,7 @@ typedef struct mcl_event {
     uint32_t fence;
     uint64_t present_ts_ns;
     uint32_t refresh_period_ns;
+    uint64_t ts_ns;
 } mcl_event_t;
 
 unsigned mcl_encode(const mcl_msg_t *m, void *buf, unsigned cap);

@@ -52,6 +52,19 @@ extern "C" {
 #define METEORIT_EVENT_FRAME_DONE   6u
 #define METEORIT_EVENT_CLOSE        7u
 #define METEORIT_EVENT_CONFIGURE    8u
+#define METEORIT_EVENT_FOCUS_IN     9u
+#define METEORIT_EVENT_FOCUS_OUT    10u
+#define METEORIT_EVENT_POINTER_ENTER 11u
+#define METEORIT_EVENT_POINTER_LEAVE 12u
+#define METEORIT_EVENT_PROPERTY_NOTIFY 13u
+#define METEORIT_EVENT_TEXT         14u
+
+/* Модификаторы клавиатуры (совпадают с внутренними MD_MOD_*). */
+#define METEORIT_MOD_CTRL   1u
+#define METEORIT_MOD_SHIFT  2u
+#define METEORIT_MOD_CAPS   4u
+#define METEORIT_MOD_ALT    8u
+#define METEORIT_MOD_ALTGR  16u
 
 typedef struct meteorit_display MeteoritDisplay;
 typedef struct meteorit_window MeteoritWindow;
@@ -98,9 +111,9 @@ typedef struct meteorit_window_desc {
 
 typedef struct meteorit_event {
     unsigned type;
-    int key;               /* METEORIT_EVENT_KEY: код клавиши */
-    unsigned mods;         /* METEORIT_EVENT_KEY: MOD_CTRL|MOD_SHIFT|MOD_CAPS */
-    int x, y;              /* METEORIT_EVENT_MOUSE_* / CONFIGURE origin */
+    int key;               /* METEORIT_EVENT_KEY: аппаратный код клавиши (evdev) */
+    unsigned mods;         /* METEORIT_MOD_* для KEY/TEXT */
+    int x, y;              /* MOUSE_*: локальные координаты; CONFIGURE: origin */
     unsigned width, height;/* METEORIT_EVENT_CONFIGURE size */
     unsigned buttons;
     int wheel;             /* METEORIT_EVENT_MOUSE_WHEEL */
@@ -111,6 +124,16 @@ typedef struct meteorit_event {
     uint64_t present_ts_ns;/* METEORIT_EVENT_FRAME_DONE */
     uint32_t refresh_period_ns; /* METEORIT_EVENT_FRAME_DONE */
     uint32_t fence;        /* METEORIT_EVENT_FRAME_DONE */
+    /* 8.4: расширенный ввод/фокус/свойства. */
+    unsigned pressed;      /* KEY/BUTTON: 1 нажатие, 0 отпускание */
+    unsigned repeat;       /* KEY: автоповтор */
+    int button;            /* MOUSE_BUTTON: номер кнопки (1..) */
+    int rel_dx, rel_dy;    /* MOUSE_MOVE: относительная дельта */
+    uint32_t codepoint;    /* TEXT: Unicode codepoint */
+    unsigned text_len;     /* TEXT: длина UTF-8 в text[] */
+    char text[4];          /* TEXT: UTF-8 (без завершающего нуля) */
+    uint32_t property;     /* PROPERTY_NOTIFY: код свойства */
+    uint64_t ts_ns;        /* мононотонная метка времени события */
 } MeteoritEvent;
 
 typedef struct MeteoritCompositorStats {

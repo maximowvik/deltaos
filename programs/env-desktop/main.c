@@ -267,7 +267,9 @@ int delta_main(unsigned drive)
         MeteoritEvent ev;
         while (meteorit_poll_event(&ev)) {
             if (ev.type == METEORIT_EVENT_CLOSE ||
-                (ev.type == METEORIT_EVENT_KEY && ev.key == 27))
+                (ev.type == METEORIT_EVENT_KEY && ev.pressed &&
+                 (ev.key == 1 || ev.key == 27)) ||
+                (ev.type == METEORIT_EVENT_TEXT && ev.codepoint == 27u))
                 running = 0;
         }
         delta_sleep_idle(10);

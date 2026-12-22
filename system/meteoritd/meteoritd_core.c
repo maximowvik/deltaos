@@ -34,6 +34,13 @@ void md_theme_init(md_theme_t *t)
     t->button_light = 0x00FFFFFFu;
     t->button_shadow = 0x00808080u;
     t->button_dark = 0x00000000u;
+    t->button_border = 0x00000000u;
+    t->button_hover_bg = 0x00D6D6D6u;
+    t->button_hover_fg = 0x00000000u;
+    t->button_hover_border = 0x00008080u;
+    t->button_active_bg = 0x00808080u;
+    t->button_active_fg = 0x00FFFFFFu;
+    t->button_active_border = 0x00000000u;
     t->taskbar_bg = 0x00C0C0C0u;
     t->taskbar_fg = 0x00000000u;
     t->taskbar_button_bg = 0x00C0C0C0u;
@@ -46,6 +53,17 @@ void md_theme_init(md_theme_t *t)
     t->taskbar_h = 28u;
     t->button_w = 22u;
     t->button_h = 20u;
+    t->title_font_px = 12u;
+    t->button_font_px = 11u;
+    t->taskbar_font_px = 11u;
+    t->title_pad = 4u;
+    t->button_pad = 4u;
+    t->button_gap = 2u;
+    t->taskbar_pad = 8u;
+    t->taskbar_gap = 4u;
+    t->taskbar_start_w = 76u;
+    md_copy_str(t->font_family, (uint32_t)sizeof(t->font_family),
+                "OpenSans-Regular.ttf");
 }
 
 void md_set_theme(md_compositor_t *c, const md_theme_t *t)
@@ -252,7 +270,8 @@ void md_surface_outer_rect(const md_compositor_t *c, const md_surface_t *s,
         return;
     *out = md_surface_rect(s);
     if (!c || !s || !(s->flags & MD_SURF_DECORATED) ||
-        (s->flags & MD_SURF_FULLSCREEN))
+        (s->flags & (MD_SURF_FULLSCREEN | MD_SURF_POPUP |
+                     MD_SURF_MENU | MD_SURF_OVERRIDE_REDIRECT)))
         return;
     out->x -= (int32_t)c->theme.border_w;
     out->y -= (int32_t)(c->theme.titlebar_h + c->theme.title_gap);
@@ -302,6 +321,10 @@ void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
     c->font_px = 12u;
     md_theme_init(&c->theme);
     md_cursor_init(&c->cursor);
+    c->keyboard_layout = MD_KEY_LAYOUT_US;
+    c->input_ts_ns = 0;
+    c->keyboard_grab = 0;
+    c->pointer_grab = 0;
     c->cursor.visible = 0;
     if (width && height) {
         c->pointer_x = (int32_t)(width / 2u);
@@ -605,13 +628,96 @@ void md_cursor_set_position(md_compositor_t *c, int32_t x, int32_t y)
     }
 }
 
+static void md_cursor_load_shape(md_cursor_t *cur, uint32_t shape)
+{
+    uint32_t y, x;
+    if (!cur)
+        return;
+    cur->has_pixels = 0;
+    md_zero(cur->pixels, (uint32_t)sizeof(cur->pixels));
+    if (shape >= MD_CURSOR_COUNT)
+        shape = MD_CURSOR_ARROW;
+    cur->shape = shape;
+    if (shape == MD_CURSOR_ARROW) {
+        cur->width = 16u;
+        cur->height = 20u;
+        cur->hot_x = 0;
+        cur->hot_y = 0;
+        md_zero(cur->bitmap, (uint32_t)sizeof(cur->bitmap));
+        {
+            static const char *const rows[20] = {
+                "X               ", "XX              ",
+                "X.X             ", "X..X            ",
+                "X...X           ", "X....X          ",
+                "X.....X         ", "X......X        ",
+                "X.......X       ", "X........X      ",
+                "X.........X     ", "X..........X    ",
+                "X...........X   ", "X............X  ",
+                "X.....XXXXXXX   ", "X..X..X         ",
+                "X.X X..X        ", "XX  X..X        ",
+                "X    X..X       ", "     XXXX       "
+            };
+            for (y = 0; y < 20u; y++)
+                for (x = 0; x < 16u; x++)
+                    cur->bitmap[y][x] = (rows[y][x] == 'X') ? 1u :
+                                        (rows[y][x] == '.') ? 2u : 0u;
+        }
+        return;
+    }
+    cur->width = 16u;
+    cur->height = 20u;
+    cur->hot_x = 8;
+    cur->hot_y = 10;
+    md_zero(cur->bitmap, (uint32_t)sizeof(cur->bitmap));
+    if (shape == MD_CURSOR_TEXT) {
+        for (y = 3u; y < 15u; y++) {
+            cur->bitmap[y][7] = 1u;
+            cur->bitmap[y][8] = 1u;
+        }
+        for (x = 5u; x < 11u; x++) {
+            cur->bitmap[2][x] = 1u;
+            cur->bitmap[15][x] = 1u;
+        }
+        cur->hot_x = 8;
+        cur->hot_y = 9;
+    } else if (shape == MD_CURSOR_CROSS || shape == MD_CURSOR_MOVE) {
+        for (y = 2u; y < 18u; y++) cur->bitmap[y][8] = 1u;
+        for (x = 2u; x < 14u; x++) cur->bitmap[10][x] = 1u;
+        cur->hot_x = 8;
+        cur->hot_y = 10;
+    } else if (shape == MD_CURSOR_HAND) {
+        for (y = 6u; y < 17u; y++) {
+            cur->bitmap[y][6] = 1u;
+            cur->bitmap[y][8] = 1u;
+            cur->bitmap[y][10] = 1u;
+        }
+        for (x = 5u; x < 12u; x++) cur->bitmap[16][x] = 1u;
+        cur->hot_x = 8;
+        cur->hot_y = 4;
+    } else {
+        for (y = 4u; y < 16u; y++)
+            for (x = 5u; x < 11u; x++)
+                cur->bitmap[y][x] = (((x + y) & 1u) == 0u) ? 1u : 2u;
+        cur->hot_x = 8;
+        cur->hot_y = 10;
+    }
+}
+
 void md_cursor_set_shape(md_compositor_t *c, uint32_t shape)
 {
+    md_rect_t r;
     if (!c)
         return;
-    c->cursor.shape = shape;
+    if (shape >= MD_CURSOR_COUNT)
+        shape = MD_CURSOR_ARROW;
     if (c->cursor.visible) {
-        md_rect_t r;
+        md_cursor_rect(&c->cursor, &r);
+        md_damage_add(c, r);
+    }
+    md_cursor_load_shape(&c->cursor, shape);
+    c->cursor.x = c->pointer_x - c->cursor.hot_x;
+    c->cursor.y = c->pointer_y - c->cursor.hot_y;
+    if (c->cursor.visible) {
         md_cursor_rect(&c->cursor, &r);
         md_damage_add(c, r);
     }
@@ -661,8 +767,7 @@ int md_surface_create(md_compositor_t *c, int32_t owner_pid,
     md_surface_t *s = 0;
     if (!c || !id_out || owner_pid <= 0 || width == 0u || height == 0u ||
         width > 8192u || height > 4320u || format > MD_FMT_ARGB ||
-        (flags & ~(MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN |
-                   MD_SURF_DECORATED)))
+        (flags & ~MD_SURF_ALL_FLAGS))
         return MD_ERR_INVALID;
     {
         uint32_t owned = 0;
@@ -1052,11 +1157,12 @@ static void md_title_button_rects(const md_compositor_t *c,
     int32_t ty = s->y - (int32_t)(c->theme.titlebar_h + c->theme.title_gap) + (int32_t)c->theme.border_w;
     int32_t bw = (int32_t)c->theme.button_w;
     int32_t bh = (int32_t)c->theme.button_h;
+    int32_t gap = (int32_t)(c->theme.button_gap ? c->theme.button_gap : 2u);
     int32_t by = ty + ((int32_t)c->theme.titlebar_h - (int32_t)c->theme.border_w - bh) / 2;
     int32_t right = tx + (int32_t)s->width - 2 + (int32_t)c->theme.border_w;
     close_r->x = right - bw; close_r->y = by; close_r->w = (uint32_t)bw; close_r->h = (uint32_t)bh;
-    max_r->x = close_r->x - 2 - bw; max_r->y = by; max_r->w = (uint32_t)bw; max_r->h = (uint32_t)bh;
-    min_r->x = max_r->x - 2 - bw; min_r->y = by; min_r->w = (uint32_t)bw; min_r->h = (uint32_t)bh;
+    max_r->x = close_r->x - gap - bw; max_r->y = by; max_r->w = (uint32_t)bw; max_r->h = (uint32_t)bh;
+    min_r->x = max_r->x - gap - bw; min_r->y = by; min_r->w = (uint32_t)bw; min_r->h = (uint32_t)bh;
 }
 
 static int md_rect_contains(const md_rect_t *r, int32_t x, int32_t y)
@@ -1076,7 +1182,7 @@ int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
     if (!c)
         return 0;
     if (c->shell_ui && c->height && c->theme.taskbar_h &&
-        (uint32_t)y >= c->height - c->theme.taskbar_h)
+        y >= 0 && (uint32_t)y >= c->height - c->theme.taskbar_h)
         return 0;
     for (i = (int)c->order_count - 1; i >= 0; i--) {
         const md_surface_t *s = md_surface_find_const(c, c->order[i]);
@@ -1164,13 +1270,28 @@ static uint32_t md_taskbar_window_count(const md_compositor_t *c)
     return n;
 }
 
+static int md_taskbar_start_rect(const md_compositor_t *c, md_rect_t *out)
+{
+    int32_t inset;
+    if (!c || !out || !c->theme.taskbar_h)
+        return 0;
+    inset = (int32_t)(c->theme.taskbar_gap ? c->theme.taskbar_gap : 4u);
+    out->x = 2;
+    out->y = (int32_t)c->height - (int32_t)c->theme.taskbar_h + inset;
+    out->w = c->theme.taskbar_start_w ? c->theme.taskbar_start_w : 76u;
+    out->h = c->theme.taskbar_h > (uint32_t)(inset * 2) ?
+             c->theme.taskbar_h - (uint32_t)(inset * 2) : 1u;
+    return 1;
+}
+
 static int md_taskbar_item_rect(const md_compositor_t *c, uint32_t id,
                                 md_rect_t *out)
 {
     uint32_t i, idx = 0, total;
-    md_rect_t r;
+    md_rect_t r, sr;
+    int32_t start_w, gap, tray_w, avail, bw;
     if (!c || !out || !c->shell_ui || !c->width || !c->height ||
-        !c->theme.taskbar_h)
+        !c->theme.taskbar_h || !md_taskbar_start_rect(c, &sr))
         return 0;
     total = md_taskbar_window_count(c);
     if (!total)
@@ -1185,22 +1306,22 @@ static int md_taskbar_item_rect(const md_compositor_t *c, uint32_t id,
     }
     if (i >= MD_MAX_SURFACES)
         return 0;
-    {
-        int32_t start_w = 64;
-        int32_t tray_w = c->taskbar_text[0] ? 150 : 8;
-        int32_t avail = (int32_t)c->width - start_w - tray_w;
-        int32_t bw;
-        if (avail < 48)
-            avail = 48;
-        bw = avail / (int32_t)total;
-        if (bw > 132) bw = 132;
-        if (bw < 44) bw = 44;
-        r.x = start_w + (int32_t)idx * bw;
-        r.y = (int32_t)c->height - (int32_t)c->theme.taskbar_h + 3;
-        r.w = (uint32_t)bw;
-        r.h = c->theme.taskbar_h > 6 ? c->theme.taskbar_h - 6 : c->theme.taskbar_h;
-        *out = r;
-    }
+    gap = (int32_t)(c->theme.taskbar_gap ? c->theme.taskbar_gap : 4u);
+    start_w = sr.x + (int32_t)sr.w + gap;
+    tray_w = c->taskbar_text[0] ? 170 : 8;
+    avail = (int32_t)c->width - start_w - tray_w;
+    if (avail < 56)
+        avail = 56;
+    bw = avail / (int32_t)total;
+    if (bw > 160) bw = 160;
+    if (bw < 56) bw = 56;
+    r.x = start_w + (int32_t)idx * (bw + gap);
+    if (r.x + bw > (int32_t)c->width - tray_w)
+        r.x = (int32_t)c->width - tray_w - bw;
+    r.y = sr.y;
+    r.w = (uint32_t)bw;
+    r.h = sr.h;
+    *out = r;
     return 1;
 }
 
@@ -1216,9 +1337,12 @@ int md_taskbar_hit(const md_compositor_t *c, int32_t x, int32_t y,
     if ((uint32_t)y < c->height - c->theme.taskbar_h || y < 0 ||
         (uint32_t)x >= c->width)
         return 0;
-    if (x >= 2 && x < 2 + 60) {
-        if (kind) *kind = MD_TASKBAR_START;
-        return 1;
+    {
+        md_rect_t sr;
+        if (md_taskbar_start_rect(c, &sr) && md_rect_contains(&sr, x, y)) {
+            if (kind) *kind = MD_TASKBAR_START;
+            return 1;
+        }
     }
     for (i = 0; i < MD_MAX_SURFACES; i++) {
         const md_surface_t *s = &c->surfaces[i];
@@ -1675,19 +1799,21 @@ static uint32_t md_utf8_next(const char **pp)
 
 static unsigned char md_glyph_rgb[128 * 128 * 3];
 
-static int32_t md_font_h(const md_compositor_t *c)
+static int32_t md_font_h_px(const md_compositor_t *c, uint32_t fpx)
 {
-    int32_t px = (int32_t)(c && c->font_px ? c->font_px : 12u);
-    return px + 2;
+    (void)c;
+    if (!fpx) fpx = 12u;
+    return (int32_t)fpx + 2;
 }
 
-static int32_t md_text_width(md_compositor_t *c, const char *str)
+static int32_t md_text_width_px(md_compositor_t *c, const char *str,
+                                uint32_t fpx)
 {
     int32_t total = 0;
     const char *p = str;
     if (!str) return 0;
     if (c && c->font.glyph && c->font_ctx) {
-        int px = (int)(c->font_px ? c->font_px : 12u);
+        int px = (int)(fpx ? fpx : 12u);
         while (*p) {
             uint32_t cp = md_utf8_next(&p);
             int w = 0, h = 0, adv = 0, bx = 0, by = 0;
@@ -1708,15 +1834,15 @@ static int32_t md_text_width(md_compositor_t *c, const char *str)
     }
 }
 
-static void md_draw_text_clip(md_compositor_t *c, int32_t x, int32_t y,
-                              const char *str, uint32_t fg, md_rect_t clip,
-                              int32_t max_w)
+static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
+                                 const char *str, uint32_t fg, md_rect_t clip,
+                                 int32_t max_w, uint32_t fpx)
 {
     int32_t cx = x;
     if (!c || !c->fb || !str)
         return;
     if (c->font.glyph && c->font_ctx) {
-        int px = (int)(c->font_px ? c->font_px : 12u);
+        int px = (int)(fpx ? fpx : 12u);
         int fr = (int)((fg >> 16) & 255u);
         int fgg = (int)((fg >> 8) & 255u);
         int fb = (int)(fg & 255u);
@@ -1817,8 +1943,70 @@ static void md_draw_icon_clip(md_compositor_t *c, const char *name,
                 (uint32_t)dx >= c->width || (uint32_t)dy >= c->height)
                 continue;
             dst = md_fb_read_out(c->fb, c->pitch, c->format, dx, dy);
-            out = md_blend(dst, src | 0xFF000000u);
+            out = md_blend(dst, src);
             md_fb_write(c->fb, c->pitch, c->format, dx, dy, out);
+        }
+    }
+}
+
+static void md_draw_button_ex(md_compositor_t *c, md_rect_t r, uint32_t face,
+                              uint32_t fg, uint32_t light, uint32_t shadow,
+                              uint32_t dark, const char *label, int sunken,
+                              int centered, md_rect_t clip,
+                              const char *icon, uint32_t font_px,
+                              int32_t pad_override)
+{
+    uint32_t border = c->theme.button_border;
+    int hovered = 0, pressed = 0;
+    md_rect_t inner = r;
+    uint32_t fpx = font_px ? font_px :
+                   (c->theme.button_font_px ? c->theme.button_font_px : 12u);
+    int32_t pad = pad_override >= 0 ? pad_override :
+                  (int32_t)(c->theme.button_pad ? c->theme.button_pad : 4u);
+    if (c->pointer_x >= r.x && c->pointer_y >= r.y &&
+        (uint32_t)(c->pointer_x - r.x) < r.w &&
+        (uint32_t)(c->pointer_y - r.y) < r.h) {
+        hovered = 1;
+        if (c->buttons & 1u)
+            pressed = 1;
+    }
+    if (pressed) {
+        face = c->theme.button_active_bg;
+        fg = c->theme.button_active_fg;
+        border = c->theme.button_active_border;
+        sunken = 1;
+    } else if (hovered) {
+        face = c->theme.button_hover_bg;
+        fg = c->theme.button_hover_fg;
+        border = c->theme.button_hover_border;
+    }
+    if (inner.w > 2u && inner.h > 2u) {
+        md_fill_clip(c, inner, border, clip);
+        inner.x += 1;
+        inner.y += 1;
+        inner.w -= 2u;
+        inner.h -= 2u;
+        md_bevel_clip(c, inner, face, light, shadow, dark, sunken, clip);
+    } else {
+        md_bevel_clip(c, inner, face, light, shadow, dark, sunken, clip);
+    }
+    {
+        int32_t content_x = r.x + pad;
+        int32_t content_w = (int32_t)r.w - 2 * pad - 2;
+        if (icon && icon[0]) {
+            md_draw_icon_clip(c, icon, content_x,
+                              r.y + ((int32_t)r.h - 16) / 2, 16, clip);
+            content_x += 20;
+            content_w -= 20;
+        }
+        if (label && label[0] && content_w > 0) {
+            int32_t tw = md_text_width_px(c, label, fpx);
+            int32_t tx = centered && !icon ?
+                         r.x + ((int32_t)r.w - tw) / 2 : content_x;
+            int32_t ty = r.y + ((int32_t)r.h - md_font_h_px(c, fpx)) / 2;
+            if (pressed) tx++;
+            md_draw_text_clip_px(c, tx, ty, label, fg, clip,
+                                 content_w, fpx);
         }
     }
 }
@@ -1828,13 +2016,8 @@ static void md_draw_button(md_compositor_t *c, md_rect_t r, uint32_t face,
                            uint32_t dark, const char *label, int sunken,
                            int centered, md_rect_t clip)
 {
-    md_bevel_clip(c, r, face, light, shadow, dark, sunken, clip);
-    if (label && label[0]) {
-        int32_t tw = md_text_width(c, label);
-        int32_t tx = centered ? r.x + ((int32_t)r.w - tw) / 2 : r.x + 4;
-        int32_t ty = r.y + ((int32_t)r.h - md_font_h(c)) / 2;
-        md_draw_text_clip(c, tx, ty, label, fg, clip, (int32_t)r.w - 4);
-    }
+    md_draw_button_ex(c, r, face, fg, light, shadow, dark, label, sunken,
+                      centered, clip, 0, 0u, -1);
 }
 
 static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
@@ -1902,15 +2085,20 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
         label = fallback;
     }
     {
-        int32_t text_x = title.x + 4;
-        int32_t max_w = (int32_t)title.w - 3 * ((int32_t)c->theme.button_w + 4);
+        uint32_t fpx = c->theme.title_font_px ? c->theme.title_font_px : 12u;
+        int32_t pad = (int32_t)(c->theme.title_pad ? c->theme.title_pad : 4u);
+        int32_t gap = (int32_t)(c->theme.button_gap ? c->theme.button_gap : 2u);
+        int32_t text_x = title.x + pad;
+        int32_t max_w = (int32_t)title.w -
+                        3 * ((int32_t)c->theme.button_w + gap) - pad;
         if (s->icon[0]) text_x += 19;
-        max_w -= (text_x - title.x - 4);
+        max_w -= (text_x - title.x - pad);
         if (max_w < 8)
             max_w = 8;
-        md_draw_text_clip(c, text_x,
-                          title.y + ((int32_t)title.h - md_font_h(c)) / 2,
-                          label, title_fg, clip, max_w);
+        md_draw_text_clip_px(c, text_x,
+                             title.y + ((int32_t)title.h -
+                                        md_font_h_px(c, fpx)) / 2,
+                             label, title_fg, clip, max_w, fpx);
     }
     md_draw_surface(c, s, clip);
     (void)btn;
@@ -1920,9 +2108,9 @@ static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
 {
     md_rect_t bar, start, item;
     uint32_t i;
-    int32_t tray_w = c->taskbar_text[0] ? 150 : 8;
+    int32_t tray_w = c->taskbar_text[0] ? 170 : 8;
     if (!c || !c->shell_ui || !c->width || !c->height ||
-        !c->theme.taskbar_h)
+        !c->theme.taskbar_h || !md_taskbar_start_rect(c, &start))
         return;
     bar.x = 0;
     bar.y = (int32_t)(c->height - c->theme.taskbar_h);
@@ -1933,14 +2121,11 @@ static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
                  c->theme.window_light, clip);
     md_fill_clip(c, (md_rect_t){0, bar.y + 2, c->width, 1},
                  c->theme.window_shadow, clip);
-    start.x = 2;
-    start.y = bar.y + 3;
-    start.w = 60;
-    start.h = c->theme.taskbar_h > 6 ? c->theme.taskbar_h - 6 : 1;
-    md_draw_button(c, start, c->theme.taskbar_button_bg,
-                   c->theme.taskbar_button_fg, c->theme.button_light,
-                   c->theme.button_shadow, c->theme.button_dark,
-                   "Start", 0, 1, clip);
+    md_draw_button_ex(c, start, c->theme.taskbar_button_bg,
+                      c->theme.taskbar_button_fg, c->theme.button_light,
+                      c->theme.button_shadow, c->theme.button_dark,
+                      "Start", 0, 1, clip, 0,
+                      c->theme.taskbar_font_px, c->theme.taskbar_pad);
     for (i = 0; i < MD_MAX_SURFACES; i++) {
         const md_surface_t *s = &c->surfaces[i];
         uint32_t fg, bg;
@@ -1955,18 +2140,23 @@ static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
                                          : c->theme.taskbar_button_bg;
         fg = (c->focus_surface == s->id) ? c->theme.taskbar_active_fg
                                          : c->theme.taskbar_button_fg;
-        md_draw_button(c, item, bg, fg, c->theme.button_light,
-                       c->theme.button_shadow, c->theme.button_dark,
-                       s->title[0] ? s->title : "window",
-                       c->focus_surface == s->id, 0, clip);
+        md_draw_button_ex(c, item, bg, fg, c->theme.button_light,
+                          c->theme.button_shadow, c->theme.button_dark,
+                          s->title[0] ? s->title : "window",
+                          c->focus_surface == s->id, 0, clip,
+                          s->icon, c->theme.taskbar_font_px,
+                          c->theme.taskbar_pad);
     }
     if (c->taskbar_text[0]) {
-        int32_t tw = md_text_width(c, c->taskbar_text);
+        uint32_t fpx = c->theme.taskbar_font_px ?
+                       c->theme.taskbar_font_px : 12u;
+        int32_t tw = md_text_width_px(c, c->taskbar_text, fpx);
         int32_t x = (int32_t)c->width - tray_w + (tray_w - tw) / 2;
-        int32_t y = bar.y + ((int32_t)c->theme.taskbar_h - md_font_h(c)) / 2;
+        int32_t y = bar.y + ((int32_t)c->theme.taskbar_h -
+                             md_font_h_px(c, fpx)) / 2;
         if (x < 66) x = 66;
-        md_draw_text_clip(c, x, y, c->taskbar_text, c->theme.taskbar_fg,
-                          clip, (int32_t)c->width - x - 4);
+        md_draw_text_clip_px(c, x, y, c->taskbar_text, c->theme.taskbar_fg,
+                             clip, (int32_t)c->width - x - 4, fpx);
     }
 }
 
@@ -2065,7 +2255,7 @@ static void md_draw_cursor(md_compositor_t *c, md_rect_t clip)
                 if (((src >> 24) & 255u) == 0u)
                     continue;
                 dst = md_fb_read_out(c->fb, c->pitch, c->format, x, y);
-                out = md_blend(dst, src | 0xFF000000u);
+                out = md_blend(dst, src);
                 md_fb_write(c->fb, c->pitch, c->format, x, y, out);
             }
         }
@@ -2317,6 +2507,8 @@ int md_modeset_pending(const md_compositor_t *c)
 
 static uint32_t md_route_target(md_compositor_t *c)
 {
+    if (c->pointer_grab)
+        return c->pointer_grab;
     if (c->grab_surface && c->buttons)
         return c->grab_surface;
     return md_surface_at(c, c->pointer_x, c->pointer_y);
@@ -2345,20 +2537,59 @@ static void md_fill_input(md_compositor_t *c, md_input_event_t *ev,
         ev->local_x = c->pointer_x;
         ev->local_y = c->pointer_y;
     }
-    ev->ts_ns = (uint64_t)(c->frame_seq + 1u) * 16666667ull;
+    ev->ts_ns = c->input_ts_ns ? c->input_ts_ns :
+                (uint64_t)(c->frame_seq + 1u) * 16666667ull;
 }
 
-int md_pointer_move(md_compositor_t *c, int32_t x, int32_t y,
-                    uint32_t buttons, md_input_event_t *ev)
+int md_button_damage_at(md_compositor_t *c, int32_t x, int32_t y)
+{
+    uint32_t sid = 0;
+    int part = 0, kind = 0;
+    if (!c || !c->shell_ui)
+        return 0;
+    if (md_window_hit(c, x, y, &sid, &part)) {
+        if (part == MD_HIT_MIN || part == MD_HIT_MAX ||
+            part == MD_HIT_CLOSE) {
+            md_surface_t *s = md_surface_find(c, sid);
+            if (s) {
+                md_rect_t min_r, max_r, close_r, *r;
+                md_title_button_rects(c, s, &min_r, &max_r, &close_r);
+                r = part == MD_HIT_MIN ? &min_r :
+                    (part == MD_HIT_MAX ? &max_r : &close_r);
+                md_damage_add(c, *r);
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (md_taskbar_hit(c, x, y, &sid, &kind)) {
+        md_rect_t r;
+        if (kind == MD_TASKBAR_START && md_taskbar_start_rect(c, &r)) {
+            md_damage_add(c, r);
+            return 1;
+        }
+        if (kind == MD_TASKBAR_WINDOW && sid &&
+            md_taskbar_item_rect(c, sid, &r)) {
+            md_damage_add(c, r);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int md_pointer_move2(md_compositor_t *c, int32_t x, int32_t y,
+                     uint32_t buttons, md_input_event_t *ev_x,
+                     md_input_event_t *ev_y)
 {
     uint32_t target;
-    int32_t dx, dy;
+    int32_t dx, dy, oldx, oldy;
     if (!c)
         return MD_ERR_INVALID;
-    dx = x - c->pointer_x;
-    dy = y - c->pointer_y;
+    oldx = c->pointer_x;
+    oldy = c->pointer_y;
+    dx = x - oldx;
+    dy = y - oldy;
     c->buttons = buttons;
-    /* Обновить позицию курсора (с damage старого и нового места). */
     if (c->cursor.visible)
         md_cursor_set_position(c, x, y);
     else {
@@ -2367,10 +2598,47 @@ int md_pointer_move(md_compositor_t *c, int32_t x, int32_t y,
         c->pointer_x = x;
         c->pointer_y = y;
     }
-    (void)dy;
+    (void)md_button_damage_at(c, oldx, oldy);
+    (void)md_button_damage_at(c, x, y);
     target = md_route_target(c);
-    md_fill_input(c, ev, target, MD_INPUT_REL, 0u, dx);
+    if (ev_x) {
+        md_fill_input(c, ev_x, target, MD_INPUT_REL, 0u, dx);
+        ev_x->rel_dx = dx;
+        ev_x->rel_dy = dy;
+    }
+    if (ev_y) {
+        md_fill_input(c, ev_y, target, MD_INPUT_REL, 1u, dy);
+        ev_y->rel_dx = dx;
+        ev_y->rel_dy = dy;
+    }
     return MD_OK;
+}
+
+int md_pointer_move(md_compositor_t *c, int32_t x, int32_t y,
+                    uint32_t buttons, md_input_event_t *ev)
+{
+    return md_pointer_move2(c, x, y, buttons, ev, 0);
+}
+
+int md_pointer_move_abs(md_compositor_t *c, int32_t x, int32_t y,
+                        uint32_t buttons, md_input_event_t *ev)
+{
+    int rc;
+    if (!c)
+        return MD_ERR_INVALID;
+    if (c->width && (x < 0 || (uint32_t)x >= c->width))
+        return MD_ERR_INVALID;
+    if (c->height && (y < 0 || (uint32_t)y >= c->height))
+        return MD_ERR_INVALID;
+    rc = md_pointer_move2(c, x, y, buttons, ev, 0);
+    if (rc == MD_OK && ev) {
+        ev->type = MD_INPUT_ABS;
+        ev->code = 0u;
+        ev->value = x;
+        ev->abs_x = x;
+        ev->abs_y = y;
+    }
+    return rc;
 }
 
 int md_pointer_button(md_compositor_t *c, uint32_t button, int pressed,
@@ -2380,22 +2648,29 @@ int md_pointer_button(md_compositor_t *c, uint32_t button, int pressed,
     uint32_t bit;
     if (!c)
         return MD_ERR_INVALID;
+    (void)md_button_damage_at(c, c->pointer_x, c->pointer_y);
     bit = 1u << ((button > 0u ? button - 1u : 0u) & 15u);
     if (pressed) {
-        target = c->grab_surface ? c->grab_surface :
-                 md_surface_at(c, c->pointer_x, c->pointer_y);
+        target = c->pointer_grab ? c->pointer_grab :
+                 (c->grab_surface ? c->grab_surface :
+                  md_surface_at(c, c->pointer_x, c->pointer_y));
         if (target && c->grab_surface == 0u)
             c->grab_surface = target;
         c->buttons |= bit;
     } else {
-        target = c->grab_surface ? c->grab_surface :
-                 md_surface_at(c, c->pointer_x, c->pointer_y);
+        target = c->pointer_grab ? c->pointer_grab :
+                 (c->grab_surface ? c->grab_surface :
+                  md_surface_at(c, c->pointer_x, c->pointer_y));
         c->buttons &= ~bit;
-        if (c->buttons == 0u)
+        if (c->buttons == 0u && c->pointer_grab == 0u)
             c->grab_surface = 0u;
     }
-    md_fill_input(c, ev, target, MD_INPUT_REL, button,
+    md_fill_input(c, ev, target, MD_INPUT_BUTTON, button,
                   pressed ? 1 : 0);
+    if (ev) {
+        ev->pressed = pressed ? 1 : 0;
+        ev->mods = c->buttons;
+    }
     return MD_OK;
 }
 
@@ -2410,14 +2685,262 @@ int md_pointer_wheel(md_compositor_t *c, int32_t delta,
     return MD_OK;
 }
 
+static uint32_t md_ru_letter(uint32_t code)
+{
+    switch (code) {
+    case 16u: return 0x0439u; case 17u: return 0x0446u;
+    case 18u: return 0x0443u; case 19u: return 0x043Au;
+    case 20u: return 0x0435u; case 21u: return 0x043Du;
+    case 22u: return 0x0433u; case 23u: return 0x0448u;
+    case 24u: return 0x0449u; case 25u: return 0x0437u;
+    case 30u: return 0x0444u; case 31u: return 0x044Bu;
+    case 32u: return 0x0432u; case 33u: return 0x0430u;
+    case 34u: return 0x043Fu; case 35u: return 0x0440u;
+    case 36u: return 0x043Eu; case 37u: return 0x043Bu;
+    case 38u: return 0x0434u;
+    case 44u: return 0x044Fu; case 45u: return 0x0447u;
+    case 46u: return 0x0441u; case 47u: return 0x043Cu;
+    case 48u: return 0x0438u; case 49u: return 0x0442u;
+    case 50u: return 0x044Cu;
+    default: return 0u;
+    }
+}
+
+int md_keymap_translate(uint32_t key, uint32_t mods, uint32_t layout,
+                        uint32_t *codepoint_out, uint32_t *mods_out)
+{
+    uint32_t cp = 0;
+    int shift = (mods & MD_MOD_SHIFT) != 0u;
+    int caps = (mods & MD_MOD_CAPS) != 0u;
+    if (!codepoint_out)
+        return 0;
+    if (layout >= MD_KEY_LAYOUT_COUNT)
+        layout = MD_KEY_LAYOUT_US;
+    if (key >= 2u && key <= 11u) {
+        static const char digits[] = "1234567890";
+        static const char shifted[] = "!@#$%^&*()";
+        cp = (uint32_t)(shift ? shifted[key - 2u] : digits[key - 2u]);
+    } else if ((key >= 16u && key <= 25u) ||
+               (key >= 30u && key <= 38u) ||
+               (key >= 44u && key <= 50u)) {
+        int upper = (shift != caps);
+        if (layout == MD_KEY_LAYOUT_RU) {
+            cp = md_ru_letter(key);
+            if (cp && upper)
+                cp -= 0x20u; /* Cyrillic uppercase */
+        } else {
+            if (key <= 25u) cp = (uint32_t)('q' + (key - 16u));
+            else if (key <= 38u) cp = (uint32_t)('a' + (key - 30u));
+            else cp = (uint32_t)('z' + (key - 44u));
+            if (upper) cp -= 0x20u;
+        }
+    } else if (key == 57u) cp = ' ';
+    else if (key == 28u) cp = '\n';
+    else if (key == 15u) cp = '\t';
+    else if (key == 14u) cp = 0x08u;
+    else if (key == 1u) cp = 0x1Bu;
+    else {
+        static const char base[] = "-=[];'`\\,./";
+        static const char shifted[] = "_+{}:\"~|<>?";
+        static const uint8_t map_key[] = {12u, 13u, 26u, 27u, 39u, 40u,
+                                          41u, 43u, 51u, 52u, 53u};
+        uint32_t i;
+        for (i = 0u; i < sizeof(map_key); i++) {
+            if (key == map_key[i]) {
+                cp = (uint32_t)(shift ? shifted[i] : base[i]);
+                break;
+            }
+        }
+    }
+    if (!cp)
+        return 0;
+    *codepoint_out = cp;
+    if (mods_out)
+        *mods_out = mods;
+    return 1;
+}
+
+static uint32_t md_dead_combine(uint32_t dead, uint32_t cp)
+{
+    if (!dead || !cp)
+        return 0u;
+    if (dead == 0x300u) { /* grave */
+        switch (cp) {
+        case 'a': return 0xE0u; case 'e': return 0xE8u;
+        case 'i': return 0xECu; case 'o': return 0xF2u;
+        case 'u': return 0xF9u;
+        case 'A': return 0xC0u; case 'E': return 0xC8u;
+        case 'I': return 0xCCu; case 'O': return 0xD2u;
+        case 'U': return 0xD9u;
+        default: return 0u;
+        }
+    }
+    if (dead == 0x301u) { /* acute */
+        switch (cp) {
+        case 'a': return 0xE1u; case 'e': return 0xE9u;
+        case 'i': return 0xEDu; case 'o': return 0xF3u;
+        case 'u': return 0xFAu; case 'y': return 0xFDu;
+        case 'c': return 0x107u; case 'n': return 0x144u;
+        case 'A': return 0xC1u; case 'E': return 0xC9u;
+        case 'I': return 0xCDu; case 'O': return 0xD3u;
+        case 'U': return 0xDAu; case 'Y': return 0xDDu;
+        case 'C': return 0x106u; case 'N': return 0x143u;
+        default: return 0u;
+        }
+    }
+    if (dead == 0x302u) { /* circumflex */
+        switch (cp) {
+        case 'a': return 0xE2u; case 'e': return 0xEAu;
+        case 'i': return 0xEEu; case 'o': return 0xF4u;
+        case 'u': return 0xFBu;
+        case 'A': return 0xC2u; case 'E': return 0xCAu;
+        case 'I': return 0xCEu; case 'O': return 0xD4u;
+        case 'U': return 0xDBu;
+        default: return 0u;
+        }
+    }
+    if (dead == 0x303u) { /* tilde */
+        switch (cp) {
+        case 'a': return 0xE3u; case 'e': return 0x1EBDu;
+        case 'i': return 0x129u; case 'o': return 0xF5u;
+        case 'u': return 0x169u; case 'n': return 0xF1u;
+        case 'A': return 0xC3u; case 'E': return 0x1EBCu;
+        case 'I': return 0x128u; case 'O': return 0xD5u;
+        case 'U': return 0x168u; case 'N': return 0xD1u;
+        default: return 0u;
+        }
+    }
+    return 0u;
+}
+
+int md_key_event_ex(md_compositor_t *c, uint32_t key, uint32_t mods,
+                    int pressed, int repeat, md_input_event_t *ev_key,
+                    md_input_event_t *ev_text)
+{
+    uint32_t target;
+    if (!c)
+        return MD_ERR_INVALID;
+    target = c->keyboard_grab ? c->keyboard_grab : c->focus_surface;
+    if (ev_key) {
+        uint32_t v = (mods & 0xFFu) |
+                     (pressed ? MD_KEY_PRESSED : 0u) |
+                     (repeat ? MD_KEY_REPEAT : 0u);
+        md_fill_input(c, ev_key, target, MD_INPUT_KEY, key, (int32_t)v);
+        ev_key->mods = mods;
+        ev_key->pressed = pressed ? 1 : 0;
+        ev_key->repeat = repeat ? 1u : 0u;
+    }
+    if (ev_text) {
+        md_zero(ev_text, (uint32_t)sizeof(*ev_text));
+        if (pressed) {
+            uint32_t cp = 0, om = mods;
+            if ((mods & MD_MOD_ALTGR) && !(mods & (MD_MOD_CTRL | MD_MOD_ALT))) {
+                /* Базовые US-international мёртвые клавиши через AltGr. */
+                if (key == 41u || key == 40u || key == 7u) {
+                    if (key == 41u)
+                        c->dead_key = (mods & MD_MOD_SHIFT) ? 0x303u : 0x300u;
+                    else if (key == 40u)
+                        c->dead_key = 0x301u;
+                    else
+                        c->dead_key = 0x302u;
+                    return MD_OK;
+                }
+            }
+            if (!(mods & (MD_MOD_CTRL | MD_MOD_ALT)) &&
+                md_keymap_translate(key, mods, c->keyboard_layout, &cp,
+                                    &om)) {
+                uint8_t tmp[4];
+                uint32_t len = 0, combined;
+                if (c->dead_key) {
+                    combined = md_dead_combine(c->dead_key, cp);
+                    c->dead_key = 0u;
+                    if (combined)
+                        cp = combined;
+                }
+                if (cp < 0x80u) {
+                    tmp[0] = (uint8_t)cp;
+                    len = 1u;
+                } else if (cp < 0x800u) {
+                    tmp[0] = (uint8_t)(0xC0u | (cp >> 6));
+                    tmp[1] = (uint8_t)(0x80u | (cp & 0x3Fu));
+                    len = 2u;
+                } else {
+                    tmp[0] = (uint8_t)(0xE0u | (cp >> 12));
+                    tmp[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+                    tmp[2] = (uint8_t)(0x80u | (cp & 0x3Fu));
+                    len = 3u;
+                }
+                md_fill_input(c, ev_text, target, MD_INPUT_TEXT, cp,
+                              (int32_t)om);
+                ev_text->codepoint = cp;
+                ev_text->mods = om;
+                ev_text->text_len = len;
+                for (uint32_t i = 0; i < len; i++)
+                    ev_text->text[i] = tmp[i];
+            }
+        }
+    }
+    return MD_OK;
+}
+
 int md_key_event(md_compositor_t *c, uint32_t key, uint32_t mods,
                  md_input_event_t *ev)
 {
+    return md_key_event_ex(c, key, mods, 1, 0, ev, 0);
+}
+
+void md_set_keyboard_layout(md_compositor_t *c, uint32_t layout)
+{
+    if (c && layout < MD_KEY_LAYOUT_COUNT)
+        c->keyboard_layout = layout;
+}
+
+void md_set_input_time(md_compositor_t *c, uint64_t ts_ns)
+{
+    if (c)
+        c->input_ts_ns = ts_ns;
+}
+
+int md_grab_keyboard(md_compositor_t *c, uint32_t id)
+{
     if (!c)
         return MD_ERR_INVALID;
-    md_fill_input(c, ev, c->focus_surface, MD_INPUT_KEY, key,
-                  (int32_t)mods);
+    if (id != 0u && !md_surface_exists(c, id))
+        return MD_ERR_NOT_FOUND;
+    c->keyboard_grab = id;
     return MD_OK;
+}
+
+void md_ungrab_keyboard(md_compositor_t *c)
+{
+    if (c)
+        c->keyboard_grab = 0u;
+}
+
+uint32_t md_keyboard_grab(const md_compositor_t *c)
+{
+    return c ? c->keyboard_grab : 0u;
+}
+
+int md_grab_pointer(md_compositor_t *c, uint32_t id)
+{
+    if (!c)
+        return MD_ERR_INVALID;
+    if (id != 0u && !md_surface_exists(c, id))
+        return MD_ERR_NOT_FOUND;
+    c->pointer_grab = id;
+    return MD_OK;
+}
+
+void md_ungrab_pointer(md_compositor_t *c)
+{
+    if (c)
+        c->pointer_grab = 0u;
+}
+
+uint32_t md_pointer_grab(const md_compositor_t *c)
+{
+    return c ? c->pointer_grab : 0u;
 }
 
 uint32_t md_grab_surface(const md_compositor_t *c)

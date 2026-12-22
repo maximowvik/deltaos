@@ -60,6 +60,8 @@
 #define GPU_VBE_ENABLED              0x01u
 #define GPU_VBE_LFB_ENABLED          0x40u
 
+struct gpu_driver_ops;
+
 typedef struct gpu_driver_desc {
     uint32_t abi_version;
     const char *name;
@@ -70,7 +72,31 @@ typedef struct gpu_driver_desc {
     uint32_t max_width;
     uint32_t max_height;
     uint32_t caps;
+    const struct gpu_driver_ops *ops;
 } gpu_driver_desc_t;
+
+#define GPU_DRIVER_OPS_ABI_VERSION   1u
+
+/* Единый vtable операций DRM/KMS-драйвера (8.3.7). */
+typedef struct gpu_driver_ops {
+    uint32_t abi_version;
+    int (*modeset)(uint32_t width, uint32_t height, uint32_t bpp);
+    int (*flip)(uint32_t id, uint32_t flags);
+    int (*fb_create)(uint32_t width, uint32_t height, uint32_t format,
+                     uint32_t flags, uint32_t *id_out);
+    int (*fb_destroy)(uint32_t id);
+    int (*event_poll)(void *out);
+} gpu_driver_ops_t;
+
+static inline int gpu_driver_ops_valid(const gpu_driver_ops_t *ops)
+{
+    if (!ops || ops->abi_version != GPU_DRIVER_OPS_ABI_VERSION)
+        return 0;
+    if (!ops->modeset || !ops->flip || !ops->fb_create ||
+        !ops->fb_destroy || !ops->event_poll)
+        return 0;
+    return 1;
+}
 
 static inline uint32_t gpu_driver_abi_version(void)
 {
@@ -95,6 +121,8 @@ static inline int gpu_driver_desc_valid(const gpu_driver_desc_t *d)
         d->max_height > GPU_DRIVER_MAX_HEIGHT)
         return 0;
     if ((d->caps & ~GPU_DRIVER_CAP_ALL) != 0u)
+        return 0;
+    if (!d->ops || !gpu_driver_ops_valid(d->ops))
         return 0;
     return 1;
 }

@@ -257,7 +257,6 @@ static void mt_geometry(MeteoritDisplay *display, const MeteoritWindowDesc *desc
     *ww_out = ww; *hh_out = hh; *sx_out = sx; *sy_out = sy;
 }
 
-static int mt_evdev_to_key(uint32_t code, unsigned mods);
 static int mt_ipc_reload_server(MeteoritDisplay *d);
 static int mt_ipc_recreate_window(MeteoritWindow *w);
 
@@ -332,14 +331,44 @@ static int mt_pop_event(MeteoritDisplay *d, MeteoritEvent *out)
     return 1;
 }
 
+static unsigned mt_utf8_encode(uint32_t cp, char out[4])
+{
+    if (!out)
+        return 0u;
+    if (cp < 0x80u) {
+        out[0] = (char)cp;
+        return 1u;
+    }
+    if (cp < 0x800u) {
+        out[0] = (char)(0xC0u | (cp >> 6));
+        out[1] = (char)(0x80u | (cp & 0x3Fu));
+        return 2u;
+    }
+    if (cp < 0x10000u) {
+        out[0] = (char)(0xE0u | (cp >> 12));
+        out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[2] = (char)(0x80u | (cp & 0x3Fu));
+        return 3u;
+    }
+    if (cp <= 0x10FFFFu) {
+        out[0] = (char)(0xF0u | (cp >> 18));
+        out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+        out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[3] = (char)(0x80u | (cp & 0x3Fu));
+        return 4u;
+    }
+    return 0u;
+}
+
 static int mt_decode_public_event(MeteoritDisplay *d, const mcl_event_t *ev,
                                   MeteoritEvent *event)
 {
     if (!ev || !event)
         return 0;
+    event->surface_id = ev->target_surface;
+    event->ts_ns = ev->ts_ns;
     if (ev->type == MCL_EVENT_SURFACE_LOST) {
         event->type = METEORIT_EVENT_SURFACE_LOST;
-        event->surface_id = ev->target_surface;
         event->owner_pid = (int32_t)ev->code;
         return 1;
     }
@@ -356,7 +385,6 @@ static int mt_decode_public_event(MeteoritDisplay *d, const mcl_event_t *ev,
             w->ipc_fence = ev->fence;
         }
         event->type = METEORIT_EVENT_FRAME_DONE;
-        event->surface_id = ev->target_surface;
         event->commit_seq = ev->code;
         event->fence = ev->fence;
         event->present_ts_ns = ev->present_ts_ns;
@@ -366,41 +394,80 @@ static int mt_decode_public_event(MeteoritDisplay *d, const mcl_event_t *ev,
     }
     if (ev->type == MCL_EVENT_CLOSE) {
         event->type = METEORIT_EVENT_CLOSE;
-        event->surface_id = ev->target_surface;
         return 1;
     }
     if (ev->type == MCL_EVENT_CONFIGURE) {
         event->type = METEORIT_EVENT_CONFIGURE;
-        event->surface_id = ev->target_surface;
         event->x = (int)ev->code;
         event->y = (int)ev->value;
         event->width = (unsigned)ev->local_x;
         event->height = (unsigned)ev->local_y;
         return 1;
     }
+    if (ev->type == MCL_EVENT_FOCUS_IN) {
+        event->type = METEORIT_EVENT_FOCUS_IN;
+        return 1;
+    }
+    if (ev->type == MCL_EVENT_FOCUS_OUT) {
+        event->type = METEORIT_EVENT_FOCUS_OUT;
+        return 1;
+    }
+    if (ev->type == MCL_EVENT_POINTER_ENTER) {
+        event->type = METEORIT_EVENT_POINTER_ENTER;
+        return 1;
+    }
+    if (ev->type == MCL_EVENT_POINTER_LEAVE) {
+        event->type = METEORIT_EVENT_POINTER_LEAVE;
+        return 1;
+    }
+    if (ev->type == MCL_EVENT_PROPERTY_NOTIFY) {
+        event->type = METEORIT_EVENT_PROPERTY_NOTIFY;
+        event->property = ev->code;
+        return 1;
+    }
     if (ev->type == MCL_INPUT_KEY) {
-        int key = mt_evdev_to_key(ev->code, (unsigned)ev->value);
-        if (key) {
-            event->type = METEORIT_EVENT_KEY;
-            event->key = key;
-            event->mods = (unsigned)ev->value & 7u;
-            return 1;
-        }
-        return 0;
+        event->type = METEORIT_EVENT_KEY;
+        event->key = (int)ev->code;
+        event->mods = (unsigned)ev->value & 0xFFu;
+        event->pressed = (ev->value & 0x100) ? 1u : 0u;
+        event->repeat = (ev->value & 0x200) ? 1u : 0u;
+        return 1;
+    }
+    if (ev->type == MCL_INPUT_TEXT) {
+        event->type = METEORIT_EVENT_TEXT;
+        event->codepoint = ev->code;
+        event->mods = (unsigned)ev->value & 0xFFu;
+        event->text_len = mt_utf8_encode(ev->code, event->text);
+        return 1;
+    }
+    if (ev->type == MCL_INPUT_BUTTON) {
+        event->type = METEORIT_EVENT_MOUSE_BUTTON;
+        event->button = (int)ev->code;
+        event->pressed = ev->value ? 1u : 0u;
+        event->x = ev->local_x;
+        event->y = ev->local_y;
+        event->buttons = ev->buttons;
+        return 1;
     }
     if (ev->type == MCL_INPUT_WHEEL) {
         event->type = METEORIT_EVENT_MOUSE_WHEEL;
         event->wheel = ev->value;
-        return 1;
-    }
-    if (ev->type == MCL_INPUT_REL || ev->type == MCL_INPUT_ABS) {
         event->x = ev->local_x;
         event->y = ev->local_y;
         event->buttons = ev->buttons;
-        if (ev->type == MCL_INPUT_REL && ev->code != 0u)
-            event->type = METEORIT_EVENT_MOUSE_BUTTON;
-        else
-            event->type = METEORIT_EVENT_MOUSE_MOVE;
+        return 1;
+    }
+    if (ev->type == MCL_INPUT_REL || ev->type == MCL_INPUT_ABS) {
+        event->type = METEORIT_EVENT_MOUSE_MOVE;
+        event->x = ev->local_x;
+        event->y = ev->local_y;
+        event->buttons = ev->buttons;
+        if (ev->type == MCL_INPUT_REL) {
+            if (ev->code == 0u)
+                event->rel_dx = ev->value;
+            else if (ev->code == 1u)
+                event->rel_dy = ev->value;
+        }
         return 1;
     }
     return 0;
@@ -843,62 +910,6 @@ int meteorit_window_wait_fence(MeteoritWindow *window, unsigned timeout_ms)
     if (st == MCL_ERR_SERVER)
         return -1;
     return st;
-}
-
-static int mt_evdev_to_key(uint32_t code, unsigned mods)
-{
-    static const char *row1 = "1234567890";
-    static const char *row1s = "!@#$%^&*()";
-    static const char *row2 = "qwertyuiop";
-    static const char *row3 = "asdfghjkl";
-    static const char *row4 = "zxcvbnm";
-    int shift = (mods & 2u) != 0;
-    int upper = (((mods & 2u) != 0) ^ ((mods & 4u) != 0));
-    if (code == 1u) return 27;
-    if (code == 14u) return 8;
-    if (code == 15u) return '\t';
-    if (code == 28u || code == 96u) return '\n';
-    if (code == 57u) return ' ';
-    if (code >= 2u && code <= 11u)
-        return (unsigned char)(shift ? row1s[code - 2u] : row1[code - 2u]);
-    if (code == 12u) return shift ? '_' : '-';
-    if (code == 13u) return shift ? '+' : '=';
-    if (code >= 16u && code <= 25u) {
-        char c = row2[code - 16u];
-        return upper ? (c - 'a' + 'A') : c;
-    }
-    if (code == 26u) return shift ? '{' : '[';
-    if (code == 27u) return shift ? '}' : ']';
-    if (code >= 30u && code <= 38u) {
-        char c = row3[code - 30u];
-        return upper ? (c - 'a' + 'A') : c;
-    }
-    if (code == 39u) return shift ? ':' : ';';
-    if (code == 40u) return shift ? '"' : '\'';
-    if (code == 41u) return shift ? '~' : '`';
-    if (code == 43u) return shift ? '|' : '\\';
-    if (code >= 44u && code <= 50u) {
-        char c = row4[code - 44u];
-        return upper ? (c - 'a' + 'A') : c;
-    }
-    if (code == 51u) return shift ? '<' : ',';
-    if (code == 52u) return shift ? '>' : '.';
-    if (code == 53u) return shift ? '?' : '/';
-    if (code == 59u) return KEY_F1;
-    if (code >= 60u && code <= 68u) return KEY_F1 + (int)(code - 59u);
-    if (code == 87u) return KEY_F11;
-    if (code == 88u) return KEY_F12;
-    if (code == 102u) return KEY_HOME;
-    if (code == 103u) return KEY_UP;
-    if (code == 104u) return KEY_PGUP;
-    if (code == 105u) return KEY_LEFT;
-    if (code == 106u) return KEY_RIGHT;
-    if (code == 107u) return KEY_END;
-    if (code == 108u) return KEY_DOWN;
-    if (code == 109u) return KEY_PGDN;
-    if (code == 110u) return KEY_INS;
-    if (code == 111u) return KEY_DEL;
-    return 0;
 }
 
 const char *meteorit_version(void)

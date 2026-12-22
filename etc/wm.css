@@ -20,6 +20,13 @@
     --button-light: #ffffff;
     --button-shadow: #808080;
     --button-dark: #000000;
+    --button-border: #000000;
+    --button-hover-bg: #d6d6d6;
+    --button-hover-fg: #000000;
+    --button-hover-border: #000080;
+    --button-active-bg: #808080;
+    --button-active-fg: #ffffff;
+    --button-active-border: #000000;
 
     --taskbar-bg: #c0c0c0;
     --taskbar-fg: #000000;
@@ -28,9 +35,21 @@
     --taskbar-active-bg: #000080;
     --taskbar-active-fg: #ffffff;
 
-    --titlebar-h: 28px;
-    --border-w: 3px;
-    --taskbar-h: 28px;
-    --button-w: 22px;
-    --button-h: 20px;
+    --titlebar-h: 32px;
+    --border-w: 4px;
+    --taskbar-h: 40px;
+    --button-w: 24px;
+    --button-h: 22px;
+
+    /* Шрифты и элементы окна */
+    --font-family: "OpenSans-Regular.ttf";
+    --title-font-size: 24px;
+    --button-font-size: 12px;
+    --taskbar-font-size: 15px;
+    --title-pad: 6px;
+    --button-pad: 4px;
+    --button-gap: 2px;
+    --taskbar-pad: 8px;
+    --taskbar-gap: 4px;
+    --taskbar-start-w: 76px;
 }

@@ -190,6 +190,25 @@ static void tui_push_key(int key, unsigned mods)
     tui_qcount++;
 }
 
+static int tui_special_key(uint32_t code)
+{
+    if (code >= 59u && code <= 68u)
+        return KEY_F1 + (int)(code - 59u);
+    if (code == 87u) return KEY_F11;
+    if (code == 88u) return KEY_F12;
+    if (code == 102u) return KEY_HOME;
+    if (code == 103u) return KEY_UP;
+    if (code == 104u) return KEY_PGUP;
+    if (code == 105u) return KEY_LEFT;
+    if (code == 106u) return KEY_RIGHT;
+    if (code == 107u) return KEY_END;
+    if (code == 108u) return KEY_DOWN;
+    if (code == 109u) return KEY_PGDN;
+    if (code == 110u) return KEY_INS;
+    if (code == 111u) return KEY_DEL;
+    return 0;
+}
+
 static void tui_pump_events(void)
 {
     MeteoritEvent ev;
@@ -201,8 +220,16 @@ static void tui_pump_events(void)
             if (ev.width > 0u && ev.height > 0u)
                 (void)meteorit_tui_set_window_rect(ev.x, ev.y,
                                                    ev.width, ev.height);
+        } else if (ev.type == METEORIT_EVENT_TEXT) {
+            if (ev.codepoint)
+                tui_push_key((int)ev.codepoint, ev.mods);
         } else if (ev.type == METEORIT_EVENT_KEY) {
-            tui_push_key(ev.key, ev.mods);
+            int k;
+            if (!ev.pressed)
+                continue;
+            k = tui_special_key((uint32_t)ev.key);
+            if (k)
+                tui_push_key(k, ev.mods);
         } else if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
                    ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
             tui_mouse_seen = 1;

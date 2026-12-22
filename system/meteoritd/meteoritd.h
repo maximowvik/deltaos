@@ -42,20 +42,44 @@
 #define MD_ERR_DENIED      -8
 
 /* Форматы пикселей буферов/экрана. */
-#define MD_FMT_RGB          0u  /* 0x00RRGGBB, little-endian B,G,R,X */
-#define MD_FMT_BGR          1u  /* 0x00BBGGRR, little-endian R,G,B,X */
-#define MD_FMT_ARGB         2u  /* 0xAARRGGBB (альфа учитывается) */
+#define MD_FMT_RGB          0u  /* = DELTA_FMT_XRGB8888_LE: word 0x00RRGGBB, память B,G,R,X */
+#define MD_FMT_BGR          1u  /* = DELTA_FMT_XBGR8888_LE: word 0x00BBGGRR, память R,G,B,X */
+#define MD_FMT_ARGB         2u  /* = DELTA_FMT_ARGB8888_LE: word 0xAARRGGBB, память B,G,R,A */
 
 /* Типы ввода совпадают с MBUS_INPUT_*. */
 #define MD_INPUT_KEY        1u
 #define MD_INPUT_REL        2u
 #define MD_INPUT_ABS        3u
 #define MD_INPUT_WHEEL      4u
+#define MD_INPUT_BUTTON     5u
+#define MD_INPUT_TEXT       6u
+#define MD_KEY_PRESSED      0x100u
+#define MD_KEY_REPEAT       0x200u
+#define MD_MOD_CTRL         1u
+#define MD_MOD_SHIFT        2u
+#define MD_MOD_CAPS         4u
+#define MD_MOD_ALT          8u
+#define MD_MOD_ALTGR        16u
+#define MD_KEY_LAYOUT_US    0u
+#define MD_KEY_LAYOUT_RU    1u
+#define MD_KEY_LAYOUT_COUNT 2u
 
 /* Флаги поверхности. */
 #define MD_SURF_FOCUSABLE   0x0001u
 #define MD_SURF_FULLSCREEN  0x0002u
 #define MD_SURF_DECORATED   0x0004u
+#define MD_SURF_DIALOG      0x0008u
+#define MD_SURF_POPUP       0x0010u
+#define MD_SURF_MENU        0x0020u
+#define MD_SURF_OVERRIDE_REDIRECT 0x0040u
+#define MD_SURF_MAXIMIZED   0x0080u
+#define MD_SURF_MINIMIZED   0x0100u
+#define MD_SURF_TRANSIENT   0x0200u
+#define MD_SURF_ALL_FLAGS   (MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN | \
+                             MD_SURF_DECORATED | MD_SURF_DIALOG | \
+                             MD_SURF_POPUP | MD_SURF_MENU | \
+                             MD_SURF_OVERRIDE_REDIRECT | MD_SURF_MAXIMIZED | \
+                             MD_SURF_MINIMIZED | MD_SURF_TRANSIENT)
 
 typedef struct md_rect {
     int32_t x;
@@ -179,6 +203,16 @@ typedef struct md_input_event {
     int32_t screen_y;
     uint32_t buttons;
     uint64_t ts_ns;
+    int32_t rel_dx;
+    int32_t rel_dy;
+    int32_t abs_x;
+    int32_t abs_y;
+    uint32_t mods;
+    int32_t pressed;
+    uint32_t repeat;
+    uint32_t codepoint;
+    uint8_t text[4];
+    uint32_t text_len;
 } md_input_event_t;
 
 /* Оформление WM (загружается из CSS-файлов в /etc). Цвета — 0x00RRGGBB. */
@@ -198,6 +232,13 @@ typedef struct md_theme {
     uint32_t button_light;
     uint32_t button_shadow;
     uint32_t button_dark;
+    uint32_t button_border;
+    uint32_t button_hover_bg;
+    uint32_t button_hover_fg;
+    uint32_t button_hover_border;
+    uint32_t button_active_bg;
+    uint32_t button_active_fg;
+    uint32_t button_active_border;
     uint32_t taskbar_bg;
     uint32_t taskbar_fg;
     uint32_t taskbar_button_bg;
@@ -210,6 +251,16 @@ typedef struct md_theme {
     uint32_t taskbar_h;
     uint32_t button_w;
     uint32_t button_h;
+    uint32_t title_font_px;
+    uint32_t button_font_px;
+    uint32_t taskbar_font_px;
+    uint32_t title_pad;
+    uint32_t button_pad;
+    uint32_t button_gap;
+    uint32_t taskbar_pad;
+    uint32_t taskbar_gap;
+    uint32_t taskbar_start_w;
+    char font_family[56];
 } md_theme_t;
 
 /* Части попадания указателя в декорацию окна. */
@@ -250,6 +301,11 @@ typedef struct md_compositor {
     uint32_t order_count;
     uint32_t focus_surface;
     uint32_t grab_surface;
+    uint32_t pointer_grab;
+    uint32_t keyboard_grab;
+    uint32_t keyboard_layout;
+    uint32_t dead_key;      /* активная мёртвая клавиша (0 — нет) */
+    uint64_t input_ts_ns;
     uint32_t buttons;
     int32_t pointer_x;
     int32_t pointer_y;
@@ -402,12 +458,31 @@ int md_modeset_pending(const md_compositor_t *c);
 
 int md_pointer_move(md_compositor_t *c, int32_t x, int32_t y,
                     uint32_t buttons, md_input_event_t *ev);
+int md_pointer_move2(md_compositor_t *c, int32_t x, int32_t y,
+                     uint32_t buttons, md_input_event_t *ev_x,
+                     md_input_event_t *ev_y);
+int md_pointer_move_abs(md_compositor_t *c, int32_t x, int32_t y,
+                        uint32_t buttons, md_input_event_t *ev);
+int md_button_damage_at(md_compositor_t *c, int32_t x, int32_t y);
 int md_pointer_button(md_compositor_t *c, uint32_t button, int pressed,
                       md_input_event_t *ev);
 int md_pointer_wheel(md_compositor_t *c, int32_t delta,
                      md_input_event_t *ev);
 int md_key_event(md_compositor_t *c, uint32_t key, uint32_t mods,
                  md_input_event_t *ev);
+int md_key_event_ex(md_compositor_t *c, uint32_t key, uint32_t mods,
+                    int pressed, int repeat, md_input_event_t *ev_key,
+                    md_input_event_t *ev_text);
+int md_keymap_translate(uint32_t key, uint32_t mods, uint32_t layout,
+                        uint32_t *codepoint_out, uint32_t *mods_out);
+void md_set_keyboard_layout(md_compositor_t *c, uint32_t layout);
+void md_set_input_time(md_compositor_t *c, uint64_t ts_ns);
+int md_grab_keyboard(md_compositor_t *c, uint32_t id);
+void md_ungrab_keyboard(md_compositor_t *c);
+uint32_t md_keyboard_grab(const md_compositor_t *c);
+int md_grab_pointer(md_compositor_t *c, uint32_t id);
+void md_ungrab_pointer(md_compositor_t *c);
+uint32_t md_pointer_grab(const md_compositor_t *c);
 uint32_t md_grab_surface(const md_compositor_t *c);
 
 /* Встроенный self-test ядра композитора; 0 — успех. */

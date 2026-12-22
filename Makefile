@@ -1361,7 +1361,7 @@ $(BUILD_DIR)/meteorit-compute-test: $(SRC_DIR)/tests/test_compute_skeleton.c $(S
 	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 test-gpu-contract: $(BUILD_DIR)/gpu-contract-test
 	$<
-$(BUILD_DIR)/gpu-contract-test: $(SRC_DIR)/tests/test_gpu_contract.c $(SRC_DIR)/drivers/gpu/gpu_driver.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
+$(BUILD_DIR)/gpu-contract-test: $(SRC_DIR)/tests/test_gpu_contract.c $(SRC_DIR)/drivers/gpu/gpu_driver.h $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/drivers/gpu/drm-kms/vram_alloc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/drm_ring.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_gpu_contract.c -o $@
 test-meteorit-sdk: $(BUILD_DIR)/meteorit-sdk-test
 	$<

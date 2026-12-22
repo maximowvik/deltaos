@@ -7,6 +7,7 @@
 
 #include "driver_entry.h"
 #include "gpu/gpu_driver.h"
+#include "gpu/gpu_vbe.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -21,41 +22,18 @@
 #define VBE_DISPI_ENABLED          0x01u
 #define VBE_DISPI_LFB_ENABLED      0x40u
 
+static const gpu_driver_ops_t g_stdvga_ops = GPU_VBE_OPS_INITIALIZER;
+
 static const gpu_driver_desc_t g_stdvga_gpu_desc = {
     GPU_DRIVER_ABI_VERSION, "stdvga", "1.0.0", "drm_kms",
-    0u, 0u, 1280u, 1024u,
+    0u, 0u, 1920u, 1200u,
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
     GPU_DRIVER_CAP_VBE |
-    GPU_DRIVER_CAP_ACCEL2D
+    GPU_DRIVER_CAP_ACCEL2D,
+    &g_stdvga_ops
 };
-
-static unsigned vbe_read(unsigned index)
-{
-    (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
-    return (unsigned)(uint16_t)delta_drv_io_read(VBE_DATA_PORT, 2);
-}
-
-static void vbe_write(unsigned index, unsigned value)
-{
-    (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
-    (void)delta_drv_io_write(VBE_DATA_PORT, 2, value & 0xFFFFu);
-}
-
-static int vbe_program(unsigned width, unsigned height)
-{
-    vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
-    vbe_write(VBE_DISPI_INDEX_XRES, width);
-    vbe_write(VBE_DISPI_INDEX_YRES, height);
-    vbe_write(VBE_DISPI_INDEX_BPP, 32);
-    vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, width);
-    vbe_write(VBE_DISPI_INDEX_ENABLE,
-              VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
-    return vbe_read(VBE_DISPI_INDEX_XRES) == width &&
-           vbe_read(VBE_DISPI_INDEX_YRES) == height &&
-           vbe_read(VBE_DISPI_INDEX_BPP) == 32u;
-}
 
 static char *append_str(char *p, const char *s)
 {
@@ -93,8 +71,9 @@ static int stdvga_init(unsigned arg)
     void *fb;
     (void)arg;
 
-    (void)vbe_read(VBE_DISPI_INDEX_ID);
-    if (!gpu_driver_desc_valid(&g_stdvga_gpu_desc))
+    (void)gpu_vbe_read(VBE_DISPI_INDEX_ID);
+    if (!gpu_driver_desc_valid(&g_stdvga_gpu_desc) ||
+        !gpu_driver_ops_valid(&g_stdvga_ops))
         return 1;
     active = delta_drv_fb_get(&info);
     if (active) {
@@ -112,15 +91,15 @@ static int stdvga_init(unsigned arg)
         }
         if (pci >= 0)
             bar0 = delta_drv_pci_read((unsigned)pci, 0x10);
-        id = vbe_read(VBE_DISPI_INDEX_ID);
+        id = gpu_vbe_read(VBE_DISPI_INDEX_ID);
         if (id >= 0xB0C0u && id <= 0xB0C6u) {
-            if (!vbe_program(1280u, 1024u))
-                (void)vbe_program(1024u, 768u);
+            if (!gpu_vbe_program(1280u, 1024u, 32u))
+                (void)gpu_vbe_program(1024u, 768u, 32u);
         }
-        width = vbe_read(VBE_DISPI_INDEX_XRES);
-        height = vbe_read(VBE_DISPI_INDEX_YRES);
-        bpp = vbe_read(VBE_DISPI_INDEX_BPP);
-        virt_width = vbe_read(VBE_DISPI_INDEX_VIRT_WIDTH);
+        width = gpu_vbe_read(VBE_DISPI_INDEX_XRES);
+        height = gpu_vbe_read(VBE_DISPI_INDEX_YRES);
+        bpp = gpu_vbe_read(VBE_DISPI_INDEX_BPP);
+        virt_width = gpu_vbe_read(VBE_DISPI_INDEX_VIRT_WIDTH);
         if (virt_width < width || virt_width > 8192u)
             virt_width = width;
         if (bpp != 8u && bpp != 32u)

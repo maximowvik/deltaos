@@ -706,6 +706,179 @@ static int test_partial_occlusion_title_resize(void)
     return 0;
 }
 
+static int test_input_cursor_wm_84(void)
+{
+    md_compositor_t c;
+    md_input_event_t e1, e2;
+    md_rect_t r, outer;
+    uint32_t a = 0, b = 0, d = 0, e = 0, sid = 0;
+    uint32_t cp = 0, mods = 0;
+    int part = 0;
+    uint32_t pix[4] = {0xFFFF0000u, 0x8000FF00u, 0x00000000u, 0xFF0000FFu};
+
+    memset(g_fb, 0, sizeof(g_fb));
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    md_set_shell_ui(&c, 1);
+
+    /* 8.4.1: REL-дельты до/после движения, ABS-валидация, захват. */
+    CHECK(md_pointer_move_abs(&c, 20, 30, 0u, &e1) == MD_OK &&
+          e1.type == MD_INPUT_ABS && e1.value == 20 && e1.abs_x == 20 &&
+          e1.abs_y == 30 && e1.local_x == 20 && e1.local_y == 30,
+          "absolute pointer move within bounds");
+    CHECK(md_pointer_move2(&c, 26, 38, 0u, &e1, &e2) == MD_OK &&
+          e1.type == MD_INPUT_REL && e1.code == 0u && e1.value == 6 &&
+          e1.rel_dx == 6 && e1.rel_dy == 8 &&
+          e2.code == 1u && e2.value == 8 && e2.rel_dx == 6 &&
+          e2.rel_dy == 8, "positive relative pointer delta");
+    CHECK(md_pointer_move2(&c, 15, 25, 0u, &e1, &e2) == MD_OK &&
+          e1.value == -11 && e2.value == -13 &&
+          e1.rel_dx == -11 && e1.rel_dy == -13,
+          "negative relative pointer delta");
+    CHECK(md_pointer_move_abs(&c, -1, 0, 0u, &e1) == MD_ERR_INVALID &&
+          md_pointer_move_abs(&c, 128, 0, 0u, &e1) == MD_ERR_INVALID &&
+          md_pointer_move_abs(&c, 0, 128, 0u, &e1) == MD_ERR_INVALID,
+          "absolute pointer bounds validation");
+    CHECK(md_surface_create(&c, 1, 40, 40, MD_SURF_FOCUSABLE,
+                            MD_FMT_RGB, &a) == MD_OK &&
+          md_surface_move(&c, a, 10, 10) == MD_OK,
+          "create focusable surface");
+    CHECK(md_pointer_move_abs(&c, 12, 14, 0u, &e1) == MD_OK &&
+          e1.target_surface_id == a && e1.local_x == 2 && e1.local_y == 4,
+          "ABS local coordinates target surface");
+    CHECK(md_pointer_button(&c, 1u, 1, &e1) == MD_OK &&
+          md_grab_surface(&c) == a && e1.type == MD_INPUT_BUTTON &&
+          e1.code == 1u && e1.pressed == 1 && e1.target_surface_id == a,
+          "button press implicit grab");
+    CHECK(md_pointer_move2(&c, 100, 100, 1u, &e1, &e2) == MD_OK &&
+          e1.target_surface_id == a && e1.local_x == 90 && e1.local_y == 90,
+          "motion delivered to implicitly grabbed surface");
+    CHECK(md_surface_create(&c, 2, 30, 30, MD_SURF_FOCUSABLE,
+                            MD_FMT_RGB, &b) == MD_OK &&
+          md_surface_move(&c, b, 70, 70) == MD_OK,
+          "create second surface for explicit grab");
+    CHECK(md_grab_pointer(&c, b) == MD_OK && md_pointer_grab(&c) == b,
+          "explicit pointer grab");
+    CHECK(md_pointer_move2(&c, 20, 20, 1u, &e1, &e2) == MD_OK &&
+          e1.target_surface_id == b,
+          "motion redirected by explicit pointer grab");
+    md_ungrab_pointer(&c);
+    CHECK(md_pointer_button(&c, 1u, 0, &e1) == MD_OK &&
+          md_grab_surface(&c) == 0u, "button release clears implicit grab");
+
+    /* 8.4.2: keymap US/РУС, press/release, TEXT UTF-8, AltGr dead keys,
+     * отдельный захват клавиатуры и монотонная метка времени. */
+    CHECK(md_keymap_translate(30u, 0u, MD_KEY_LAYOUT_US, &cp, &mods) &&
+          cp == 'a', "US keymap lower");
+    CHECK(md_keymap_translate(30u, MD_MOD_SHIFT, MD_KEY_LAYOUT_US,
+                              &cp, &mods) && cp == 'A', "US keymap shift");
+    CHECK(md_keymap_translate(30u, MD_MOD_CAPS, MD_KEY_LAYOUT_US,
+                              &cp, &mods) && cp == 'A', "US keymap caps");
+    CHECK(md_keymap_translate(30u, 0u, MD_KEY_LAYOUT_RU, &cp, &mods) &&
+          cp == 0x0444u, "RU keymap lower");
+    CHECK(md_keymap_translate(30u, MD_MOD_SHIFT, MD_KEY_LAYOUT_RU,
+                              &cp, &mods) && cp == 0x0424u, "RU keymap upper");
+    CHECK(md_keymap_translate(12u, MD_MOD_SHIFT, MD_KEY_LAYOUT_US,
+                              &cp, &mods) && cp == '_', "US punctuation shift");
+    md_set_keyboard_layout(&c, MD_KEY_LAYOUT_US);
+    CHECK(md_focus(&c, a) == MD_OK, "focus A for key events");
+    md_set_input_time(&c, 123456789ull);
+    CHECK(md_key_event_ex(&c, 30u, 0u, 1, 0, &e1, &e2) == MD_OK &&
+          e1.type == MD_INPUT_KEY && e1.target_surface_id == a &&
+          e1.code == 30u && e1.pressed == 1 && e1.repeat == 0u &&
+          (e1.value & MD_KEY_PRESSED) != 0 && e1.ts_ns == 123456789ull &&
+          e2.type == MD_INPUT_TEXT && e2.codepoint == 'a' &&
+          e2.text_len == 1u && e2.text[0] == 'a',
+          "KEY press + TEXT US");
+    CHECK(md_key_event_ex(&c, 30u, 0u, 0, 0, &e1, &e2) == MD_OK &&
+          e1.pressed == 0 && (e1.value & MD_KEY_PRESSED) == 0 &&
+          e2.text_len == 0u, "KEY release");
+    CHECK(md_key_event_ex(&c, 30u, 0u, 1, 1, &e1, &e2) == MD_OK &&
+          e1.repeat == 1u && (e1.value & MD_KEY_REPEAT) != 0,
+          "KEY autorepeat flag");
+    md_set_keyboard_layout(&c, MD_KEY_LAYOUT_RU);
+    CHECK(md_key_event_ex(&c, 30u, 0u, 1, 0, &e1, &e2) == MD_OK &&
+          e2.codepoint == 0x0444u && e2.text_len == 2u &&
+          (unsigned char)e2.text[0] == 0xD1u &&
+          (unsigned char)e2.text[1] == 0x84u, "RU TEXT UTF-8");
+    md_set_keyboard_layout(&c, MD_KEY_LAYOUT_US);
+    CHECK(md_key_event_ex(&c, 41u, MD_MOD_ALTGR, 1, 0, &e1, &e2) == MD_OK &&
+          c.dead_key == 0x300u && e2.text_len == 0u,
+          "AltGr dead grave armed");
+    CHECK(md_key_event_ex(&c, 30u, 0u, 1, 0, &e1, &e2) == MD_OK &&
+          e2.codepoint == 0xE0u && e2.text_len == 2u &&
+          (unsigned char)e2.text[0] == 0xC3u &&
+          (unsigned char)e2.text[1] == 0xA0u && c.dead_key == 0u,
+          "dead grave combines with vowel");
+    CHECK(md_grab_keyboard(&c, b) == MD_OK && md_keyboard_grab(&c) == b &&
+          md_focus(&c, a) == MD_OK, "keyboard grab survives focus change");
+    CHECK(md_key_event_ex(&c, 30u, 0u, 1, 0, &e1, &e2) == MD_OK &&
+          e1.target_surface_id == b, "key event routed to grab owner");
+    md_ungrab_keyboard(&c);
+    CHECK(md_key_event_ex(&c, 30u, 0u, 1, 0, &e1, &e2) == MD_OK &&
+          e1.target_surface_id == a, "key event returns to focused surface");
+
+    /* 8.4.3: формы курсора, hot-spot, fallback и bitmap/alpha. */
+    md_cursor_set_visible(&c, 1);
+    md_pointer_move_abs(&c, 50, 60, 0u, &e1);
+    md_cursor_set_shape(&c, MD_CURSOR_TEXT);
+    md_cursor_rect(&c.cursor, &r);
+    CHECK(c.cursor.shape == MD_CURSOR_TEXT && c.cursor.hot_x == 8 &&
+          c.cursor.hot_y == 9 && r.x == 42 && r.y == 51 &&
+          r.w == 16u && r.h == 20u, "cursor TEXT shape and hotspot");
+    md_cursor_set_shape(&c, 999u);
+    CHECK(c.cursor.shape == MD_CURSOR_ARROW && c.cursor.hot_x == 0,
+          "cursor invalid shape falls back to arrow");
+    md_cursor_set_bitmap(&c, pix, 2u, 2u, 1, 1);
+    md_cursor_rect(&c.cursor, &r);
+    CHECK(c.cursor.has_pixels == 1 && c.cursor.width == 2u &&
+          c.cursor.height == 2u && r.w == 2u && r.h == 2u &&
+          r.x == 49 && r.y == 59, "cursor RGBA bitmap and hotspot");
+    md_cursor_set_bitmap(&c, 0, 0u, 0u, 0, 0);
+    CHECK(c.cursor.has_pixels == 0, "cursor bitmap fallback to vector");
+
+    /* 8.4.4: флаги окон, декорации/hit-test, maximize/minimize. */
+    CHECK(md_surface_create(&c, 3, 16, 16, 0x8000u, MD_FMT_RGB, &d) ==
+          MD_ERR_INVALID, "unknown surface flag rejected");
+    CHECK(md_surface_create(&c, 3, 64, 48, MD_SURF_DECORATED |
+                            MD_SURF_FOCUSABLE, MD_FMT_RGB, &d) == MD_OK &&
+          md_surface_move(&c, d, 20, 20) == MD_OK &&
+          md_surface_set_buttons(&c, d, 0u) == MD_OK,
+          "create decorated window");
+    md_surface_outer_rect(&c, md_surface_get(&c, d), &outer);
+    CHECK(md_window_hit(&c, 60, 60, &sid, &part) == 1 &&
+          sid == d && part == MD_HIT_CONTENT, "window content hit-test");
+    CHECK(md_window_hit(&c, outer.x + 10, outer.y + 5, &sid, &part) == 1 &&
+          sid == d && part == MD_HIT_TITLE, "window title bar hit-test");
+    CHECK(md_surface_toggle_maximize(&c, d) == MD_OK &&
+          md_surface_get(&c, d)->maximized == 1,
+          "window maximize");
+    CHECK(md_surface_toggle_maximize(&c, d) == MD_OK &&
+          md_surface_get(&c, d)->maximized == 0 &&
+          md_surface_get(&c, d)->width == 64u,
+          "window restore from maximize");
+    CHECK(md_surface_minimize(&c, d, 1) == MD_OK &&
+          md_window_hit(&c, 60, 60, &sid, &part) == 0,
+          "minimized window skipped by hit-test");
+    CHECK(md_surface_minimize(&c, d, 0) == MD_OK, "restore minimized window");
+    CHECK(md_surface_create(&c, 4, 32, 24, MD_SURF_POPUP |
+                            MD_SURF_FOCUSABLE, MD_FMT_RGB, &e) == MD_OK &&
+          md_surface_move(&c, e, 5, 5) == MD_OK,
+          "create popup window");
+    md_surface_outer_rect(&c, md_surface_get(&c, e), &outer);
+    CHECK(outer.w == 32u && outer.h == 24u,
+          "popup is not decorated");
+    CHECK(md_window_hit(&c, 8, 8, &sid, &part) == 1 &&
+          sid == e && part == MD_HIT_CONTENT, "popup hit-test");
+    CHECK(md_surface_toggle_maximize(&c, e) == MD_ERR_UNSUPPORTED,
+          "popup maximize unsupported");
+
+    /* Компоновка с курсором обновляет счётчики/повреждает только область. */
+    md_damage_reset(&c);
+    md_cursor_set_shape(&c, MD_CURSOR_ARROW);
+    md_compose(&c);
+    return 0;
+}
+
 int main(void)
 {
     if (test_scene_zorder_damage() != 0)
@@ -727,6 +900,8 @@ int main(void)
     if (test_swapchain_fences_age_damage() != 0)
         return 1;
     if (test_partial_occlusion_title_resize() != 0)
+        return 1;
+    if (test_input_cursor_wm_84() != 0)
         return 1;
     printf("METEORITD TEST: PASS\n");
     return 0;

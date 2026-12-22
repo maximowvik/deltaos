@@ -8,7 +8,6 @@
 #include "GL/glu.h"
 #include "GL/dgl.h"
 #include "meteorit/meteorit.h"
-#include "glcursor.h"
 
 static void gsay(const char *s)
 {
@@ -283,9 +282,6 @@ int delta_main(unsigned drive)
     } else {
         float angle = 0.0f;
         uint32_t last_t = delta_uptime_ms();
-        uint32_t mx = (uint32_t)ws->width / 2u;
-        uint32_t my = (uint32_t)ws->height / 3u;
-        int have_mouse = 0;
         gsay("GLCUBE: frame=");
         guint((unsigned)ws->width);
         gsay("x");
@@ -296,13 +292,12 @@ int delta_main(unsigned drive)
             int key = 0;
             MeteoritEvent ev;
             while (meteorit_poll_event(&ev)) {
-                if (ev.type == METEORIT_EVENT_KEY)
-                    key = ev.key;
-                else if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
-                         ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
-                    if (ev.x >= 0) mx = (uint32_t)ev.x;
-                    if (ev.y >= 0) my = (uint32_t)ev.y;
-                    have_mouse = 1;
+                if (ev.type == METEORIT_EVENT_KEY && ev.pressed) {
+                    if (ev.key == 1)
+                        key = 27;
+                } else if (ev.type == METEORIT_EVENT_TEXT &&
+                           ev.codepoint == 27u) {
+                    key = 27;
                 }
             }
             if (key == 27)
@@ -320,9 +315,6 @@ int delta_main(unsigned drive)
             blit_scale((uint32_t *)ws->pixels, (unsigned)ws->width,
                        (unsigned)ws->height, ws->pitch, ws->format,
                        (const uint32_t *)dglGetFrontBuffer(ctx), OW, OH);
-            if (have_mouse)
-                glcursor_draw_pixels(ws->pixels, ws->width, ws->height,
-                                     ws->pitch, ws->format, (int)mx, (int)my);
             (void)meteorit_window_present(win, total_frames);
             total_frames++;
             delta_yield();

@@ -11,24 +11,31 @@
 Внешние пакеты:
 
 - `drivers/gpu/qemu-vga/` — QEMU std VGA (`1234:1111`), Bochs VBE:
-  выставляет максимальный режим 1280x1024x32, передаёт framebuffer ядру через
-  `SYS_DRV_FB_SET`, проверяет MMIO-запись. Документация:
+  выставляет режим 1280x1024x32 (descriptor max 1920x1200), передаёт framebuffer ядру через
+  `SYS_DRV_FB_SET`, проверяет MMIO-запись; VBE-хелпер общий (`gpu_vbe.h`). Документация:
   `Documents/os/2.3.3-qemu-drivers.md`.
 - `drivers/gpu/vboxvideo/` — Oracle VirtualBox VBoxVideo (`80EE:BEEF`):
-  VBE-режим 1280x1024x32 (максимальный режим системы), framebuffer из BAR0 через `SYS_DRV_FB_SET`.
+  VBE-режим 1280x1024x32 (descriptor max 1920x1200), framebuffer из BAR0 через `SYS_DRV_FB_SET`; опрос VMMDev каждые 250 мс.
   Документация: `Documents/os/2.3.4-vbox-drivers.md`.
 - `drivers/gpu/drm-kms/` — внешний DRM/KMS-сервис `drm-kms` (Bochs VBE
   modeset/page flip, пул VRAM-буферов, IPC-RPC с `kernel/drm_rpc.h`).
   Документация: `Documents/os/4.1.1-drm-kms.md`.
 - `drivers/gpu/stdvga/` — стандартный fallback-драйвер видеоадаптера:
   используется при исчерпании перезапусков `qemu-vga`/`vboxvideo`
-  (Bochs VBE/активный framebuffer, `SYS_DRV_FB_SET`). Документация:
+  (Bochs VBE/активный framebuffer, `SYS_DRV_FB_SET`, descriptor max 1920x1200). Документация:
   `Documents/os/4.5-meteorit-lock.md`.
 - `drivers/gpu/virtio-gpu/` — задел драйвера VirtIO GPU (`1AF4:1050`),
-  общий контракт `drm_kms` и безопасный пропуск при отсутствии устройства.
+  общий контракт `drm_kms` и безопасный пропуск при отсутствии устройства; caps не объявляются до реальной VirtIO-реализации.
   Документация: `Documents/os/4.5-meteorit-gpu.md`.
 
 Общий контракт драйверов — `drivers/gpu/gpu_driver.h` (ABI 1,
 `gpu_driver_desc_t`, caps modeset/page_flip/map_fb/lease/fence/hotplug/MMIO/
-VBE/VirtIO). Его используют `qemu-vga`, `vboxvideo`, `stdvga`, `drm-kms` и
-`virtio-gpu`.
+VBE/VirtIO, а также `gpu_driver_ops_t` vtable для DRM/KMS-операций).
+Его используют `qemu-vga`, `vboxvideo`, `stdvga`, `drm-kms` и
+`virtio-gpu`. Общие VBE-операции — `drivers/gpu/gpu_vbe.h`, форматы —
+`drivers/gpu/delta_fmt.h`, VRAM-аллокатор — `drivers/gpu/drm-kms/vram_alloc.h`.
+Все пять драйверов публикуют `ops`-таблицу `gpu_driver_ops_t` в
+`gpu_driver_desc_t` (проверяется `gpu_driver_desc_valid`); `drm-kms`
+дополнительно использует общее shm-кольцо запросов/ответов
+(`kernel/drm_ring.h`) с приоритетами и батч-операциями
+`FB_INFO_BATCH`/`FLIP_BATCH`.

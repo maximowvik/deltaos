@@ -1,5 +1,6 @@
 #include "driver_entry.h"
 #include "gpu/gpu_driver.h"
+#include "gpu/gpu_vbe.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -20,42 +21,19 @@
 #define QEMU_VGA_MAX_WIDTH         1280u
 #define QEMU_VGA_MAX_HEIGHT        1024u
 
+static const gpu_driver_ops_t g_qemu_vga_ops = GPU_VBE_OPS_INITIALIZER;
+
 static const gpu_driver_desc_t g_qemu_vga_gpu_desc = {
     GPU_DRIVER_ABI_VERSION, "qemu-vga", "1.0.0", "drm_kms",
     QEMU_VGA_VENDOR, QEMU_VGA_DEVICE,
-    QEMU_VGA_MAX_WIDTH, QEMU_VGA_MAX_HEIGHT,
+    1920u, 1200u,
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
     GPU_DRIVER_CAP_VBE |
-    GPU_DRIVER_CAP_ACCEL2D
+    GPU_DRIVER_CAP_ACCEL2D,
+    &g_qemu_vga_ops
 };
-
-static unsigned vbe_read(unsigned index)
-{
-    (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
-    return (unsigned)(uint16_t)delta_drv_io_read(VBE_DATA_PORT, 2);
-}
-
-static void vbe_write(unsigned index, unsigned value)
-{
-    (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
-    (void)delta_drv_io_write(VBE_DATA_PORT, 2, value & 0xFFFFu);
-}
-
-static int vbe_program_mode(unsigned width, unsigned height)
-{
-    vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
-    vbe_write(VBE_DISPI_INDEX_XRES, width);
-    vbe_write(VBE_DISPI_INDEX_YRES, height);
-    vbe_write(VBE_DISPI_INDEX_BPP, 32);
-    vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, width);
-    vbe_write(VBE_DISPI_INDEX_ENABLE,
-              VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
-    return vbe_read(VBE_DISPI_INDEX_XRES) == width &&
-           vbe_read(VBE_DISPI_INDEX_YRES) == height &&
-           vbe_read(VBE_DISPI_INDEX_BPP) == 32u;
-}
 
 static char *append_str(char *p, const char *s)
 {
@@ -105,7 +83,8 @@ static int qemu_vga_init(unsigned arg)
     char *p;
 
     (void)arg;
-    if (!gpu_driver_desc_valid(&g_qemu_vga_gpu_desc))
+    if (!gpu_driver_desc_valid(&g_qemu_vga_gpu_desc) ||
+        !gpu_driver_ops_valid(&g_qemu_vga_ops))
         return 1;
     pci = delta_drv_pci_find(QEMU_VGA_VENDOR, QEMU_VGA_DEVICE);
     if (pci < 0) {
@@ -116,7 +95,7 @@ static int qemu_vga_init(unsigned arg)
     bar0 = delta_drv_pci_read((unsigned)pci, 0x10);
     active = delta_drv_fb_get(&info);
     if (active) {
-        id = vbe_read(VBE_DISPI_INDEX_ID);
+        id = gpu_vbe_read(VBE_DISPI_INDEX_ID);
         fb_phys = (uint64_t)info.addr_lo |
                   ((uint64_t)info.addr_hi << 32);
         width = info.width;
@@ -129,14 +108,14 @@ static int qemu_vga_init(unsigned arg)
         /* BIOS boot: enable Bochs VBE в максимальном режиме 1280x1024x32
          * и передать его системе через SYS_DRV_FB_SET. Если адаптер не
          * принял максимальный режим, откатываемся на 1024x768x32. */
-        if (!vbe_program_mode(QEMU_VGA_MAX_WIDTH, QEMU_VGA_MAX_HEIGHT))
-            (void)vbe_program_mode(1024u, 768u);
+        if (!gpu_vbe_program(QEMU_VGA_MAX_WIDTH, QEMU_VGA_MAX_HEIGHT, 32u))
+            (void)gpu_vbe_program(1024u, 768u, 32u);
 
-        id = vbe_read(VBE_DISPI_INDEX_ID);
-        width = vbe_read(VBE_DISPI_INDEX_XRES);
-        height = vbe_read(VBE_DISPI_INDEX_YRES);
-        bpp = vbe_read(VBE_DISPI_INDEX_BPP);
-        virt_width = vbe_read(VBE_DISPI_INDEX_VIRT_WIDTH);
+        id = gpu_vbe_read(VBE_DISPI_INDEX_ID);
+        width = gpu_vbe_read(VBE_DISPI_INDEX_XRES);
+        height = gpu_vbe_read(VBE_DISPI_INDEX_YRES);
+        bpp = gpu_vbe_read(VBE_DISPI_INDEX_BPP);
+        virt_width = gpu_vbe_read(VBE_DISPI_INDEX_VIRT_WIDTH);
         if (virt_width < width || virt_width > 8192u)
             virt_width = width;
         bytes_per_pixel = bpp == 8u ? 1u : (bpp == 16u ? 2u :

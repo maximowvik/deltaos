@@ -13,15 +13,43 @@
 #define VIRTIO_GPU_VENDOR       0x1AF4u
 #define VIRTIO_GPU_DEVICE       0x1050u
 
+static int virtio_gpu_ops_modeset(uint32_t w, uint32_t h, uint32_t bpp)
+{
+    (void)w; (void)h; (void)bpp;
+    return -1;
+}
+static int virtio_gpu_ops_flip(uint32_t id, uint32_t flags)
+{
+    (void)id; (void)flags;
+    return -1;
+}
+static int virtio_gpu_ops_fb_create(uint32_t w, uint32_t h, uint32_t fmt,
+                                    uint32_t flags, uint32_t *id_out)
+{
+    (void)w; (void)h; (void)fmt; (void)flags;
+    if (id_out)
+        *id_out = 0u;
+    return -1;
+}
+static int virtio_gpu_ops_fb_destroy(uint32_t id) { (void)id; return -1; }
+static int virtio_gpu_ops_event_poll(void *out) { (void)out; return 0; }
+
+static const gpu_driver_ops_t g_virtio_gpu_ops = {
+    GPU_DRIVER_OPS_ABI_VERSION,
+    virtio_gpu_ops_modeset,
+    virtio_gpu_ops_flip,
+    virtio_gpu_ops_fb_create,
+    virtio_gpu_ops_fb_destroy,
+    virtio_gpu_ops_event_poll
+};
+
 static const gpu_driver_desc_t g_virtio_gpu_desc = {
     GPU_DRIVER_ABI_VERSION, "virtio-gpu", "0.1.0", "drm_kms",
     VIRTIO_GPU_VENDOR, VIRTIO_GPU_DEVICE,
     1920u, 1200u,
-    GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
-    GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
-    GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
-    GPU_DRIVER_CAP_VIRTIO |
-    GPU_DRIVER_CAP_ACCEL2D
+    /* Задел без реальной VirtIO-реализации не объявляет caps (8.3.7). */
+    0u,
+    &g_virtio_gpu_ops
 };
 
 static char *append_str(char *p, const char *s)
@@ -67,7 +95,8 @@ static int virtio_gpu_init(unsigned arg)
     char *p;
 
     (void)arg;
-    if (!gpu_driver_desc_valid(&g_virtio_gpu_desc))
+    if (!gpu_driver_desc_valid(&g_virtio_gpu_desc) ||
+        !gpu_driver_ops_valid(&g_virtio_gpu_ops))
         return 1;
     pci = delta_drv_pci_find(VIRTIO_GPU_VENDOR, VIRTIO_GPU_DEVICE);
     if (pci < 0) {

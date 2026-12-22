@@ -129,11 +129,27 @@ int main(void)
     dec.magic = MCL_IPC_MAGIC;
     dec.kind = MCL_KIND_EVENT;
     dec.op = MCL_INPUT_REL;
-    dec.v[0] = 5u; dec.v[1] = 0u; dec.v[2] = 0u;
+    dec.v[0] = 5u; dec.v[1] = 0u; dec.v[2] = 12u;
     dec.v[3] = (uint32_t)-3; dec.v[4] = 17u; dec.v[5] = 1u;
+    dec.seq = 0x11223344u;
+    dec.flags = 0x00000001u;
     check(mcl_decode_event(&dec, &ev) == 0 && ev.target_surface == 5u &&
-          ev.type == MCL_INPUT_REL && ev.local_x == -3 &&
-          ev.local_y == 17 && ev.buttons == 1u, "decode input event");
+          ev.type == MCL_INPUT_REL && ev.code == 0u && ev.value == 12 &&
+          ev.local_x == -3 && ev.local_y == 17 && ev.buttons == 1u &&
+          ev.ts_ns == 0x0000000111223344ull, "decode input event + ts");
+    dec.op = MCL_INPUT_TEXT;
+    dec.v[0] = 5u; dec.v[1] = 0x0444u; dec.v[2] = 0u;
+    check(mcl_decode_event(&dec, &ev) == 0 && ev.type == MCL_INPUT_TEXT &&
+          ev.code == 0x0444u, "decode text input event");
+    dec.op = MCL_INPUT_BUTTON;
+    dec.v[0] = 5u; dec.v[1] = 1u; dec.v[2] = 0u; dec.v[5] = 0u;
+    check(mcl_decode_event(&dec, &ev) == 0 &&
+          ev.type == MCL_INPUT_BUTTON && ev.code == 1u &&
+          ev.value == 0, "decode button release event");
+    dec.op = MCL_EVENT_FOCUS_IN;
+    check(mcl_decode_event(&dec, &ev) == 0 &&
+          ev.type == MCL_EVENT_FOCUS_IN && ev.target_surface == 5u,
+          "decode focus event");
     dec.op = MCL_EVENT_FRAME_DONE;
     dec.v[0] = 9u; dec.v[1] = 41u; dec.v[2] = 1234u; dec.v[3] = 77u;
     dec.v[4] = 1u; dec.v[5] = 16666667u;

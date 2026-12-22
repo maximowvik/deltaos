@@ -169,6 +169,7 @@ int mcl_decode_event(const mcl_msg_t *m, mcl_event_t *out)
     out->fence = 0u;
     out->present_ts_ns = 0u;
     out->refresh_period_ns = 0u;
+    out->ts_ns = ((uint64_t)m->flags << 32) | (uint64_t)m->seq;
     if (m->op == MCL_EVENT_FRAME_DONE) {
         out->code = m->v[1];
         out->value = (int32_t)m->v[2];

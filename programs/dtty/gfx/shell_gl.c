@@ -1,13 +1,13 @@
 /* shell_gl.c — OpenGL-рендер интерактивного shell: текст из dfnt/fbfont,
- * плавная прокрутка, курсор, полоса прокрутки и курсор мыши через
- * /system/src/meteorit (dgl) поверх DRM framebuffer. */
+ * плавная прокрутка, курсор ввода и полоса прокрутки через
+ * /system/src/meteorit (dgl) поверх DRM framebuffer. Курсор мыши рисует
+ * композитор meteoritd (8.4.3). */
 
 #include "libdelta.h"
 #include "GL/gl.h"
 #include "GL/dgl.h"
 #include "meteorit/meteorit.h"
 #include "shell_gl.h"
-#include "glcursor.h"
 #include "drivers/video/vga.h"
 
 #define SHGL_MAX_COLS 96
@@ -371,8 +371,9 @@ static void shgl_draw_input_cursor(void)
 
 static void shgl_draw_mouse(void)
 {
-    if (mouse_known)
-        glcursor_draw(ctx, mouse_x, mouse_y);
+    /* Курсор указателя — единый слой композитора meteoritd. */
+    (void)ctx;
+    (void)mouse_known;
 }
 
 static void shgl_fill_bg_rect(int x, int y, int w, int h)
@@ -622,15 +623,6 @@ static void shgl_erase_old_overlays(unsigned cols, unsigned rows,
                                     unsigned stream, unsigned hist)
 {
     if (cols == 0 || rows == 0 || !prev_cells || !font) return;
-    if (mouse_drawn_x >= 0 && mouse_drawn_y >= 0) {
-        shgl_redraw_rect_from(prev_cells, cols, rows, stream, hist,
-                              mouse_drawn_x - MOUSE_CURSOR_HOTSPOT_X,
-                              mouse_drawn_y - MOUSE_CURSOR_HOTSPOT_Y,
-                              mouse_drawn_x - MOUSE_CURSOR_HOTSPOT_X +
-                                  MOUSE_CURSOR_WIDTH,
-                              mouse_drawn_y - MOUSE_CURSOR_HOTSPOT_Y +
-                                  MOUSE_CURSOR_HEIGHT);
-    }
     if (prev_cursor_x >= 0 && prev_cursor_x < (int)cols &&
         prev_cursor_y >= 1 && prev_cursor_y < (int)rows) {
         int cw = dglFontCellW(font);
@@ -642,23 +634,15 @@ static void shgl_erase_old_overlays(unsigned cols, unsigned rows,
     }
 }
 
-/* Перерисовать ячейки под прямоугольником курсора мыши. */
-static void shgl_redraw_under_rect(int mx, int my)
-{
-    if (!hdr || !cells || snap_cols == 0 || snap_rows == 0) return;
-    shgl_redraw_rect_from(cells, snap_cols, snap_rows, snap_stream, snap_hist,
-                          mx - MOUSE_CURSOR_HOTSPOT_X,
-                          my - MOUSE_CURSOR_HOTSPOT_Y,
-                          mx - MOUSE_CURSOR_HOTSPOT_X + MOUSE_CURSOR_WIDTH,
-                          my - MOUSE_CURSOR_HOTSPOT_Y + MOUSE_CURSOR_HEIGHT);
-}
-
 static void shgl_render_partial(int mouse_moved, int old_mx, int old_my)
 {
     int ch, cw, status_h, live_rows, start_idx;
     dgl_cell_t line[SHGL_MAX_COLS];
     unsigned r;
 
+    (void)mouse_moved;
+    (void)old_mx;
+    (void)old_my;
     if (!active || !ctx || !font || !hdr || !cells || !prev_valid) return;
     cw = dglFontCellW(font);
     ch = dglFontCellH(font);
@@ -667,22 +651,8 @@ static void shgl_render_partial(int mouse_moved, int old_mx, int old_my)
     if (live_rows <= 0) live_rows = 1;
     start_idx = (int)snap_stream - live_rows;
     shgl_damage_reset();
-    if (mouse_moved && old_mx >= 0 && old_my >= 0)
-        shgl_damage_add(old_mx - MOUSE_CURSOR_HOTSPOT_X,
-                        old_my - MOUSE_CURSOR_HOTSPOT_Y,
-                        MOUSE_CURSOR_WIDTH, MOUSE_CURSOR_HEIGHT);
-    if (mouse_moved && mouse_known)
-        shgl_damage_add(mouse_x - MOUSE_CURSOR_HOTSPOT_X,
-                        mouse_y - MOUSE_CURSOR_HOTSPOT_Y,
-                        MOUSE_CURSOR_WIDTH, MOUSE_CURSOR_HEIGHT);
 
     shgl_setup_gl();
-    if (mouse_moved && old_mx >= 0 && old_my >= 0) {
-        shgl_fill_bg_rect(old_mx - MOUSE_CURSOR_HOTSPOT_X,
-                          old_my - MOUSE_CURSOR_HOTSPOT_Y,
-                          MOUSE_CURSOR_WIDTH, MOUSE_CURSOR_HEIGHT);
-        shgl_redraw_under_rect(old_mx, old_my);
-    }
 
     if (dirty_any) {
         for (r = 0; r <= snap_stream && r < SHGL_MAX_STREAM; r++) {
@@ -747,23 +717,11 @@ void shgl_scroll_add(int lines)
 
 void shgl_mouse_event(int x, int y)
 {
+    /* Указатель рисует композитор; клиентская перерисовка не нужна. */
+    (void)x;
+    (void)y;
     if (!active || suspended) return;
-    if (!mouse_known) {
-        mouse_known = 1;
-        mouse_x = x;
-        mouse_y = y;
-        mouse_old_x = -1;
-        mouse_old_y = -1;
-        mouse_changed = 1;
-        return;
-    }
-    if (x != mouse_x || y != mouse_y) {
-        mouse_old_x = mouse_drawn_x;
-        mouse_old_y = mouse_drawn_y;
-        mouse_x = x;
-        mouse_y = y;
-        mouse_changed = 1;
-    }
+    mouse_known = 1;
 }
 
 void shgl_tick(void)

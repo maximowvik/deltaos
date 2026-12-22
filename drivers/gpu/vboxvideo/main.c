@@ -1,5 +1,6 @@
 #include "driver_entry.h"
 #include "gpu/gpu_driver.h"
+#include "gpu/gpu_vbe.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -23,6 +24,8 @@
 #define VBOXVIDEO_DEFAULT_WIDTH    1280u
 #define VBOXVIDEO_DEFAULT_HEIGHT   1024u
 
+static const gpu_driver_ops_t g_vboxvideo_ops = GPU_VBE_OPS_INITIALIZER;
+
 static const gpu_driver_desc_t g_vboxvideo_gpu_desc = {
     GPU_DRIVER_ABI_VERSION, "vboxvideo", "1.0.0", "drm_kms",
     VBOXVIDEO_VENDOR, VBOXVIDEO_DEVICE,
@@ -31,7 +34,8 @@ static const gpu_driver_desc_t g_vboxvideo_gpu_desc = {
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_HOTPLUG |
     GPU_DRIVER_CAP_MMIO | GPU_DRIVER_CAP_VBE |
-    GPU_DRIVER_CAP_ACCEL2D
+    GPU_DRIVER_CAP_ACCEL2D,
+    &g_vboxvideo_ops
 };
 
 #define VBOXGUEST_VENDOR            0x80EEu
@@ -98,7 +102,7 @@ static int vbox_vmmdev_init(void)
         return 0;
     }
     g_vmm_ready = 1;
-    g_vmm_next_poll = delta_uptime_ms() + 1000u;
+    g_vmm_next_poll = delta_uptime_ms() + 250u;
     {
         char line[96];
         char *p = line;
@@ -203,22 +207,10 @@ static int vbox_vmmdev_display_request(unsigned *w, unsigned *h,
     return 1;
 }
 
-static unsigned vbe_read(unsigned index)
-{
-    (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
-    return (unsigned)(uint16_t)delta_drv_io_read(VBE_DATA_PORT, 2);
-}
-
 static uint32_t vbe_read32(unsigned index)
 {
-    (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
-    return (uint32_t)delta_drv_io_read(VBE_DATA_PORT, 4);
-}
-
-static void vbe_write(unsigned index, unsigned value)
-{
-    (void)delta_drv_io_write(VBE_INDEX_PORT, 2, index);
-    (void)delta_drv_io_write(VBE_DATA_PORT, 2, value & 0xFFFFu);
+    (void)delta_drv_io_write(GPU_VBE_INDEX_PORT, 2, index);
+    return (uint32_t)delta_drv_io_read(GPU_VBE_DATA_PORT, 4);
 }
 
 static char *append_str(char *p, const char *s)
@@ -271,7 +263,8 @@ static int vboxvideo_init(unsigned arg)
     char *p;
 
     (void)arg;
-    if (!gpu_driver_desc_valid(&g_vboxvideo_gpu_desc))
+    if (!gpu_driver_desc_valid(&g_vboxvideo_gpu_desc) ||
+        !gpu_driver_ops_valid(&g_vboxvideo_ops))
         return 1;
     pci = delta_drv_pci_find(VBOXVIDEO_VENDOR, VBOXVIDEO_DEVICE);
     if (pci < 0) {
@@ -295,7 +288,7 @@ static int vboxvideo_init(unsigned arg)
     vbox_vmmdev_report_caps();
     active = delta_drv_fb_get(&info);
     if (active) {
-        id = vbe_read(VBE_DISPI_INDEX_ID);
+        id = gpu_vbe_read(VBE_DISPI_INDEX_ID);
         fb_phys = (uint64_t)info.addr_lo |
                   ((uint64_t)info.addr_hi << 32);
         width = info.width;
@@ -313,10 +306,10 @@ static int vboxvideo_init(unsigned arg)
             vbox_vmmdev_display_request(&req_w, &req_h, &req_bpp, 0))
             have_mode = 1;
         if (!have_mode) {
-            enable = vbe_read(VBE_DISPI_INDEX_ENABLE);
-            cur_w = vbe_read(VBE_DISPI_INDEX_XRES);
-            cur_h = vbe_read(VBE_DISPI_INDEX_YRES);
-            cur_bpp = vbe_read(VBE_DISPI_INDEX_BPP);
+            enable = gpu_vbe_read(VBE_DISPI_INDEX_ENABLE);
+            cur_w = gpu_vbe_read(VBE_DISPI_INDEX_XRES);
+            cur_h = gpu_vbe_read(VBE_DISPI_INDEX_YRES);
+            cur_bpp = gpu_vbe_read(VBE_DISPI_INDEX_BPP);
             if ((enable & VBE_DISPI_LFB_ENABLED) &&
                 cur_w >= 320u && cur_h >= 200u && cur_bpp == 32u &&
                 cur_w <= VBOXVIDEO_MAX_WIDTH &&
@@ -333,19 +326,19 @@ static int vboxvideo_init(unsigned arg)
         g_video_width = req_w;
         g_video_height = req_h;
 
-        vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
-        vbe_write(VBE_DISPI_INDEX_XRES, req_w);
-        vbe_write(VBE_DISPI_INDEX_YRES, req_h);
-        vbe_write(VBE_DISPI_INDEX_BPP, 32);
-        vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, req_w);
-        vbe_write(VBE_DISPI_INDEX_ENABLE,
+        gpu_vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
+        gpu_vbe_write(VBE_DISPI_INDEX_XRES, req_w);
+        gpu_vbe_write(VBE_DISPI_INDEX_YRES, req_h);
+        gpu_vbe_write(VBE_DISPI_INDEX_BPP, 32);
+        gpu_vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, req_w);
+        gpu_vbe_write(VBE_DISPI_INDEX_ENABLE,
                   VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
 
-        id = vbe_read(VBE_DISPI_INDEX_ID);
-        width = vbe_read(VBE_DISPI_INDEX_XRES);
-        height = vbe_read(VBE_DISPI_INDEX_YRES);
-        bpp = vbe_read(VBE_DISPI_INDEX_BPP);
-        virt_width = vbe_read(VBE_DISPI_INDEX_VIRT_WIDTH);
+        id = gpu_vbe_read(VBE_DISPI_INDEX_ID);
+        width = gpu_vbe_read(VBE_DISPI_INDEX_XRES);
+        height = gpu_vbe_read(VBE_DISPI_INDEX_YRES);
+        bpp = gpu_vbe_read(VBE_DISPI_INDEX_BPP);
+        virt_width = gpu_vbe_read(VBE_DISPI_INDEX_VIRT_WIDTH);
         if (virt_width < width || virt_width > 8192u)
             virt_width = width;
         bytes_per_pixel = bpp == 8u ? 1u : (bpp == 16u ? 2u :
@@ -419,7 +412,7 @@ int delta_driver_service(void)
     now = delta_uptime_ms();
     if ((int32_t)(now - g_vmm_next_poll) < 0)
         return 0;
-    g_vmm_next_poll = now + 1000u;
+    g_vmm_next_poll = now + 250u;
     if (!vbox_vmmdev_display_request(&w, &h, &bpp, 1))
         return 0;
     if (w == g_video_width && h == g_video_height)
@@ -442,7 +435,7 @@ int delta_driver_service(void)
 
 unsigned delta_driver_service_interval_ms(void)
 {
-    return (g_vmm_ready && g_video_width && g_video_height) ? 1000u : 0u;
+    return (g_vmm_ready && g_video_width && g_video_height) ? 250u : 0u;
 }
 
 DELTA_DRIVER_REGISTER("vboxvideo", "1.0.0", "drm_kms", vboxvideo_init, 0);

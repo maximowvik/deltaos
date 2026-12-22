@@ -176,6 +176,11 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             break;
         }
         rc = drm_kms_flip(req.card, req.fb_id, req.flags);
+        /* Fence сигналится только после подтверждения завершения flip
+         * (реальная синхронизация драйвера, 8.3.5). */
+        if (rc == 0)
+            rc = drm_kms_sync(req.card,
+                              req.timeout_ms ? req.timeout_ms : 1000u);
         if (rc == 0) {
             (void)drm_fence_signal(fence, gen);
             if (drm_fence_wait(fence, gen,
