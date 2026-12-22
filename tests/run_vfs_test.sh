@@ -20,7 +20,7 @@ trap 'rm -rf -- "$WORK"' EXIT HUP INT TERM
 # shellcheck disable=SC2086
 "${CC:-cc}" -std=c11 -DDELTA_NTFS_HOST -Wall -Wextra ${CFLAGS:--O2 -g} \
     -I"$ROOT" -I"$ROOT/drivers" -I"$ROOT/drivers/filesystem/ntfs/shim" \
-    "$ROOT/tests/vfs_host_test.c" "$ROOT/tests/fs_host_disk.c" \
+    "$ROOT/tests/vfs_host_test.c" "$ROOT/tests/fs_host_disk.c" "$ROOT/tests/fs_ext_host_stub.c" \
     "$ROOT/drivers/filesystem/vfs.c" "$ROOT/drivers/filesystem/fs.c" \
     "$ROOT/drivers/filesystem/part.c" "$ROOT/drivers/filesystem/iso9660.c" \
     "$ROOT/drivers/filesystem/fatfs/ff.c" "$ROOT/drivers/filesystem/fatfs/ffunicode.c" \

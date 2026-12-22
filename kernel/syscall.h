@@ -239,6 +239,7 @@
 #define SYS_FIND_PROCESS             204 /* (const char *name) -> pid / 0; find live user process by basename */
 #define SYS_DELTA_IPC_RECV_FROM      205 /* (type, data, capacity, int32_t *sender) -> len / -1 */
 #define SYS_DELTA_IPC_WATCH_EXIT     206 /* (enable) -> 0 / -1; receive IPC_MAIL_TYPE_PROC_EXIT */
+#define SYS_SYSINFO                  207 /* (struct sys_system_info *) -> 1/0; OS/CPU/RAM/disk summary */
 
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are
@@ -542,6 +543,30 @@ struct sys_dirent {
     uint32_t size;
     uint8_t is_dir;
     uint8_t reserved[3];
+};
+
+/* System summary for user-space system monitors (fastfetch). */
+struct sys_system_info {
+    uint64_t memory_total;
+    uint64_t memory_used;
+    uint64_t disk_total;
+    uint64_t disk_used;
+    uint64_t uptime_ms;
+    uint32_t cpu_count;
+    uint32_t disk_present;
+    uint32_t terminal_cols;
+    uint32_t terminal_rows;
+    uint32_t display_width;
+    uint32_t display_height;
+    uint32_t display_refresh;
+    uint32_t vram_size;
+    char os_name[32];
+    char os_version[32];
+    char kernel_version[32];
+    char arch[16];
+    char cpu_name[64];
+    char disk_name[16];
+    char display_driver[16];
 };
 
 struct sys_mmap_args {

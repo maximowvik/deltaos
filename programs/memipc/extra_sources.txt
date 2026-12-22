@@ -1,2 +1,0 @@
-system/meteorit/delta_mem.c
-system/meteorit/delta_mem_os.c

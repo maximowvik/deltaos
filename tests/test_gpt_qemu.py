@@ -217,13 +217,15 @@ def scenario(directory):
             time.sleep(0.09 * SCALE)
         guest.key("ret")
         guest.wait_for(b"\n")
-        time.sleep(0.7 * SCALE)
         # Disk chooser: drive 0 is selected initially, move to drive 3.
+        guest.wait_for(rb"cfdisk: chooser\n", seconds=30)
+        time.sleep(0.2 * SCALE)
         guest.key("down")
         time.sleep(0.25 * SCALE)
         guest.key("ret")
-        time.sleep(0.6 * SCALE)
         # GPT editor: New -> default size -> Write -> yes -> Quit.
+        guest.wait_for(rb"cfdisk: ready ", seconds=30)
+        time.sleep(0.2 * SCALE)
         guest.key("n")
         time.sleep(0.4 * SCALE)
         guest.key("ret")

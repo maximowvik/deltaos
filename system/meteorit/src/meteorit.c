@@ -46,6 +46,7 @@ struct meteorit_window {
     uint32_t last_frame;
     int have_frame;
     uint32_t ipc_fence;
+    uint32_t ipc_acquire_fence;
     uint32_t ipc_flags;
     mt_window_buffer_t buffers[MT_MAX_BUFFERS];
     unsigned buffer_count;
@@ -724,7 +725,7 @@ static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
         b = &w->buffers[bi];
         args[0] = w->ipc_surface;
         args[1] = ++w->ipc_seq;
-        args[2] = 0u;
+        args[2] = w->ipc_acquire_fence;
         args[3] = b->server_index;
         args[4] = packed_wh;
         args[5] = packed_xy;
@@ -957,6 +958,25 @@ int meteorit_set_mode(MeteoritDisplay *display, unsigned width,
     return mt_ipc_refresh_info(display) == 0 ? 0 : -1;
 }
 
+int meteorit_get_compositor_stats(MeteoritDisplay *display,
+                                  MeteoritCompositorStats *out)
+{
+    uint32_t args[6], rep[6];
+    if (!display || !display->ipc || !out)
+        return -1;
+    args[0] = 0u; args[1] = 0u; args[2] = 0u;
+    args[3] = 0u; args[4] = 0u; args[5] = 0u;
+    if (mt_ipc_call(display, MCL_OP_GET_STATS, args, rep) != MCL_OK)
+        return -1;
+    out->composed_frames = rep[0];
+    out->composed_rects = rep[1];
+    out->last_compose_rects = rep[2];
+    out->last_compose_area = rep[3];
+    out->full_frame_fallbacks = rep[4];
+    out->dropped_commits = rep[5];
+    return 0;
+}
+
 int meteorit_window_create(MeteoritDisplay *display,
                            const MeteoritWindowDesc *desc,
                            MeteoritWindow **out)
@@ -984,14 +1004,86 @@ void meteorit_window_destroy(MeteoritWindow *window)
     delta_free(window);
 }
 
+static int mt_surface_attach_buffers(MeteoritWindow *w,
+                                     mt_window_buffer_t *bufs,
+                                     unsigned *count_io,
+                                     uint32_t size, uint32_t pitch,
+                                     int allow_fallback)
+{
+    uint32_t args[6], rep[6];
+    int st;
+    unsigned i, n = *count_io;
+    for (i = 0u; i < n; i++) {
+        args[0] = w->ipc_surface;
+        args[1] = bufs[i].shm_id;
+        args[2] = size;
+        args[3] = pitch;
+        args[4] = 0u;
+        args[5] = 0u;
+        st = mt_ipc_call(w->display, MCL_OP_ATTACH_MEM, args, rep);
+        if (st != MCL_OK) {
+            if (allow_fallback && i >= 2u && st == MCL_ERR_SERVER) {
+                unsigned k;
+                for (k = i; k < n; k++)
+                    mt_free_buffer(&bufs[k]);
+                *count_io = i;
+                return MCL_OK;
+            }
+            *count_io = i;
+            return st;
+        }
+        bufs[i].server_index = rep[0];
+        bufs[i].pending = 0;
+        bufs[i].pending_seq = 0u;
+        bufs[i].age = 0u;
+    }
+    *count_io = n;
+    return MCL_OK;
+}
+
+static int mt_surface_restore_geometry(MeteoritWindow *w)
+{
+    uint32_t args[6], rep[6];
+    unsigned i;
+    if (!w || !w->display || !w->display->ipc)
+        return -1;
+    args[0] = w->ipc_surface;
+    args[1] = (uint32_t)w->width;
+    args[2] = (uint32_t)w->height;
+    args[3] = 0u; args[4] = 0u; args[5] = 0u;
+    if (mt_ipc_call(w->display, MCL_OP_RESIZE, args, rep) != MCL_OK)
+        return -1;
+    for (i = 0u; i < w->buffer_count; i++) {
+        args[0] = w->ipc_surface;
+        args[1] = w->buffers[i].shm_id;
+        args[2] = w->ipc_size;
+        args[3] = w->ipc_pitch;
+        args[4] = 0u; args[5] = 0u;
+        if (mt_ipc_call(w->display, MCL_OP_ATTACH_MEM, args, rep) != MCL_OK)
+            return -1;
+        w->buffers[i].server_index = rep[0];
+        w->buffers[i].pending = 0;
+        w->buffers[i].pending_seq = 0u;
+        w->buffers[i].age = 0u;
+    }
+    args[0] = w->ipc_surface;
+    args[1] = (uint32_t)w->x;
+    args[2] = (uint32_t)w->y;
+    args[3] = 0u; args[4] = 0u; args[5] = 0u;
+    (void)mt_ipc_call(w->display, MCL_OP_MOVE, args, rep);
+    w->back_buffer = 0u;
+    w->ipc_fence = 0u;
+    return 0;
+}
+
 int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
                              unsigned width, unsigned height)
 {
     uint32_t args[6], rep[6];
-    int st;
+    int st, resized = 0;
     mt_window_buffer_t nb[MT_MAX_BUFFERS];
     uint32_t npitch = 0u, nsize = 0u;
-    unsigned i;
+    unsigned i, ncount = MT_MAX_BUFFERS;
     if (!window || !window->display || !window->display->ipc ||
         width == 0u || height == 0u)
         return -1;
@@ -1020,29 +1112,32 @@ int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
         args[2] = height;
         args[3] = 0u; args[4] = 0u; args[5] = 0u;
         st = mt_ipc_call(window->display, MCL_OP_RESIZE, args, rep);
+        resized = (st == MCL_OK);
     }
-    if (st == MCL_OK) {
-        for (i = 0u; i < MT_MAX_BUFFERS; i++) {
-            args[0] = window->ipc_surface;
-            args[1] = nb[i].shm_id;
-            args[2] = nsize;
-            args[3] = npitch;
-            args[4] = 0u;
-            args[5] = 0u;
-            st = mt_ipc_call(window->display, MCL_OP_ATTACH_MEM, args, rep);
-            if (st != MCL_OK)
-                break;
-            nb[i].server_index = rep[0];
-        }
-    }
+    if (st == MCL_OK)
+        st = mt_surface_attach_buffers(window, nb, &ncount, nsize, npitch, 1);
     if (st != MCL_OK) {
-        mt_free_buffers(nb, MT_MAX_BUFFERS);
+        if (ncount < MT_MAX_BUFFERS)
+            mt_free_buffers(&nb[ncount], MT_MAX_BUFFERS - ncount);
+        if (resized) {
+            (void)mt_surface_restore_geometry(window);
+        } else {
+            args[0] = window->ipc_surface;
+            args[1] = (uint32_t)window->x;
+            args[2] = (uint32_t)window->y;
+            args[3] = 0u; args[4] = 0u; args[5] = 0u;
+            (void)mt_ipc_call(window->display, MCL_OP_MOVE, args, rep);
+        }
         return -1;
     }
     mt_free_buffers(window->buffers, window->buffer_count);
-    for (i = 0u; i < MT_MAX_BUFFERS; i++)
-        window->buffers[i] = nb[i];
-    window->buffer_count = MT_MAX_BUFFERS;
+    for (i = 0u; i < MT_MAX_BUFFERS; i++) {
+        if (i < ncount)
+            window->buffers[i] = nb[i];
+        else
+            mt_zero(&window->buffers[i], (unsigned)sizeof(window->buffers[i]));
+    }
+    window->buffer_count = ncount;
     window->back_buffer = 0u;
     window->ipc_pitch = npitch;
     window->ipc_size = nsize;
@@ -1100,6 +1195,27 @@ int meteorit_window_buffer_age(MeteoritWindow *window)
     if (!window || window->buffer_count == 0u)
         return 0;
     return (int)window->buffers[window->back_buffer].age;
+}
+
+int meteorit_window_set_acquire_fence(MeteoritWindow *window, uint32_t fence_id)
+{
+    if (!window)
+        return -1;
+    window->ipc_acquire_fence = fence_id;
+    return 0;
+}
+
+int meteorit_window_signal_fence(MeteoritWindow *window, uint32_t fence_id)
+{
+    uint32_t args[6], rep[6];
+    if (!window || !window->display || !window->display->ipc ||
+        fence_id == 0u)
+        return -1;
+    args[0] = fence_id;
+    args[1] = 0u; args[2] = 0u; args[3] = 0u; args[4] = 0u; args[5] = 0u;
+    if (mt_ipc_call(window->display, MCL_OP_FENCE_SIGNAL, args, rep) != MCL_OK)
+        return -1;
+    return 0;
 }
 
 int meteorit_window_present(MeteoritWindow *window, unsigned frame)

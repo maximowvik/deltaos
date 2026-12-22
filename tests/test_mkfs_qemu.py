@@ -64,7 +64,9 @@ def cfdisk_create_partition(guest, disk):
         time.sleep(0.09 * SCALE)
     guest.key("ret")
     guest.wait_for(b"\n")
-    time.sleep(0.6 * SCALE)
+    # Wait for cfdisk to load the disk and draw the TUI before sending keys.
+    guest.wait_for(rb"cfdisk: ready ", seconds=30)
+    time.sleep(0.2 * SCALE)
     guest.key("n")
     time.sleep(0.4 * SCALE)
     guest.key("ret")            # accept the default partition size
@@ -223,7 +225,8 @@ def scenario(directory):
             guest.key("ret")
 
         send_raw("./nano.elf DZ.TXT")
-        time.sleep(1.0 * SCALE)
+        # TCG is slow: ELF loading + GNU nano startup takes ~4-5 s here.
+        time.sleep(6.0 * SCALE)
         for ch in "hello":
             guest.key(ch)
             time.sleep(0.09 * SCALE)

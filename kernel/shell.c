@@ -285,7 +285,6 @@ static void shell_help(void) {
     dbg_print("  dmesg           - Print full boot/kernel/program log\n");
     dbg_print("  /system/bin/delta-driver.elf [list|info|load|unload|autoload|set-resolution] - manage drivers\n");
     dbg_print("  set-resolution WxH [bpp] - change screen resolution through DRM driver\n");
-    dbg_print("  /programs/debug/testmenu.elf [test] - tests, diagnostics and info tools\n");
     dbg_print("  power off|reboot|sleep - Power management\n");
     dbg_print("  clear           - Clear the screen\n");
     dbg_print("  help            - Show this help\n");
@@ -973,7 +972,7 @@ static void shell_proc(void)
 }
 
 /* Diagnostics and debug/test commands were removed from the interactive
- * shell and now live in testmenu.elf. This backend keeps their kernel-side
+ * shell and are handled by SYS_SHELL_INFO. This backend keeps their kernel-side
  * implementations reachable through SYS_SHELL_INFO; the interactive shell
  * itself rejects them as unknown commands. Returns 1 when handled. */
 int shell_info_execute(const char *cmd) {

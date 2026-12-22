@@ -2,11 +2,12 @@
 """QEMU-тест этапа 3 Meteorit: системный композитор meteoritd.
 
 Проверяется:
-  * сервис meteoritd запускается deltaInit и установлен в /system/services/meteoritd;
-  * shell работает клиентом meteoritd, не владеет DRM-lease напрямую;
+  * meteoritd установлен в /system/services/meteoritd, а сервис meteoritd.link
+    имеет уровень graphics и не стартует автоматически в текстовом режиме;
   * одноразовая сцена (`once`) рисует перекрывающиеся окна, курсор и
     делает page flip (screendump содержит цвета окон);
   * `test-scene` проходит Z-order/damage/focus/implicit grab;
+  * `test-mem` проверяет DeltaMemObject zero-copy;
   * `test-modeset` атомарно меняет режимы 800x600..1368x768 и возвращает
     исходный 1280x1024;
   * отсутствуют PANIC/BSOD.
@@ -25,7 +26,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_status_qemu as T
-from test_drm_qemu import read_ppm_any
 
 ROOT = Path(__file__).resolve().parent.parent
 SCALE = float(os.environ.get("TIMEOUT_SCALE", "1"))
@@ -38,6 +38,30 @@ PROMPT = rb"deltaos> "
 def check(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def read_ppm_any(path):
+    data = path.read_bytes()
+    offset = 0
+    tokens = []
+    while len(tokens) < 4:
+        while offset < len(data) and data[offset] in b" \t\r\n":
+            offset += 1
+        if offset < len(data) and data[offset] == ord("#"):
+            offset = data.index(b"\n", offset) + 1
+            continue
+        start = offset
+        while offset < len(data) and data[offset] not in b" \t\r\n":
+            offset += 1
+        tokens.append(data[start:offset])
+    offset += 2 if data[offset:offset + 2] == b"\r\n" else 1
+    magic, width, height, maxval = tokens
+    width, height, maxval = int(width), int(height), int(maxval)
+    check(magic == b"P6" and maxval == 255,
+          f"unexpected PPM header: {tokens!r}")
+    pixels = data[offset:]
+    check(len(pixels) == width * height * 3, "malformed PPM pixel data")
+    return width, height, pixels
 
 
 def start_vm(directory, disk):
@@ -132,10 +156,8 @@ def run(directory):
     try:
         guest.wait_for(PROMPT, seconds=90)
         boot = (directory / "serial-meteoritd.log").read_bytes()
-        check(b"[deltaInit] OpenRC service started: meteoritd" in boot,
-              f"meteoritd service not started: {boot[-2500:]!r}")
-        check(b"METEORITD READY" in boot and b"ipc=ok" in boot,
-              f"meteoritd ready marker missing: {boot[-2500:]!r}")
+        check(b"[deltaInit] rc-status stopped: meteoritd" in boot,
+              f"meteoritd must not autostart (graphics level): {boot[-2500:]!r}")
         for bad in (b"PANIC", b"BSOD", b"DELTAOS_BSOD"):
             check(bad not in boot, f"kernel failure marker {bad!r}: {boot[-2500:]!r}")
 
@@ -144,6 +166,9 @@ def run(directory):
         out = guest.type_command("ls /etc/services")
         check(b"meteoritd.link" in out.lower(),
               f"meteoritd.link missing: {out!r}")
+        out = guest.type_command("cat /etc/services/meteoritd.link")
+        check(b"level=graphics" in out,
+              f"meteoritd.link should be level=graphics: {out!r}")
 
         # Отладочные режимы запускаем второй копией из /programs: shell и
         # kernel не дают запускать системный образ дважды, но ringpolicy
@@ -155,6 +180,8 @@ def run(directory):
 
         send_command_async(guest, "/programs/meteoritd.elf once")
         guest.wait_for(b"METEORITD SCENE: PASS", seconds=30)
+        guest.wait_for(b"METEORITD READY", seconds=30)
+        guest.wait_for(b"ipc=ok", seconds=30)
         guest.wait_for(b"METEORITD STOP frames=", seconds=30)
         width, height, pixels = screenshot(guest, "meteoritd-scene")
         check((width, height) == (1280, 1024),
@@ -189,8 +216,8 @@ def run(directory):
         out = guest.type_command("/programs/meteoritd.elf test-modeset")
         check(b"METEORITD MODESET: PASS" in out,
               f"meteoritd test-modeset failed: {out[-1500:]!r}")
-        out = guest.type_command("/programs/debug/testmenu.elf drm")
-        check(b"mode=1280x1024x32" in out,
+        out = guest.type_command("/programs/fastfetch.elf")
+        check(b"Resolution: 1280x1024" in out,
               f"original mode not restored after modeset: {out[-1200:]!r}")
 
         serial = (directory / "serial-meteoritd.log").read_bytes()

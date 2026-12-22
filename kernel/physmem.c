@@ -17,6 +17,7 @@ static uint8_t *g_bitmap;
 static uint32_t g_bitmap_bytes;
 static uint32_t g_total_pages;
 static uint32_t g_free_pages;
+static uint32_t g_usable_pages;
 static uint32_t g_scan_hint;
 static uint64_t g_installed_bytes;
 static bool g_ready;
@@ -89,6 +90,7 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
     g_bitmap_bytes = 0;
     g_total_pages = 0;
     g_free_pages = 0;
+    g_usable_pages = 0;
     g_scan_hint = 0;
     g_installed_bytes = 0;
 
@@ -157,6 +159,11 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
         for (p = first; p < last; p++)
             page_set_free_raw(p);
     }
+
+    g_usable_pages = 0;
+    for (i = 0; i < g_total_pages; i++)
+        if (!page_is_used(i))
+            g_usable_pages++;
 
     /* Ядро и сам bitmap никогда не отдаём аллокатором. */
     if (kernel_end > kernel_start)
@@ -413,7 +420,14 @@ uint32_t physmem_free_pages(void)
     return g_ready ? g_free_pages : 0;
 }
 
+uint32_t physmem_usable_pages(void)
+{
+    return g_ready ? g_usable_pages : 0;
+}
+
 uint32_t physmem_used_pages(void)
 {
-    return g_ready ? (g_total_pages - g_free_pages) : 0;
+    return g_ready ? (g_usable_pages >= g_free_pages
+                          ? g_usable_pages - g_free_pages
+                          : 0u) : 0u;
 }

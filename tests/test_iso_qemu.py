@@ -186,14 +186,10 @@ def check_iso_structure(iso_path, kernel_path):
     check(kernel == kernel_path.read_bytes(), "KERNEL.BIN in ISO /system differs from built kernel")
     plain_entries = {decode_plain(name): (extent, size, flags)
                      for name, extent, size, flags in iter_directory(data, *programs)}
-    check("DEBUG" in plain_entries,
-          f"plain /programs lacks debug: {sorted(plain_entries)!r}")
-    dbg_extent, dbg_size, dbg_flags = plain_entries["DEBUG"]
-    check((dbg_flags & 2) != 0, "plain /programs/DEBUG is not a directory")
-    plain_debug_names = {decode_plain(name)
-                         for name, _, _, _ in iter_directory(data, dbg_extent, dbg_size)}
-    check("TESTMENU.ELF" in plain_debug_names,
-          f"plain /programs/debug lacks testmenu: {sorted(plain_debug_names)!r}")
+    check("DEBUG" not in plain_entries,
+          f"plain /programs still has debug: {sorted(plain_entries)!r}")
+    check("FASTFETC.ELF" in plain_entries,
+          f"plain /programs lacks fastfetch: {sorted(plain_entries)!r}")
 
     svd = descriptor(data, 2)
     check(svd is not None and svd[88:91] == b"%/E",
@@ -225,7 +221,7 @@ def check_iso_structure(iso_path, kernel_path):
                 for name, extent, sz, flags in iter_directory(data, ext, size)}
 
     jbin_entries = joliet_dir(joliet_system_entries, "bin")
-    check({"shell.elf", "deltainit.elf", "delta-driver.elf"}.issubset(jbin_entries),
+    check({"shell.elf", "dtty.elf", "deltainit.elf", "delta-driver.elf"}.issubset(jbin_entries),
           f"Joliet /system/bin incomplete: {sorted(jbin_entries)!r}")
     jsvc_entries = joliet_dir(joliet_system_entries, "services")
     check({"compositor", "meteoritd"}.issubset(jsvc_entries),
@@ -263,14 +259,10 @@ def check_iso_structure(iso_path, kernel_path):
           f"Joliet /system/drivers lacks packages: {sorted(jdrv_names)!r}")
     joliet_entries = {decode_joliet(name): (extent, size, flags)
                       for name, extent, size, flags in iter_directory(data, *joliet_programs)}
-    check("debug" in joliet_entries,
-          f"Joliet /programs lacks debug: {sorted(joliet_entries)!r}")
-    jdbg_extent, jdbg_size, jdbg_flags = joliet_entries["debug"]
-    check((jdbg_flags & 2) != 0, "Joliet /programs/debug is not a directory")
-    joliet_debug_names = {decode_joliet(name)
-                          for name, _, _, _ in iter_directory(data, jdbg_extent, jdbg_size)}
-    check("testmenu.elf" in joliet_debug_names,
-          f"Joliet /programs/debug lacks testmenu: {sorted(joliet_debug_names)!r}")
+    check("debug" not in joliet_entries,
+          f"Joliet /programs still has debug: {sorted(joliet_entries)!r}")
+    check("fastfetch.elf" in joliet_entries,
+          f"Joliet /programs lacks fastfetch: {sorted(joliet_entries)!r}")
     print("ISO structure: El Torito catalog, Joliet and /programs verified",
           flush=True)
 
@@ -322,7 +314,8 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
                   f"ISO /system still holds old entries: {out!r}")
             guest.type_command("cd bin")
             out = guest.type_command("ls")
-            check(b"shell.elf" in out.lower() and b"deltainit.elf" in out.lower() and
+            check(b"shell.elf" in out.lower() and b"dtty.elf" in out.lower() and
+                  b"deltainit.elf" in out.lower() and
                   b"delta-driver.elf" in out.lower(),
                   f"ISO /system/bin listing incomplete: {out!r}")
             guest.type_command("cd /system/services")
@@ -364,19 +357,14 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
                   f"ISO /system/drivers/usb-uhci listing incomplete: {out!r}")
             guest.type_command("cd /programs")
             out = guest.type_command("ls")
-            check(b"debug" in out.lower(),
-                  f"ISO /programs listing incomplete: {out!r}")
-            guest.type_command("cd debug")
-            out = guest.type_command("ls")
-            check(b"testmenu.elf" in out.lower(),
-                  f"ISO /programs/debug listing incomplete: {out!r}")
-            out = guest.type_command("./testmenu.elf deltafstest")
-            check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
-                  f"running program from ISO failed: {out!r}")
-            out = guest.type_command("./testmenu.elf posixtest")
-            check(b"POSIX TEST: PASS" in out and b"FAIL:" not in out,
-                  f"posixtest from read-only CD failed: {out!r}")
-            print(f"Booted ISO ({tag}): /programs/debug accessible, testmenu deltafstest and posixtest ran from CD",
+            check(b"debug" not in out.lower(),
+                  f"ISO /programs still has debug: {out!r}")
+            check(b"fastfetch.elf" in out.lower(),
+                  f"ISO /programs lacks fastfetch: {out!r}")
+            out = guest.type_command("./fastfetch.elf")
+            check(b"DeltaOS" in out and b"OS:" in out and b"CPU:" in out,
+                  f"running fastfetch from ISO failed: {out!r}")
+            print(f"Booted ISO ({tag}): clean /programs, fastfetch ran from CD",
                   flush=True)
         except Exception:
             if serial.exists():

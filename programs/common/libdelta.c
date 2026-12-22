@@ -1123,6 +1123,11 @@ void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out)
     return (void *)(uintptr_t)addr;
 }
 
+int delta_sysinfo(struct sys_system_info *out)
+{
+    return sys_call1(SYS_SYSINFO, (uint32_t)(uintptr_t)out);
+}
+
 int delta_drv_fb_get(struct sys_drv_fb_info *out)
 {
     return sys_call1(SYS_DRV_FB_GET, (uint32_t)(uintptr_t)out);

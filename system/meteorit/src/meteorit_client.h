@@ -40,6 +40,7 @@
 #define MCL_OP_SET_TITLE       17u
 #define MCL_OP_REQUEST_FRAME   18u
 #define MCL_OP_FENCE_SIGNAL    19u
+#define MCL_OP_GET_STATS       20u
 
 #define MCL_INPUT_KEY   1u
 #define MCL_INPUT_REL   2u

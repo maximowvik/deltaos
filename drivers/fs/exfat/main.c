@@ -15,6 +15,28 @@ static int g_mounted;
 static int g_have_vol;
 static int g_printed_ready;
 
+static FIL g_rd_file;
+static char g_rd_path[FS_RPC_MAX_PATH + 8];
+static uint32_t g_rd_off;
+static int g_rd_open;
+
+static void exfat_rd_close(void)
+{
+    if (g_rd_open) {
+        (void)f_close(&g_rd_file);
+        g_rd_open = 0;
+    }
+    g_rd_path[0] = '\0';
+    g_rd_off = 0;
+}
+
+static int exfat_path_eq(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
 static int chk_sector(uint32_t sector, uint32_t count)
 {
     if (!g_have_vol || sector >= g_count || count > g_count - sector)
@@ -108,6 +130,7 @@ static int exfat_ensure(uint32_t drive, uint32_t start, uint32_t count)
         count == g_count && g_mounted)
         return 0;
     if (g_mounted) {
+        exfat_rd_close();
         f_mount(0, 0, 0);
         g_mounted = 0;
     }
@@ -169,6 +192,8 @@ static int exfat_op(uint32_t op, uint32_t drive, uint32_t start,
     *out_len = 0;
     if (exfat_ensure(drive, start, count) != 0)
         return -1;
+    if (op != FS_RPC_OP_READ)
+        exfat_rd_close();
     make_path(p1, sizeof(p1), path ? path : "/");
     make_path(p2, sizeof(p2), path2 ? path2 : "/");
     switch (op) {
@@ -214,15 +239,36 @@ static int exfat_op(uint32_t op, uint32_t drive, uint32_t start,
         return 0;
     }
     case FS_RPC_OP_READ: {
-        FIL file;
         UINT n = 0;
-        r = f_open(&file, p1, FA_READ);
-        if (r != FR_OK) return -1;
-        r = f_lseek(&file, offset);
-        if (r == FR_OK)
-            r = f_read(&file, out, out_cap, &n);
-        (void)f_close(&file);
-        if (r != FR_OK) return -1;
+        if (!g_rd_open || !exfat_path_eq(g_rd_path, p1)) {
+            exfat_rd_close();
+            r = f_open(&g_rd_file, p1, FA_READ);
+            if (r != FR_OK) return -1;
+            g_rd_open = 1;
+            {
+                unsigned i = 0;
+                while (p1[i] && i + 1 < sizeof(g_rd_path)) {
+                    g_rd_path[i] = p1[i];
+                    i++;
+                }
+                g_rd_path[i] = '\0';
+            }
+            g_rd_off = 0;
+        }
+        if (offset != g_rd_off) {
+            r = f_lseek(&g_rd_file, offset);
+            if (r != FR_OK) {
+                exfat_rd_close();
+                return -1;
+            }
+            g_rd_off = offset;
+        }
+        r = f_read(&g_rd_file, out, out_cap, &n);
+        if (r != FR_OK) {
+            exfat_rd_close();
+            return -1;
+        }
+        g_rd_off += (uint32_t)n;
         *out_len = (uint32_t)n;
         return 0;
     }

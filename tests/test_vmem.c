@@ -27,7 +27,7 @@ typedef struct {
 
 static FakeRam fake;
 
-static void *fake_frame_ptr(void *ud, uint32_t phys)
+static void *fake_frame_ptr(void *ud, uint64_t phys)
 {
     FakeRam *f = (FakeRam *)ud;
     if (phys < FAKE_PHYS_BASE || phys >= FAKE_PHYS_BASE + FAKE_RAM_SIZE)
@@ -35,23 +35,23 @@ static void *fake_frame_ptr(void *ud, uint32_t phys)
     return f->ram + (phys - FAKE_PHYS_BASE);
 }
 
-static uint32_t fake_alloc_frame(void *ud)
+static uint64_t fake_alloc_frame(void *ud)
 {
     FakeRam *f = (FakeRam *)ud;
     uint32_t i;
     for (i = 0; i < FAKE_FRAMES; i++) {
         if (!f->used[i]) {
             f->used[i] = 1;
-            return FAKE_PHYS_BASE + i * VM_PAGE_SIZE;
+            return (uint64_t)FAKE_PHYS_BASE + (uint64_t)i * VM_PAGE_SIZE;
         }
     }
     return 0;
 }
 
-static void fake_free_frame(void *ud, uint32_t phys)
+static void fake_free_frame(void *ud, uint64_t phys)
 {
     FakeRam *f = (FakeRam *)ud;
-    uint32_t idx;
+    uint64_t idx;
     assert(phys % VM_PAGE_SIZE == 0u);
     assert(phys >= FAKE_PHYS_BASE);
     idx = (phys - FAKE_PHYS_BASE) / VM_PAGE_SIZE;
@@ -60,7 +60,7 @@ static void fake_free_frame(void *ud, uint32_t phys)
     f->used[idx] = 0;
 }
 
-static bool fake_is_used(uint32_t phys)
+static bool fake_is_used(uint64_t phys)
 {
     return fake.used[(phys - FAKE_PHYS_BASE) / VM_PAGE_SIZE] != 0;
 }
@@ -73,12 +73,12 @@ static uint32_t fake_used_count(void)
     return n;
 }
 
-static uint8_t *ram_ptr(uint32_t phys)
+static uint8_t *ram_ptr(uint64_t phys)
 {
-    return fake.ram + (phys - FAKE_PHYS_BASE);
+    return fake.ram + (size_t)(phys - FAKE_PHYS_BASE);
 }
 
-static void fill_page(uint32_t phys, uint8_t byte)
+static void fill_page(uint64_t phys, uint8_t byte)
 {
     memset(ram_ptr(phys), byte, VM_PAGE_SIZE);
 }
@@ -108,9 +108,9 @@ static void create_space(vm_space_t *space, bool with_refs)
     assert(space->ready);
 }
 
-static uint32_t alloc_data(void)
+static uint64_t alloc_data(void)
 {
-    uint32_t phys = fake_alloc_frame(&fake);
+    uint64_t phys = fake_alloc_frame(&fake);
     assert(phys != 0);
     return phys;
 }
@@ -118,18 +118,19 @@ static uint32_t alloc_data(void)
 static void test_basic_map_unmap(void)
 {
     vm_space_t sp;
-    uint32_t p1, p2, phys = 0, flags = 0;
+    uint64_t p1, p2, phys = 0;
+    uint32_t flags = 0;
 
     reset_fake();
     create_space(&sp, true);
-    assert(fake_used_count() == 1u); /* только PD */
+    assert(fake_used_count() == 1u); /* только PML4 */
 
     p1 = alloc_data();
     fill_page(p1, 0xA5);
     assert(map_memory(&sp, 0x400000u, p1,
                       VM_PAGE_WRITABLE | VM_PAGE_USER) == VM_OK);
-    /* PD + данные + PT */
-    assert(fake_used_count() == 3u);
+    /* PML4 + PDPT + PD + PT + данные */
+    assert(fake_used_count() == 5u);
     assert(vm_mapped_pages(&sp) == 1u);
 
     assert(vm_translate(&sp, 0x400000u, &phys, &flags));
@@ -161,7 +162,7 @@ static void test_basic_map_unmap(void)
     /* Unmap первой: кадр освобождён, PT жив (вторая страница ещё есть). */
     assert(unmap_memory(&sp, 0x400000u) == VM_OK);
     assert(!fake_is_used(p1));
-    assert(fake_used_count() == 3u); /* PD + PT + p2 */
+    assert(fake_used_count() == 5u); /* PML4 + PDPT + PD + PT + p2 */
     assert(!vm_translate(&sp, 0x400000u, NULL, NULL));
     assert(unmap_memory(&sp, 0x400000u) == VM_ERR_NOTFOUND);
     assert(unmap_memory(&sp, 0x400001u) == VM_ERR_INVAL);
@@ -180,7 +181,7 @@ static void test_basic_map_unmap(void)
 static void test_no_ref_mapping(void)
 {
     vm_space_t sp;
-    uint32_t p;
+    uint64_t p;
 
     reset_fake();
     create_space(&sp, true);
@@ -200,7 +201,8 @@ static void test_no_ref_mapping(void)
 static void test_ranges(void)
 {
     vm_space_t sp;
-    uint32_t phys[4], extra[3], keep, phys_out, i;
+    uint64_t phys[4], extra[3], keep, phys_out;
+    uint32_t i;
 
     reset_fake();
     create_space(&sp, true);
@@ -256,19 +258,22 @@ static void test_ranges(void)
 static void test_nomem_rollback(void)
 {
     vm_space_t sp;
-    uint32_t data[3], filler[FAKE_FRAMES], nfill = 0, p;
+    uint64_t data[3], filler[FAKE_FRAMES];
+    uint32_t nfill = 0;
+    uint64_t p;
 
     reset_fake();
     create_space(&sp, true);
     for (p = 0; p < 3; p++)
         data[p] = alloc_data();
 
-    /* Оставляем ровно один свободный кадр: map_range через границу PDE
-     * (0x3FF000 — последняя страница PDE0, дальше нужна вторая PT)
-     * замапит первую страницу и упрётся в нехватку кадров на второй;
-     * первая страница и её PT должны откатиться. */
-    while (fake_used_count() < FAKE_FRAMES - 1u) {
-        uint32_t f = fake_alloc_frame(&fake);
+    /* Оставляем ровно три свободных кадра: map_range через границу PDE
+     * (0x3FF000 — последняя страница PDE1, дальше нужна вторая PT)
+     * замапит первую страницу (PDPT + PD + PT), а на второй упадёт из-за
+     * нехватки кадра для PT; первая страница и её таблицы должны
+     * откатиться. */
+    while (fake_used_count() < FAKE_FRAMES - 3u) {
+        uint64_t f = fake_alloc_frame(&fake);
         assert(f != 0);
         filler[nfill++] = f;
     }
@@ -277,13 +282,13 @@ static void test_nomem_rollback(void)
     assert(vm_mapped_pages(&sp) == 0u);
     assert(!vm_translate(&sp, 0x3FF000u, NULL, NULL));
     assert(!fake_is_used(data[0]));            /* откат освободил кадр данных */
-    /* Освободились кадр данных и откатившаяся PT: свободно два кадра. */
-    assert(fake_used_count() == FAKE_FRAMES - 2u);
+    /* Освободились кадр данных и три откатившиеся таблицы: свободно 4 кадра. */
+    assert(fake_used_count() == FAKE_FRAMES - 4u);
     assert(fake_is_used(filler[0]));
 
     /* Совсем без свободных кадров: одиночный map в новый регион — NOMEM. */
     while (fake_used_count() < FAKE_FRAMES) {
-        uint32_t f = fake_alloc_frame(&fake);
+        uint64_t f = fake_alloc_frame(&fake);
         assert(f != 0);
         filler[nfill++] = f;
     }
@@ -302,9 +307,10 @@ static void test_nomem_rollback(void)
 static void test_cow_fork_and_faults(void)
 {
     vm_space_t parent, child;
-    uint32_t pa, pb, flags, phys = 0, cphys = 0;
+    uint64_t pa, pb, phys = 0, cphys = 0;
+    uint32_t flags;
     const uint32_t va = 0x400000u, vb = 0x401000u, vc = 0x402000u;
-    const uint32_t mmio = 0xFEE00000u;
+    const uint64_t mmio = 0xFEE00000u;
 
     reset_fake();
     create_space(&parent, true);
@@ -375,7 +381,7 @@ static void test_cow_fork_and_faults(void)
 static void test_fork_requires_refcounts(void)
 {
     vm_space_t parent, child;
-    uint32_t p;
+    uint64_t p;
 
     reset_fake();
     create_space(&parent, false); /* без refcount'ов CoW запрещён */
@@ -392,7 +398,8 @@ static void test_fork_requires_refcounts(void)
 static void test_fork_rollback_on_nomem(void)
 {
     vm_space_t parent, child;
-    uint32_t p1, p2, filler[FAKE_FRAMES], nfill = 0, flags;
+    uint64_t p1, p2, filler[FAKE_FRAMES];
+    uint32_t nfill = 0, flags;
 
     reset_fake();
     create_space(&parent, true);
@@ -405,7 +412,7 @@ static void test_fork_rollback_on_nomem(void)
     /* Оставляем ровно два свободных кадра: PD и первую PT ребёнка
      * хватит, на вторую PT — нет. Родитель обязан остаться как был. */
     while (fake_used_count() < FAKE_FRAMES - 2u) {
-        uint32_t f = fake_alloc_frame(&fake);
+        uint64_t f = fake_alloc_frame(&fake);
         assert(f != 0);
         filler[nfill++] = f;
     }
@@ -429,7 +436,8 @@ static void test_fork_rollback_on_nomem(void)
 static void test_fork_refcount_overflow(void)
 {
     vm_space_t parent, child;
-    uint32_t p, flags;
+    uint64_t p;
+    uint32_t flags;
 
     reset_fake();
     create_space(&parent, true);

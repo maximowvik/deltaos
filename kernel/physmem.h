@@ -54,6 +54,7 @@ void physmem_reserve(uint64_t start, uint64_t end);
 uint32_t physmem_total_pages(void); /* управляемых страниц от 1 MiB */
 uint64_t physmem_installed_bytes(void); /* сумма usable-регионов RAM */
 uint32_t physmem_free_pages(void);
-uint32_t physmem_used_pages(void);
+uint32_t physmem_usable_pages(void); /* страницы в usable-регионах выше 1 MiB */
+uint32_t physmem_used_pages(void);   /* занятые страницы только из usable-регионов */
 
 #endif /* KERNEL_PHYSMEM_H */

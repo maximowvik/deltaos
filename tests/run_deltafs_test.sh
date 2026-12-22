@@ -17,6 +17,7 @@ trap 'rm -rf -- "$WORK"' EXIT HUP INT TERM
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror ${CFLAGS:--O2 -g} \
     -I"$ROOT" -I"$ROOT/drivers" \
     "$ROOT/tests/deltafs_host_test.c" \
+    "$ROOT/tests/block_resolve_host_stub.c" \
     "$ROOT/drivers/filesystem/deltafs.c" \
     "$ROOT/drivers/filesystem/deltafs_crypt.c" \
     "$ROOT/drivers/filesystem/deltafs_vfs.c" \

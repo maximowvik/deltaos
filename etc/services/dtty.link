@@ -1,0 +1,4 @@
+# dtty — текстовый терминал (tty): консольный UI и запуск интерпретатора shell.elf.
+level=default
+session=1
+exec=/system/bin/dtty.elf

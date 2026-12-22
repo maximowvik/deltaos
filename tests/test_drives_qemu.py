@@ -217,8 +217,9 @@ def scenario(directory):
             time.sleep(0.09 * SCALE)
         guest.key("ret")
         guest.wait_for(b"\n")
-        time.sleep(0.6 * SCALE)
         # The editor took the screen; keys now go to it.
+        guest.wait_for(rb"cfdisk: ready ", seconds=30)
+        time.sleep(0.2 * SCALE)
         guest.key("n")
         time.sleep(0.4 * SCALE)
         guest.key("ret")            # accept the default size

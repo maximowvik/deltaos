@@ -689,6 +689,12 @@ int md_surface_set_title(md_compositor_t *c, uint32_t id, const char *title)
     return MD_OK;
 }
 
+const char *md_surface_title(const md_compositor_t *c, uint32_t id)
+{
+    const md_surface_t *s = md_surface_find_const(c, id);
+    return s ? s->title : "";
+}
+
 int md_surface_raise(md_compositor_t *c, uint32_t id)
 {
     int idx = md_order_index(c, id);
@@ -1365,6 +1371,7 @@ int md_compose_rect(md_compositor_t *c, md_rect_t rect)
         return MD_OK;
     md_draw_rect(c, clipped);
     c->last_compose_rects = 1u;
+    c->last_compose_area = clipped.w * clipped.h;
     c->composed_rects++;
     c->composed_frames++;
     c->frame_seq++;
@@ -1380,6 +1387,7 @@ int md_compose(md_compositor_t *c)
         md_rect_t full = {0, 0, c->width, c->height};
         md_draw_rect(c, full);
         c->last_compose_rects = 1u;
+        c->last_compose_area = c->width * c->height;
         c->composed_rects += 1u;
         c->composed_frames++;
         c->frame_seq++;
@@ -1389,8 +1397,17 @@ int md_compose(md_compositor_t *c)
     n = c->damage_count;
     if (n == 0u)
         return 0;
-    for (i = 0; i < n; i++)
-        md_draw_rect(c, c->damage[i]);
+    {
+        md_rect_t scr = {0, 0, c->width, c->height};
+        uint32_t area = 0u;
+        for (i = 0; i < n; i++) {
+            md_rect_t cl;
+            md_draw_rect(c, c->damage[i]);
+            if (md_rect_intersect(&c->damage[i], &scr, &cl))
+                area += cl.w * cl.h;
+        }
+        c->last_compose_area = area;
+    }
     c->last_compose_rects = n;
     c->composed_rects += n;
     c->composed_frames++;

@@ -8,6 +8,7 @@
 #include "fatmap.h"
 #include "drivers/filesystem/ntfs/ntfs_delta.h"
 #include "fs_ext.h"
+#include "kernel/fs_rpc.h"
 #include "iso9660.h"
 #ifdef DELTAFS_KERNEL
 #include "deltafs.h"
@@ -1726,8 +1727,9 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
             return 0;
         while ((uint64_t)total < size) {
             uint32_t got = 0;
-            uint32_t want = (size - total) > 1024u ? 1024u
-                                                    : (uint32_t)(size - total);
+            uint32_t want = (size - total) > FS_RPC_MAX_RESP
+                                ? FS_RPC_MAX_RESP
+                                : (uint32_t)(size - total);
             if (fs_ext_read(vol->kind, vol->drive, vol->start, vol->count,
                             res.bare, total, (char *)buffer + total, want,
                             &got) != 0 || got == 0)

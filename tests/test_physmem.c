@@ -15,6 +15,10 @@
 /* Буфер bitmap на хосте (в ядре он лежит в конце верхнего региона RAM). */
 static uint8_t bitmap_buf[8192];
 
+/* Символ линкера ядра, используемый physmem_init(); host-тест вызывает
+ * только physmem_init_regions(), но объект physmem.c ссылается на него. */
+char _stack_end;
+
 static void test_basic_alloc_free(void);
 static void test_holes_and_reserved(void);
 static void test_exhaustion(void);
@@ -26,10 +30,10 @@ static void test_bitmap_too_small(void);
  * usable [1 MiB, 3 MiB), reserved [3 MiB, 4 MiB), usable [4 MiB, 6 MiB).
  * Управляемая память: [1 MiB, 6 MiB) = 1280 страниц. */
 static const mem_region_t basic_map[] = {
-    {0x000000u, 0x9FC00u, MEM_REGION_USABLE},
-    {0x100000u, 0x200000u, MEM_REGION_USABLE},
-    {0x300000u, 0x100000u, MEM_REGION_RESERVED},
-    {0x400000u, 0x200000u, MEM_REGION_USABLE},
+    {0x000000u, 0x9FC00u, MEM_REGION_USABLE, 0u},
+    {0x100000u, 0x200000u, MEM_REGION_USABLE, 0u},
+    {0x300000u, 0x100000u, MEM_REGION_RESERVED, 0u},
+    {0x400000u, 0x200000u, MEM_REGION_USABLE, 0u},
 };
 #define BASIC_COUNT (sizeof(basic_map) / sizeof(basic_map[0]))
 
@@ -64,7 +68,8 @@ static void test_basic_alloc_free(void)
      * минус 16 страниц ядра = 1008 свободных. */
     assert(physmem_total_pages() == 1280u);
     assert(physmem_free_pages() == 1008u);
-    assert(physmem_used_pages() == 272u);
+    assert(physmem_usable_pages() == 1024u);
+    assert(physmem_used_pages() == 16u);
 
     p1 = alloc_page();
     assert(p1 == 0x110000u); /* сразу после зарезервированного ядра */
@@ -160,10 +165,10 @@ static void test_double_and_bogus_free(void)
 static void test_reinit_and_empty(void)
 {
     static const mem_region_t low_only[] = {
-        {0x0u, 0x9FC00u, MEM_REGION_USABLE}, /* всё ниже 1 MiB */
+        {0x0u, 0x9FC00u, MEM_REGION_USABLE, 0u}, /* всё ниже 1 MiB */
     };
     static const mem_region_t reserved_only[] = {
-        {0x100000u, 0x400000u, MEM_REGION_RESERVED},
+        {0x100000u, 0x400000u, MEM_REGION_RESERVED, 0u},
     };
 
     /* Пустая карта / карта без usable выше 1 MiB: не готово, alloc = 0. */

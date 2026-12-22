@@ -461,14 +461,15 @@ int proc_exit(int pid, int status)
         return -1;
     if (p->state == PROC_STATE_ZOMBIE)
         return 0;
-    p->state = PROC_STATE_ZOMBIE;
     p->exit_code = status;
-    p->task_id = 0; /* scheduler slot is free to reuse; zombie keeps pid only */
     for (int i = 0; i < PROC_MAX; i++) {
         if (g_procs[i].state != PROC_STATE_FREE &&
             g_procs[i].pid != pid && g_procs[i].ppid == pid)
             g_procs[i].ppid = PROC_PID_INIT;
     }
+    /* Очистка может уступать планировщику (DRM RPC), поэтому процесс
+     * остаётся RUNNING до её завершения: иначе родитель отчитает зомби
+     * раньше времени и proc_current_pid() сломается посреди очистки. */
 #ifndef PROC_HOST_TEST
     sys_fd_cleanup_pid(pid);
     usrdrv_on_process_exit(pid, status);
@@ -478,6 +479,8 @@ int proc_exit(int pid, int status)
     klog_print(KLOG_INFO, "[prog] pid=%d exit name=%s status=%d\n",
                p->pid, p->name, status);
 #endif
+    p->state = PROC_STATE_ZOMBIE;
+    p->task_id = 0; /* scheduler slot is free to reuse; zombie keeps pid only */
     return 0;
 }
 

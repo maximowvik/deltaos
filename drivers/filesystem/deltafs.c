@@ -554,8 +554,6 @@ static int dfs_data_block_encrypt(deltafs_t *fs, uint32_t ino, uint32_t bidx,
 int deltafs_format(const deltafs_bdev_t *bdev, uint32_t flags)
 {
     deltafs_t fs;
-    uint8_t sb[DFS_BLOCK_SIZE];
-    uint8_t bitmap[DFS_BLOCK_SIZE];
     uint8_t blk[DFS_BLOCK_SIZE];
     uint32_t i, total, inode_blocks, data_start, root_block, root_ino_cnt;
 
@@ -591,33 +589,33 @@ int deltafs_format(const deltafs_bdev_t *bdev, uint32_t flags)
         if (dfs_bdev_write(bdev, i, blk) != DFS_OK)
             return DFS_ERR_IO;
     }
-    dfs_zero(sb, sizeof(sb));
-    dfs_copy(sb + SB_MAGIC_OFF, sb_magic, sizeof(sb_magic));
-    wr32(sb + SB_VERSION_OFF, DFS_VERSION);
-    wr32(sb + SB_BLOCK_SIZE_OFF, DFS_BLOCK_SIZE);
-    wr32(sb + SB_TOTAL_OFF, total);
-    wr32(sb + SB_BITMAP_OFF, 1u);
-    wr32(sb + SB_BITMAP_BLKS_OFF, 1u);
-    wr32(sb + SB_INODE_OFF, 2u);
-    wr32(sb + SB_INODE_BLKS_OFF, inode_blocks);
-    wr32(sb + SB_INODE_COUNT_OFF, root_ino_cnt);
-    wr32(sb + SB_FLAGS_OFF, flags);
-    wr32(sb + SB_JOURNAL_OFF, fs.journal_start);
-    wr32(sb + SB_JOURNAL_BLKS_OFF, fs.journal_blocks);
-    wr32(sb + SB_DATA_OFF, data_start);
-    wr32(sb + SB_NEXT_INO_OFF, 2u);
-    wr32(sb + SB_ROOT_INO_OFF, 1u);
-    wr32(sb + SB_CRC_OFF, dfs_crc2(sb, SB_CRC_BYTES, 0, 0));
-    if (dfs_bdev_write(bdev, 0, sb) != DFS_OK)
+    dfs_zero(blk, sizeof(blk));
+    dfs_copy(blk + SB_MAGIC_OFF, sb_magic, sizeof(sb_magic));
+    wr32(blk + SB_VERSION_OFF, DFS_VERSION);
+    wr32(blk + SB_BLOCK_SIZE_OFF, DFS_BLOCK_SIZE);
+    wr32(blk + SB_TOTAL_OFF, total);
+    wr32(blk + SB_BITMAP_OFF, 1u);
+    wr32(blk + SB_BITMAP_BLKS_OFF, 1u);
+    wr32(blk + SB_INODE_OFF, 2u);
+    wr32(blk + SB_INODE_BLKS_OFF, inode_blocks);
+    wr32(blk + SB_INODE_COUNT_OFF, root_ino_cnt);
+    wr32(blk + SB_FLAGS_OFF, flags);
+    wr32(blk + SB_JOURNAL_OFF, fs.journal_start);
+    wr32(blk + SB_JOURNAL_BLKS_OFF, fs.journal_blocks);
+    wr32(blk + SB_DATA_OFF, data_start);
+    wr32(blk + SB_NEXT_INO_OFF, 2u);
+    wr32(blk + SB_ROOT_INO_OFF, 1u);
+    wr32(blk + SB_CRC_OFF, dfs_crc2(blk, SB_CRC_BYTES, 0, 0));
+    if (dfs_bdev_write(bdev, 0, blk) != DFS_OK)
         return DFS_ERR_IO;
 
-    dfs_zero(bitmap, sizeof(bitmap));
+    dfs_zero(blk, sizeof(blk));
     for (i = 0; i < data_start; i++)
-        dfs_set_used(bitmap, i, 1);
+        dfs_set_used(blk, i, 1);
     for (i = total; i < DFS_MAX_BLOCKS; i++)
-        dfs_set_used(bitmap, i, 1);
-    dfs_set_used(bitmap, root_block, 1);
-    if (dfs_bdev_write(bdev, 1, bitmap) != DFS_OK)
+        dfs_set_used(blk, i, 1);
+    dfs_set_used(blk, root_block, 1);
+    if (dfs_bdev_write(bdev, 1, blk) != DFS_OK)
         return DFS_ERR_IO;
 
     {
@@ -637,10 +635,16 @@ int deltafs_format(const deltafs_bdev_t *bdev, uint32_t flags)
     dfs_zero(blk, sizeof(blk));
     if (dfs_bdev_write(bdev, root_block, blk) != DFS_OK)
         return DFS_ERR_IO;
-    if (dfs_journal_header_write(&fs, 0, 0) != DFS_OK)
+    dfs_zero(blk, sizeof(blk));
+    dfs_copy(blk + JH_MAGIC_OFF, jh_magic, sizeof(jh_magic));
+    wr32(blk + JH_VERSION_OFF, 1u);
+    wr32(blk + JH_COMMITTED_OFF, 0u);
+    wr32(blk + JH_CHECKPOINT_OFF, 0u);
+    wr32(blk + JH_CRC_OFF, dfs_crc2(blk, JH_CRC_BYTES, 0, 0));
+    if (dfs_bdev_write(bdev, fs.journal_start, blk) != DFS_OK)
         return DFS_ERR_IO;
+    dfs_zero(blk, sizeof(blk));
     for (i = 1; i < DFS_JOURNAL_BLOCKS; i++) {
-        dfs_zero(blk, sizeof(blk));
         if (dfs_bdev_write(bdev, fs.journal_start + i, blk) != DFS_OK)
             return DFS_ERR_IO;
     }

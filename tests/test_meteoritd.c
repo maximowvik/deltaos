@@ -378,6 +378,10 @@ static int test_policy_rights_and_validation(void)
           "create rights surface");
     CHECK(md_policy_authorize(&c, 21, MD_OP_SET_TITLE, id, 21) == MD_OK,
           "set title allowed with all rights");
+    CHECK(md_policy_authorize(&c, 21, MD_OP_FENCE_SIGNAL, 0x55u, 21) == MD_OK,
+          "fence signal allowed for client");
+    CHECK(md_policy_generation_allowed(MD_OP_GET_STATS, 0, 0xABC00002u),
+          "stats allowed with any generation");
     md_surface_get(&c, id)->rights = MD_RIGHT_READ;
     CHECK(md_policy_authorize(&c, 21, MD_OP_FENCE_WAIT, id, 21) == MD_OK,
           "read right allows fence wait");
@@ -596,6 +600,112 @@ static int test_swapchain_fences_age_damage(void)
     return 0;
 }
 
+static int test_partial_occlusion_title_resize(void)
+{
+    md_compositor_t c;
+    md_buffer_t b0, b1, b2;
+    md_rect_t dmg;
+    uint32_t a = 0, b = 0;
+    char long_title[40];
+    unsigned i;
+
+    memset(g_fb, 0x5A, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFFFF0000u);
+    fill_px(g_px1, 32, 32, 0xFF0000FFu);
+    fill_px(g_px2, 16, 12, 0xFF00CC00u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    md_set_background(&c, 0x00112233u);
+    CHECK(md_compose(&c) == 1, "initial full compose");
+    md_damage_reset(&c);
+    CHECK(md_surface_create(&c, 41, 32, 32, 0, MD_FMT_RGB, &a) == MD_OK,
+          "create partial surface");
+    memset(&b0, 0, sizeof(b0));
+    b0.pixels = g_px0; b0.width = 32; b0.height = 32; b0.pitch = 128;
+    b0.format = MD_FMT_RGB; b0.size = 4096; b0.mem_id = 10;
+    CHECK(attach_commit(&c, a, &b0, 1u, 0, 0u) == MD_OK,
+          "first full commit");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply first frame");
+    CHECK(md_damage_full(&c) == 0 && md_damage_count(&c) == 1,
+          "first frame is surface rect");
+    CHECK(md_compose(&c) == 1, "compose first frame");
+
+    md_damage_reset(&c);
+    g_px0[2 * 32 + 2] = 0xFF00FF00u;
+    dmg = (md_rect_t){0, 0, 8, 8};
+    CHECK(md_surface_commit(&c, a, 2u, 0u, 0u, &dmg, 1u) == MD_OK,
+          "partial commit");
+    CHECK(md_damage_count(&c) == 0,
+          "commit does not add damage to compositor");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply partial frame");
+    CHECK(md_damage_full(&c) == 0 && md_damage_count(&c) == 1,
+          "partial damage applied");
+    CHECK(md_damage_get(&c, 0u, &dmg) == MD_OK && dmg.w == 8 && dmg.h == 8,
+          "partial damage kept small");
+    g_fb[100 * 128 + 100] = 0x00123456u;
+    CHECK(md_compose(&c) == 1, "compose partial frame");
+    CHECK((g_fb[100 * 128 + 100] & 0xFFFFFFu) == 0x123456u,
+          "outside partial damage untouched");
+    CHECK((g_fb[2 * 128 + 2] & 0xFFFFFFu) == 0x00FF00u,
+          "damaged pixel updated");
+    CHECK(c.last_compose_rects == 1u && c.last_compose_area == 64u,
+          "partial compose area is small");
+
+    CHECK(md_surface_create(&c, 42, 16, 16, 0, MD_FMT_RGB, &b) == MD_OK,
+          "create opaque cover surface");
+    memset(&b1, 0, sizeof(b1));
+    b1.pixels = g_px1; b1.width = 16; b1.height = 16; b1.pitch = 64;
+    b1.format = MD_FMT_RGB; b1.size = 1024; b1.mem_id = 11;
+    CHECK(md_surface_move(&c, b, 0, 0) == MD_OK, "move cover");
+    CHECK(attach_commit(&c, b, &b1, 1u, 0, 0u) == MD_OK, "commit cover");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply cover");
+    CHECK(md_compose(&c) == 1, "compose cover");
+    md_damage_reset(&c);
+    g_px0[1 * 32 + 1] = 0xFFFF00FFu;
+    dmg = (md_rect_t){0, 0, 4, 4};
+    CHECK(md_surface_commit(&c, a, 3u, 0u, 0u, &dmg, 1u) == MD_OK,
+          "commit under opaque cover");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply under cover");
+    CHECK(md_compose(&c) == 1, "compose under cover");
+    CHECK((g_fb[1 * 128 + 1] & 0xFFFFFFu) == 0x0000FFu,
+          "occlusion keeps top opaque pixel");
+    CHECK((g_fb[1 * 128 + 1] & 0xFFFFFFu) != 0x112233u,
+          "background clear skipped under opaque cover");
+
+    CHECK(md_surface_set_title(&c, a, "swapchain-test") == MD_OK,
+          "set title");
+    CHECK(strcmp(md_surface_title(&c, a), "swapchain-test") == 0,
+          "title stored for decoration/panel");
+    for (i = 0u; i < 39u; i++)
+        long_title[i] = 'x';
+    long_title[39] = '\0';
+    CHECK(md_surface_set_title(&c, a, long_title) == MD_OK,
+          "set long title");
+    CHECK(strlen(md_surface_title(&c, a)) == 31u, "long title truncated");
+    CHECK(md_surface_set_title(&c, 999u, "x") == MD_ERR_NOT_FOUND,
+          "title on missing surface rejected");
+
+    CHECK(md_surface_destroy(&c, b) == MD_OK, "destroy cover");
+    md_damage_reset(&c);
+    CHECK(md_surface_resize(&c, a, 16, 12) == MD_OK, "resize surface");
+    CHECK(md_surface_get(&c, a)->buffer_count == 0u &&
+          md_surface_get(&c, a)->display_seq == 0u,
+          "resize clears old buffers and frame seq");
+    CHECK(md_damage_count(&c) >= 1u, "resize adds old/new damage");
+    CHECK(md_surface_commit(&c, a, 4u, 0u, 0u, 0, 0u) == MD_ERR_INVALID,
+          "commit reuses no old buffer after resize");
+    memset(&b2, 0, sizeof(b2));
+    b2.pixels = g_px2; b2.width = 16; b2.height = 12; b2.pitch = 64;
+    b2.format = MD_FMT_RGB; b2.size = 768; b2.mem_id = 12;
+    CHECK(attach_commit(&c, a, &b2, 4u, 0, 0u) == MD_OK,
+          "commit new-size buffer");
+    CHECK(md_apply_pending_commits(&c) == 1, "apply resized frame");
+    CHECK(md_compose(&c) == 1, "compose resized frame");
+    CHECK((g_fb[0] & 0xFFFFFFu) == 0x00CC00u, "resized buffer pixel");
+    CHECK((g_fb[20 * 128 + 20] & 0xFFFFFFu) == 0x112233u,
+          "old area restored to background");
+    return 0;
+}
+
 int main(void)
 {
     if (test_scene_zorder_damage() != 0)
@@ -615,6 +725,8 @@ int main(void)
     if (test_policy_fuzz_invalid_sequences() != 0)
         return 1;
     if (test_swapchain_fences_age_damage() != 0)
+        return 1;
+    if (test_partial_occlusion_title_resize() != 0)
         return 1;
     printf("METEORITD TEST: PASS\n");
     return 0;

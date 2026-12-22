@@ -104,6 +104,15 @@ typedef struct meteorit_event {
     uint32_t fence;        /* METEORIT_EVENT_FRAME_DONE */
 } MeteoritEvent;
 
+typedef struct MeteoritCompositorStats {
+    uint32_t composed_frames;
+    uint32_t composed_rects;
+    uint32_t last_compose_rects;
+    uint32_t last_compose_area;
+    uint32_t full_frame_fallbacks;
+    uint32_t dropped_commits;
+} MeteoritCompositorStats;
+
 const char *meteorit_version(void);
 
 /* Инициализация/завершение подсистемы. Дисплей — card0 DRM/KMS. */
@@ -113,6 +122,8 @@ int meteorit_get_display_info(MeteoritDisplay *display,
                               MeteoritDisplayInfo *out);
 int meteorit_set_mode(MeteoritDisplay *display, unsigned width,
                       unsigned height, unsigned bpp);
+int meteorit_get_compositor_stats(MeteoritDisplay *display,
+                                  MeteoritCompositorStats *out);
 
 /* Окно: полноэкранный DRM-FB + окно композитора DRM/WM. */
 int meteorit_window_create(MeteoritDisplay *display,
@@ -130,6 +141,9 @@ int meteorit_window_present_rect(MeteoritWindow *window, unsigned frame,
 /* Запросить frame callback и узнать возраст текущего back-буфера. */
 int meteorit_window_request_frame(MeteoritWindow *window);
 int meteorit_window_buffer_age(MeteoritWindow *window);
+/* Acquire-fence для следующего COMMIT (0 — уже signaled, CPU-клиент). */
+int meteorit_window_set_acquire_fence(MeteoritWindow *window, uint32_t fence_id);
+int meteorit_window_signal_fence(MeteoritWindow *window, uint32_t fence_id);
 /* Последний release-fence и ожидание его завершения (явный опрос). */
 uint32_t meteorit_window_fence(MeteoritWindow *window);
 int meteorit_window_wait_fence(MeteoritWindow *window, unsigned timeout_ms);

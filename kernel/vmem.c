@@ -145,12 +145,6 @@ static uint64_t *find_pte(const vm_space_t *space, uint64_t virt,
     return &pt->entries[idx_pt(virt)];
 }
 
-static uint64_t make_pte_table_entry(uint64_t table_phys, uint64_t flags)
-{
-    return (table_phys & VM_PAGE_MASK) | VM_PAGE_PRESENT | VM_PAGE_WRITABLE |
-           (flags & VM_PAGE_USER);
-}
-
 int vm_space_create(vm_space_t *space, const vm_ops_t *ops)
 {
     uint64_t root;
@@ -455,6 +449,7 @@ uint16_t vm_frame_refcount(const vm_space_t *space, uint64_t phys)
 
 /* --- copy / fork with CoW ------------------------------------------------ */
 
+#if defined(__x86_64__) && !defined(VM_HOST_TEST)
 static uint64_t clone_table_plain(vm_space_t *space, uint64_t src_phys, int level)
 {
     vm_page_table_t *src = table_of(space, src_phys);
@@ -504,6 +499,7 @@ int vm_user_space_create(vm_space_t *space)
     space->ready = true;
     return VM_OK;
 }
+#endif
 
 static int clone_fork_table(vm_space_t *parent, vm_space_t *child,
                             uint64_t ptbl_phys, uint64_t ctbl_phys, int level)
@@ -822,7 +818,7 @@ bool vmem_init(void)
     vm_ops_t ops;
     boot_info_t *info;
     uint32_t total, ref_frames;
-    uint64_t ref_phys = 0, top, ram_end;
+    uint64_t ref_phys = 0, ram_end;
     uint64_t cr0;
     uint64_t addr;
 

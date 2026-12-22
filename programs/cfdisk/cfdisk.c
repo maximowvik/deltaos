@@ -2154,6 +2154,7 @@ static int cfdisk_select_disk(unsigned current)
     if (n == 0) return -1;
     if (n == 1) return (int)drives[0];
     screen_update_size();
+    serial_print("cfdisk: chooser\n");
     for (;;) {
         int y, maxrows, key;
         fill_screen();
@@ -2354,6 +2355,9 @@ void cfdisk_main(unsigned drive)
 
     shown_valid = 0;
     vga_cursor_set_visibility(0);
+    serial_print("cfdisk: ready ");
+    serial_print(st.devname);
+    serial_print("\n");
     for (;;) {
         unsigned count, mcount, i, visible_rows;
         int key, r, vis;

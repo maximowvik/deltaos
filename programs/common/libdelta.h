@@ -214,6 +214,9 @@ void *delta_mmap(void *addr, unsigned length, int prot, int flags,
 int delta_munmap(void *addr, unsigned length);
 int delta_ioctl(int fd, int request, void *arg);
 
+/* System summary (OS/CPU/RAM/disk/display) for monitor programs. */
+int delta_sysinfo(struct sys_system_info *out);
+
 /* VFS typed objects (TODO 1.7.1). delta_stat() returns a pointer to an
  * internal per-program object_info_t (valid until the next delta_stat),
  * or NULL when missing. delta_get_type() returns OBJ_TYPE_UNKNOWN when

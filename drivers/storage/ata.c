@@ -64,6 +64,24 @@ static void data_out(uint16_t port, uint16_t value)
     __asm__ volatile("outw %0, %1" : : "a"(value), "Nd"(port));
 }
 
+static void data_in_words(uint16_t port, void *buffer, unsigned words)
+{
+    uint16_t *p = (uint16_t *)buffer;
+    __asm__ volatile("cld; rep insw"
+                     : "+D"(p), "+c"(words)
+                     : "d"(port)
+                     : "memory");
+}
+
+static void data_out_words(uint16_t port, const void *buffer, unsigned words)
+{
+    const uint16_t *p = (const uint16_t *)buffer;
+    __asm__ volatile("cld; rep outsw"
+                     : "+S"(p), "+c"(words)
+                     : "d"(port)
+                     : "memory");
+}
+
 static const struct ata_channel *channel_of(const struct ata_device *dev)
 {
     return &channels[dev->channel];
@@ -136,7 +154,7 @@ static void probe_atapi(struct ata_device *dev)
     out8(ch->base + 7, 0xa1);
     delay(dev);
     if (!wait_status(dev, 8, 8, 1)) return;
-    for (unsigned i = 0; i < 256; ++i) words[i] = data_in(ch->base);
+    data_in_words(ch->base, words, 256);
     /* Packet device: word 0 bit 15 (ATAPI flag; QEMU reports 0x85c0)
      * or spec type bits 0-4 == 5 (CD-ROM/DVD as on real hardware). */
     if (!(words[0] & 0x8000) && (words[0] & 0x1f) != 5) return;
@@ -169,7 +187,7 @@ static void probe(unsigned drive)
     out8(ch->base + 7, 0xec);
     delay(dev);
     if (!wait_status(dev, 8, 8, 1)) { probe_atapi(dev); return; }
-    for (unsigned i = 0; i < 256; ++i) words[i] = data_in(ch->base);
+    data_in_words(ch->base, words, 256);
     if (!(words[49] & (1u << 9)) ||
         ((words[106] & 0xd000) == 0x5000)) return;
     dev->capacity = words[60] | (uint32_t)words[61] << 16;
@@ -236,11 +254,7 @@ int ata_read_sector(unsigned drive, uint32_t lba, void *buffer)
     const struct ata_channel *ch;
     if (!dev) return 0;
     ch = channel_of(dev);
-    for (unsigned i = 0; i < 512; i += 2) {
-        uint16_t word = data_in(ch->base);
-        bytes[i] = word;
-        bytes[i + 1] = word >> 8;
-    }
+    data_in_words(ch->base, bytes, 256);
     delay(dev);
     return wait_status(dev, 8, 0, 1);
 }
@@ -252,8 +266,7 @@ int ata_write_sector(unsigned drive, uint32_t lba, const void *buffer)
     const struct ata_channel *ch;
     if (!dev) return 0;
     ch = channel_of(dev);
-    for (unsigned i = 0; i < 512; i += 2)
-        data_out(ch->base, bytes[i] | (uint16_t)bytes[i + 1] << 8);
+    data_out_words(ch->base, bytes, 256);
     delay(dev);
     if (!wait_status(dev, 8, 0, 1)) return 0;
     out8(ch->base + 7, 0xe7);
@@ -293,16 +306,11 @@ static int atapi_packet_once(const struct ata_device *dev,
     out8(ch->base + 7, 0xa0);                         /* PACKET */
     delay(dev);
     if (!wait_status(dev, 0x08, 0x08, 1)) return 0;   /* DRQ: CDB phase */
-    for (unsigned i = 0; i < 12; i += 2)
-        data_out(ch->base, cdb[i] | (uint16_t)cdb[i + 1] << 8);
+    data_out_words(ch->base, cdb, 6);
     delay(dev);
     if (data_len) {
         if (!wait_status(dev, 0x08, 0x08, 1)) return 0; /* DRQ: data */
-        for (unsigned i = 0; i < data_len; i += 2) {
-            uint16_t word = data_in(ch->base);
-            data[i] = (uint8_t)word;
-            if (i + 1 < data_len) data[i + 1] = (uint8_t)(word >> 8);
-        }
+        data_in_words(ch->base, data, data_len / 2u);
     }
     return wait_status(dev, 0x80, 0, 1); /* !BSY, no ERR/DF */
 }

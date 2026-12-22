@@ -247,6 +247,10 @@ int meteorit_tui_init(const char *title)
     int total;
     if (tui_active)
         return 1;
+    /* Без запущенного композитора не ждём meteorit_init() десятки секунд:
+     * сразу возвращаем 0, и клиент остаётся на legacy VGA/PS2-пути. */
+    if (delta_find_process("meteoritd.elf") <= 0)
+        return 0;
     if (meteorit_init(&tui_dpy) != 0 || !tui_dpy)
         return 0;
     if (meteorit_get_display_info(tui_dpy, &di) != 0 || di.bpp != 32u) {

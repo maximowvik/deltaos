@@ -136,10 +136,13 @@ def run(directory):
             mouse_click(guest, qmp, 0, 24, rb"MC SELECT system\n")
             guest.key("ret")
             guest.wait_for(rb"MC PATH /system\n", seconds=5)
-            mouse_click(guest, qmp, 0, -48, rb"MC SELECT boot\n")
+            # /system sorts dirs alphabetically: .., bin, boot, drivers, ...
+            # Row 4 is bin (index 1), row 5 is boot (index 2).
+            mouse_click(guest, qmp, 0, -24, rb"MC SELECT boot\n")
             guest.key("ret")
             guest.wait_for(rb"MC PATH /system/boot\n", seconds=5)
-            mouse_click(guest, qmp, 0, 0, rb"MC SELECT BOOT\.BIN\n")
+            # /system/boot entries: .., BOOT.BIN (row 4 after list_top=3).
+            mouse_click(guest, qmp, 0, -24, rb"MC SELECT BOOT\.BIN\n")
 
             guest.key("f3")
             guest.wait_for(rb"MC VIEW ", seconds=5)

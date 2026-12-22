@@ -1,2 +1,4 @@
-level=boot
+# Композитор графической подсистемы запускается отдельно (уровень graphics),
+# после text-mode dtty/shell.
+level=graphics
 exec=/system/services/compositor/compositor.elf

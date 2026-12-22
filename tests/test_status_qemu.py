@@ -105,7 +105,7 @@ class Guest:
                 i = nl + 1
                 continue
             tail = raw[i:]
-            if len(tail) < len(marker) and marker.startswith(tail):
+            if len(tail) > 1 and len(tail) < len(marker) and marker.startswith(tail):
                 break
             out.append(raw[i])
             ends.append(i + 1)

@@ -1,4 +1,8 @@
 #include "syscall_internal.h"
+#include "cpu.h"
+#include "physmem.h"
+#include "smp.h"
+#include "version.h"
 
 int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid, int drv_id, struct syscall_regs *regs, uint64_t *ret_io)
 {
@@ -636,6 +640,62 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_GET_REFRESH_HZ:
         ret = (uint32_t)status_refresh_hz();
         break;
+    case SYS_SYSINFO: {
+        struct sys_system_info out;
+        struct sys_drm_info di;
+        unsigned drive = 0;
+        uint64_t used_bytes = 0, total_bytes = 0;
+        unsigned i;
+
+        if (!a1 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a1, sizeof(out))) {
+            ret = 0;
+            break;
+        }
+        for (i = 0; i < sizeof(out); ++i)
+            ((unsigned char *)&out)[i] = 0;
+        out.memory_total = physmem_installed_bytes();
+        if (out.memory_total == 0)
+            out.memory_total = (uint64_t)physmem_total_pages() * 4096u;
+        out.memory_used = (uint64_t)physmem_used_pages() * 4096u;
+        if (fs_usage(&drive, &used_bytes, &total_bytes)) {
+            out.disk_present = 1;
+            out.disk_total = total_bytes;
+            out.disk_used = used_bytes;
+            block_name(drive, out.disk_name, sizeof(out.disk_name));
+        }
+        out.uptime_ms = (uint64_t)timer_get_ticks();
+        out.cpu_count = (uint32_t)smp_cpu_count();
+        if (out.cpu_count == 0)
+            out.cpu_count = 1;
+        out.terminal_cols = vga_screen_cols();
+        out.terminal_rows = vga_screen_rows();
+        if (drm_kms_info(0, &di)) {
+            out.display_width = di.width;
+            out.display_height = di.height;
+            out.display_refresh = status_refresh_hz();
+            out.vram_size = di.vram_size;
+            for (i = 0; i < sizeof(out.display_driver) - 1 && di.driver[i]; ++i)
+                out.display_driver[i] = di.driver[i];
+        }
+        {
+            const char *s = "DeltaOS";
+            for (i = 0; s[i] && i < sizeof(out.os_name) - 1; ++i)
+                out.os_name[i] = s[i];
+            s = DELTA_OS_VERSION;
+            for (i = 0; s[i] && i < sizeof(out.os_version) - 1; ++i)
+                out.os_version[i] = s[i];
+            s = DELTA_KERNEL_VERSION;
+            for (i = 0; s[i] && i < sizeof(out.kernel_version) - 1; ++i)
+                out.kernel_version[i] = s[i];
+            s = "x86_64";
+            for (i = 0; s[i] && i < sizeof(out.arch) - 1; ++i)
+                out.arch[i] = s[i];
+        }
+        cpu_name(out.cpu_name, sizeof(out.cpu_name));
+        ret = copy_to_user((uintptr_t)a1, &out, sizeof(out)) == 0 ? 1u : 0u;
+        break;
+    }
     default:
         return 0;
     }

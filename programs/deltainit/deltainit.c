@@ -1,6 +1,8 @@
 /* programs/deltainit/deltainit.c — DeltaOS init и сервисный менеджер
  * в стиле OpenRC. Запускается как pid 1; проходит runlevels sysinit ->
- * boot -> default, поднимает сервисы и запускает сессию /system/bin/shell.elf. */
+ * boot -> default, поднимает сервисы и запускает текстовую сессию dtty
+ * (/system/bin/dtty.elf), которая сама запускает интерпретатор shell.elf.
+ * Графические сервисы (compositor/meteoritd) на этом этапе не стартуют. */
 #include "libdelta.h"
 
 #define DI_MAX_SERVICES 16
@@ -260,19 +262,6 @@ static int di_start_service(di_service_t *s)
     return s->pid;
 }
 
-static int di_wait_process(const char *name, unsigned timeout_ms)
-{
-    unsigned waited = 0;
-    for (;;) {
-        int pid = delta_find_process(name);
-        if (pid > 0)
-            return pid;
-        if (waited >= timeout_ms)
-            return 0;
-        delta_sleep(25);
-        waited += 25;
-    }
-}
 
 static void di_run_level(const char *level)
 {
@@ -287,31 +276,57 @@ static void di_run_level(const char *level)
     }
 }
 
+static const char *di_basename(const char *path)
+{
+    const char *p = path ? path : "";
+    const char *b = p;
+    for (; *p; p++) {
+        if (*p == '/' || *p == ':')
+            b = p + 1;
+    }
+    return b;
+}
+
+static di_service_t *di_find_session(void)
+{
+    di_service_t *s = di_find_service("dtty");
+    if (s && di_file_exists(s->path))
+        return s;
+    for (int i = 0; i < g_service_count; i++) {
+        s = &g_services[i];
+        if (s->session && di_file_exists(s->path))
+            return s;
+    }
+    return 0;
+}
+
 static int di_run_session(void)
 {
-    di_service_t *s = di_find_service("shell");
+    di_service_t *s = di_find_session();
+    const char *base;
     if (!s || !di_file_exists(s->path)) {
-        di_say("[deltaInit] shell.elf missing\n");
+        di_say("[deltaInit] session program (dtty.elf) missing\n");
         return -1;
     }
+    base = di_basename(s->path);
     {
         int status = 0;
         delta_set_prog_args("");
         int pid = delta_spawn(s->path, 0);
         if (pid <= 0) {
-            di_say("[deltaInit] shell.elf failed to start\n");
+            di_say("[deltaInit] session failed to start\n");
             return -1;
         }
         s->pid = pid;
         s->started = 1;
-        di_say("[deltaInit] session=shell.elf\n");
+        di_log_kv("[deltaInit] session=", base);
         for (;;) {
             int r = delta_wait(pid, &status);
             if (r == pid || r < 0)
                 break;
             delta_sleep(50);
         }
-        di_say("[deltaInit] shell.elf exited; respawning\n");
+        di_log_kv("[deltaInit] session exited; respawning: ", base);
     }
     return 0;
 }
@@ -384,11 +399,8 @@ int delta_main(unsigned drive)
     di_say("[deltaInit] OpenRC runlevels: sysinit -> boot -> default\n");
     di_run_level("sysinit");
     di_run_level("boot");
-    di_say("[deltaInit] waiting for display manager meteoritd\n");
-    if (di_wait_process("meteoritd.elf", 5000) > 0)
-        di_say("[deltaInit] display manager ready: meteoritd\n");
-    else
-        di_say("[deltaInit] display manager not ready: meteoritd\n");
+    /* Графические сервисы (compositor/meteoritd) имеют уровень graphics
+     * и на этом этапе не запускаются: сначала text-mode dtty + shell. */
     di_cmd_status();
     for (;;) {
         di_run_level("default");

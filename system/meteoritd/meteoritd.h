@@ -179,6 +179,7 @@ typedef struct md_compositor {
     uint32_t composed_frames;
     uint32_t composed_rects;
     uint32_t last_compose_rects;
+    uint32_t last_compose_area;
 
     /* Подготовленный, но ещё не применённый режим (атомарный modeset). */
     int modeset_pending;
@@ -220,6 +221,7 @@ int md_surface_minimize(md_compositor_t *c, uint32_t id, int minimized);
 int md_surface_set_visible(md_compositor_t *c, uint32_t id, int visible);
 int md_surface_set_flags(md_compositor_t *c, uint32_t id, uint32_t flags);
 int md_surface_set_title(md_compositor_t *c, uint32_t id, const char *title);
+const char *md_surface_title(const md_compositor_t *c, uint32_t id);
 int md_surface_raise(md_compositor_t *c, uint32_t id);
 int md_surface_lower(md_compositor_t *c, uint32_t id);
 int md_surface_raise_to_top(md_compositor_t *c, uint32_t id);

@@ -180,8 +180,9 @@ def scenario_cd_boot_with_hdd(directory, iso_img):
             time.sleep(0.09 * SCALE)
         guest.key("ret")
         guest.wait_for(b"\n")
-        time.sleep(0.7 * SCALE)
         # No chooser expected: the only hard disk is selected by default.
+        guest.wait_for(rb"cfdisk: ready ", seconds=30)
+        time.sleep(0.2 * SCALE)
         guest.key("n")
         time.sleep(0.4 * SCALE)
         guest.key("ret")

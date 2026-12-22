@@ -7,7 +7,7 @@
 ## Boot-самотестирование
 
 `kernel/kernel.c` (`boot_selftest_run()`) выполняет проверки подсистем загрузки
-до переключения в VBE-графику и до запуска `/system/bin/shell.elf` (в BIOS-ветке —
+до переключения в VBE-графику и до запуска `/system/bin/deltainit.elf` → `dtty.elf` → `shell.elf` (в BIOS-ветке —
 в монохромном VGA-тексте 80×25; вывод дублируется в COM1). Список этапов —
 `boot_stages`; для каждого проверяется реальная готовность подсистемы
 (память: выделение/освобождение и запись-чтение двух страниц; paging:
@@ -23,9 +23,9 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 отсутствующего опционального оборудования и `[fail] ...` при ошибке; итог —
 `BOOT SELF-TEST: PASS/FAIL (done=... failed=... skipped=...)`. После вывода
 делается короткая пауза, чтобы лог был виден до графического режима, а
-`shell_boot()` очищает экран перед баннером shell. Единый `testmenu.elf`
-остаётся для ручного запуска всех тестов, включая интерактивные и
-разрушительные.
+`shell_boot()` очищает экран перед баннером shell. Тестовые программы
+(включая прежний `testmenu.elf`) из поставки удалены; ручная диагностика
+ядра доступна через `SYS_SHELL_INFO`.
 
 ## Пункт 1.1.2 «Реализовать загрузчик»
 
@@ -465,19 +465,15 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `drivers/storage/` и `drivers/video/` зафиксированы; host-тест
   `make test-driver-dirs`.
 
-## Отладка: `/programs/debug`, тесты и синий экран смерти (BSOD)
+## Отладка: `SYS_SHELL_INFO`, boot-самотест и синий экран смерти (BSOD)
 
-- [Отладочные программы и BSOD](bsod-debug.md) — все тестовые ELF
-  (`deltafstest`, `deltatest`, `posixtest`, `syscalltest`, `vfstest`,
-  `devtest`, `threads`, `userfork`, `inputtest`, `iptest`, `deltaipctest`,
-  `execchild`, `msgchild`, `bsod`) лежат в `/programs/debug` на HDD, ESP и
-  ISO; `programs/common/testfs.h` выбирает writable-том для файловых
-  проверок и пропускает запись на read-only CD; `kernel/bsod.{h,c}` —
-  полноэкранный BSOD с STOP-кодом, деталями, регистрами и serial-маркером,
-  вызываемый из `panic()`, фатальных исключений и `SYS_BSOD=127`; на BSOD
-  работают Ctrl+Alt+Del (перезагрузка) и ACPI-сигнал выключения; программа
-  `./testmenu.elf bsod [code]`; тест
-  `make test-bsod-qemu`. Ранний встроенный ACPI-fallback `drivers/acpi/acpi.c`
+- [Отладочные программы и BSOD](bsod-debug.md) — тестовые ELF из
+  `programs/` и каталог `/programs/debug` из поставки удалены;
+  `kernel/bsod.{h,c}` — полноэкранный BSOD с STOP-кодом, деталями,
+  регистрами и serial-маркером, вызываемый из `panic()`, фатальных
+  исключений, `SYS_BSOD=127` (`delta_bsod`) и shell-команды `fault`; на
+  BSOD работают Ctrl+Alt+Del (перезагрузка) и ACPI-сигнал выключения.
+  Ранний встроенный ACPI-fallback `drivers/acpi/acpi.c`
   входит в ACPI-режим через `FADT.SMI_CMD/ACPI_ENABLE` с ожиданием `SCI_EN`,
   разбирает XSDT/RSDT, DSDT/SSDT `_S5`, настраивает level-trigger SCI в
   ELCR, обрабатывает PWRBTN и выполняет двухфазное S5-выключение.
@@ -519,14 +515,17 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `programs/mc/mc.c`: каталоги/файлы, просмотрщик, `F1..F10`, мышь через
   `SYS_MOUSE_STATE`, новые сисколлы `SYS_READ_DIR`/`SYS_GET_CWD`;
   тест `make test-mc-qemu`.
-- **Shell как отдельная программа** — интерактивная оболочка вынесена в
-  `/system/bin/shell.elf` и запускается ядром при старте как pid 1
-  (`proc_start_init_elf`); prompt/редактирование/история и запуск команд в
-  пользовательской программе, привилегированные команды — через
-  `SYS_SHELL_INIT`/`SYS_SHELL_CMD` (`kernel/shell.c`). PS/2-мышь поддерживает
-  IntelliMouse (4-байтные пакеты с колесом), колесо и PgUp/PgDn прокручивают
-  историю консоли (`vga_scrollback`, `SYS_SCROLL`); тест
-  `make test-scrollback-qemu`.
+- **Терминал dtty и shell как обработчик команд** — цепочка
+  `boot -> kernel -> deltaInit -> dtty -> shell.elf`. `deltaInit`
+  запускает сессию `/system/bin/dtty.elf` (`etc/services/dtty.link`),
+  `dtty` владеет текстовой консолью (баннер, prompt `[sda1:/] deltaos> `,
+  построчный редактор, история 10 записей, PgUp/PgDn и колесо мыши через
+  `vga_scrollback`/`SYS_SCROLL`) и запускает `/system/bin/shell.elf`.
+  `shell.elf` стал только обработчиком команд: принимает строки от `dtty`
+  через DeltaIPC (`DTTY_IPC_CMD`/`DTTY_IPC_DONE`) и передаёт их в
+  `SYS_SHELL_CMD` (`kernel/shell.c`). Графические сервисы `compositor` и
+  `meteoritd` переведены на `level=graphics` и на этом этапе не
+  стартуют; прежний GL-рендер консоли перенесён в `programs/dtty/gfx/`.
   Команды shell (`kernel/shell.c`): `ls`, `lsblk`, `lsusb`, `pwd`, `cd`,
   `mkdir`, `touch`, `cat`, `rm`, `rm -rf`, `cp SRC DST`, `mv SRC DST`,
   `rename OLD NEW`, `mkfs`, `date`, `dmesg`, `power`, `clear`, `help` и
@@ -536,7 +535,8 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   UHCI-устройства (`drivers/usb/uhci.c`: адрес, VID:PID, класс, тип),
   `lsblk` — диски/разделы/ФС; `dmesg` печатает полный журнал загрузки,
   boot-самотеста и событий программ. Диагностическая команда `acpi info`
-  удалена. Тест `make test-shell-commands-qemu`.
+  удалена. Тесты: `make test-dtty-qemu`, `make test-shell-commands-qemu`,
+  `make test-scrollback-qemu`.
 
 ## Пользовательские программы
 
@@ -596,6 +596,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
 | `make test-acpi-qemu` | `tests/test_acpi_qemu.py` | QEMU: внешний ACPI/AML-драйвер, таблицы/методы, claim в ядро, ACPI powerdown |
 | `make test-shell-commands-qemu` | `tests/test_shell_commands_qemu.py` | QEMU: help, `lsblk`/`lsusb`, `cp`/`mv`/`rename`, полный `dmesg` и удалённая `acpi info` |
+| `make test-dtty-qemu` | `tests/test_dtty_qemu.py` | QEMU: цепочка deltaInit → dtty → shell.elf, отсутствие автозапуска compositor/meteoritd, prompt/история dtty и команды shell |
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
 | `make test-mc-qemu` | `tests/test_mc_qemu.py` | QEMU: mc — две панели, выбор мышью, курсор, просмотр файла, F3/ESC/F10 |
@@ -637,12 +638,13 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-vbox-drivers` | `tests/test_vbox_drivers.py` | QEMU без устройств VirtualBox (`vboxguest`/`vboxvideo` → `device not present`) и реальная VirtualBox VM: маркеры `VBOXGUEST ready` и `VBOXVIDEO ready ... set=ok mode=1280x1024 bpp=32` |
 | `make test-lxcompat-qemu` | `tests/test_lxcompat_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxmodtest` загружает `lxbase → lxmid → lxtop` (`lxdrv.elf`), проверяет импорты, порядок, отказ выгрузки, перезагрузку, `proc` и `schedtest` |
 | `make test-lxtypes-qemu` | `tests/test_lxtypes_qemu.py` | QEMU: `/programs/debug/testmenu.elf lxtypetest` регистрирует/загружает модули `tinput/tdrm/talsa/tnet`, проверяет `driver_type`, маркеры `lxdrv`, `proc` и `schedtest` |
-| `make meteoritd-test` | `tests/test_meteoritd.c` | host: ядро meteoritd — scene graph/z-order, damage, triple buffering, `QUEUE_FULL`-backpressure, курсор, implicit grab, modeset, IPC-кодек v3, generation/ACL/валидация/fuzz |
+| `make meteoritd-test` | `tests/test_meteoritd.c` | host: ядро meteoritd — scene graph/z-order, damage (partial/occlusion), triple buffering, `QUEUE_FULL`-backpressure, cursor/implicit grab, modeset, title, resize, IPC-кодек v3, generation/ACL/валидация/fuzz |
 | `make test-meteorit-lifecycle-qemu` | `tests/test_meteorit_lifecycle_qemu.py` | QEMU: убийство клиента во время COMMIT, `SurfaceLost`, освобождение слотов и повторный вход |
+| `make test-meteorit-swapchain-qemu` | `tests/test_meteorit_swapchain_qemu.py` | QEMU: 3-буферный swapchain, acquire/release fences, frame callback, частичный damage (без full-screen), buffer age, порядок frame, resize и screendump окна |
 | `make test-meteorit-memory` | `tests/test_meteorit_memory.c` | host: DeltaMemObject — pitch/выравнивание, жизненный цикл, домены/права, fence/sync, cmd_queue и backpressure |
 | `make test-meteorit-compute` | `tests/test_compute_skeleton.c` | host: Vulkan/OpenCL-заделы на DeltaMemObject, очереди/fence, `org.deltaos.Compute` |
 | `make test-gpu-contract` | `tests/test_gpu_contract.c` | host: общий ABI/caps GPU-драйверов и DRM lease/fence caps |
-| `make test-meteoritd-qemu` | `tests/test_meteoritd_qemu.py` | QEMU: сервис meteoritd через deltaInit, DRM-сцена окон/курсора, page flip, modeset 800x600..1368x768 и возврат 1280x1024 |
+| `make test-meteoritd-qemu` | `tests/test_meteoritd_qemu.py` | QEMU (этап графики): сервис meteoritd, DRM-сцена окон/курсора, page flip, modeset 800x600..1368x768 и возврат 1280x1024; с переходом на text-mode dtty/shell автозапуск meteoritd отложен до запуска графической подсистемы |
 | `make test-meteorit-ipc` | `tests/test_meteorit_ipc.c` | host: конверт DeltaIPC, fast-path сообщения, ACL/generation, очередь коммитов и SurfaceLost |
 | `make test-meteorit-ipc-qemu` | `tests/test_meteorit_ipc_qemu.py` | QEMU: `org.deltaos.*`, control/data plane, `SurfaceLost` при завершении клиента |
 | `make test-drm-qemu` | `tests/test_drm_qemu.py` | QEMU: DRM/KMS card0 — режимы и caps, пул VRAM-буферов, прямой map-доступ, modeset 800x600→1280x1024 по screendump, page flip зелёного VRAM-буфера и возврат консоли |

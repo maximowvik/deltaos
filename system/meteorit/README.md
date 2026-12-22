@@ -48,7 +48,11 @@ meteorit_window_present(win, 0);
 * Дисплей: `meteorit_init`, `meteorit_shutdown`,
   `meteorit_get_display_info`, `meteorit_set_mode`.
 * Окна: `meteorit_window_create`/`destroy`, `set_rect`, `set_title`,
-  `surface`, `present` (композитинг DRM-WM).
+  `surface`, `present`/`present_rect` (swapchain 2–3 буфера, `COMMIT` с
+  damage и acquire-fence, release-fence и frame callback через
+  `METEORIT_EVENT_FRAME_DONE`), `request_frame`, `buffer_age`,
+  `set_acquire_fence`/`signal_fence`, `wait_fence`; счётчики композитора —
+  `meteorit_get_compositor_stats`.
 * Контекст: `meteorit_context_create`/`destroy`, `make_current`, `swap`,
   `native`; 2D-примитивы `clear`, `fill_rect`, `gradient_rect`, `line`.
 * События: `meteorit_poll_event` (клавиатура, мышь, колесо,

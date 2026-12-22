@@ -41,6 +41,7 @@
 #define MD_OP_SET_TITLE       17u
 #define MD_OP_REQUEST_FRAME   18u
 #define MD_OP_FENCE_SIGNAL    19u
+#define MD_OP_GET_STATS       20u
 #define MD_EVENT_SURFACE_LOST 0x0101u
 #define MD_EVENT_FRAME_DONE   0x0102u
 

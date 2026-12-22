@@ -10,6 +10,7 @@ static void test_classify(void)
 {
     assert(ringpolicy_classify_path("/system/bin/shell.elf") == RING_CLASS_SYSTEM);
     assert(ringpolicy_classify_path("sda:/system/bin/shell.elf") == RING_CLASS_SYSTEM);
+    assert(ringpolicy_classify_path("/system/bin/dtty.elf") == RING_CLASS_SYSTEM);
     assert(ringpolicy_classify_path("/system/bin/delta-driver.elf") == RING_CLASS_SERVICE);
     assert(ringpolicy_classify_path("/system/drivers/drm-kms/drm-kms.drv") ==
            RING_CLASS_SERVICE);

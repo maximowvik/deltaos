@@ -110,9 +110,9 @@ def run(directory):
             check(b"c.bin" not in out, f"mv into a directory left source: {out!r}")
 
             # Run an ELF program so the log includes program lifecycle records.
-            out = guest.type_command("/programs/debug/testmenu.elf proc")
-            check(b"PROC: count=" in out,
-                  f"testmenu proc diagnostic failed: {out!r}")
+            out = guest.type_command("/programs/fastfetch.elf")
+            check(b"OS: DeltaOS" in out and b"CPU:" in out,
+                  f"fastfetch program run failed: {out!r}")
 
             out = guest.type_command("dmesg")
             for needle in (b"[boot] DeltaOS",
@@ -121,8 +121,8 @@ def run(directory):
                            b"[prog] pid=1 start /system/bin/deltainit.elf",
                            b"start /system/bin/shell.elf",
                            b"[prog] pid=",
-                           b"start /programs/debug/testmenu.elf",
-                           b"exit name=testmenu.elf",
+                           b"start /programs/fastfetch.elf",
+                           b"exit name=fastfetch.elf",
                            b"[fs] cp",
                            b"[fs] rename",
                            b"[fs] mv"):

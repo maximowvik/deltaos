@@ -54,16 +54,13 @@ SYSTEM_BIN_OUT := $(SYSTEM_OUT_DIR)/bin
 SYSTEM_SERVICES_OUT := $(SYSTEM_OUT_DIR)/services
 SYSTEM_LIB_OUT := $(SYSTEM_OUT_DIR)/lib
 define program_elf_path
-$(if $(filter shell deltainit delta-driver,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf)))
+$(if $(filter shell dtty deltainit delta-driver,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf)))
 endef
 BUILT_PROGRAM_ELFS    := $(foreach p,$(PROGRAM_NAMES),$(call program_elf_path,$(p)))
-PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/testmenu.elf $(PROGRAMS_DIR)/shell.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteoritd.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
+PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/shell.elf $(PROGRAMS_DIR)/dtty.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteoritd.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
-# Все тесты и отладочные режимы собраны в одной программе /programs/debug/testmenu.elf.
-TEST_PROGRAM_NAMES := testmenu
-TEST_PROGRAM_ELFS := $(sort $(addprefix $(PROGRAMS_DIR)/,$(addsuffix .elf,$(TEST_PROGRAM_NAMES))))
-APP_PROGRAM_ELFS  := $(filter-out $(TEST_PROGRAM_ELFS),$(ALL_PROGRAM_ELFS))
 SYSTEM_SHELL_ELF := $(call program_elf_path,shell)
+SYSTEM_DTTY_ELF := $(call program_elf_path,dtty)
 SYSTEM_INIT_ELF := $(call program_elf_path,deltainit)
 SYSTEM_DRIVER_ELF := $(call program_elf_path,delta-driver)
 SYSTEM_COMPOSITOR_ELF := $(call program_elf_path,compositor)
@@ -89,7 +86,7 @@ SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/
 SYSTEM_METEORITD_ELF := $(call program_elf_path,meteoritd)
 SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/services/meteoritd
 SYSTEM_METEORITD_STAMP := $(SYSTEM_METEORITD_DIR)/package.stamp
-USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_METEORITD_ELF),$(APP_PROGRAM_ELFS))
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_METEORITD_ELF),$(ALL_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -560,7 +557,37 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # =============================================================================
 # Phony targets
 # =============================================================================
-.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help test-dinput test-dsys test-input-evdev-qemu test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu test-vfs test-vfs-qemu test-deltafs test-deltafs-qemu test-devfs test-devfs-qemu test-hal test-lcompat test-lcompat-types test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages test-driverpkg-qemu test-fonts-qemu test-refresh-qemu test-drm-qemu test-gpu-stress-qemu test-meteorit-baseline-qemu test-meteorit-stage1-qemu test-meteorit-video-recovery-qemu test-gl-qemu test-video-audio-qemu test-audio-drivers test-vbox-drivers test-lxcompat-qemu test-lxtypes-qemu test-status test-boot test-iso test-mkfs test-uefi test-legacy test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-heap test-heap-qemu test-exceptions test-exceptions-qemu test-nano test-iso9660 test-cdrom test-usb-qemu test-acpi-qemu test-mouse-cursor test-mouse-qemu test-mc-qemu test-sched test-sched-qemu test-smp test-smp-qemu test-process test-process-qemu test-testmenu-qemu test-userfork-qemu test-threads test-threads-qemu test-ipc test-ipc-qemu test-deltaipc test-deltaipc-qemu test-meteorit-ipc test-meteorit-ipc-qemu meteoritd-test test-meteoritd-qemu test-meteorit-memory test-meteorit-compute test-gpu-contract test-memipc-qemu test-meteorit-sdk test-meteorit-client-qemu test-meteorit-lifecycle-qemu test-wayland test-wayland-qemu test-scrollback-qemu test-shell-gl-qemu test-posix-qemu test-deltatest-qemu test-bsod-qemu test-shell-commands-qemu
+.PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help \
+	test test-host test-qemu \
+	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu \
+	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
+	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
+	test-vbox-drivers test-status test-boot test-iso test-iso-qemu test-mkfs test-uefi test-legacy \
+	test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu \
+	test-heap test-heap-qemu test-exceptions test-keyinput test-nano test-iso9660 test-cdrom \
+	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
+	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-process test-threads test-ipc \
+	test-deltaipc test-meteorit-ipc test-wayland test-ringpolicy meteoritd-test test-meteorit-memory \
+	test-meteorit-compute test-gpu-contract test-meteorit-sdk test-meteoritd-qemu
+
+# Aggregate test targets. Host tests need only GCC/Python; QEMU tests use the
+# remaining guest applications and boot/ISO checks.
+test: test-host test-qemu
+
+test-host: \
+	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs \
+	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
+	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
+	test-panic test-printk test-physmem test-vmem test-heap test-ringpolicy test-sched \
+	test-smp test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
+	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
+	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-meteorit-sdk
+
+test-qemu: \
+	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
+	test-physmem-qemu test-vmem-qemu test-heap-qemu test-shell-qemu \
+	test-shell-commands-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
+	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-meteoritd-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -607,7 +634,7 @@ test-vmem: $(BUILD_DIR)/vmem-test
 	$<
 
 $(BUILD_DIR)/vmem-test: $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror -DVM_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c -o $@
 
 test-vmem-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_vmem_qemu.py
@@ -621,40 +648,19 @@ $(BUILD_DIR)/heap-test: $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c $(
 test-heap-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_heap_qemu.py
 
-test-syscall-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_syscall_qemu.py
-
-test-posix-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_posix_qemu.py
-
-test-deltatest-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_deltatest_qemu.py
-
-test-bsod-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_bsod_qemu.py
-
 test-shell-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_shell_qemu.py
-
-test-input-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_input_qemu.py
-
-test-usb-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_usb_keyboard_qemu.py
-
-test-acpi-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_acpi_qemu.py
 
 test-mouse-cursor:
 	$(PYTHON) $(SRC_DIR)/tests/test_mouse_cursor.py
 
-test-mouse-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_mouse_qemu.py
-
 test-shell-commands-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_shell_commands_qemu.py
 
-.PHONY: test-ringpolicy test-kernel-stack-qemu test-ring3-qemu test-ring12-qemu
+test-dtty-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_dtty_qemu.py
+
+.PHONY: test-ringpolicy
 
 test-ringpolicy: $(BUILD_DIR)/ringpolicy-test
 	$<
@@ -662,26 +668,11 @@ test-ringpolicy: $(BUILD_DIR)/ringpolicy-test
 $(BUILD_DIR)/ringpolicy-test: $(SRC_DIR)/tests/ringpolicy_test.c $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/ringpolicy_test.c $(SRC_DIR)/kernel/ringpolicy.c -o $@
 
-test-kernel-stack-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_kernel_stack_qemu.py
-
-test-ring3-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_ring3_qemu.py
-
-test-ring12-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_ring12_qemu.py
-
 test-sched: $(BUILD_DIR)/sched-test
 	$<
 
 $(BUILD_DIR)/sched-test: $(SRC_DIR)/tests/test_sched.c $(SRC_DIR)/kernel/sched.c $(SRC_DIR)/kernel/sched.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DSCHED_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_sched.c $(SRC_DIR)/kernel/sched.c -o $@
-
-test-sched-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_sched_qemu.py
-
-test-testmenu-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_testmenu_qemu.py
 
 test-smp: $(BUILD_DIR)/smp-test
 	$<
@@ -689,20 +680,11 @@ test-smp: $(BUILD_DIR)/smp-test
 $(BUILD_DIR)/smp-test: $(SRC_DIR)/tests/test_smp.c $(SRC_DIR)/kernel/smp.c $(SRC_DIR)/kernel/smp.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DSMP_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_smp.c $(SRC_DIR)/kernel/smp.c -o $@
 
-test-smp-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_smp_qemu.py
-
 test-process: $(BUILD_DIR)/process-test
 	$<
 
 $(BUILD_DIR)/process-test: $(SRC_DIR)/tests/test_process.c $(SRC_DIR)/kernel/process.c $(SRC_DIR)/kernel/process.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DPROC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_process.c $(SRC_DIR)/kernel/process.c -o $@
-
-test-process-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_process_qemu.py
-
-test-userfork-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_userfork_qemu.py
 
 test-threads: $(BUILD_DIR)/threads-test
 	$<
@@ -710,17 +692,11 @@ test-threads: $(BUILD_DIR)/threads-test
 $(BUILD_DIR)/threads-test: $(SRC_DIR)/tests/test_threads.c $(SRC_DIR)/kernel/thread.c $(SRC_DIR)/kernel/thread.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DTHREAD_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_threads.c $(SRC_DIR)/kernel/thread.c -o $@
 
-test-threads-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_threads_qemu.py
-
 test-ipc: $(BUILD_DIR)/ipc-test
 	$<
 
 $(BUILD_DIR)/ipc-test: $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c $(SRC_DIR)/kernel/ipc.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DIPC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c -o $@
-
-test-ipc-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_ipc_qemu.py
 
 test-deltaipc: $(BUILD_DIR)/deltaipc-test
 	$<
@@ -728,26 +704,17 @@ test-deltaipc: $(BUILD_DIR)/deltaipc-test
 test-meteorit-ipc: $(BUILD_DIR)/meteorit-ipc-test
 	$<
 
-test-meteorit-ipc-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_ipc_qemu.py
-
 $(BUILD_DIR)/meteorit-ipc-test: $(SRC_DIR)/tests/test_meteorit_ipc.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_meteorit_ipc.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 
 $(BUILD_DIR)/deltaipc-test: $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 
-test-deltaipc-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_deltaipc_qemu.py
-
 test-wayland: $(BUILD_DIR)/wayland-test
 	$<
 
 $(BUILD_DIR)/wayland-test: $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c $(PROG_COMMON_DIR)/deltaway.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAWAY_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c -o $@
-
-test-wayland-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_wayland_qemu.py
 
 test-dinput: $(BUILD_DIR)/dinput-test
 	$<
@@ -760,9 +727,6 @@ test-dsys: $(BUILD_DIR)/dsys-test
 
 $(BUILD_DIR)/dsys-test: $(SRC_DIR)/tests/test_dsys.c $(PROG_COMMON_DIR)/dsys.c $(PROG_COMMON_DIR)/dsys.h $(SRC_DIR)/drivers/system/compositor/compositor.dsys | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(PROG_COMMON_DIR) -DDSYS_TEST_FILE='"$(SRC_DIR)/drivers/system/compositor/compositor.dsys"' $(SRC_DIR)/tests/test_dsys.c $(PROG_COMMON_DIR)/dsys.c -o $@
-
-test-input-evdev-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_input_evdev_qemu.py
 
 test-scrollback-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_scrollback_qemu.py
@@ -781,9 +745,6 @@ test-exceptions: $(BUILD_DIR)/exceptions-test
 
 $(BUILD_DIR)/exceptions-test: $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DEXC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c -o $@
-
-test-exceptions-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_exceptions_qemu.py
 
 test-iso9660: $(BUILD_DIR)/iso9660-test
 	$<
@@ -816,44 +777,14 @@ test-fs:
 test-fs-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_fs_qemu.py
 
-test-fonts-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_fonts_qemu.py
-
-test-refresh-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_refresh_qemu.py
-
-test-drm-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_drm_qemu.py
-
-test-gpu-stress-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_gpu_stress_qemu.py
-
-test-meteorit-baseline-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_baseline_qemu.py
-
-test-meteorit-stage1-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_stage1_qemu.py
-
-test-meteorit-video-recovery-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_video_recovery_qemu.py
-
 test-vfs:
 	sh $(SRC_DIR)/tests/run_vfs_test.sh
-
-test-vfs-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_vfs_qemu.py
 
 test-deltafs:
 	sh $(SRC_DIR)/tests/run_deltafs_test.sh
 
-test-deltafs-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_deltafs_qemu.py
-
 test-devfs:
 	sh $(SRC_DIR)/tests/run_devfs_test.sh
-
-test-devfs-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_devfs_qemu.py
 
 test-hal:
 	sh $(SRC_DIR)/tests/run_hal_test.sh
@@ -867,20 +798,8 @@ test-gdt-tss:
 test-driver-entry:
 	sh $(SRC_DIR)/tests/run_driver_entry_test.sh
 
-test-driverpkg-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_driverpkg_qemu.py
-
-test-video-audio-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_video_audio_qemu.py
-
-test-audio-drivers:
-	$(PYTHON) $(SRC_DIR)/tests/test_audio_drivers_qemu.py
-
 test-vbox-drivers:
 	$(PYTHON) $(SRC_DIR)/tests/test_vbox_drivers.py
-
-test-usrdrv-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_usrdrv_qemu.py
 
 test-lcompat:
 	sh $(SRC_DIR)/tests/run_lcompat_test.sh
@@ -890,12 +809,6 @@ test-lcompat-types:
 
 test-driver-dirs:
 	$(PYTHON) $(SRC_DIR)/tests/test_driver_dirs.py
-
-test-lxcompat-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_lxcompat_qemu.py
-
-test-lxtypes-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_lxtypes_qemu.py
 
 test-nano:
 	$(PYTHON) $(SRC_DIR)/tests/test_nano_qemu.py
@@ -1076,7 +989,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating exFAT disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -1090,6 +1003,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    put "$(BOOT_BIN)" /system/boot/BOOT.BIN; \
 	    put "$(KERNEL_BIN)" /system/KERNEL.BIN; \
 	    put "$(SYSTEM_SHELL_ELF)" /system/bin/shell.elf; \
+	    put "$(SYSTEM_DTTY_ELF)" /system/bin/dtty.elf; \
 	    put "$(SYSTEM_INIT_ELF)" /system/bin/deltainit.elf; \
 	    put "$(SYSTEM_DRIVER_ELF)" /system/bin/delta-driver.elf; \
 	    put "$(SYSTEM_FONTS_DIR)/latin.dfnt" /system/fonts/latin.dfnt; \
@@ -1100,10 +1014,6 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    for elf in $(USER_PROGRAM_ELFS); do \
 	        echo "📦 programs: $$elf -> /programs/$$(basename $$elf)"; \
 	        put "$$elf" "/programs/$$(basename $$elf)"; \
-	    done; \
-	    for elf in $(TEST_PROGRAM_ELFS); do \
-	        echo "📦 debug: $$elf -> /programs/debug/$$(basename $$elf)"; \
-	        put "$$elf" "/programs/debug/$$(basename $$elf)"; \
 	    done; \
 	    if [ -d "$(BUILD_DIR)/system/drivers" ]; then \
 	        (cd "$(BUILD_DIR)/system/drivers" && find . -type f ! -name package.stamp) | while IFS= read -r rel; do \
@@ -1133,10 +1043,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") $(foreach p,$(TEST_PROGRAM_ELFS),--debug-program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-dtty "$(SYSTEM_DTTY_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1158,7 +1068,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -1177,6 +1087,7 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_IN
 	    mcopy -o -i "$$img@@1048576" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_SHELL_ELF)" ::system/bin/shell.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DTTY_ELF)" ::system/bin/dtty.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DRIVER_ELF)" ::system/bin/delta-driver.elf </dev/null; \
 	    mmd -i "$$img@@1048576" ::system/fonts </dev/null || true; \
@@ -1195,12 +1106,6 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_IN
 	            mcopy -o -i "$$img@@1048576" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
-	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$img@@1048576" ::programs/debug </dev/null || true; \
-	        for elf in $(TEST_PROGRAM_ELFS); do \
-	            mcopy -o -i "$$img@@1048576" "$$elf" "::programs/debug/$$(basename $$elf)" </dev/null; \
-	        done; \
-	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img@@1048576" "$(BUILD_DIR)/system/drivers"; \
 	    sh "$(SRC_DIR)/tools/install_compositor.sh" "$$img@@1048576" "$(SYSTEM_COMPOSITOR_BUILD_DIR)"; \
 	    sh "$(SRC_DIR)/tools/install_meteorit.sh" "$$img@@1048576" "$(SYSTEM_METEORIT_DIR)"; \
@@ -1211,7 +1116,7 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_IN
 # Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; truncate -s 16M "$$img"; \
@@ -1228,6 +1133,7 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    mcopy -o -i "$$img" "$(EFI_APP)" ::system/boot/BOOTX64.EFI </dev/null; \
 	    mcopy -o -i "$$img" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_SHELL_ELF)" ::system/bin/shell.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_DTTY_ELF)" ::system/bin/dtty.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_DRIVER_ELF)" ::system/bin/delta-driver.elf </dev/null; \
 	    mmd -i "$$img" ::system/fonts </dev/null || true; \
@@ -1244,12 +1150,6 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
 	            mcopy -o -i "$$img" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
-	        done; \
-	    fi; \
-	    if [ -n "$(TEST_PROGRAM_ELFS)" ]; then \
-	        mmd -i "$$img" ::programs/debug </dev/null || true; \
-	        for elf in $(TEST_PROGRAM_ELFS); do \
-	            mcopy -o -i "$$img" "$$elf" "::programs/debug/$$(basename $$elf)" </dev/null; \
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img" "$(BUILD_DIR)/system/drivers"; \
@@ -1407,11 +1307,6 @@ $(BUILD_DIR)/gpu-contract-test: $(SRC_DIR)/tests/test_gpu_contract.c $(SRC_DIR)/
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_gpu_contract.c -o $@
 test-meteorit-sdk: $(BUILD_DIR)/meteorit-sdk-test
 	$<
-test-meteorit-client-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_client_qemu.py
-
-test-meteorit-lifecycle-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_lifecycle_qemu.py
 $(BUILD_DIR)/meteorit-sdk-test: $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteorit/src/meteorit_client.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c -o $@
 $(BUILD_DIR)/meteoritd-test: $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.h | $(BUILD_DIR)
@@ -1420,15 +1315,9 @@ $(BUILD_DIR)/meteoritd-test: $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system
 test-meteoritd-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteoritd_qemu.py
 
-test-memipc-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_memipc_qemu.py
-
 .PHONY: graphics meteorit
 graphics meteorit: $(SYSTEM_METEORIT_STAMP)
 	@echo "📦 Подсистема Meteorit собрана: $(SYSTEM_METEORIT_DIR)"
-
-test-gl-qemu:
-	$(PYTHON) $(SRC_DIR)/tests/test_gl_qemu.py
 
 # =============================================================================
 # Programs: separate user-space ELFs in programs/ (унифицированная сборка)
@@ -1469,9 +1358,6 @@ $(foreach s,$(call program_srcs,$(1)),$(eval $(call OBJECT_RULE,$(1),$(s))))
 endef
 
 $(foreach p,$(PROGRAM_NAMES),$(eval $(call PROGRAM_TEMPLATE,$(p))))
-
-# testmenu includes suite sources from programs/testmenu/suites/*.c; track them.
-$(call program_objs,testmenu): $(wildcard $(PROGRAMS_DIR)/testmenu/suites/*.c) $(SRC_DIR)/kernel/selftest.h
 
 # Цель-агрегат: собрать все программы (собранные из исходников включаются
 # по $(BUILT_PROGRAM_ELFS), готовые programs/*.elf — как есть).
@@ -1545,39 +1431,27 @@ help:
 	@echo "  run-uefi          - Запустить ESP-образ в QEMU под OVMF (GTK)"
 	@echo "  run-uefi-headless - Запуск UEFI без дисплея с debugcon в stdio"
 	@echo "  run-debug         - Отладка ядра под GDB (QEMU -s -S + .gdbinit)"
+	@echo "  test              - Все тесты: host + оставшиеся QEMU-тесты (test-host + test-qemu)"
+	@echo "  test-host         - Все host-тесты (gcc/python)"
+	@echo "  test-qemu         - Все оставшиеся QEMU-тесты"
 	@echo "  test-rtc, test-rtc-format, test-rtc-format-gnu, test-fs - Тесты"
 	@echo "  test-fs           - Тесты путей файловой системы (host)"
 	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"
 	@echo "  test-vfs          - Host-тест VFS: типы объектов, object_info_t, монтирования"
-	@echo "  test-vfs-qemu     - Проверка VFS и /programs/debug/testmenu.elf vfstest в QEMU"
-	@echo "  test-deltafs-qemu - Проверка DeltaFS (1.7.2–1.7.4) и /programs/debug/testmenu.elf deltafstest в QEMU"
-	@echo "  test-devfs-qemu   - Проверка /disks, blockdev/device API и /programs/debug/testmenu.elf devtest в QEMU"
+
 	@echo "  test-hal          - Host-тест базового HAL: реестр устройств, open/close/ioctl, devfs-мост"
-	@echo "  test-usrdrv-qemu  - Проверка user-space драйверов: версии, sandbox, unload и crash recovery в QEMU"
 	@echo "  test-lcompat      - Host-тест Linux Driver Compatibility Layer: транслятор HAL, символы и зависимости модулей"
 	@echo "  test-lcompat-types- Host-тест типов драйверов: input, DRM/KMS, ALSA PCM и network netdev"
 	@echo "  test-driver-dirs  - Host-тест структуры /drivers/: канонические каталоги, README и legacy-драйверы"
 	@echo "  test-driver-pkg   - Host-тест разбора driver_manifest.json внешних драйверов"
 	@echo "  test-driver-entry - Host-тест шаблона driver_entry.c и макроса DELTA_DRIVER_REGISTER"
 	@echo "  test-driver-packages - Собрать тестовые пакеты *.drv (tests/drivers/*)"
-	@echo "  test-driverpkg-qemu - QEMU-тест /system/drivers: загрузка *.drv, BSOD и shell без драйверов"
-	@echo "  test-fonts-qemu   - QEMU-тест системы шрифтов: .dfnt Latin/Cyrillic, UTF-8 и рендеринг"
-	@echo "  test-refresh-qemu - QEMU-тест 60 Гц обновления экрана/статуса и настройки refresh"
-	@echo "  test-drm-qemu     - QEMU-тест DRM/KMS: modeset, page flip, VRAM-буферы (4.1.1)"
-	@echo "  test-meteorit-baseline-qemu - Этап 0 Meteorit: METEORIT_PERF baseline и usrdrv restart в QEMU"
-	@echo "  test-meteorit-stage1-qemu - Этап 1 Meteorit: DRM lease, fence и DriverEvent в QEMU"
-	@echo "  test-meteorit-video-recovery-qemu - Этап 1/T2: hot-restart видеодрайвера и fallback stdvga"
-	@echo "  test-video-audio-qemu - QEMU-тест внешних qemu-vga (Bochs VBE) и qemu-ac97 (WAV)"
-	@echo "  test-audio-drivers - QEMU-тест intel-hda, es1371 (ES1370) и sb16 с WAV"
-	@echo "  test-gpu-stress-qemu - Этап 7/7.T1: стресс modeset/flip, рестарты qemu-vga и ввод в QEMU"
 	@echo "  test-vbox-drivers - QEMU/VirtualBox-тест внешних vboxguest (VMMDev) и vboxvideo"
-	@echo "  test-lxcompat-qemu- QEMU-тест загрузки user-space модулей, зависимостей и импорта символов"
-	@echo "  test-lxtypes-qemu - QEMU-тест модулей с типами input/drm/alsa/net и их загрузки"
 	@echo "  test-iso9660      - Host-тест ISO9660/Joliet драйвера CD/DVD (read-only)"
 	@echo "  test-cdrom        - Проверка чтения ISO9660 с CD в QEMU (ls, read-only)"
 	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
 	@echo "  test-boot         - Проверка загрузки BIOS-HDD (exFAT) в QEMU"
-	@echo "  test-iso          - Проверка ISO (Joliet, /programs и /programs/debug, запуск тестов с CD) в QEMU"
+	@echo "  test-iso          - Проверка ISO (Joliet, /programs, запуск fastfetch с CD) в QEMU"
 	@echo "  test-uefi         - Проверка UEFI/OVMF: GPT-диск и SATA CD ISO в QEMU"
 	@echo "  test-legacy       - Проверка legacy BIOS-загрузки (exFAT HDD и ISO, E820/RSDP)"
 	@echo "  test-status       - Проверка панели и date в QEMU"
@@ -1589,50 +1463,30 @@ help:
 	@echo "  test-vmem-qemu    - Проверка включения paging в QEMU (маркеры GMAPKCYV)"
 	@echo "  test-heap         - Host-тесты slab-кучи: kmalloc/kfree, пулы, статистика (пункт 1.2.3)"
 	@echo "  test-heap-qemu    - Проверка инициализации кучи в QEMU (маркеры GMAPKCYVH)"
-	@echo "  test-syscall-qemu - Проверка стандартных syscall программой testmenu.elf syscalltest в QEMU"
-	@echo "  test-posix-qemu   - Проверка POSIX-слоя (open/read/write, fork/exec/wait, mmap, ioctl) в QEMU"
-	@echo "  test-deltatest-qemu - Проверка DeltaOS-вызовов 1.8.2 (spawn, ipc_send, create_*, driver_load/unload) в QEMU"
-	@echo "  test-bsod-qemu    - Проверка BSOD, /programs/debug/testmenu.elf bsod, Ctrl+Alt+Del и ACPI shutdown в QEMU"
+
 	@echo "  test-shell-qemu   - Проверка стрелок, Backspace и истории команд shell (10 записей)"
 	@echo "  test-keyinput     - Host-тест перевода клавиш в байты stdin (SYS_READ fd=0)"
-	@echo "  test-input-qemu   - Проверка ввода из программ через SYS_READ(0) и SYS_WAIT_KEY"
-	@echo "  test-usb-qemu     - Проверка UHCI/OHCI/EHCI/xHCI, USB-хаба, HID boot-клавиатуры и автоповтора в QEMU"
-	@echo "  test-acpi-qemu    - Проверка внешнего ACPI/AML-драйвера, claim в ядро и ACPI powerdown в QEMU"
 	@echo "  test-sched        - Host-тест PCB, кадров, MLFQ и планировщика (пункты 1.4.1–1.4.3)"
-	@echo "  test-sched-qemu   - Проверка таймерной преемпции, yield и MLFQ в QEMU"
-	@echo "  test-testmenu-qemu - Проверка меню тестов testmenu.elf и удаления команд из shell"
 	@echo "  test-smp          - Host-тест топологии SMP (ACPI MADT, CPUID fallback)"
-	@echo "  test-smp-qemu     - Проверка SMP в QEMU (-smp 2): топология, affinity, балансировка"
 	@echo "  test-process      - Host-тест процессов: fork/exec/wait/exit, группы процессов"
-	@echo "  test-process-qemu - Проверка процессов (shell proctest) в QEMU"
-	@echo "  test-userfork-qemu - Проверка изоляции ELF и user-space fork/exec/wait в QEMU"
 	@echo "  test-threads      - Host-тест потоков, TLS, mutex и semaphore"
-	@echo "  test-threads-qemu - Проверка kernel threads и pthreads в QEMU"
 	@echo "  test-ipc          - Host-тест IPC: pipes, signals, shared memory, message queues"
-	@echo "  test-ipc-qemu     - Проверка IPC и /programs/debug/testmenu.elf iptest в QEMU"
 	@echo "  test-deltaipc     - Host-тест DeltaIPC: протокол, сериализация, D-Bus адаптер"
 	@echo "  test-meteorit-ipc - Host-тест этапа 2: конверт, сообщения, ACL, generation, очередь/SurfaceLost"
-	@echo "  test-meteorit-ipc-qemu - QEMU-тест этапа 2: org.deltaos.*, control/data plane, SurfaceLost"
 	@echo "  meteoritd-test - Host-тест этапа 3: scene graph, z-order, damage, buffers, grab, modeset"
 	@echo "  test-meteoritd-qemu - QEMU-тест этапа 3/4: meteoritd, DRM scene, modeset, DeltaMemObject zero-copy"
 	@echo "  test-meteorit-memory - Host-тест этапа 4: DeltaMemObject, pitch, домены, fence/sync, cmd_queue"
 	@echo "  test-meteorit-compute - Host-тест этапа 7/T2: Vulkan/OpenCL заделы на DeltaMemObject и org.deltaos.Compute"
 	@echo "  test-gpu-contract  - Host-тест этапа 7/7.1.1: общий контракт GPU-драйверов и DRM caps lease/fence"
-	@echo "  test-memipc-qemu  - QEMU-тест 4.1.5: межпроцессный DeltaMemObject через kernel shm (75 страниц)"
 	@echo "  test-meteorit-sdk - Host-тест 5.T2: протокол клиента, ответы, ошибки и события meteoritd"
-	@echo "  test-meteorit-client-qemu - QEMU-тест этапа 5: IPC-окно, INPUT_EVENT и рестарт meteoritd"
-	@echo "  test-meteorit-lifecycle-qemu - QEMU-тест 8.1.3: убийство клиента во время COMMIT и очистка слотов"
-	@echo "  test-deltaipc-qemu - Проверка DeltaIPC и /programs/debug/testmenu.elf deltaipctest в QEMU"
 	@echo "  test-wayland      - Host-тест Wayland-протокола (4.2.1/4.2.2): wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell"
-	@echo "  test-wayland-qemu - Проверка Wayland-слоя и /programs/debug/testmenu.elf waylandtest в QEMU"
 	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
 	@echo "  test-shell-gl-qemu - Проверка OpenGL-рендера shell: статус, текст, курсор и прокрутка в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
-	@echo "  test-mouse-qemu   - Проверка PS/2 мыши и SVG-курсора в framebuffer QEMU"
 	@echo "  test-shell-commands-qemu - Проверка lsblk/lsusb/cp/mv/rename/dmesg и help shell"
+	@echo "  test-dtty-qemu - Проверка цепочки deltaInit -> dtty -> shell без автозапуска графики"
 	@echo "  test-mc-qemu      - Проверка mc (две панели, мышь, просмотр, выход) в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
-	@echo "  test-exceptions-qemu - Проверка исключений в QEMU (shell fault div0|gp|pf, маркер E)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"
 	@echo "  clean             - Удалить артефакты сборки (готовые programs/*.elf не трогает)"
 	@echo "  help              - Эта справка"

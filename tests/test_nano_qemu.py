@@ -308,16 +308,16 @@ def main():
         temp_base = "/tmp/opencode"
     try:
         with tempfile.TemporaryDirectory(prefix="deltaos-nano-", dir=temp_base) as tmp:
-            # Build fresh disk image (with nano) into the temp dir.
-            subprocess.run(["make", "all"],
+            directory = Path(tmp)
+            build = directory / "build"
+            # Build a fresh disk image (with nano) into the temp dir.
+            subprocess.run(["make", f"BUILD_DIR={build}", "all"],
                            cwd=ROOT, check=True, timeout=240 * SCALE)
-            if not (ROOT / "distr/simple_disk.img").exists():
-                raise RuntimeError("distr/simple_disk.img missing after build")
-            # copy the built image into the temp dir (canonical for the test)
-            (directory := Path(tmp))
+            boot = build / "simple_disk.img"
+            if not boot.exists():
+                raise RuntimeError("simple_disk.img missing after build")
             import shutil
-            shutil.copy(ROOT / "distr/simple_disk.img",
-                        directory / "simple_disk.img")
+            shutil.copy(boot, directory / "simple_disk.img")
             scenario(directory)
     except (AssertionError, OSError, RuntimeError, TimeoutError,
             subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:

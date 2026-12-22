@@ -28,25 +28,12 @@
   Commander: список каталогов (`SYS_READ_DIR`), навигация, просмотр файлов,
   `mkdir`/удаление, мышь через `SYS_MOUSE_STATE`; запускается как
   `./mc.elf` или `/programs/mc.elf`;
-- `programs/testmenu/` — единая программа для всех тестов и диагностики:
-  `./testmenu.elf` запускает цикл выбора (тесты `schedtest`, `mlfqtest`,
-  `smptest`, `proctest`, `kthreadtest`, `deltafstest`, `deltaipctest`,
-  `deltatest`, `devtest`, `inputtest`, `iptest`, `posixtest`, `syscalltest`,
-  `threads`, `userfork`, `vfstest`, `lxmodtest`, `lxtypetest`, `usrdrvtest`,
-  `drmtest`, `waylandtest`, `evdevtest`, `gltest`, `bsod` и диагностические команды `sched`, `smp`, `proc`, `vmem`,
-  `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drm`, `drivers`, `usb`,
-  `mouse`, `refresh [hz]`, `fault [div0|gp|pf]`; `0`/`q` — выход), а
-  `./testmenu.elf <test|диагностика>` выполняет один пункт и возвращает
-  управление shell. Исходники наборов лежат в `programs/testmenu/suites/*.c`
-  (включаются через `suite_*.c`); helper-режимы `--execchild`/`--msgchild`
-  и аргументы запуска передаются через `delta_set_prog_args()`. Диагностика
-  делегируется ядру через `SYS_SHELL_INFO`; из интерактивного shell эти
-  команды убраны и отвечают `Unknown command`. Печатаются прежние строки
-  `* TEST: PASS/FAIL`.
-  При загрузке ядро до перехода в графический режим выполняет монохромный
-  boot-самотест подсистем (`[done] load ...`, `[skip] ...`, `[fail] ...`,
-  итог `BOOT SELF-TEST: PASS/FAIL`) в VGA/COM1; shell очищает экран перед
-  своим баннером. QEMU-тест единого меню — `make test-testmenu-qemu`;
+- `programs/fastfetch/` — порт fastfetch для DeltaOS на основе официального
+  фронтенда `flashfetch` из fastfetch-cli/fastfetch (commit `aeac42e`, MIT):
+  ASCII-логотип Linux и строки OS, Host, Kernel, Uptime, Packages, Shell,
+  Resolution, Terminal, CPU, GPU, Memory, Colors берутся через новый
+  `SYS_SYSINFO` (`delta_sysinfo()`); запуск — `./fastfetch.elf` или
+  `/programs/fastfetch.elf`;
 - `programs/glcube/` — демонстрация OpenGL 1.1 (2D-фон + вращающийся
   освещённый текстурированный куб): в клиентском режиме этапа 5 создаёт
   полноэкранное окно Meteorit через `meteorit_init`/`meteorit_window_create`,
@@ -54,14 +41,13 @@
   (`meteorit_window_present`); интерактивный режим читает ввод через
   `meteorit_poll_event` (`INPUT_EVENT`), `Esc` завершает программу.
   Прямой DRM-FB/page_flip из glcube убран; `extra_sources.txt` подключает
-  `meteorit.c`, `meteorit_client.c`, `dgl.c`, `glu.c`;
-- `programs/meteorit-client-test/` — QEMU-тестовый клиент этапа 5: IPC-окно,
-  получение `INPUT_EVENT`, переживание рестарта `meteoritd` с
-  пересозданием surface; запускается тестом `make test-meteorit-client-qemu`.
-- `programs/meteorit-lifecycle-test/` — QEMU-тест 8.1.3: второй клиент
-  непрерывно коммитит кадры и убивается, проверяются `SurfaceLost`,
-  освобождение слотов и повторный вход; запускается тестом
-  `make test-meteorit-lifecycle-qemu`.
+  `meteorit.c`, `meteorit_client.c`, `dgl.c`, `glu.c`.
+- Тестовые и отладочные программы (`testmenu`, `ringtest`, `memipc`,
+  `badvga`, `compat-test`, `fbprobe`, `lxdrv`, `udrv`, `meteorit-*-test`)
+  из поставки удалены; `/programs/debug` больше не собирается и не
+  упаковывается в образы. Ядро по-прежнему выполняет boot-самотест
+  (`[done] load ...`, `[skip] ...`, `[fail] ...`,
+  `BOOT SELF-TEST: PASS/FAIL`) до перехода в графический режим.
 
 ---
 
@@ -307,11 +293,11 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 125 | `SYS_DELTA_DRIVER_LOAD` | `(path_or_name) → id/-1` | Активировать встроенный драйвер и его узлы |
 | 126 | `SYS_DELTA_DRIVER_UNLOAD` | `(id) → 0/-1` | Выгрузить драйвер (если узлы не открыты) |
 | 127 | `SYS_BSOD` | `(uint32_t code) → не возвращается` | Показать информативный BSOD с кодом и остановить CPU; из программы — `delta_bsod(code)` |
-| 128 | `SYS_SELFTEST` | `(selftest id) → 0/1/2/-1` | Запустить kernel self-test (`programs/testmenu`): 0 PASS, 1 FAIL, 2 SKIP; из программы — `delta_selftest(id)` |
+| 128 | `SYS_SELFTEST` | `(selftest id) → 0/1/2/-1` | Запустить kernel self-test: 0 PASS, 1 FAIL, 2 SKIP; из программы — `delta_selftest(id)` |
 | 129 | `SYS_SET_PROG_ARGS` | `(const char *args) → 0/-1` | Задать аргументы для следующего self-spawn/exec (`delta_set_prog_args`) |
 | 130–133 | `SYS_USERDRV_*` | — | user-space драйверы: регистрация, загрузка, выгрузка, информация |
 | 134–137 | `SYS_LXMOD_*` | — | Linux-совместимые модули (lcompat) |
-| 154 | `SYS_SHELL_INFO` | `(const char *cmd) → 1/0` | Диагностика/отладка для `testmenu.elf`: `sched`, `smp`, `proc`, `vmem`, `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drivers`, `usb`, `mouse`, `refresh [hz]`, `fault div0|gp|pf` |
+| 154 | `SYS_SHELL_INFO` | `(const char *cmd) → 1/0` | Диагностика/отладка ядра: `sched`, `smp`, `proc`, `vmem`, `heap`, `exc`, `dmesg`, `fonts`, `fonttest`, `drivers`, `usb`, `mouse`, `refresh [hz]`, `fault div0|gp|pf` |
 | 155 | `SYS_DRM_INFO` | `(card, struct sys_drm_info *) → 1/0` | Информация о card0 (RPC к внешнему `drm-kms`) и возможностях (`delta_drm_info`) |
 | 156 | `SYS_DRM_MODE_GET` | `(card, index, struct sys_drm_mode *) → 1/0` | Список режимов DRM/KMS (`delta_drm_mode_get`) |
 | 157 | `SYS_DRM_SET_MODE` | `(card, const struct sys_drm_mode_req *) → 0/-1` | Mode setting через внешний `drm-kms` (Bochs VBE) (`delta_drm_set_mode`) |
@@ -328,37 +314,41 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 180 | `SYS_INPUT_INJECT` | `(index, type, code, value) → 0/-1` | Инъекция события в виртуальное устройство (`delta_input_inject`) |
 | 181 | `SYS_INPUT_DEV_CREATE` | `(name, type, seat) → index/-1` | Создать виртуальное устройство ввода (`delta_input_dev_create`) |
 | 182 | `SYS_INPUT_DEV_DESTROY` | `(index) → 0/-1` | Удалить виртуальное устройство (`delta_input_dev_destroy`) |
+| 207 | `SYS_SYSINFO` | `(struct sys_system_info *) → 1/0` | Сводка OS/CPU/RAM/диска/дисплея для fastfetch (`delta_sysinfo`) |
 
-**Shell как отдельная программа.** Интерактивная оболочка вынесена в
-`programs/shell/shell.elf`; ядро запускает её при загрузке как процесс pid 1
-(задача 1, имя `init`) через `proc_start_init_elf("/system/bin/shell.elf")`.
-Приглашение shell показывает текущий том и каталог: `[sda1:/] deltaos> `
-(длинный путь слева укорачивается как `[...tail] deltaos> `).
+**Терминал dtty и shell-обработчик команд.** Цепочка запуска:
+`boot -> kernel -> deltaInit -> dtty -> shell.elf`. Графические сервисы
+(`compositor`, `meteoritd`) переведены на уровень `level=graphics` и на
+этом этапе автоматически не запускаются — `dtty` и `shell.elf` работают в
+текстовой консоли.
 
-Встроенные команды оболочки: `ls`, `lsblk`, `lsusb`, `pwd`, `cd`, `mkdir`,
-`touch`, `cat`, `rm`, `rm -rf`, `cp SRC DST`, `mv SRC DST`,
-`rename OLD NEW`, `mkfs`, `date [+FORMAT]`, `dmesg`, `power off|reboot|sleep`,
-`clear`, `help`; также запускаются ELF-программы. `cp`/`mv`/`rename` —
-команды `kernel/shell.c` поверх `fs_read_file_full()`/`fs_write_file_full()`/
-`fs_rename_path()`; `dmesg` выводит полный журнал загрузки, boot-самотеста
-и жизненного цикла программ (`[prog] ...`). Диагностическая команда
-`acpi info` удалена.
-
-Программа решает prompt, редактирование строки, историю (10 записей),
-разбор и запуск команд, а привилегированные команды выполняет kernel-бэкенд
-`kernel/shell.c` (`shell_boot`/`shell_run_command`) через `SYS_SHELL_INIT` и
-`SYS_SHELL_CMD`. Диагностические/тестовые команды из shell убраны и вынесены
-в `programs/testmenu.elf` (кроме встроенного `dmesg`); ядро отдаёт их вывод
-через `SYS_SHELL_INFO` (`shell_info_execute`). Если ELF недоступен (например, медиа без
-`/system/bin/shell.elf`), ядро откатывается на компактный встроенный цикл shell
-(`shell_main`). Колесико PS/2-мыши (IntelliMouse, 4-байтные пакеты)
-прокручивает историю консоли: `SYS_UI_POLL` отдаёт накопленную дельту, а
-`vga_scrollback()` (`SYS_SCROLL`) перерисовывает framebuffer. В shell также
-работают PgUp/PgDn (та же функция прокрутки). Интерактивный shell использует
-клиентское окно Meteorit (`meteorit_window_create/present`), ввод приходит
-через `meteorit_poll_event`; при запуске внешней программы окно shell
-временно уничтожается (`shgl_suspend`) и пересоздаётся после возврата
-(`shgl_resume`).
+- `programs/dtty/main.c` (`/system/bin/dtty.elf`) — текстовый tty/консольный
+  хост, запускаемый `deltaInit` как сессия (`etc/services/dtty.link`,
+  `session=1`). Он вызывает `SYS_SHELL_INIT` (очистка экрана, сводка
+  CPU/RAM/диска, баннер и подключение FS-output), владеет prompt'ом
+  `[sda1:/] deltaos> ` (обновляется по `delta_get_cwd_locator`),
+  построчным редактором, историей (10 записей), PgUp/PgDn и прокруткой
+  колесом мыши, затем запускает `/system/bin/shell.elf` через
+  `delta_spawn`.
+- `programs/shell/shell.c` (`/system/bin/shell.elf`) — теперь только
+  обработчик команд, аналог `sh`/`cmd`: не работает с клавиатурой, экраном,
+  prompt'ом и историей. Он принимает готовые строки от `dtty` по DeltaIPC
+  (`programs/common/dtty_proto.h`: `DTTY_IPC_CMD` фрагментами до 64 байт с
+  NUL-терминатором, ответ `DTTY_IPC_DONE`), выполняет строку через
+  `SYS_SHELL_CMD` и возвращает статус. Встроенные команды и запуск
+  ELF-программ по-прежнему реализует kernel-бэкенд `kernel/shell.c`
+  (`shell_boot`/`shell_run_command`); диагностика ядра доступна через
+  `SYS_SHELL_INFO`.
+- Прежний OpenGL-рендер консоли (`shell_gl.c/.h`) перенесён в
+  `programs/dtty/gfx/` и не активируется, пока не запущены `meteoritd` и
+  композитор. Если `deltaInit`/`dtty` отсутствуют (например, CD-only медиа
+  без системных ELF), ядро откатывается на встроенный цикл `shell_main`.
+- Если `dtty` не находит `shell.elf` или обработчик завершился, он
+  пересоздаёт его и продолжает обслуживать консоль.
+- Тест цепочки: `make test-dtty-qemu` (`tests/test_dtty_qemu.py`) —
+  проверяет порядок `deltaInit -> dtty -> shell.elf`, отсутствие
+  автозапуска `compositor`/`meteoritd`, обновление prompt'а, историю
+  (Up+Enter), команды `ls`/`cd`/`pwd`/`help`.
 
 Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
 Kernel-API процессов (`proc_fork`/`proc_exec`/`proc_start`/`proc_wait`/
@@ -393,7 +383,8 @@ MGL: `mglCreateContextWindow`/`mglAttachWindow`, `mglSwapBuffers` отправл
 `SURF_COMMIT`; заголовки `GL/*.h` и `mesa/` сохранены как эталон API.
 Подробности — `Documents/os/4.5-meteorit-sdk.md`; тесты —
 `make test-meteorit-sdk`, `make test-meteorit-client-qemu`,
-`make test-meteorit-lifecycle-qemu`, `make test-gl-qemu`.
+`make test-meteorit-lifecycle-qemu`, `make test-meteorit-swapchain-qemu`,
+`make test-gl-qemu`.
 Input: `kernel/input.h` (`input_device_*`, `input_read`, `input_inject`),
 `programs/common/dinput.h` (keymap EN/RU, IME, `dinput_router_t` и
 multi-seat), `programs/common/libdelta.h` (`delta_input_*`), syscall
@@ -713,20 +704,18 @@ programs/
 │   ├── deltaway_drm.c      # Wayland backend: DRM WM, SHM→FB, клавиатура/мышь
 │   ├── dinput.h/.c         # input: keymap EN/RU, IME, routing, multi-seat
 │   ├── dsys.h/.c           # разбор системного манифеста *.dsys
-│   ├── testfs.h            # helper для тестов: поиск writable-тома и пути
 │   └── (string.c берётся из drivers/filesystem/fatfs/string.c)
 ├── hello/
 │   └── hello.c             # ← программа: все *.c/*.S/*.s в корне этого каталога
 ├── cfdisk/
 │   ├── cfdisk.c
 │   └── extra_sources.txt   # ← доп. исходники (см. ниже)
-├── bsod/                   # исходник suite'а BSOD (входит в testmenu)
+├── fastfetch/
+│   ├── fastfetch_port.c    # DeltaOS-порт официального flashfetch
+│   ├── vendor/fastfetch/   # официальный источник, лицензия и логотип
+│   └── extra_sources.txt
 ├── compositor/
 │   └── main.c              # /system/services/compositor/compositor.elf (Wayland/DRM/input)
-├── testmenu/               # единая программа всех тестов и debug-меню
-│   ├── main.c              # меню, CLI и helper-режимы
-│   ├── suite_*.c           # обёртки над programs/<name>/main.c
-│   └── extra_sources.txt   # deltafs.c/deltafs_crypt.c
 └── *.elf                   # собранные программы ИЛИ готовые ELF вручную
 ```
 
@@ -749,9 +738,8 @@ Makefile сам: найдёт каталог, скомпилирует кажд�
 `crt0.o`/`libdelta.o`/`string.o` из `programs/common/` и 64-битный `libgcc`
 (`$(CC) -m64 -print-libgcc-file-name`), положит результат в
 **`programs/<имя>.elf`**. При следующей сборке образа диска
-(`make`) этот файл автоматически попадёт на FAT32-диск: приложения — в
-`/programs/<имя>.elf`, а тестовые/отладочные программы из
-`TEST_PROGRAM_NAMES` (см. Makefile) — в `/programs/debug/<имя>.elf`.
+(`make`) этот файл автоматически попадёт на FAT32-диск в
+`/programs/<имя>.elf`; отдельного каталога `/programs/debug` нет.
 
 > Базовые имена исходников внутри одной программы должны быть уникальны:
 > объект называется по базе файла (`foo.c` и `sub/foo.c` из `extra_sources`
@@ -826,26 +814,17 @@ ld -m elf_x86_64 -T programs/common/program.ld --gc-sections \
 - `make clean` удаляет только собранные из исходников `programs/*.elf`
   и каталог `distr/`; готовые ELF, положенные вручную без каталога
   исходников, очистка не трогает;
-- в образ `distr/simple_disk.img` (цель `make`, запуск `make run`) попадают
-  **все** `programs/*.elf`: приложения — в `/programs/`, тесты — в
-  `/programs/debug/`. В ISO (`make iso`) и UEFI-образ (`make uefi`)
-  попадают приложения и всё содержимое `programs/`, включая
-  `/programs/debug/` (см. `tools/make_iso.py` и Makefile).
-- **Единая тестовая программа:** `TEST_PROGRAM_NAMES := testmenu`; в
-  `/programs/debug/testmenu.elf` на диске, ESP и ISO попадает только она.
-  Исходники отдельных наборов в `programs/{deltafstest,deltaipctest,deltatest,
-  devtest,execchild,inputtest,iptest,msgchild,posixtest,syscalltest,threads,
-  userfork,vfstest,bsod}/main.c` остаются библиотекой suite'ов и подключаются
-  обёртками `programs/testmenu/suite_*.c` (отдельные ELF для них не
-  собираются). Для своих тестов используйте `programs/common/testfs.h`
-  (`testfs_find_writable()`), чтобы не падать на read-only CD.
+- в образ `distr/simple_disk.img` (цель `make`, запуск `make run`), ISO
+  (`make iso`) и UEFI-образ (`make uefi`) попадают **все**
+  `programs/*.elf` в `/programs/`; `/programs/debug` не создаётся, а
+  тестовые программы в `programs/` не входят.
 
 ### 6.6 Цели Makefile
 
 | Команда | Что делает |
 |---|---|
 | `make programs` | Собрать все программы из `programs/` в `programs/*.elf` |
-| `make` (`all`/`build`/`image`) | Ядро + программы + образ FAT32-диска: приложения в `/programs/`, тесты в `/programs/debug/` |
+| `make` (`all`/`build`/`image`) | Ядро + программы + образ FAT32-диска: приложения в `/programs/` |
 | `make run` / `make run-headless` | Собрать и запустить образ в QEMU |
 
 Сборка работает из любого каталога: `make -f /path/to/deltaos/Makefile programs`.
@@ -877,9 +856,8 @@ make run-headless   # без окна; вывод в debugcon — в stdio
   проблему ранними serial-сообщениями и проверяй указатели/границы
   на совесть, особенно в `block_read`/`block_write`.
 
-- отладочные программы лежат в `/programs/debug/`: запускай из shell
-  `cd /programs/debug && ./<имя>.elf`; для проверки BSOD:
-  `cd /programs/debug && ./bsod.elf 0x00000003` (или свой код в hex/dec).
+- тестовые программы в поставку не входят; для проверки BSOD из shell
+  используйте команду `fault` или системный `SYS_BSOD` (`delta_bsod(code)`).
   BSOD рисует полноэкранный отчёт, дублирует его в COM1 маркером
   `DELTAOS_BSOD: code=... name=...` и ждёт Ctrl+Alt+Del (перезагрузка) или
   ACPI-сигнал кнопки питания (выключение); подробности —
@@ -927,8 +905,8 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 2. Для внешних freestanding-источников добавлен `extra_sources.txt`;
    замены `program.ld`/`crt0.S`/`libdelta.c` — только при необходимости.
 3. `make programs` собирает `programs/<имя>.elf`; `make` кладёт приложение
-   в `/programs/<имя>.elf` (или тест — в `/programs/debug/<имя>.elf`) образа
-   (проверить: `mdir -i distr/simple_disk.img@@1048576 ::programs` и `::programs/debug`).
+   в `/programs/<имя>.elf` образа
+   (проверить: `mdir -i distr/simple_disk.img@@1048576 ::programs`).
 4. В QEMU запускается `./<имя>.elf` (и при желании `./<имя>.elf <диск>`);
    выход по Enter/возврату в shell, курсор восстановлен, статус-бар (строка 0)
    не затёрт.

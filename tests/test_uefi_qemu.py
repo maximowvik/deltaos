@@ -238,7 +238,8 @@ def run(directory):
               f"SATA/AHCI root listing failed: {out!r}")
         guest.type_command("cd system")
         out = guest.type_command("ls")
-        check(b"kernel.bin" in out.lower() and b"shell.elf" in out.lower(),
+        low = out.lower()
+        check(b"kernel.bin" in low and b"bin" in low and b"services" in low,
               f"SATA/AHCI /system listing failed: {out!r}")
         print("PASS: GOP 32bpp console rendered (cyan summary)", flush=True)
         print("PASS: UEFI GPT disk loaded over AHCI/SATA", flush=True)
@@ -288,19 +289,18 @@ def boot_iso_uefi(iso_path, directory):
               f"UEFI ISO root listing lacks programs/system: {out!r}")
         guest.type_command("cd system")
         out = guest.type_command("ls")
-        check(b"kernel.bin" in out.lower() and b"shell.elf" in out.lower(),
+        low = out.lower()
+        check(b"kernel.bin" in low and b"bin" in low and b"services" in low,
               f"UEFI ISO /system listing incomplete: {out!r}")
         guest.type_command("cd /programs")
         out = guest.type_command("ls")
-        check(b"debug" in out.lower(),
-              f"UEFI ISO /programs listing incomplete: {out!r}")
-        guest.type_command("cd debug")
-        out = guest.type_command("ls")
-        check(b"testmenu.elf" in out.lower(),
-              f"UEFI ISO /programs/debug listing incomplete: {out!r}")
-        out = guest.type_command("./testmenu.elf deltafstest")
-        check(b"DELTAFS TEST: PASS" in out and b"FAIL:" not in out,
-              f"running program from UEFI ISO failed: {out!r}")
+        check(b"debug" not in out.lower(),
+              f"UEFI ISO /programs still has debug: {out!r}")
+        check(b"fastfetch.elf" in out.lower(),
+              f"UEFI ISO /programs lacks fastfetch: {out!r}")
+        out = guest.type_command("./fastfetch.elf")
+        check(b"DeltaOS" in out and b"OS:" in out and b"CPU:" in out,
+              f"running fastfetch from UEFI ISO failed: {out!r}")
         print("PASS: UEFI ISO boots from SATA CD and /programs works", flush=True)
     finally:
         if qmp is not None:

@@ -1,0 +1,1 @@
+programs/fastfetch/vendor/fastfetch/src/flashfetch.c

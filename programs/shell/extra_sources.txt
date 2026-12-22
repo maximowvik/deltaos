@@ -1,3 +1,2 @@
-system/meteorit/src/dgl.c
-system/meteorit/src/meteorit.c
-system/meteorit/src/meteorit_client.c
+# shell.elf теперь только обработчик команд; его запускает dtty.
+# Графический рендер прежнего shell_gl перенесён в programs/dtty/gfx/.

@@ -1028,9 +1028,10 @@ int main(void)
     drm_kms_init(); /* 4.1.1: card0, пул VRAM-буферов, modeset/page flip */
     drm_lease_boot_close(); /* ранняя консоль/загрузчик больше не владеют DRM */
 
-    /* The interactive shell is a separate user-space program (programs/
-     * /system/bin/shell.elf). Run it as the init process (pid 1) on the boot
-     * task so process/scheduler semantics stay the same as before. */
+    /* User-space boot chain: deltaInit (pid 1) -> dtty -> shell.elf.
+     * shell.elf is only a command handler; dtty owns the console UI and
+     * launches shell.elf. If deltaInit is absent, try dtty directly;
+     * otherwise fall back to the in-kernel console fallback. */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'S'), "Nd"((uint16_t)0xE9));
     {
         uint32_t isz = 0;
@@ -1041,11 +1042,17 @@ int main(void)
                            "[init] deltainit.elf failed to start; falling back\n");
         }
     }
-    if (proc_start_init_elf("/system/bin/shell.elf") != 0) {
-        __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));
-        /* Media without /system/bin/shell.elf (e.g. a CD-only boot): fall back to the
-         * built-in shell so the system stays usable. */
-        shell_main(); /* does not return */
+    {
+        uint32_t isz = 0;
+        int idir = 0;
+        if (fs_stat_path("/system/bin/dtty.elf", &isz, &idir) && !idir) {
+            if (proc_start_init_elf("/system/bin/dtty.elf") != 0)
+                klog_print(KLOG_WARNING,
+                           "[init] dtty.elf failed to start; falling back\n");
+        }
     }
+    __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));
+    /* Media without system band: stay usable via the built-in shell. */
+    shell_main(); /* does not return */
     return 0;
 }

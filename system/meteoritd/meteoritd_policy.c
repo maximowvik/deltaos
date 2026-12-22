@@ -7,7 +7,7 @@ int md_policy_generation_allowed(uint16_t op, uint32_t req_gen,
 {
     if (server_gen == 0u)
         return 0;
-    if (op == MD_OP_PING || op == MD_OP_GET_INFO)
+    if (op == MD_OP_PING || op == MD_OP_GET_INFO || op == MD_OP_GET_STATS)
         return 1;
     return req_gen != 0u && req_gen == server_gen;
 }
@@ -50,9 +50,12 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     switch (op) {
     case MD_OP_PING:
     case MD_OP_GET_INFO:
+    case MD_OP_GET_STATS:
     case MD_OP_ACQUIRE_DISPLAY:
     case MD_OP_CREATE_SURFACE:
     case MD_OP_SET_RESOLUTION:
+        return MD_OK;
+    case MD_OP_FENCE_SIGNAL:
         return MD_OK;
     case MD_OP_DESTROY_SURFACE:
     case MD_OP_ATTACH_MEM:
@@ -102,6 +105,7 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     switch (req->op) {
     case MD_OP_PING:
     case MD_OP_GET_INFO:
+    case MD_OP_GET_STATS:
     case MD_OP_ACQUIRE_DISPLAY:
         return MD_OK;
     case MD_OP_CREATE_SURFACE:
