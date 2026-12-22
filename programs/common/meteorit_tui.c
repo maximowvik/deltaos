@@ -313,8 +313,11 @@ static int tui_init_common(const char *title, int x, int y,
     tui_font = dglFontLoadBuiltin(0);
     if (!tui_font)
         goto fail;
+    (void)dglFontLoadFile(tui_font, "/system/resources/fonts/cyrillic.dfnt");
     (void)dglFontLoadFile(tui_font, "/system/fonts/cyrillic.dfnt");
+    (void)dglFontLoadFile(tui_font, "/system/resources/fonts/symbols.dfnt");
     (void)dglFontLoadFile(tui_font, "/system/fonts/symbols.dfnt");
+    (void)dglFontLoadFile(tui_font, "/system/resources/fonts/emoji.dfnt");
     (void)dglFontLoadFile(tui_font, "/system/fonts/emoji.dfnt");
     dglBindFont(tui_font);
     tui_cw = dglFontCellW(tui_font);

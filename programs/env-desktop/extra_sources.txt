@@ -2,3 +2,6 @@ system/meteorit/src/dgl.c
 system/meteorit/src/glu.c
 system/meteorit/src/meteorit.c
 system/meteorit/src/meteorit_client.c
+programs/common/resources.c
+programs/common/res_codecs.c
+programs/common/res_font.c

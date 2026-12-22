@@ -41,6 +41,7 @@ void md_theme_init(md_theme_t *t)
     t->taskbar_active_bg = 0x00000080u;
     t->taskbar_active_fg = 0x00FFFFFFu;
     t->titlebar_h = 28u;
+    t->title_gap = 2u;
     t->border_w = 3u;
     t->taskbar_h = 28u;
     t->button_w = 22u;
@@ -234,9 +235,9 @@ void md_surface_outer_rect(const md_compositor_t *c, const md_surface_t *s,
         (s->flags & MD_SURF_FULLSCREEN))
         return;
     out->x -= (int32_t)c->theme.border_w;
-    out->y -= (int32_t)c->theme.titlebar_h;
+    out->y -= (int32_t)(c->theme.titlebar_h + c->theme.title_gap);
     out->w += c->theme.border_w * 2u;
-    out->h += c->theme.titlebar_h + c->theme.border_w;
+    out->h += c->theme.titlebar_h + c->theme.title_gap + c->theme.border_w;
 }
 
 static void md_surface_damage_bounds(md_compositor_t *c, const md_surface_t *s)
@@ -975,10 +976,10 @@ static void md_title_button_rects(const md_compositor_t *c,
                                   md_rect_t *close_r)
 {
     int32_t tx = s->x - (int32_t)c->theme.border_w;
-    int32_t ty = s->y - (int32_t)c->theme.titlebar_h;
+    int32_t ty = s->y - (int32_t)(c->theme.titlebar_h + c->theme.title_gap) + (int32_t)c->theme.border_w;
     int32_t bw = (int32_t)c->theme.button_w;
     int32_t bh = (int32_t)c->theme.button_h;
-    int32_t by = ty + ((int32_t)c->theme.titlebar_h - bh) / 2;
+    int32_t by = ty + ((int32_t)c->theme.titlebar_h - (int32_t)c->theme.border_w - bh) / 2;
     int32_t right = tx + (int32_t)s->width - 2 + (int32_t)c->theme.border_w;
     close_r->x = right - bw; close_r->y = by; close_r->w = (uint32_t)bw; close_r->h = (uint32_t)bh;
     max_r->x = close_r->x - 2 - bw; max_r->y = by; max_r->w = (uint32_t)bw; max_r->h = (uint32_t)bh;
@@ -1019,6 +1020,29 @@ int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
             if (part) *part = MD_HIT_CONTENT;
             return 1;
         }
+        {
+            int32_t x0 = outer.x, y0 = outer.y;
+            int32_t x1 = outer.x + (int32_t)outer.w;
+            int32_t y1 = outer.y + (int32_t)outer.h;
+            int l = x - x0 < 5, r = x1 - x - 1 < 5;
+            int t = y - y0 < 5, b = y1 - y - 1 < 5;
+            if (l || r || t || b) {
+                int p = MD_HIT_NONE;
+                if (b && r) p = MD_HIT_RESIZE_SE;
+                else if (b && l) p = MD_HIT_RESIZE_SW;
+                else if (t && r) p = MD_HIT_RESIZE_NE;
+                else if (t && l) p = MD_HIT_RESIZE_NW;
+                else if (r) p = MD_HIT_RESIZE_E;
+                else if (l) p = MD_HIT_RESIZE_W;
+                else if (b) p = MD_HIT_RESIZE_S;
+                else if (t) p = MD_HIT_RESIZE_N;
+                if (p != MD_HIT_NONE) {
+                    if (surface_id) *surface_id = s->id;
+                    if (part) *part = p;
+                    return 1;
+                }
+            }
+        }
         if (md_rect_contains(&content, x, y)) {
             if (surface_id) *surface_id = s->id;
             if (part) *part = MD_HIT_CONTENT;
@@ -1027,7 +1051,9 @@ int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
         {
             md_rect_t min_r, max_r, close_r;
             md_rect_t title = { outer.x + (int32_t)c->theme.border_w,
-                                outer.y, s->width, c->theme.titlebar_h };
+                                outer.y + (int32_t)c->theme.border_w,
+                                s->width, c->theme.titlebar_h > c->theme.border_w ?
+                                c->theme.titlebar_h - c->theme.border_w : 1u };
             md_title_button_rects(c, s, &min_r, &max_r, &close_r);
             if (md_rect_contains(&close_r, x, y)) {
                 if (surface_id) *surface_id = s->id;
@@ -1148,7 +1174,7 @@ int md_surface_toggle_maximize(md_compositor_t *c, uint32_t id)
         return MD_ERR_UNSUPPORTED;
     if (!s->maximized) {
         uint32_t bx = c->theme.border_w;
-        uint32_t by = c->theme.titlebar_h;
+        uint32_t by = c->theme.titlebar_h + c->theme.title_gap;
         uint32_t bw = c->width > bx * 2u ? c->width - bx * 2u : 1u;
         uint32_t bh = c->height > by + c->theme.taskbar_h + c->theme.border_w
                           ? c->height - by - c->theme.taskbar_h - c->theme.border_w
@@ -1640,7 +1666,7 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
                    c->theme.button_dark, "_", 0, 1, clip);
     md_draw_button(c, max_r, c->theme.button_bg, c->theme.button_fg,
                    c->theme.button_light, c->theme.button_shadow,
-                   c->theme.button_dark, "[]", 0, 1, clip);
+                   c->theme.button_dark, "+", 0, 1, clip);
     md_draw_button(c, close_r, c->theme.button_bg, c->theme.button_fg,
                    c->theme.button_light, c->theme.button_shadow,
                    c->theme.button_dark, "X", 0, 1, clip);

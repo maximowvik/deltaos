@@ -56,6 +56,11 @@ static int32_t g_clients[MD_MAX_CLIENTS];
 static uint32_t g_client_count;
 static uint32_t g_drag_id;
 static int32_t g_drag_dx, g_drag_dy;
+static uint32_t g_resize_id;
+static int g_resize_edge;
+static int32_t g_resize_mx, g_resize_my;
+static int32_t g_resize_x, g_resize_y;
+static uint32_t g_resize_w, g_resize_h;
 static uint32_t g_taskbar_last_ms;
 static char g_taskbar_last[48];
 
@@ -203,6 +208,41 @@ static void md_retained_add(int fb, md_rect_t r)
     g_ret_dmg[fb][g_ret_count[fb]++] = r;
 }
 
+static void md_auto_select_mode(void)
+{
+    struct sys_drm_info info;
+    struct sys_drm_mode m, best;
+    unsigned i, count, found = 0;
+    char line[96];
+    unsigned pos = 0;
+    if (delta_drm_info(0, &info) != 1 || !info.width)
+        return;
+    if (!(info.caps & DRM_CAP_MODESET))
+        return;
+    count = info.mode_count > 64u ? 64u : info.mode_count;
+    for (i = 0; i < count; i++) {
+        if (!delta_drm_mode_get(0, i, &m) || m.width < 800u || m.height < 600u)
+            continue;
+        if (!found || (m.flags & DRM_MODE_PREFERRED) ||
+            (!(best.flags & DRM_MODE_PREFERRED) &&
+             m.width * m.height > best.width * best.height)) {
+            best = m; found = 1;
+            if (m.flags & DRM_MODE_PREFERRED) break;
+        }
+    }
+    if (found && (best.width != info.width || best.height != info.height) &&
+        delta_drm_set_mode(0, best.width, best.height, 32u) == 0) {
+        struct sys_drm_info now;
+        if (delta_drm_info(0, &now) == 1) { info.width = now.width; info.height = now.height; }
+    }
+    md_put_str(line, &pos, sizeof(line), "METEORITD MODE: auto ");
+    md_put_uint(line, &pos, sizeof(line), info.width);
+    md_put_str(line, &pos, sizeof(line), "x");
+    md_put_uint(line, &pos, sizeof(line), info.height);
+    md_put_str(line, &pos, sizeof(line), "\n");
+    md_log(line);
+}
+
 static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
                        uint32_t *out_format)
 {
@@ -215,6 +255,7 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
     if (gen <= 0)
         return -1;
     g_lease_gen = (uint32_t)gen;
+    md_auto_select_mode();
     if (delta_drm_info(0, &info) != 1 || info.width == 0 ||
         info.height == 0 || info.bpp != 32u)
         goto fail;
@@ -1566,6 +1607,32 @@ static void md_wm_pointer_move(int32_t x, int32_t y)
                 (void)md_surface_move(&g_comp, g_drag_id, nx, ny);
         }
         dispatch = 0;
+    } else if (g_resize_id && (g_comp.buttons & 1u)) {
+        md_surface_t *s = md_surface_get(&g_comp, g_resize_id);
+        if (s) {
+            int32_t dx = x - g_resize_mx, dy = y - g_resize_my;
+            int32_t nx = g_resize_x, ny = g_resize_y;
+            int32_t nw = (int32_t)g_resize_w, nh = (int32_t)g_resize_h;
+            if (g_resize_edge == MD_HIT_RESIZE_E || g_resize_edge == MD_HIT_RESIZE_NE || g_resize_edge == MD_HIT_RESIZE_SE) nw += dx;
+            if (g_resize_edge == MD_HIT_RESIZE_W || g_resize_edge == MD_HIT_RESIZE_NW || g_resize_edge == MD_HIT_RESIZE_SW) { nw -= dx; nx += dx; }
+            if (g_resize_edge == MD_HIT_RESIZE_S || g_resize_edge == MD_HIT_RESIZE_SE || g_resize_edge == MD_HIT_RESIZE_SW) nh += dy;
+            if (g_resize_edge == MD_HIT_RESIZE_N || g_resize_edge == MD_HIT_RESIZE_NE || g_resize_edge == MD_HIT_RESIZE_NW) { nh -= dy; ny += dy; }
+            if (nw < 120) { if (g_resize_edge == MD_HIT_RESIZE_W || g_resize_edge == MD_HIT_RESIZE_NW || g_resize_edge == MD_HIT_RESIZE_SW) nx -= 120 - nw; nw = 120; }
+            if (nh < 80) { if (g_resize_edge == MD_HIT_RESIZE_N || g_resize_edge == MD_HIT_RESIZE_NE || g_resize_edge == MD_HIT_RESIZE_NW) ny -= 80 - nh; nh = 80; }
+            if (nx < 0) { nw += nx; nx = 0; }
+            if (ny < 0) { nh += ny; ny = 0; }
+            if (nx + nw > (int32_t)g_comp.width) nw = (int32_t)g_comp.width - nx;
+            if (ny + nh > (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h) nh = (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h - ny;
+            if (nw < 120) nw = 120;
+            if (nh < 80) nh = 80;
+            (void)md_surface_move(&g_comp, g_resize_id, nx, ny);
+            if ((uint32_t)nw != s->width || (uint32_t)nh != s->height) {
+                md_detach_surface_buffers(s);
+                if (md_surface_resize(&g_comp, g_resize_id, (uint32_t)nw, (uint32_t)nh) == MD_OK)
+                    md_wm_send_event(g_resize_id, MD_EVENT_CONFIGURE, (uint32_t)nx, ny, nw, nh);
+            }
+        }
+        dispatch = 0;
     } else if (md_window_hit(&g_comp, x, y, &sid, &part)) {
         dispatch = (part == MD_HIT_CONTENT);
     } else if (md_taskbar_hit(&g_comp, x, y, &sid, &part)) {
@@ -1589,6 +1656,7 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
     }
     if (!pressed) {
         g_drag_id = 0;
+        g_resize_id = 0;
         if (md_grab_surface(&g_comp)) {
             md_pointer_button(&g_comp, btn, 0, &out);
             if (out.target_surface_id)
@@ -1624,6 +1692,20 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
             md_surface_t *s = md_surface_get(&g_comp, sid);
             (void)md_focus(&g_comp, sid);
             (void)md_surface_raise_to_top(&g_comp, sid);
+            if (part >= MD_HIT_RESIZE_E && part <= MD_HIT_RESIZE_NE) {
+                if (s) {
+                    g_resize_id = sid;
+                    g_resize_edge = part;
+                    g_resize_mx = g_comp.pointer_x;
+                    g_resize_my = g_comp.pointer_y;
+                    g_resize_x = s->x;
+                    g_resize_y = s->y;
+                    g_resize_w = s->width;
+                    g_resize_h = s->height;
+                }
+                g_comp.buttons |= bit;
+                return;
+            }
             if (part == MD_HIT_TITLE) {
                 if (s) {
                     g_drag_id = sid;

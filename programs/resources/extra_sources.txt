@@ -1,0 +1,3 @@
+programs/common/resources.c
+programs/common/res_codecs.c
+programs/common/res_font.c

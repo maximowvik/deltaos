@@ -4,6 +4,7 @@
 #include "libdelta.h"
 #include "meteorit/meteorit.h"
 #include "GL/dgl.h"
+#include "resources.h"
 
 static void copy_str(char *d, unsigned cap, const char *s)
 {
@@ -74,11 +75,47 @@ static void bevel(DGLContext *ctx, int x, int y, int w, int h,
     }
 }
 static void draw_icon(DGLContext *ctx, DGLFont *font, int x, int y,
-                      const char *glyph, const char *label)
+                      const char *glyph, const char *label, const char *path)
 {
+    res_image_t img;
+    int ok = 0;
     bevel(ctx, x, y, 40, 36, 0xFFC0C0C0u, 0);
-    draw_text(ctx, font, x + 8, y + 5, glyph, 0xFF000000u, 0xFFC0C0C0u, 4);
+    memset(&img, 0, sizeof(img));
+    if (path && path[0]) ok = res_load_image(path, &img);
+    if (ok && img.pixels) {
+        int dx = x + (40 - img.width) / 2;
+        int dy = y + (36 - img.height) / 2;
+        dgl2dBlitAlpha(ctx, dx, dy, img.pixels, img.width, img.height,
+                       img.width * 4, 0);
+        res_free_image(&img);
+    } else {
+        draw_text(ctx, font, x + 8, y + 5, glyph, 0xFF000000u, 0xFFC0C0C0u, 4);
+    }
     draw_text(ctx, font, x - 4, y + 40, label, 0xFFFFFFFFu, 0xFF008080u, 16);
+}
+static unsigned char g_ttf_alpha[128 * 128];
+static uint32_t g_ttf_img[128 * 128];
+static void draw_ttf_text(DGLContext *ctx, res_font_t *f, int x, int baseline,
+                          const char *text, int px)
+{
+    int pen = x;
+    while (text && *text) {
+        uint32_t cp = (unsigned char)*text++;
+        int w = 0, h = 0, adv = 0, bx = 0, by = 0, yy, xx;
+        if (!res_font_glyph(f, cp, px, g_ttf_alpha, &w, &h, &adv, &bx, &by)) {
+            pen += adv ? adv : px / 2;
+            continue;
+        }
+        for (yy = 0; yy < h; yy++)
+            for (xx = 0; xx < w; xx++) {
+                unsigned a = g_ttf_alpha[yy * w + xx];
+                g_ttf_img[yy * w + xx] = (a << 24) | 0x00FFFFFFu;
+            }
+        if (w > 0 && h > 0)
+            dgl2dBlitAlpha(ctx, pen + bx, baseline - res_font_ascent(f, px) + by,
+                           g_ttf_img, w, h, w * 4, 0);
+        pen += adv;
+    }
 }
 int delta_main(unsigned drive)
 {
@@ -146,10 +183,14 @@ int delta_main(unsigned drive)
     glDisable(GL_CULL_FACE);
     font = dglFontLoadBuiltin(0);
     if (font) {
-        (void)dglFontLoadFile(font, "/system/fonts/cyrillic.dfnt");
-        (void)dglFontLoadFile(font, "/system/fonts/symbols.dfnt");
-        (void)dglFontLoadFile(font, "/system/fonts/emoji.dfnt");
-        (void)dglFontLoadFile(font, "/system/fonts/latin.dfnt");
+        static const char *fl[] = {"latin.dfnt","cyrillic.dfnt","symbols.dfnt","emoji.dfnt"};
+        char fp[160]; unsigned fi;
+        for (fi = 0; fi < 4; fi++) {
+            if (res_path(RES_KIND_FONT, fl[fi], fp, sizeof(fp)))
+                (void)dglFontLoadFile(font, fp);
+            if (!dglFontHas(font, 0x41) && fi == 0)
+                (void)dglFontLoadFile(font, "/system/fonts/latin.dfnt");
+        }
         dglBindFont(font);
     }
     {
@@ -167,16 +208,51 @@ int delta_main(unsigned drive)
             "Files", "Settings", "Mail", "Apps"
         };
         int cols = (w > 900) ? 2 : 1;
+        res_entry_t ic[8];
+        int nic = res_list(RES_KIND_ICON, ic, 8);
         for (i = 0; i < 8; i++) {
             int cx = 16 + (i % cols) * 130;
             int cy = 16 + (i / cols) * 88;
-            draw_icon(ctx, font, cx, cy, icons[i], labels[i]);
+            draw_icon(ctx, font, cx, cy, icons[i], labels[i],
+                      i < nic ? ic[i].path : 0);
         }
         /* Логотип/надпись в центре рабочего стола */
         draw_text(ctx, font, w / 2 - 150, h / 2 - 60,
                   "DeltaOS 98", 0xFFFFFFFFu, 0xFF008080u, 16);
         draw_text(ctx, font, w / 2 - 150, h / 2 - 30,
                   "Meteorit GUI " "\xE2\x98\xBA", 0xFFC0C0C0u, 0xFF008080u, 24);
+        {
+            res_entry_t fe[16];
+            int nf = res_list(RES_KIND_FONT, fe, 16), k;
+            res_font_t *tf = 0;
+            for (k = 0; k < nf; k++) {
+                const char *nm = fe[k].name;
+                unsigned L = 0; while (nm[L]) L++;
+                if (L >= 4 && ((nm[L-4]=='.' && (nm[L-3]=='t'||nm[L-3]=='T') && (nm[L-2]=='t'||nm[L-2]=='T') && (nm[L-1]=='f'||nm[L-1]=='F')) ||
+                               (nm[L-4]=='.' && (nm[L-3]=='o'||nm[L-3]=='O') && (nm[L-2]=='t'||nm[L-2]=='T') && (nm[L-1]=='f'||nm[L-1]=='F')))) {
+                    tf = res_font_load(fe[k].path);
+                    if (tf) break;
+                }
+            }
+            if (tf) {
+                draw_ttf_text(ctx, tf, w / 2 - 150, h / 2 + 60,
+                              "DeltaOS TTF/OTF", 24);
+                res_font_free(tf);
+            }
+        }
+        {
+            char cp[160];
+            if (res_path(RES_KIND_CURSOR, "default.cur", cp, sizeof(cp))) {
+                res_image_t cur;
+                memset(&cur, 0, sizeof(cur));
+                if (res_load_cursor(cp, &cur) && cur.pixels) {
+                    dgl2dBlitAlpha(ctx, w - 80, h - taskbar_h - 30,
+                                   cur.pixels, cur.width, cur.height,
+                                   cur.width * 4, 0);
+                    res_free_image(&cur);
+                }
+            }
+        }
         /* Панель задач */
         bevel(ctx, 0, h - taskbar_h, w, taskbar_h, 0xFFC0C0C0u, 0);
         bevel(ctx, 4, h - taskbar_h + 4, 78, taskbar_h - 8, 0xFFC0C0C0u, 0);

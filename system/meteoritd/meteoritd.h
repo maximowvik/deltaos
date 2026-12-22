@@ -170,6 +170,7 @@ typedef struct md_theme {
     uint32_t taskbar_active_bg;
     uint32_t taskbar_active_fg;
     uint32_t titlebar_h;
+    uint32_t title_gap;
     uint32_t border_w;
     uint32_t taskbar_h;
     uint32_t button_w;
@@ -183,6 +184,14 @@ typedef struct md_theme {
 #define MD_HIT_MIN     3
 #define MD_HIT_MAX     4
 #define MD_HIT_CLOSE   5
+#define MD_HIT_RESIZE_E  6
+#define MD_HIT_RESIZE_W  7
+#define MD_HIT_RESIZE_S  8
+#define MD_HIT_RESIZE_SE 9
+#define MD_HIT_RESIZE_SW 10
+#define MD_HIT_RESIZE_N  11
+#define MD_HIT_RESIZE_NW 12
+#define MD_HIT_RESIZE_NE 13
 #define MD_TASKBAR_NONE   0
 #define MD_TASKBAR_START  1
 #define MD_TASKBAR_WINDOW 2

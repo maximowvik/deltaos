@@ -3207,9 +3207,7 @@ void dglDrawCellsGL(DGLFont *font, int x, int y, int cols, int rows,
     {
         DGLContext *fc = g_dgl_ctx;
         if (fc && fc->drawable && fc->draw && fc->draw->pixels && font->alpha &&
-            fc->caps[CAP_BLEND] && !fc->caps[CAP_DEPTH] &&
-            fc->blend_src == GL_SRC_ALPHA &&
-            fc->blend_dst == GL_ONE_MINUS_SRC_ALPHA &&
+            !fc->caps[CAP_DEPTH] &&
             fc->color_mask[0] && fc->color_mask[1] && fc->color_mask[2]) {
             float m00 = fc->mv.m[0][0], m11 = fc->mv.m[1][1];
             float m01 = fc->mv.m[0][1], m10 = fc->mv.m[1][0];

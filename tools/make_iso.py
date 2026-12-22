@@ -494,7 +494,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               driver_packages=None,
               system_boot_files=None, compositor_files=None,
               graphics_files=None, audio_files=None, meteoritd_files=None,
-              etc_files=None):
+              etc_files=None, resource_files=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -810,7 +810,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     include_dir_blocks = []
     src_dir_blocks = []
     lib_dir_blocks = []
-    resources_root = init_tree_root(audio_files)
+    resources_root = init_tree_root(resource_files if resource_files is not None else audio_files)
     resources_dir_blocks = []
 
     efi_lba = None
@@ -1519,6 +1519,8 @@ def main(argv=None):
         default=None,
         help="каталог системных звуков для /system/resources/audio",
     )
+    parser.add_argument("--system-icon-dir", default=None, help="каталог иконок для /system/resources/icons")
+    parser.add_argument("--system-cursor-dir", default=None, help="каталог курсоров для /system/resources/cursor")
     parser.add_argument(
         "--meteoritd-dir",
         default=None,
@@ -1609,6 +1611,21 @@ def main(argv=None):
                 return fail(f"--system-audio-dir: нет каталога {audio_root}")
             for f in sorted(p for p in audio_root.iterdir() if p.is_file()):
                 audio_files.append((f"audio/{f.name}", f.read_bytes()))
+        icon_files = []
+        if args.system_icon_dir:
+            d = Path(args.system_icon_dir)
+            if d.is_dir():
+                for f in sorted(p for p in d.iterdir() if p.is_file()):
+                    icon_files.append((f"icons/{f.name}", f.read_bytes()))
+        cursor_files = []
+        if args.system_cursor_dir:
+            d = Path(args.system_cursor_dir)
+            if d.is_dir():
+                for f in sorted(p for p in d.iterdir() if p.is_file()):
+                    cursor_files.append((f"cursor/{f.name}", f.read_bytes()))
+        resource_files = audio_files + icon_files + cursor_files
+        for name, data in system_fonts:
+            resource_files.append((f"fonts/{name}", data))
         system_boot_files = []
         for spec in args.system_boot_file:
             if "=" not in spec:
@@ -1672,7 +1689,7 @@ def main(argv=None):
                         system_init, system_driver,
                         drivers_conf, etc_services, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files,
-                        audio_files, meteoritd_files, etc_files)
+                        audio_files, meteoritd_files, etc_files, resource_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

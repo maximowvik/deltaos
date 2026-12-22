@@ -81,6 +81,12 @@ SYSTEM_FONTS_DIR := $(SRC_DIR)/assets/fonts
 SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt $(SYSTEM_FONTS_DIR)/symbols.dfnt $(SYSTEM_FONTS_DIR)/emoji.dfnt
 SYSTEM_AUDIO_DIR := $(SRC_DIR)/system/resources/audio
 SYSTEM_AUDIO_FILES := $(sort $(wildcard $(SYSTEM_AUDIO_DIR)/*))
+SYSTEM_ICONS_DIR := $(SRC_DIR)/system/resources/icons
+SYSTEM_ICONS_FILES := $(sort $(wildcard $(SYSTEM_ICONS_DIR)/*))
+SYSTEM_CURSOR_DIR := $(SRC_DIR)/system/resources/cursor
+SYSTEM_CURSOR_FILES := $(sort $(wildcard $(SYSTEM_CURSOR_DIR)/*))
+SYSTEM_RES_FONTS_DIR := $(SRC_DIR)/system/resources/fonts
+SYSTEM_RES_FONTS := $(sort $(wildcard $(SYSTEM_RES_FONTS_DIR)/*))
 SYSTEM_METEORIT_SRC := $(SRC_DIR)/system/meteorit
 SYSTEM_METEORIT_DIR := $(BUILD_DIR)/system
 SYSTEM_METEORIT_BUILD := $(BUILD_DIR)/meteorit
@@ -997,7 +1003,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating exFAT disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -1022,6 +1028,9 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    put "$(SYSTEM_FONTS_DIR)/symbols.dfnt" /system/fonts/symbols.dfnt; \
 	    put "$(SYSTEM_FONTS_DIR)/emoji.dfnt" /system/fonts/emoji.dfnt; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do put "$$audio" "/system/resources/audio/$$(basename $$audio)"; done; \
+	    for ic in $(SYSTEM_ICONS_FILES); do put "$$ic" "/system/resources/icons/$$(basename $$ic)"; done; \
+	    for cu in $(SYSTEM_CURSOR_FILES); do put "$$cu" "/system/resources/cursor/$$(basename $$cu)"; done; \
+	    for fo in $(SYSTEM_RES_FONTS); do put "$$fo" "/system/resources/fonts/$$(basename $$fo)"; done; \
 	    put "$(ETC_DRIVERS_CONF)" /etc/drivers.conf; \
 	    put "$(ETC_DTTY_CONF)" /etc/dtty.conf; \
 	    put "$(ETC_WM_CSS)" /etc/wm.css; \
@@ -1058,10 +1067,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-dtty "$(SYSTEM_DTTY_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-dtty "$(SYSTEM_DTTY_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1083,7 +1092,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -1115,7 +1124,13 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTEM_DT
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/emoji.dfnt" ::system/fonts/emoji.dfnt </dev/null; \
 	    mmd -i "$$img@@1048576" ::system/resources </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/audio </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/resources/icons </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/resources/cursor </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/resources/fonts </dev/null || true; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img@@1048576" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
+	    for ic in $(SYSTEM_ICONS_FILES); do mcopy -o -i "$$img@@1048576" "$$ic" "::system/resources/icons/$$(basename $$ic)" </dev/null; done; \
+	    for cu in $(SYSTEM_CURSOR_FILES); do mcopy -o -i "$$img@@1048576" "$$cu" "::system/resources/cursor/$$(basename $$cu)" </dev/null; done; \
+	    for fo in $(SYSTEM_RES_FONTS); do mcopy -o -i "$$img@@1048576" "$$fo" "::system/resources/fonts/$$(basename $$fo)" </dev/null; done; \
 	    mmd -i "$$img@@1048576" ::etc </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(ETC_DTTY_CONF)" ::etc/dtty.conf </dev/null; \
@@ -1168,7 +1183,13 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_SHELL_ELF) $(SYSTE
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/emoji.dfnt" ::system/fonts/emoji.dfnt </dev/null; \
 	    mmd -i "$$img" ::system/resources </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/audio </dev/null || true; \
+	    mmd -i "$$img" ::system/resources/icons </dev/null || true; \
+	    mmd -i "$$img" ::system/resources/cursor </dev/null || true; \
+	    mmd -i "$$img" ::system/resources/fonts </dev/null || true; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
+	    for ic in $(SYSTEM_ICONS_FILES); do mcopy -o -i "$$img" "$$ic" "::system/resources/icons/$$(basename $$ic)" </dev/null; done; \
+	    for cu in $(SYSTEM_CURSOR_FILES); do mcopy -o -i "$$img" "$$cu" "::system/resources/cursor/$$(basename $$cu)" </dev/null; done; \
+	    for fo in $(SYSTEM_RES_FONTS); do mcopy -o -i "$$img" "$$fo" "::system/resources/fonts/$$(basename $$fo)" </dev/null; done; \
 	    mmd -i "$$img" ::etc </dev/null || true; \
 	    mcopy -o -i "$$img" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
 	    mcopy -o -i "$$img" "$(ETC_DTTY_CONF)" ::etc/dtty.conf </dev/null; \
