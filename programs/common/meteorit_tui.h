@@ -31,6 +31,9 @@ void meteorit_tui_put_cell(int x, int y, char ch,
                            unsigned short fg, unsigned short bg);
 void meteorit_tui_put_cell_cp(int x, int y, uint32_t cp,
                               unsigned short fg, unsigned short bg);
+/* Записать UTF-8 строку (включая кириллицу) в ячейки, начиная с x. */
+void meteorit_tui_put_utf8(int x, int y, const char *s,
+                           unsigned short fg, unsigned short bg);
 void meteorit_tui_set_cursor(int x, int y, int visible);
 void meteorit_tui_cursor_visibility(int visible);
 void meteorit_tui_present(void);

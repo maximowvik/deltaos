@@ -655,22 +655,11 @@ static void fb_cursor_at(u32 cx, u32 cy, int on)
     }
 }
 
-static void fb_clear(u8 bg, u32 first_row)
+static void fb_clear_pixels(u8 bg, u32 first_row)
 {
     u32 first = g_pitch * FB_CELL_H * first_row;
     u32 total = g_pitch * g_h;
 
-    if (fb_shadow_mode) {
-        for (u32 i = first_row * g_cols; i < g_cols * g_rows; i++) {
-            g_chars[i] = ' ';
-            g_fg[i] = FB_DEFAULT_FG;
-            g_bg[i] = FB_DEFAULT_BG;
-        }
-        sb_view = 0;
-        sb_count = 0;
-        sb_start = 0;
-        return;
-    }
     if (g_gfx)
         fb_mouse_hide();
     if ((g_pitch & 3) == 0) {
@@ -682,7 +671,24 @@ static void fb_clear(u8 bg, u32 first_row)
         for (u32 i = first; i < total; i++)
             g_fb[i] = bg;
     }
+    if (g_gfx)
+        fb_mouse_show();
+}
 
+static void fb_clear(u8 bg, u32 first_row)
+{
+    if (fb_shadow_mode) {
+        for (u32 i = first_row * g_cols; i < g_cols * g_rows; i++) {
+            g_chars[i] = ' ';
+            g_fg[i] = FB_DEFAULT_FG;
+            g_bg[i] = FB_DEFAULT_BG;
+        }
+        sb_view = 0;
+        sb_count = 0;
+        sb_start = 0;
+        return;
+    }
+    fb_clear_pixels(bg, first_row);
     for (u32 i = first_row * g_cols; i < g_cols * g_rows; i++) {
         g_chars[i] = ' ';
         g_fg[i] = FB_DEFAULT_FG;
@@ -691,8 +697,6 @@ static void fb_clear(u8 bg, u32 first_row)
     sb_view = 0;
     sb_count = 0;
     sb_start = 0;
-    if (g_gfx)
-        fb_mouse_show();
 }
 
 static void fb_scroll(void)
@@ -805,26 +809,224 @@ static void fb_put_codepoint(u32 c, unsigned short fg_color, unsigned short bg_c
     vga_update_cursor_hw();
 }
 
+/* Перестроить теневую сетку и scrollback под новую ширину/высоту
+ * консоли после modeset. Возвращает 1, если содержимое сохранено. */
+static int vga_reflow_mode(u32 new_cols, u32 new_rows)
+{
+    u32 old_cols = g_cols, old_rows = g_rows;
+    u32 old_live, new_live, old_sb, total_in;
+    u32 ir, x, r;
+    u16 *t_ch;
+    u8 *t_fg, *t_bg;
+    u32 out_rows = 0;
+    u32 live_out_start = 0;
+    int live_started = 0;
+    u32 cursor_src_row = 0, cursor_src_col = 0;
+    u32 cursor_abs_row = 0, cursor_col = 0;
+    int cursor_found = 0;
+
+    if (!sb_ch || !sb_fg || !sb_bg || old_cols == 0 || new_cols == 0 ||
+        old_rows <= CONSOLE_TOP || new_rows <= CONSOLE_TOP)
+        return 0;
+    old_live = old_rows - CONSOLE_TOP;
+    new_live = new_rows - CONSOLE_TOP;
+    old_sb = sb_count > SB_LINES ? SB_LINES : sb_count;
+    total_in = old_sb + old_live;
+    if (total_in == 0 || total_in > SB_LINES + FB_MAX_ROWS)
+        return 0;
+
+    t_ch = (u16 *)kmalloc(sizeof(u16) * total_in * FB_MAX_COLS);
+    t_fg = (u8 *)kmalloc(total_in * FB_MAX_COLS);
+    t_bg = (u8 *)kmalloc(total_in * FB_MAX_COLS);
+    if (!t_ch || !t_fg || !t_bg) {
+        if (t_ch) kfree(t_ch);
+        if (t_fg) kfree(t_fg);
+        if (t_bg) kfree(t_bg);
+        return 0;
+    }
+    for (ir = 0; ir < total_in; ir++) {
+        for (x = 0; x < FB_MAX_COLS; x++) {
+            u32 di = ir * FB_MAX_COLS + x;
+            t_ch[di] = ' ';
+            t_fg[di] = FB_DEFAULT_FG;
+            t_bg[di] = FB_DEFAULT_BG;
+        }
+    }
+    for (r = 0; r < old_sb; r++) {
+        u32 idx = (sb_start + r) % SB_LINES;
+        for (x = 0; x < old_cols && x < FB_MAX_COLS; x++) {
+            u32 si = idx * FB_MAX_COLS + x;
+            u32 di = r * FB_MAX_COLS + x;
+            t_ch[di] = sb_ch[si];
+            t_fg[di] = sb_fg[si];
+            t_bg[di] = sb_bg[si];
+        }
+    }
+    for (r = 0; r < old_live; r++) {
+        u32 gy = CONSOLE_TOP + r;
+        for (x = 0; x < old_cols && x < FB_MAX_COLS; x++) {
+            u32 si = gy * old_cols + x;
+            u32 di = (old_sb + r) * FB_MAX_COLS + x;
+            t_ch[di] = g_chars[si];
+            t_fg[di] = g_fg[si];
+            t_bg[di] = g_bg[si];
+        }
+    }
+    if (cursor_y >= (int)CONSOLE_TOP && (u32)cursor_y < old_rows) {
+        cursor_src_row = old_sb + ((u32)cursor_y - CONSOLE_TOP);
+        cursor_src_col = (u32)cursor_x < old_cols ? (u32)cursor_x :
+                         (old_cols ? old_cols - 1u : 0u);
+    } else {
+        cursor_src_row = total_in - 1u;
+        cursor_src_col = 0;
+    }
+
+    /* Сначала очищаем выходную сетку; временный буфер уже содержит
+     * копию старого содержимого. */
+    for (ir = 0; ir < new_cols * new_rows &&
+               ir < FB_MAX_COLS * FB_MAX_ROWS; ir++) {
+        g_chars[ir] = ' ';
+        g_fg[ir] = FB_DEFAULT_FG;
+        g_bg[ir] = FB_DEFAULT_BG;
+    }
+    sb_start = 0;
+    sb_count = 0;
+    sb_view = 0;
+
+    for (ir = 0; ir < total_in; ir++) {
+        u32 len = 0, need, chunks, c, base_out;
+        if (!live_started && ir == old_sb) {
+            live_out_start = out_rows;
+            live_started = 1;
+        }
+        for (x = old_cols; x > 0; x--) {
+            u16 ch = t_ch[ir * FB_MAX_COLS + x - 1u];
+            if (ch != ' ' && ch != 0u) {
+                len = x;
+                break;
+            }
+        }
+        need = len;
+        if (ir == cursor_src_row && cursor_src_col >= need)
+            need = cursor_src_col + 1u;
+        chunks = need ? (need + new_cols - 1u) / new_cols : 1u;
+        base_out = out_rows;
+        if (ir == cursor_src_row) {
+            cursor_abs_row = base_out + cursor_src_col / new_cols;
+            cursor_col = cursor_src_col % new_cols;
+            cursor_found = 1;
+        }
+        for (c = 0; c < chunks; c++) {
+            u32 idx;
+            if (sb_count == SB_LINES) {
+                sb_start = (sb_start + 1u) % SB_LINES;
+                sb_count--;
+            }
+            idx = (sb_start + sb_count) % SB_LINES;
+            for (x = 0; x < new_cols; x++) {
+                u32 src = c * new_cols + x;
+                u32 di = idx * FB_MAX_COLS + x;
+                if (src < len && src < old_cols) {
+                    u32 si = ir * FB_MAX_COLS + src;
+                    sb_ch[di] = t_ch[si];
+                    sb_fg[di] = t_fg[si];
+                    sb_bg[di] = t_bg[si];
+                } else {
+                    sb_ch[di] = ' ';
+                    sb_fg[di] = FB_DEFAULT_FG;
+                    sb_bg[di] = FB_DEFAULT_BG;
+                }
+            }
+            sb_count++;
+            out_rows++;
+        }
+    }
+
+    {
+        u32 cursor_live_row = 0, view_live_start = 0, view_start_abs;
+        u32 first_logical = out_rows > sb_count ? out_rows - sb_count : 0u;
+        if (cursor_found) {
+            cursor_live_row = cursor_abs_row >= live_out_start ?
+                              cursor_abs_row - live_out_start : 0u;
+            if (cursor_live_row >= new_live)
+                view_live_start = cursor_live_row - new_live + 1u;
+        }
+        view_start_abs = live_out_start + view_live_start;
+        /* Берем видимые строки начиная с верха живой области (или сдвигаем
+         * окно только если курсор не помещается), а не последние строки
+         * потока — иначе пустые строки под контентом вытесняют текст. */
+        for (r = 0; r < new_live; r++) {
+            u32 logical = view_start_abs + r;
+            if (logical >= first_logical && logical < out_rows) {
+                u32 idx = (sb_start + (logical - first_logical)) % SB_LINES;
+                for (x = 0; x < new_cols; x++) {
+                    u32 di = (CONSOLE_TOP + r) * new_cols + x;
+                    u32 si = idx * FB_MAX_COLS + x;
+                    g_chars[di] = sb_ch[si];
+                    g_fg[di] = sb_fg[si];
+                    g_bg[di] = sb_bg[si];
+                }
+            }
+        }
+        if (view_start_abs > first_logical && sb_count > 0u) {
+            u32 kept = view_start_abs - first_logical;
+            if (kept > sb_count)
+                kept = sb_count;
+            sb_count = kept;
+        } else {
+            sb_count = 0;
+        }
+        if (cursor_found && cursor_live_row >= view_live_start &&
+            cursor_live_row - view_live_start < new_live) {
+            cursor_y = (int)(CONSOLE_TOP +
+                             (cursor_live_row - view_live_start));
+            cursor_x = (int)cursor_col;
+        } else {
+            cursor_y = (int)(new_rows - 1u);
+            cursor_x = 0;
+        }
+    }
+    kfree(t_ch);
+    kfree(t_fg);
+    kfree(t_bg);
+    return 1;
+}
+
 void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
                           unsigned int width, unsigned int height,
                           unsigned int bpp, unsigned int fb_format)
 {
+    u32 new_cols, new_rows;
+    int had_gfx;
+    int preserve = 0;
+    int reflow = 0;
+
     if (addr == 0 || width == 0 || height == 0 || pitch == 0)
         return;
     if (bpp != 8 && bpp != 32)
         return;
+    new_cols = width / FB_CELL_W;
+    new_rows = height / FB_CELL_H;
+    if (new_cols < 1 || new_rows <= CONSOLE_TOP)
+        return;
+    if (new_cols > FB_MAX_COLS) new_cols = FB_MAX_COLS;
+    if (new_rows > FB_MAX_ROWS) new_rows = FB_MAX_ROWS;
+    had_gfx = g_gfx;
+    if (had_gfx) {
+        if (new_cols == g_cols && new_rows == g_rows)
+            preserve = 1;
+        else
+            reflow = vga_reflow_mode(new_cols, new_rows);
+    }
+
     g_fb_bpp = bpp;
     g_fb_format = fb_format;
-
     g_fb = (volatile u8 *)(unsigned long)addr; /* identity-mapped: физ. == виртуальный */
     g_pitch = pitch;
     g_w = width;
     g_h = height;
-    g_cols = width / FB_CELL_W;
-    g_rows = height / FB_CELL_H;
-    if (g_cols < 1 || g_rows <= CONSOLE_TOP) return;
-    if (g_cols > FB_MAX_COLS) g_cols = FB_MAX_COLS;
-    if (g_rows > FB_MAX_ROWS) g_rows = FB_MAX_ROWS;
+    g_cols = new_cols;
+    g_rows = new_rows;
     fb_mouse_visible = 0;
     fb_mouse_drawn = 0;
     fb_mouse_nest = 0;
@@ -836,9 +1038,17 @@ void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
                               для GOP 32bpp палитра не нужна — цвета идут из RGB-таблицы */
 
     fb_drawn_x = fb_drawn_y = -1;
-    cursor_x = 0;
-    cursor_y = CONSOLE_TOP;
-    fb_clear(FB_DEFAULT_BG, 0);
+    if (!reflow && !preserve) {
+        cursor_x = 0;
+        cursor_y = CONSOLE_TOP;
+        fb_clear(FB_DEFAULT_BG, 0);
+    } else if (!fb_shadow_mode) {
+        fb_clear_pixels(FB_DEFAULT_BG, 0);
+        for (u32 yy = 0; yy < g_rows; yy++)
+            for (u32 xx = 0; xx < g_cols; xx++)
+                fb_draw_cell(xx, yy);
+        vga_update_cursor_hw();
+    }
     fb_fill_rect(g_cols * FB_CELL_W, 0, g_w - g_cols * FB_CELL_W,
                  FB_CELL_H, FB_STATUS_BG);
 }

@@ -109,12 +109,12 @@ def run(directory):
         def px(x, y):
             o = (y * w + x) * 3
             return pix[o:o + 3]
-        # Win98 decorations: content 960x624 at (160,200), рамка 3px и
-        # заголовок 28px сверху => внешний прямоугольник (157,172)-(1123,827).
-        check(px(156, 400) == bg and px(157, 400) != bg and
-              px(1122, 400) != bg and px(1123, 400) == bg and
-              px(600, 171) == bg and px(600, 172) != bg and
-              px(600, 826) != bg and px(600, 827) == bg,
+        # Win98 decorations: content 960x624 at (160,200), border 4px and
+        # titlebar 32px => outer rect (156,166)-(1123,827).
+        check(px(155, 400) == bg and px(156, 400) != bg and
+              px(1123, 400) != bg and px(1124, 400) == bg and
+              px(600, 165) == bg and px(600, 166) != bg and
+              px(600, 827) != bg and px(600, 828) == bg,
               "WM window with Win98 border/titlebar is not at expected rect")
         title_navy = title_gray = glyph_dark = 0
         for y in range(183, 198):

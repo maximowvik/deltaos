@@ -11,7 +11,7 @@
 #define DRV_NAME_CAP   20u
 #define DRV_MATCH_CAP  64u
 #define DRV_OUT_CAP    320u
-#define DRV_PKG_MAX    24u
+#define DRV_PKG_MAX    64u
 #define DRV_HOTPLUG_YIELD_ITERS 20000u
 
 typedef struct drv_policy {
@@ -166,8 +166,9 @@ static void drv_policy_defaults(void)
     drv_policy_add("qemu-ac97", "pci:8086:2415", 1);
     drv_policy_add("sb16", "sb16:0x220", 1);
     drv_policy_add("qemu-vga", "pci:1234:1111", 1);
+    drv_policy_add("e1000", "pci:8086:100e|pci:8086:100f|pci:8086:1004", 1);
     drv_policy_add("vboxguest", "pci:80ee:cafe", 1);
-    drv_policy_add("vboxvideo", "pci:80ee:beef", 1);
+    drv_policy_add("vboxvideo", "pci:80ee:beef|pci:15ad:0405", 1);
     drv_policy_add("drm-kms", "any", 1);
     drv_policy_add("stdvga", "none", 0);
     drv_policy_add("usb-uhci", "pci-class:0c0300", 1);
@@ -176,6 +177,10 @@ static void drv_policy_defaults(void)
     drv_policy_add("usb-xhci", "pci-class:0c0330", 1);
     drv_policy_add("cd-dvd", "cdrom", 1);
     drv_policy_add("acpi", "acpi", 1);
+    drv_policy_add("intel-host", "pci:8086:1237|pci:8086:29c0", 1);
+    drv_policy_add("intel-lpc", "pci:8086:7000|pci:8086:7110|pci:8086:2440|pci:8086:24d0|pci:8086:27b8|pci:8086:2918|pci:8086:3a18", 1);
+    drv_policy_add("piix4-smbus", "pci:8086:7113", 1);
+    drv_policy_add("i801-smbus", "pci:8086:2413|pci:8086:2443|pci:8086:24c3|pci:8086:24d3|pci:8086:266a|pci:8086:27da|pci:8086:283e|pci:8086:2930|pci:8086:3a30", 1);
     drv_policy_add("usb-hub", "usb-class:09", 1);
     drv_policy_add("usb-storage", "usb-class:08", 1);
     drv_policy_add("usb-audio", "usb-class:01", 1);

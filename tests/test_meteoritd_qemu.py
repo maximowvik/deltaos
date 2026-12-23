@@ -188,10 +188,10 @@ def run(directory):
             return pixels[o:o + 3]
         check(bg == b"\x00\x80\x80",
               f"Win98 desktop background is not teal: {bg!r}")
-        check(px(156, 400) == bg and px(157, 400) != bg and
-              px(1122, 400) != bg and px(1123, 400) == bg and
-              px(600, 171) == bg and px(600, 172) != bg and
-              px(600, 826) != bg and px(600, 827) == bg,
+        check(px(155, 400) == bg and px(156, 400) != bg and
+              px(1123, 400) != bg and px(1124, 400) == bg and
+              px(600, 165) == bg and px(600, 166) != bg and
+              px(600, 827) != bg and px(600, 828) == bg,
               "centered decorated command-line window missing on screen")
         check(px(600, 190) == b"\x00\x00\x80",
               f"Win98 active titlebar not navy: {px(600,190)!r}")
@@ -212,13 +212,53 @@ def run(directory):
         check(b"Resolution: 1280x1024" in out,
               f"DRM mode was not preserved after boot: {out[-1200:]!r}")
 
-        serial = (directory / "serial-meteoritd.log").read_bytes()
+        # 9.1.4: perf-гейт. Запрашиваем компактную сводку drmperf (COM1),
+        # проверяем наличие всех стадий 9.1.1 и верхние границы времени
+        # кадра/RPC с запасом для QEMU TCG.
+        serial_path = directory / "serial-meteoritd.log"
+        perf_start = len(serial_path.read_bytes())
+        out = guest.type_command("drmperf")
+        check(b"DRMPERF" in out, f"drmperf command failed: {out!r}")
+        perf_deadline = time.monotonic() + 15.0 * SCALE
+        perf = b""
+        while time.monotonic() < perf_deadline:
+            perf = serial_path.read_bytes()[perf_start:]
+            if b"METEORIT_PERF op=report ticks=" in perf:
+                break
+            time.sleep(0.05)
+        check(b"METEORIT_PERF op=report ticks=" in perf,
+              f"drmperf report timeout: {perf[-1200:]!r}")
+        for stage in (
+                "client_draw_us", "client_present_call_us", "ipc_queue_wait_us",
+                "server_commit_handle_us", "apply_pending_us", "compose_us",
+                "clear_us", "draw_surfaces_us", "cursor_us", "copy_back_us",
+                "flip_rpc_us", "vblank_wait_us", "fence_wait_us",
+                "input_to_present_us"):
+            check(f"op={stage} count=".encode() in perf,
+                  f"perf stage {stage} missing in drmperf report: {perf[-2000:]!r}")
+        m = re.search(rb"METEORIT_PERF op=summary frames=(\d+) fps_x100=(\d+) "
+                      rb"frame_us_avg=(\d+)", perf)
+        check(m is not None and int(m.group(1)) > 0,
+              f"perf summary missing: {perf[-1200:]!r}")
+        frame_avg = int(m.group(3))
+        check(0 < frame_avg < 5_000_000,
+              f"frame_us_avg outside TCG gate: {frame_avg} us")
+        for stage, limit in (("client_present_call_us", 5_000_000),
+                             ("compose_us", 5_000_000)):
+            sm = re.search(b"METEORIT_PERF op=" + stage.encode() +
+                           rb" count=(\d+) .*?avg_us=(\d+)", perf)
+            if sm and int(sm.group(1)) > 0:
+                check(int(sm.group(2)) < limit,
+                      f"{stage} avg_us {sm.group(2).decode()} exceeds gate {limit}")
+
+        serial = serial_path.read_bytes()
         for bad in (b"PANIC", b"BSOD", b"DELTAOS_BSOD"):
             check(bad not in serial,
                   f"kernel failure marker {bad!r}: {serial[-2500:]!r}")
         success = True
         print("PASS: meteoritd autostart/WM, centered dtty window, "
-              "shell.elf handler and DRM page flips", flush=True)
+              "shell.elf handler, DRM page flips and perf gate "
+              f"(frame_us_avg={frame_avg})", flush=True)
     finally:
         stop_vm(process, qmp, log)
 

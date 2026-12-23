@@ -236,6 +236,20 @@ int linuxk_netdev_count(void);
 int linuxk_netdev_get(unsigned index, linuxk_netdev_info_t *info,
                       linuxk_netdev_stats_t *stats);
 
+/* Мост внешнего сетевого драйвера (процесс delta-driver.elf).
+ * Драйвер регистрирует netdev, забирает TX-пакеты через tx_pop и
+ * передаёт принятые кадры в rx_push. Пакетные очереди ограничены
+ * LINUXK_NET_MAX_PACKET, владение слотом проверяется по pid процесса. */
+#define LINUXK_NET_EXT_MAX 2u
+int linuxk_netdev_external_register(const char *name, const uint8_t mac[6],
+                                    uint32_t mtu, int owner_pid);
+int linuxk_netdev_external_unregister(int slot, int owner_pid);
+int linuxk_netdev_external_tx_pop(int slot, int owner_pid,
+                                  void *buf, uint32_t capacity);
+int linuxk_netdev_external_rx_push(int slot, int owner_pid,
+                                   const void *data, uint32_t len);
+void linuxk_netdev_external_cleanup_pid(int owner_pid);
+
 /* Общая инициализация слоя типов драйверов. */
 void lcompat_types_init(void);
 int lcompat_types_ready(void);

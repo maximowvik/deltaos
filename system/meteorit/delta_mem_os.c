@@ -58,7 +58,7 @@ int dmem_os_import(delta_mem_manager_t *m, int32_t caller_pid,
     minpitch = dmem_align_pitch(width, 32u, 256u);
     if (pitch == 0u)
         pitch = minpitch;
-    if (pitch < width * 4u || (pitch & 3u) != 0u)
+    if (pitch < width * 4u || (pitch & 255u) != 0u)
         return DMEM_ERR_ALIGN;
     if ((uint64_t)pitch * height > size)
         return DMEM_ERR_INVALID;

@@ -250,81 +250,53 @@ static void shgl_setup_gl(void)
     glDepthMask(0);
 }
 
+static inline uint32_t shgl_argb(uint32_t rgb)
+{
+    return 0xFF000000u | (rgb & 0x00FFFFFFu);
+}
+
 static void shgl_draw_row_bg(int y, int cols, int cw, int ch,
                              const dgl_cell_t *line, int force)
 {
-    int c;
-    uint32_t first = shgl_cell_bg(&line[0]);
-    uint32_t rgb = first;
-    for (c = 0; c < cols; c++)
-        if (shgl_cell_bg(&line[c]) != first) break;
-    glDisable(GL_TEXTURE_2D);
-    if (c == cols) {
-        if (!force && first == shgl_clear_bg) return;
-        glBegin(GL_QUADS);
-        glColor4f((float)((first >> 16) & 255u) / 255.0f,
-                  (float)((first >> 8) & 255u) / 255.0f,
-                  (float)(first & 255u) / 255.0f, 1.0f);
-        glVertex2f(0.0f, (float)y);
-        glVertex2f((float)(cols * cw), (float)y);
-        glVertex2f((float)(cols * cw), (float)(y + ch));
-        glVertex2f(0.0f, (float)(y + ch));
-        glEnd();
-        return;
+    int c = 0;
+    if (cols <= 0 || !ctx) return;
+    while (c < cols) {
+        uint32_t rgb = shgl_cell_bg(&line[c]);
+        int start = c;
+        while (c < cols && shgl_cell_bg(&line[c]) == rgb)
+            c++;
+        if (!force && rgb == shgl_clear_bg && start == 0 && c == cols)
+            return;
+        dgl2dFillRect(ctx, start * cw, y, (c - start) * cw, ch,
+                      shgl_argb(rgb));
     }
-    glBegin(GL_QUADS);
-    for (c = 0; c < cols; c++) {
-        float x0 = (float)(c * cw), y0 = (float)y;
-        rgb = shgl_cell_bg(&line[c]);
-        glColor4f((float)((rgb >> 16) & 255u) / 255.0f,
-                  (float)((rgb >> 8) & 255u) / 255.0f,
-                  (float)(rgb & 255u) / 255.0f, 1.0f);
-        glVertex2f(x0, y0);
-        glVertex2f(x0 + cw, y0);
-        glVertex2f(x0 + cw, y0 + ch);
-        glVertex2f(x0, y0 + ch);
-    }
-    glEnd();
 }
 
 static void shgl_draw_bg_span(int y, int col0, int count, int cw, int ch,
                               const dgl_cell_t *line)
 {
-    int c;
-    glDisable(GL_TEXTURE_2D);
-    glBegin(GL_QUADS);
-    for (c = 0; c < count; c++) {
-        float x0 = (float)((col0 + c) * cw), y0 = (float)y;
+    int c = 0;
+    if (count <= 0 || !ctx) return;
+    /* Объединяем соседние ячейки с одинаковым фоном в один span. */
+    while (c < count) {
         uint32_t rgb = shgl_cell_bg(&line[c]);
-        glColor4f((float)((rgb >> 16) & 255u) / 255.0f,
-                  (float)((rgb >> 8) & 255u) / 255.0f,
-                  (float)(rgb & 255u) / 255.0f, 1.0f);
-        glVertex2f(x0, y0);
-        glVertex2f(x0 + cw, y0);
-        glVertex2f(x0 + cw, y0 + ch);
-        glVertex2f(x0, y0 + ch);
+        int start = c;
+        while (c < count && shgl_cell_bg(&line[c]) == rgb)
+            c++;
+        dgl2dFillRect(ctx, (col0 + start) * cw, y, (c - start) * cw, ch,
+                      shgl_argb(rgb));
     }
-    glEnd();
 }
 
 static void shgl_draw_scrollbar(void)
 {
     int cw = dglFontCellW(font);
-    float tx = (float)(snap_cols * (unsigned)cw);
-    float strip_w;
-    if (tx >= (float)W) return;
-    strip_w = (float)W - tx;
-    if (strip_w > 4.0f) strip_w = 4.0f;
-    glDisable(GL_TEXTURE_2D);
-    glBegin(GL_QUADS);
-    glColor4f((float)((shgl_clear_bg >> 16) & 255u) / 255.0f,
-              (float)((shgl_clear_bg >> 8) & 255u) / 255.0f,
-              (float)(shgl_clear_bg & 255u) / 255.0f, 1.0f);
-    glVertex2f(tx, 0.0f);
-    glVertex2f(tx + strip_w, 0.0f);
-    glVertex2f(tx + strip_w, (float)H);
-    glVertex2f(tx, (float)H);
-    glEnd();
+    int tx = snap_cols * (unsigned)cw;
+    int strip_w;
+    if (tx >= W || !ctx) return;
+    strip_w = W - tx;
+    if (strip_w > 4) strip_w = 4;
+    dgl2dFillRect(ctx, tx, 0, strip_w, H, shgl_argb(shgl_clear_bg));
     if (snap_hist > 0) {
         int ch = dglFontCellH(font);
         int live_rows = (int)snap_rows - 1;
@@ -335,18 +307,8 @@ static void shgl_draw_scrollbar(void)
         float pos = (float)target_scroll / (float)snap_hist;
         float ty = (float)ch + maxoff * (1.0f - pos);
         if (thumb_h < 12.0f) thumb_h = 12.0f;
-        glBegin(GL_QUADS);
-        glColor4f(0.08f, 0.12f, 0.18f, 0.75f);
-        glVertex2f(tx, (float)ch);
-        glVertex2f(tx + strip_w, (float)ch);
-        glVertex2f(tx + strip_w, (float)H);
-        glVertex2f(tx, (float)H);
-        glColor4f(0.35f, 0.70f, 0.95f, 0.95f);
-        glVertex2f(tx, ty);
-        glVertex2f(tx + strip_w, ty);
-        glVertex2f(tx + strip_w, ty + thumb_h);
-        glVertex2f(tx, ty + thumb_h);
-        glEnd();
+        dgl2dFillRect(ctx, tx, ch, strip_w, H - ch, 0xFF142030u);
+        dgl2dFillRect(ctx, tx, (int)ty, strip_w, (int)thumb_h, 0xFF59B3F2u);
     }
 }
 
@@ -354,18 +316,12 @@ static void shgl_draw_input_cursor(void)
 {
     int cw = dglFontCellW(font);
     int ch = dglFontCellH(font);
+    if (!ctx) return;
     if (scroll_pos < 0.02f && hdr->cursor_y >= 1 &&
         hdr->cursor_y < snap_rows && hdr->cursor_x < snap_cols) {
-        float cx = (float)hdr->cursor_x * (float)cw + 1.0f;
-        float cy = (float)hdr->cursor_y * (float)ch + (float)ch - 3.0f;
-        glDisable(GL_TEXTURE_2D);
-        glBegin(GL_QUADS);
-        glColor4f(1.0f, 0.84f, 0.25f, 0.95f);
-        glVertex2f(cx, cy);
-        glVertex2f(cx + (float)cw - 2.0f, cy);
-        glVertex2f(cx + (float)cw - 2.0f, cy + 3.0f);
-        glVertex2f(cx, cy + 3.0f);
-        glEnd();
+        int cx = hdr->cursor_x * cw + 1;
+        int cy = hdr->cursor_y * ch + ch - 3;
+        dgl2dFillRect(ctx, cx, cy, cw - 2, 3, 0xFFF2D640u);
     }
 }
 
@@ -378,23 +334,13 @@ static void shgl_draw_mouse(void)
 
 static void shgl_fill_bg_rect(int x, int y, int w, int h)
 {
-    uint32_t rgb = shgl_clear_bg;
-    if (w <= 0 || h <= 0 || W <= 0 || H <= 0) return;
+    if (w <= 0 || h <= 0 || W <= 0 || H <= 0 || !ctx) return;
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > W) w = W - x;
     if (y + h > H) h = H - y;
     if (w <= 0 || h <= 0) return;
-    glDisable(GL_TEXTURE_2D);
-    glColor4f((float)((rgb >> 16) & 255u) / 255.0f,
-              (float)((rgb >> 8) & 255u) / 255.0f,
-              (float)(rgb & 255u) / 255.0f, 1.0f);
-    glBegin(GL_QUADS);
-    glVertex2f((float)x, (float)y);
-    glVertex2f((float)(x + w), (float)y);
-    glVertex2f((float)(x + w), (float)(y + h));
-    glVertex2f((float)x, (float)(y + h));
-    glEnd();
+    dgl2dFillRect(ctx, x, y, w, h, shgl_argb(shgl_clear_bg));
 }
 
 static int shgl_dmg_valid;
@@ -457,10 +403,7 @@ static void shgl_render_full(void)
             bg = dglFontPaletteGet(c->bg);
         }
         shgl_clear_bg = bg;
-        glClearColor((float)((bg >> 16) & 255u) / 255.0f,
-                     (float)((bg >> 8) & 255u) / 255.0f,
-                     (float)(bg & 255u) / 255.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
+        dgl2dClear(ctx, shgl_argb(bg));
     }
 
     /* Плавная прокрутка: рисуем строки со сдвигом и scissor под статус-баром. */
@@ -731,15 +674,28 @@ void shgl_tick(void)
     int rendered = 0;
     if (!active || suspended) return;
     now = delta_uptime_ms();
-    if (now - last_mode_ms >= 250u) {
-        MeteoritDisplayInfo di;
-        last_mode_ms = now;
-        if (dpy && meteorit_get_display_info(dpy, &di) == 0 &&
-            di.width && di.height && di.bpp == 32u &&
-            (di.width != (unsigned)W || di.height != (unsigned)H))
-            shgl_recover_mode(&di);
-        if (!active || suspended)
-            return;
+    /* 9.3.5: не опрашиваем display info в горячем цикле; смена режима
+     * приходит событием CONFIGURE/вызовом shgl_set_resolution(). */
+    if (win) {
+        MeteoritEvent ev;
+        unsigned guard = 0;
+        while (guard++ < 8u && meteorit_window_poll_event(win, &ev)) {
+            if (ev.type == METEORIT_EVENT_CONFIGURE &&
+                ev.width > 0u && ev.height > 0u &&
+                ((unsigned)ev.width != (unsigned)W ||
+                 (unsigned)ev.height != (unsigned)H)) {
+                MeteoritDisplayInfo di;
+                di.width = (unsigned)ev.width;
+                di.height = (unsigned)ev.height;
+                di.bpp = 32u;
+                di.format = surf.format;
+                di.pitch = (unsigned)ev.width * 4u;
+                if (meteorit_get_display_info(dpy, &di) != 0 || !di.format)
+                    di.format = surf.format;
+                shgl_recover_mode(&di);
+                break;
+            }
+        }
     }
     if (animating) {
         uint32_t el = now - anim_start;
@@ -847,19 +803,30 @@ static int shgl_acquire_fb(unsigned width, unsigned height, unsigned format,
 void shgl_suspend(void)
 {
     if (!active || suspended) return;
-    delta_vga_shadow_mode(0);
     shgl_release_fb();
     suspended = 1;
 }
 
 static void shgl_recover_mode(const MeteoritDisplayInfo *info)
 {
+    MeteoritSurface *ms;
     if (!active || suspended || !info || !info->width || !info->height)
         return;
-    shgl_release_fb();
-    if (!shgl_acquire_fb(info->width, info->height, info->format,
-                         info->pitch))
+    if (win) {
+        /* Ресайз существующего окна по событию композитора, без destroy/create. */
+        if (meteorit_window_set_rect(win, 0, 0, info->width, info->height) != 0)
+            return;
+        ms = meteorit_window_surface(win);
+        if (!ms || !ms->pixels || ms->width <= 0 || ms->height <= 0)
+            return;
+        W = ms->width; H = ms->height;
+        surf.pixels = ms->pixels; surf.width = ms->width;
+        surf.height = ms->height; surf.pitch = ms->pitch;
+        surf.format = ms->format; fb_map = ms->pixels;
+    } else if (!shgl_acquire_fb(info->width, info->height, info->format,
+                                info->pitch)) {
         return;
+    }
     if (!ctx) {
         ctx = dglCreateContextSurface(&surf, 0, 0, 0);
         if (!ctx) {
@@ -890,7 +857,6 @@ static void shgl_recover_mode(const MeteoritDisplayInfo *info)
     scroll_pos = 0.0f;
     animating = 0;
     mouse_drawn_x = mouse_drawn_y = -1;
-    delta_vga_shadow_mode(1);
 }
 
 void shgl_resume(void)
@@ -922,7 +888,6 @@ void shgl_resume(void)
     pending_scroll = 0;
     scroll_status_dirty = 0;
     mouse_drawn_x = mouse_drawn_y = -1;
-    delta_vga_shadow_mode(1);
 }
 
 int shgl_set_resolution(unsigned width, unsigned height, unsigned bpp)
@@ -951,14 +916,12 @@ int shgl_is_suspended(void) { return suspended; }
 
 int shgl_can_resume_after_external(void)
 {
-    struct sys_drm_info di;
+    MeteoritDisplayInfo di;
 
-    if (!active)
+    if (!active || !dpy)
         return 0;
-    if (delta_drm_info(0, &di) != 1)
+    if (meteorit_get_display_info(dpy, &di) != 0)
         return 1;
-    if (di.current_fb != 1u)
-        return 0;
     if (home_w && home_h && (di.width != home_w || di.height != home_h))
         return 0;
     return 1;
@@ -1036,6 +999,5 @@ int shgl_init(void)
     mouse_drawn_x = mouse_drawn_y = -1;
     active = 1;
     suspended = 0;
-    delta_vga_shadow_mode(1);
     return 1;
 }

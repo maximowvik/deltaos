@@ -6,41 +6,61 @@
 
 #define VBOXVIDEO_VENDOR 0x80EEu
 #define VBOXVIDEO_DEVICE 0xBEEFu
-#define VBE_INDEX_PORT  0x1CEu
-#define VBE_DATA_PORT   0x1CFu
-#define VBE_DISPI_INDEX_ID         0u
-#define VBE_DISPI_INDEX_XRES       1u
-#define VBE_DISPI_INDEX_YRES       2u
-#define VBE_DISPI_INDEX_BPP        3u
-#define VBE_DISPI_INDEX_ENABLE     4u
-#define VBE_DISPI_INDEX_VIRT_WIDTH 6u
-#define VBE_DISPI_INDEX_VBOX_VIDEO 0x0Au
-#define VBE_DISPI_ENABLED          0x01u
-#define VBE_DISPI_LFB_ENABLED      0x40u
+/* VMSVGA — VMware SVGA II, используемый VirtualBox при graphicscontroller=vmsvga. */
+#define VMSVGA_VENDOR    0x15ADu
+#define VMSVGA_DEVICE    0x0405u
 
-/* Максимальный режим, поддерживаемый системой (DRM mode list / консоль). */
 #define VBOXVIDEO_MAX_WIDTH        1920u
 #define VBOXVIDEO_MAX_HEIGHT       1200u
 #define VBOXVIDEO_DEFAULT_WIDTH    1280u
 #define VBOXVIDEO_DEFAULT_HEIGHT   1024u
+#define VBOXVIDEO_FALLBACK_WIDTH   1024u
+#define VBOXVIDEO_FALLBACK_HEIGHT  768u
+#define VBOXVIDEO_MIN_WIDTH        320u
+#define VBOXVIDEO_MIN_HEIGHT       200u
+#define VBOXVIDEO_DEFAULT_VRAM     (16u * 1024u * 1024u)
 
-static const gpu_driver_ops_t g_vboxvideo_ops = GPU_VBE_OPS_INITIALIZER;
+static unsigned char *g_fb_map;
+static uint32_t g_fb_map_width;
+static uint32_t g_fb_map_height;
+static uint32_t g_fb_map_pitch;
+static int g_is_vmsvga;
 
-static const gpu_driver_desc_t g_vboxvideo_gpu_desc = {
-    GPU_DRIVER_ABI_VERSION, "vboxvideo", "1.0.0", "drm_kms",
+static int vboxvideo_ops_fill(uint32_t x, uint32_t y, uint32_t w,
+                              uint32_t h, uint32_t argb);
+static int vboxvideo_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
+                              uint32_t dy, uint32_t w, uint32_t h);
+static int vboxvideo_ops_submit_3d(uint32_t cmd, const void *data,
+                                   uint32_t len);
+
+static const gpu_driver_ops_t g_vboxvideo_ops = {
+    GPU_DRIVER_OPS_ABI_VERSION,
+    gpu_vbe_ops_modeset,
+    gpu_vbe_ops_flip,
+    gpu_vbe_ops_fb_create,
+    gpu_vbe_ops_fb_destroy,
+    gpu_vbe_ops_event_poll,
+    vboxvideo_ops_fill,
+    vboxvideo_ops_copy,
+    vboxvideo_ops_submit_3d,
+    0, 0, 0
+};
+
+static gpu_driver_desc_t g_vboxvideo_gpu_desc = {
+    GPU_DRIVER_ABI_VERSION, "vboxvideo", "1.1.0", "drm_kms",
     VBOXVIDEO_VENDOR, VBOXVIDEO_DEVICE,
     VBOXVIDEO_MAX_WIDTH, VBOXVIDEO_MAX_HEIGHT,
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_HOTPLUG |
-    GPU_DRIVER_CAP_MMIO | GPU_DRIVER_CAP_VBE |
-    GPU_DRIVER_CAP_ACCEL2D,
+    GPU_DRIVER_CAP_MMIO | GPU_DRIVER_CAP_VBE,
     &g_vboxvideo_ops
 };
 
 #define VBOXGUEST_VENDOR            0x80EEu
 #define VBOXGUEST_DEVICE            0xCAFEu
 #define VMMDEV_REQUEST_HEADER_VER   0x00010001u
+#define VMMDEV_REQUESTOR_USR_DRV    1u
 #define VMMDEVREQ_REPORT_GUEST_INFO           50u
 #define VMMDEVREQ_GET_DISPLAY_CHANGE_REQUEST2 54u
 #define VMMDEVREQ_REPORT_GUEST_CAPABILITIES   55u
@@ -128,7 +148,7 @@ static int vbox_vmmdev_prepare(uint32_t type, uint32_t size)
     vmm_put32(g_vmm_dma, 8, type);
     vmm_put32(g_vmm_dma, 12, 0xFFFFFFFFu);
     vmm_put32(g_vmm_dma, 16, 0xFFFFFFFFu);
-    vmm_put32(g_vmm_dma, 20, 1u);
+    vmm_put32(g_vmm_dma, 20, VMMDEV_REQUESTOR_USR_DRV);
     return 1;
 }
 
@@ -171,6 +191,7 @@ static int vbox_vmmdev_display_request(unsigned *w, unsigned *h,
 
     if (!w || !h || !bpp || !vbox_vmmdev_init())
         return 0;
+    /* VMMDevDisplayChangeRequest2: header(24) + xres/yres/bpp/eventAck/display. */
     if (!vbox_vmmdev_prepare(VMMDEVREQ_GET_DISPLAY_CHANGE_REQUEST2, 44u))
         return 0;
     vmm_put32(g_vmm_dma, 24, 0);
@@ -196,7 +217,7 @@ static int vbox_vmmdev_display_request(unsigned *w, unsigned *h,
     xres = vmm_get32(g_vmm_dma, 24);
     yres = vmm_get32(g_vmm_dma, 28);
     bits = vmm_get32(g_vmm_dma, 32);
-    if (xres < 320u || yres < 200u ||
+    if (xres < VBOXVIDEO_MIN_WIDTH || yres < VBOXVIDEO_MIN_HEIGHT ||
         xres > VBOXVIDEO_MAX_WIDTH || yres > VBOXVIDEO_MAX_HEIGHT)
         return 0;
     if (bits != 0 && bits != 32u)
@@ -205,12 +226,6 @@ static int vbox_vmmdev_display_request(unsigned *w, unsigned *h,
     *h = (unsigned)yres;
     *bpp = 32u;
     return 1;
-}
-
-static uint32_t vbe_read32(unsigned index)
-{
-    (void)delta_drv_io_write(GPU_VBE_INDEX_PORT, 2, index);
-    return (uint32_t)delta_drv_io_read(GPU_VBE_DATA_PORT, 4);
 }
 
 static char *append_str(char *p, const char *s)
@@ -248,55 +263,198 @@ static char *append_hex32(char *p, uint32_t value)
     return p;
 }
 
+static int vboxvideo_ops_fill(uint32_t x, uint32_t y, uint32_t w,
+                              uint32_t h, uint32_t argb)
+{
+    uint32_t row, col;
+    uint32_t *base;
+
+    if (!g_fb_map || w == 0u || h == 0u ||
+        x > g_fb_map_width || y > g_fb_map_height ||
+        w > g_fb_map_width - x || h > g_fb_map_height - y)
+        return -1;
+    base = (uint32_t *)(void *)g_fb_map;
+    for (row = 0; row < h; row++) {
+        uint32_t *line = base + (uint64_t)(y + row) *
+                         (g_fb_map_pitch / 4u) + x;
+        for (col = 0; col < w; col++)
+            line[col] = argb;
+    }
+    return 0;
+}
+
+static int vboxvideo_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
+                              uint32_t dy, uint32_t w, uint32_t h)
+{
+    uint32_t row, col;
+    uint32_t *base;
+
+    if (!g_fb_map || w == 0u || h == 0u ||
+        sx > g_fb_map_width || sy > g_fb_map_height ||
+        w > g_fb_map_width - sx || h > g_fb_map_height - sy ||
+        dx > g_fb_map_width || dy > g_fb_map_height ||
+        w > g_fb_map_width - dx || h > g_fb_map_height - dy)
+        return -1;
+    base = (uint32_t *)(void *)g_fb_map;
+    /* Копирование снизу вверх при перекрытии областей. */
+    row = h;
+    while (row--) {
+        uint32_t *src = base + (uint64_t)(sy + row) *
+                        (g_fb_map_pitch / 4u) + sx;
+        uint32_t *dst = base + (uint64_t)(dy + row) *
+                        (g_fb_map_pitch / 4u) + dx;
+        if (dy > sy || (dy == sy && dx > sx)) {
+            col = w;
+            while (col--)
+                dst[col] = src[col];
+        } else {
+            for (col = 0; col < w; col++)
+                dst[col] = src[col];
+        }
+    }
+    return 0;
+}
+
+static int vboxvideo_ops_submit_3d(uint32_t cmd, const void *data, uint32_t len)
+{
+    (void)cmd;
+    (void)data;
+    (void)len;
+    /* Аппаратный 3D-протокол VBoxSVGA/VMSVGA в драйвере не реализован;
+     * не притворяемся, что команда исполнена. */
+    return -1;
+}
+
+static uint32_t vbox_vbe_read_vram_size(void)
+{
+    uint32_t vram;
+
+    /* VirtualBox отдаёт размер VRAM при 32-битном чтении DATA-порта,
+     * если в INDEX_ID записан ID, отличный от VBE_DISPI_ID_CFG. После
+     * проверки ANYX/HGSMI текущий ID гарантированно не CFG. */
+    vram = (uint32_t)delta_drv_io_read(GPU_VBE_DATA_PORT, 4);
+    if (vram < (1u * 1024u * 1024u) ||
+        vram > (256u * 1024u * 1024u))
+        vram = VBOXVIDEO_DEFAULT_VRAM;
+    return vram;
+}
+
+static int vbox_vbe_program_mode(uint32_t width, uint32_t height,
+                                 uint32_t vram_bytes, uint32_t *out_w,
+                                 uint32_t *out_h, uint32_t *out_bpp,
+                                 uint32_t *out_pitch)
+{
+    uint32_t got_w, got_h, got_bpp, virt_width, enable;
+    uint64_t fb_size;
+
+    if (width < VBOXVIDEO_MIN_WIDTH || width > VBOXVIDEO_MAX_WIDTH ||
+        height < VBOXVIDEO_MIN_HEIGHT || height > VBOXVIDEO_MAX_HEIGHT)
+        return 0;
+    if (!gpu_vbe_program(width, height, 32u))
+        return 0;
+    got_w = gpu_vbe_read(GPU_VBE_INDEX_XRES);
+    got_h = gpu_vbe_read(GPU_VBE_INDEX_YRES);
+    got_bpp = gpu_vbe_read(GPU_VBE_INDEX_BPP);
+    enable = gpu_vbe_read(GPU_VBE_INDEX_ENABLE);
+    if (got_w != width || got_h != height || got_bpp != 32u ||
+        (enable & GPU_VBE_ENABLED) == 0u)
+        return 0;
+    virt_width = gpu_vbe_read(GPU_VBE_INDEX_VIRT_WIDTH);
+    if (virt_width < got_w || virt_width > 8192u)
+        virt_width = got_w;
+    fb_size = (uint64_t)virt_width * 4ull * got_h;
+    if (!fb_size || fb_size > vram_bytes ||
+        fb_size > (64ull * 1024ull * 1024ull))
+        return 0;
+    if (out_w) *out_w = got_w;
+    if (out_h) *out_h = got_h;
+    if (out_bpp) *out_bpp = got_bpp;
+    if (out_pitch) *out_pitch = virt_width * 4u;
+    return 1;
+}
+
 static int vboxvideo_init(unsigned arg)
 {
     int pci;
-    int active = 0, set_ok = 0;
-    uint32_t bar0, command;
+    int active = 0, set_ok = 0, programmed = 0;
+    int vbox_video_ok = 0, hgsmi_ok = 0, anyx_ok = 0;
+    uint32_t bar0, bar1, command;
     uint32_t id, width = 0, height = 0, bpp = 0, pitch = 0;
     uint32_t bytes_per_pixel;
     uint32_t mode_us = 0;
     uint32_t vram;
     uint64_t fb_phys;
+    uint64_t fb_size;
     struct sys_drv_fb_info info;
-    char line[224];
+    char line[256];
     char *p;
 
     (void)arg;
     if (!gpu_driver_desc_valid(&g_vboxvideo_gpu_desc) ||
         !gpu_driver_ops_valid(&g_vboxvideo_ops))
         return 1;
+    g_is_vmsvga = 0;
     pci = delta_drv_pci_find(VBOXVIDEO_VENDOR, VBOXVIDEO_DEVICE);
+    if (pci < 0) {
+        pci = delta_drv_pci_find(VMSVGA_VENDOR, VMSVGA_DEVICE);
+        if (pci >= 0)
+            g_is_vmsvga = 1;
+    }
     if (pci < 0) {
         delta_serial_print("VBOXVIDEO: device not present\n");
         return 0;
     }
 
-    bar0 = delta_drv_pci_read((unsigned)pci, 0x10);
     command = delta_drv_pci_read((unsigned)pci, 0x04);
     (void)delta_drv_pci_write((unsigned)pci, 0x04, command | 0x0007u);
-    if ((bar0 & 1u) != 0) {
-        delta_serial_print("VBOXVIDEO ERROR: invalid PCI BAR0\n");
-        return 1;
+    bar0 = delta_drv_pci_read((unsigned)pci, 0x10);
+    bar1 = delta_drv_pci_read((unsigned)pci, 0x14);
+    if (g_is_vmsvga) {
+        /* У VMware SVGA II BAR0 — порты FIFO, BAR1 — framebuffer. */
+        if ((bar1 & 1u) != 0) {
+            delta_serial_print("VBOXVIDEO ERROR: invalid VMSVGA BAR1\n");
+            return 1;
+        }
+        fb_phys = (uint64_t)(bar1 & ~0xFu);
+        if ((bar1 & 0x6u) == 0x4u)
+            fb_phys |= (uint64_t)delta_drv_pci_read((unsigned)pci, 0x18) << 32;
+    } else {
+        if ((bar0 & 1u) != 0) {
+            delta_serial_print("VBOXVIDEO ERROR: invalid PCI BAR0\n");
+            return 1;
+        }
+        fb_phys = (uint64_t)(bar0 & ~0xFu);
+        if ((bar0 & 0x6u) == 0x4u)
+            fb_phys |= (uint64_t)bar1 << 32;
     }
-    fb_phys = (uint64_t)(bar0 & ~0xFu);
-    if ((bar0 & 0x6u) == 0x4u)
-        fb_phys |= (uint64_t)delta_drv_pci_read((unsigned)pci, 0x14) << 32;
 
-    vram = vbe_read32(VBE_DISPI_INDEX_VBOX_VIDEO);
+    id = gpu_vbe_read(GPU_VBE_INDEX_ID);
+    vbox_video_ok = g_is_vmsvga ? 0 : gpu_vbe_check_id(GPU_VBE_ID_VBOX_VIDEO);
+    hgsmi_ok = g_is_vmsvga ? 0 : gpu_vbe_check_id(GPU_VBE_ID_HGSMI);
+    anyx_ok = g_is_vmsvga ? 0 : gpu_vbe_check_id(GPU_VBE_ID_ANYX);
+    (void)vbox_video_ok;
+    vram = vbox_vbe_read_vram_size();
+    /* VirtualBox запоминает ID, записанный gpu_vbe_check_id(), и после
+     * проверок ANYX/HGSMI регистр ID перестаёт быть Bochs VBE ID. Это
+     * ломает определение bga в drm-kms (caps MODESET/PAGE_FLIP и пул FB).
+     * Возвращаем исходный VBE ID, уже прочитав размер VRAM. */
+    if (id >= GPU_VBE_ID0 && id <= GPU_VBE_ID5)
+        gpu_vbe_write(GPU_VBE_INDEX_ID, (unsigned)id);
     vbox_vmmdev_report_guest_info();
     vbox_vmmdev_report_caps();
     active = delta_drv_fb_get(&info);
     if (active) {
-        id = gpu_vbe_read(VBE_DISPI_INDEX_ID);
         fb_phys = (uint64_t)info.addr_lo |
                   ((uint64_t)info.addr_hi << 32);
         width = info.width;
         height = info.height;
         bpp = info.bpp;
         pitch = info.pitch;
+        if (width && height) {
+            g_video_width = width;
+            g_video_height = height;
+        }
     } else {
-        unsigned virt_width;
         unsigned req_w = 0, req_h = 0, req_bpp = 0;
         unsigned cur_w, cur_h, cur_bpp, enable;
         int have_mode = 0;
@@ -306,12 +464,13 @@ static int vboxvideo_init(unsigned arg)
             vbox_vmmdev_display_request(&req_w, &req_h, &req_bpp, 0))
             have_mode = 1;
         if (!have_mode) {
-            enable = gpu_vbe_read(VBE_DISPI_INDEX_ENABLE);
-            cur_w = gpu_vbe_read(VBE_DISPI_INDEX_XRES);
-            cur_h = gpu_vbe_read(VBE_DISPI_INDEX_YRES);
-            cur_bpp = gpu_vbe_read(VBE_DISPI_INDEX_BPP);
-            if ((enable & VBE_DISPI_LFB_ENABLED) &&
-                cur_w >= 320u && cur_h >= 200u && cur_bpp == 32u &&
+            enable = gpu_vbe_read(GPU_VBE_INDEX_ENABLE);
+            cur_w = gpu_vbe_read(GPU_VBE_INDEX_XRES);
+            cur_h = gpu_vbe_read(GPU_VBE_INDEX_YRES);
+            cur_bpp = gpu_vbe_read(GPU_VBE_INDEX_BPP);
+            if ((enable & GPU_VBE_ENABLED) &&
+                cur_w >= VBOXVIDEO_MIN_WIDTH &&
+                cur_h >= VBOXVIDEO_MIN_HEIGHT && cur_bpp == 32u &&
                 cur_w <= VBOXVIDEO_MAX_WIDTH &&
                 cur_h <= VBOXVIDEO_MAX_HEIGHT) {
                 req_w = cur_w;
@@ -323,33 +482,44 @@ static int vboxvideo_init(unsigned arg)
             req_w = VBOXVIDEO_DEFAULT_WIDTH;
             req_h = VBOXVIDEO_DEFAULT_HEIGHT;
         }
-        g_video_width = req_w;
-        g_video_height = req_h;
 
-        gpu_vbe_write(VBE_DISPI_INDEX_ENABLE, 0);
-        gpu_vbe_write(VBE_DISPI_INDEX_XRES, req_w);
-        gpu_vbe_write(VBE_DISPI_INDEX_YRES, req_h);
-        gpu_vbe_write(VBE_DISPI_INDEX_BPP, 32);
-        gpu_vbe_write(VBE_DISPI_INDEX_VIRT_WIDTH, req_w);
-        gpu_vbe_write(VBE_DISPI_INDEX_ENABLE,
-                  VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
-
-        id = gpu_vbe_read(VBE_DISPI_INDEX_ID);
-        width = gpu_vbe_read(VBE_DISPI_INDEX_XRES);
-        height = gpu_vbe_read(VBE_DISPI_INDEX_YRES);
-        bpp = gpu_vbe_read(VBE_DISPI_INDEX_BPP);
-        virt_width = gpu_vbe_read(VBE_DISPI_INDEX_VIRT_WIDTH);
-        if (virt_width < width || virt_width > 8192u)
-            virt_width = width;
+        if (vbox_vbe_program_mode(req_w, req_h, vram,
+                                  &width, &height, &bpp, &pitch) ||
+            vbox_vbe_program_mode(VBOXVIDEO_FALLBACK_WIDTH,
+                                  VBOXVIDEO_FALLBACK_HEIGHT, vram,
+                                  &width, &height, &bpp, &pitch) ||
+            vbox_vbe_program_mode(800u, 600u, vram,
+                                  &width, &height, &bpp, &pitch)) {
+            programmed = 1;
+        }
+        if (!programmed) {
+            /* Режим мог остаться от BIOS: используем его, если он валиден. */
+            enable = gpu_vbe_read(GPU_VBE_INDEX_ENABLE);
+            width = gpu_vbe_read(GPU_VBE_INDEX_XRES);
+            height = gpu_vbe_read(GPU_VBE_INDEX_YRES);
+            bpp = gpu_vbe_read(GPU_VBE_INDEX_BPP);
+            if ((enable & GPU_VBE_ENABLED) && bpp == 32u &&
+                width >= VBOXVIDEO_MIN_WIDTH && height >= VBOXVIDEO_MIN_HEIGHT &&
+                width <= VBOXVIDEO_MAX_WIDTH && height <= VBOXVIDEO_MAX_HEIGHT) {
+                unsigned virt_width = gpu_vbe_read(GPU_VBE_INDEX_VIRT_WIDTH);
+                if (virt_width < width || virt_width > 8192u)
+                    virt_width = width;
+                pitch = virt_width * 4u;
+            } else {
+                width = height = bpp = pitch = 0;
+            }
+        }
+        if (programmed) {
+            g_video_width = width;
+            g_video_height = height;
+        }
         bytes_per_pixel = bpp == 8u ? 1u : (bpp == 16u ? 2u :
                            (bpp == 24u ? 3u : 4u));
-        pitch = virt_width * bytes_per_pixel;
-
-        if (fb_phys != 0 && (fb_phys & 0xFFFu) == 0 &&
-            width >= 320u && height >= 200u &&
-            width <= 4096u && height <= 2160u &&
-            (bpp == 8u || bpp == 32u) &&
-            pitch >= width * (bpp / 8u)) {
+        fb_size = (uint64_t)pitch * height;
+        if (programmed && width && height && bpp == 32u &&
+            fb_phys != 0 && (fb_phys & 0xFFFu) == 0 &&
+            pitch >= width * bytes_per_pixel && fb_size != 0 &&
+            fb_size <= vram && fb_size <= (64ull * 1024ull * 1024ull)) {
             struct sys_drv_fb_info out;
             out.addr_lo = (uint32_t)fb_phys;
             out.addr_hi = (uint32_t)(fb_phys >> 32);
@@ -364,11 +534,34 @@ static int vboxvideo_init(unsigned arg)
         mode_us = (delta_uptime_ms() - mt0) * 1000u;
     }
 
+    if (width && height && pitch && bpp == 32u && fb_phys != 0) {
+        uint64_t map_size = (uint64_t)pitch * height;
+        if (map_size != 0 && map_size <= (64ull * 1024ull * 1024ull)) {
+            g_fb_map = (unsigned char *)delta_drv_mmio_map(
+                (uint64_t)fb_phys, (unsigned)map_size);
+            if (g_fb_map) {
+                g_fb_map_width = width;
+                g_fb_map_height = height;
+                g_fb_map_pitch = pitch;
+                g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D;
+            }
+        }
+    }
+    if (g_is_vmsvga) {
+        g_vboxvideo_gpu_desc.vendor_id = VMSVGA_VENDOR;
+        g_vboxvideo_gpu_desc.device_id = VMSVGA_DEVICE;
+    }
+
     p = line;
     p = append_str(p, "VBOXVIDEO ready id=0x");
     p = append_hex32(p, id);
     p = append_str(p, active ? " active=1" : " active=0");
     p = append_str(p, set_ok ? " set=ok" : " set=no");
+    p = append_str(p, " ctrl=");
+    p = append_str(p, g_is_vmsvga ? "vmsvga" : "vbox-vbe");
+    p = append_str(p, " accel2d=");
+    p = append_uint(p, (g_vboxvideo_gpu_desc.caps & GPU_DRIVER_CAP_ACCEL2D) ? 1u : 0u);
+    p = append_str(p, " accel3d=0");
     p = append_str(p, " mode=");
     p = append_uint(p, width);
     p = append_str(p, "x");
@@ -379,6 +572,10 @@ static int vboxvideo_init(unsigned arg)
     p = append_hex32(p, (uint32_t)fb_phys);
     p = append_str(p, " vram=0x");
     p = append_hex32(p, vram);
+    p = append_str(p, " hgsmi=");
+    p = append_uint(p, (unsigned)hgsmi_ok);
+    p = append_str(p, " anyx=");
+    p = append_uint(p, (unsigned)anyx_ok);
     p = append_str(p, " abi=");
     p = append_uint(p, g_vboxvideo_gpu_desc.abi_version);
     p = append_str(p, " caps=0x");
@@ -417,10 +614,12 @@ int delta_driver_service(void)
         return 0;
     if (w == g_video_width && h == g_video_height)
         return 0;
-    if (delta_drm_set_mode_auto(0, w, h, 32) == 0) {
+    /* Host-resize не требует DRM-lease: драйвер лишь публикует событие,
+     * а применить режим должен владелец экрана meteoritd. */
+    if (delta_drv_display_event(w, h, 32) == 0) {
         char line[96];
         char *p = line;
-        p = append_str(p, "VBOXVIDEO: host resize mode=");
+        p = append_str(p, "VBOXVIDEO: host resize event=");
         p = append_uint(p, w);
         p = append_str(p, "x");
         p = append_uint(p, h);
@@ -438,4 +637,4 @@ unsigned delta_driver_service_interval_ms(void)
     return (g_vmm_ready && g_video_width && g_video_height) ? 250u : 0u;
 }
 
-DELTA_DRIVER_REGISTER("vboxvideo", "1.0.0", "drm_kms", vboxvideo_init, 0);
+DELTA_DRIVER_REGISTER("vboxvideo", "1.1.0", "drm_kms", vboxvideo_init, 0);

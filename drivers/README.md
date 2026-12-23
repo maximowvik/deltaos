@@ -12,6 +12,7 @@
 | `drivers/audio/` | Звук: HDA, USB Audio | `qemu-ac97/`, `intel-hda/` (универсальный HDA), `es1371/` (ES1370/1371/1373), `sb16/`; встроенный `sndnull` в `kernel/lcompat_types.c` |
 | `drivers/usb/` | USB-контроллеры и устройства | Встроенный UHCI-хост и HID boot-клавиатура (fallback); внешние HCD-пакеты `usb-uhci/`, `usb-ohci/`, `usb-ehci/`, `usb-xhci/` (общий `usb_core.c` для OHCI/EHCI/xHCI) и class-пакеты `usb-hub/` |
 | `drivers/virt/` | Виртуальные устройства гипервизоров | `vboxguest/` — внешний драйвер Oracle VirtualBox VMMDev (`80EE:CAFE`) |
+| `drivers/chipset/` | Чипсет: host bridge, LPC/ISA, SMBus | `intel-host/`, `intel-lpc/`, `piix4-smbus/`, `i801-smbus/` — внешние драйверы Intel i440FX/Q35/PIIX/ICH |
 
 Вспомогательные подсистемы и существующие пути:
 

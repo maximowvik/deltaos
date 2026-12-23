@@ -14,8 +14,11 @@
   выставляет режим 1280x1024x32 (descriptor max 1920x1200), передаёт framebuffer ядру через
   `SYS_DRV_FB_SET`, проверяет MMIO-запись; VBE-хелпер общий (`gpu_vbe.h`). Документация:
   `Documents/os/2.3.3-qemu-drivers.md`.
-- `drivers/gpu/vboxvideo/` — Oracle VirtualBox VBoxVideo (`80EE:BEEF`):
-  VBE-режим 1280x1024x32 (descriptor max 1920x1200), framebuffer из BAR0 через `SYS_DRV_FB_SET`; опрос VMMDev каждые 250 мс.
+- `drivers/gpu/vboxvideo/` — Oracle VirtualBox VBoxVideo (`80EE:BEEF`,
+  VBoxVGA/VBoxSVGA) и VMware SVGA II (`15AD:0405`, VMSVGA):
+  VBE-режим 1280x1024x32 (descriptor max 1920x1200), framebuffer из BAR0/BAR1 через `SYS_DRV_FB_SET`,
+  опрос VMMDev каждые 250 мс; host-resize публикуется событием `DRIVER_EVENT_DISPLAY_CHANGE`.
+  2D fill/copy по отображённому framebuffer (`ACCEL2D`); аппаратный 3D не объявляется.
   Документация: `Documents/os/2.3.4-vbox-drivers.md`.
 - `drivers/gpu/drm-kms/` — внешний DRM/KMS-сервис `drm-kms` (Bochs VBE
   modeset/page flip, пул VRAM-буферов, IPC-RPC с `kernel/drm_rpc.h`).
@@ -39,3 +42,7 @@ VBE/VirtIO, а также `gpu_driver_ops_t` vtable для DRM/KMS-операц�
 дополнительно использует общее shm-кольцо запросов/ответов
 (`kernel/drm_ring.h`) с приоритетами и батч-операциями
 `FB_INFO_BATCH`/`FLIP_BATCH`.
+
+## 8.5 Совместимость клиентов
+
+Клиентский SDK Meteorit использует DeltaMemObject для буферов окон и per-window очереди событий; см. `Documents/os/4.5-meteorit-clients.md`.

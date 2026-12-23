@@ -358,7 +358,20 @@ int delta_drv_block_read(unsigned drive, uint32_t lba, void *buffer);
 int delta_drv_block_write(unsigned drive, uint32_t lba, const void *buffer);
 int delta_drv_acpi_claim(const struct sys_acpi_state *state);
 int delta_drv_acpi_notify(unsigned event, uint32_t value0, uint32_t value1);
+int delta_drv_net_register(const char *name, const uint8_t *mac,
+                           unsigned mtu);
+int delta_drv_net_unregister(int slot);
+int delta_drv_net_tx_pop(int slot, void *buf, unsigned capacity);
+int delta_drv_net_rx_push(int slot, const void *data, unsigned len);
+int delta_drv_display_event(unsigned width, unsigned height, unsigned bpp);
+int delta_net_open(const char *name);
+int delta_net_stop(const char *name);
+int delta_net_send(const char *name, const void *data, unsigned len);
+int delta_net_recv(const char *name, void *buf, unsigned capacity);
 uint32_t delta_uptime_ms(void);
+uint32_t delta_perf_now_us(void);
+void delta_perf_record(unsigned stage, uint32_t duration_us, uint32_t bytes);
+void delta_perf_frame(uint32_t start_us);
 
 /* DRM/KMS (TODO 4.1.1). */
 int delta_drm_info(unsigned card, struct sys_drm_info *out);

@@ -1,4 +1,5 @@
 #include "syscall_internal.h"
+#include "meteorit_perf.h"
 
 int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid, int drv_id, struct syscall_regs *regs, uint64_t *ret_io)
 {
@@ -6,6 +7,21 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     (void)cur_pid; (void)drv_id; (void)regs;
     switch (nr) {
+    case SYS_METEORIT_PERF_RECORD:
+        if ((uint32_t)a1 >= METEORIT_PERF_OPS) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        meteorit_perf_record_duration((int)(uint32_t)a1, a2, a3);
+        ret = 0;
+        break;
+    case SYS_METEORIT_PERF_NOW:
+        ret = (uint32_t)meteorit_perf_now_us();
+        break;
+    case SYS_METEORIT_PERF_FRAME:
+        meteorit_perf_frame(a1);
+        ret = 0;
+        break;
     case SYS_DRM_INFO: {
         struct sys_drm_info *out = (struct sys_drm_info *)(uintptr_t)a2;
         if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
@@ -176,11 +192,6 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             break;
         }
         rc = drm_kms_flip(req.card, req.fb_id, req.flags);
-        /* Fence сигналится только после подтверждения завершения flip
-         * (реальная синхронизация драйвера, 8.3.5). */
-        if (rc == 0)
-            rc = drm_kms_sync(req.card,
-                              req.timeout_ms ? req.timeout_ms : 1000u);
         if (rc == 0) {
             (void)drm_fence_signal(fence, gen);
             if (drm_fence_wait(fence, gen,

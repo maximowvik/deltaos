@@ -25,6 +25,7 @@
 #define GPU_DRIVER_CAP_VBE           256u
 #define GPU_DRIVER_CAP_VIRTIO        512u
 #define GPU_DRIVER_CAP_ACCEL2D       1024u
+#define GPU_DRIVER_CAP_ACCEL3D       2048u
 #define GPU_DRIVER_CAP_ALL           (GPU_DRIVER_CAP_MODESET | \
                                       GPU_DRIVER_CAP_PAGE_FLIP | \
                                       GPU_DRIVER_CAP_MAP_FB | \
@@ -35,7 +36,8 @@
                                       GPU_DRIVER_CAP_MMIO | \
                                       GPU_DRIVER_CAP_VBE | \
                                       GPU_DRIVER_CAP_VIRTIO | \
-                                      GPU_DRIVER_CAP_ACCEL2D)
+                                      GPU_DRIVER_CAP_ACCEL2D | \
+                                      GPU_DRIVER_CAP_ACCEL3D)
 
 #define GPU_DRIVER_MIN_WIDTH         320u
 #define GPU_DRIVER_MIN_HEIGHT        200u
@@ -56,9 +58,25 @@
 #define GPU_VBE_INDEX_VIRT_WIDTH     6u
 #define GPU_VBE_INDEX_X_OFFSET       8u
 #define GPU_VBE_INDEX_Y_OFFSET       9u
+#define GPU_VBE_INDEX_VIDEO_MEMORY_64K 0x0Au /* QEMU/BGA: размер VRAM в 64K */
 #define GPU_VBE_INDEX_VBOX_VIDEO     0x0Au
+#define GPU_VBE_INDEX_FB_BASE_HI     0x0Bu
+#define GPU_VBE_INDEX_CFG            0x0Cu
 #define GPU_VBE_ENABLED              0x01u
+#define GPU_VBE_GETCAPS              0x02u
+#define GPU_VBE_8BIT_DAC             0x20u
 #define GPU_VBE_LFB_ENABLED          0x40u
+#define GPU_VBE_NOCLEARMEM           0x80u
+#define GPU_VBE_ID0                  0xB0C0u
+#define GPU_VBE_ID1                  0xB0C1u
+#define GPU_VBE_ID2                  0xB0C2u
+#define GPU_VBE_ID3                  0xB0C3u
+#define GPU_VBE_ID4                  0xB0C4u
+#define GPU_VBE_ID5                  0xB0C5u
+#define GPU_VBE_ID_VBOX_VIDEO        0xBE00u
+#define GPU_VBE_ID_HGSMI             0xBE01u
+#define GPU_VBE_ID_ANYX              0xBE02u
+#define GPU_VBE_ID_CFG               0xBE03u
 
 struct gpu_driver_ops;
 
@@ -86,6 +104,20 @@ typedef struct gpu_driver_ops {
                      uint32_t flags, uint32_t *id_out);
     int (*fb_destroy)(uint32_t id);
     int (*event_poll)(void *out);
+    /* Необязательные хуки ускорения (нулевой указатель = не поддержано).
+     * ABI 1 допускает их отсутствие у старых драйверов. */
+    int (*fill)(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                uint32_t argb);
+    int (*copy)(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy,
+                uint32_t w, uint32_t h);
+    int (*submit_3d)(uint32_t cmd, const void *data, uint32_t len);
+    /* 9.5.4: необязательные аппаратные плоскости/курсор/ожидание vblank.
+     * Нулевой указатель означает software fallback. */
+    int (*blit_locked)(uint32_t dx, uint32_t dy, const uint32_t *src,
+                       uint32_t w, uint32_t h);
+    int (*cursor_set)(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                      const uint32_t *argb);
+    int (*vblank_wait)(uint32_t timeout_ms);
 } gpu_driver_ops_t;
 
 static inline int gpu_driver_ops_valid(const gpu_driver_ops_t *ops)

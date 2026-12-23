@@ -17,4 +17,6 @@ programs/nano/vendor/nano/src/winio.c
 programs/common/meteorit_tui.c
 system/meteorit/src/dgl.c
 system/meteorit/src/meteorit.c
+system/meteorit/delta_mem.c
+system/meteorit/delta_mem_os.c
 system/meteorit/src/meteorit_client.c

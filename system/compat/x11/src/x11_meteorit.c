@@ -313,7 +313,7 @@ static void x_poll_events(Display *d)
 {
     MeteoritEvent ev;
     if (!d) return;
-    while (meteorit_poll_event(&ev)) {
+    while (meteorit_display_poll_event(d->md, &ev)) {
         XEvent xe;
         memset(&xe, 0, sizeof(xe));
         if (ev.type == METEORIT_EVENT_MOUSE_MOVE) {

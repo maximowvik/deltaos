@@ -594,6 +594,76 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         ret = acpi_external_notify((unsigned)a1, (uint32_t)a2,
                                    (uint32_t)a3) == 0 ? 0u : (uint32_t)-1;
         break;
+    case SYS_DRV_NET_REGISTER: {
+        char name[LINUXK_TYPE_NAME_MAX];
+        uint8_t mac[6];
+        if (drv_id <= 0 || !a1 ||
+            copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0 ||
+            !a2 || copy_from_user(mac, (uintptr_t)a2, sizeof(mac)) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)linuxk_netdev_external_register(
+            name, mac, (uint32_t)a3, cur_pid);
+        break;
+    }
+    case SYS_DRV_NET_UNREGISTER:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = linuxk_netdev_external_unregister((int)a1, cur_pid) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRV_NET_TX_POP: {
+        uint8_t tmp[LINUXK_NET_MAX_PACKET];
+        int n;
+        if (drv_id <= 0 || !a2 || a3 == 0 ||
+            a3 > LINUXK_NET_MAX_PACKET ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, (uint32_t)a3)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        n = linuxk_netdev_external_tx_pop((int)a1, cur_pid, tmp,
+                                          (uint32_t)a3);
+        if (n > 0 &&
+            copy_to_user((uintptr_t)a2, tmp, (uint32_t)n) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)n;
+        break;
+    }
+    case SYS_DRV_NET_RX_PUSH: {
+        uint8_t tmp[LINUXK_NET_MAX_PACKET];
+        if (drv_id <= 0 || !a2 || a3 == 0 ||
+            a3 > LINUXK_NET_MAX_PACKET ||
+            !is_user_ptr_valid((const void *)(uintptr_t)a2, (uint32_t)a3) ||
+            copy_from_user(tmp, (uintptr_t)a2, (uint32_t)a3) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = linuxk_netdev_external_rx_push((int)a1, cur_pid, tmp,
+                                             (uint32_t)a3) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRV_DISPLAY_EVENT: {
+        uint32_t w = (uint32_t)a1;
+        uint32_t h = (uint32_t)a2;
+        uint32_t bpp = (uint32_t)a3;
+        if (drv_id <= 0 || !usrdrv_is_display_pid(cur_pid) ||
+            w < 320u || w > 8192u || h < 200u || h > 4320u ||
+            (bpp != 0u && bpp != 32u)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        driver_event_emit("display", DRIVER_EVENT_DISPLAY_CHANGE,
+                          (w << 16) | (h & 0xFFFFu),
+                          bpp ? (int)bpp : 32);
+        ret = 0u;
+        break;
+    }
     default:
         return 0;
     }

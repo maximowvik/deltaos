@@ -241,6 +241,20 @@ static void th_apply_color(const char *name, uint32_t nlen, const char *v,
         dst = &t->taskbar_active_bg;
     else if (nlen == 19 && th_ncmp(name + 2, "taskbar-active-fg", 17) == 0)
         dst = &t->taskbar_active_fg;
+    else if (th_eq(name, nlen, "--start-bg"))
+        dst = &t->start_bg;
+    else if (th_eq(name, nlen, "--start-fg"))
+        dst = &t->start_fg;
+    else if (th_eq(name, nlen, "--start-hover-bg"))
+        dst = &t->start_hover_bg;
+    else if (th_eq(name, nlen, "--start-hover-fg"))
+        dst = &t->start_hover_fg;
+    else if (th_eq(name, nlen, "--start-border"))
+        dst = &t->start_border;
+    else if (th_eq(name, nlen, "--clock-bg"))
+        dst = &t->clock_bg;
+    else if (th_eq(name, nlen, "--clock-fg"))
+        dst = &t->clock_fg;
     if (dst) {
         *dst = rgb;
         (*applied)++;
@@ -293,6 +307,14 @@ static int th_apply_prop(const char *name, uint32_t nlen, const char *v,
         num = &t->taskbar_gap;
     else if (th_eq(name, nlen, "--taskbar-start-w"))
         num = &t->taskbar_start_w;
+    else if (th_eq(name, nlen, "--start-item-h"))
+        num = &t->start_item_h;
+    else if (th_eq(name, nlen, "--start-w"))
+        num = &t->start_w;
+    else if (th_eq(name, nlen, "--clock-font-size"))
+        num = &t->clock_font_px;
+    else if (th_eq(name, nlen, "--clock-w"))
+        num = &t->clock_w;
     if (!num || !th_uint(v, vlen, &n))
         return 0;
     if (n < 1u) n = 1u;

@@ -23,6 +23,11 @@ extern "C" {
 #define METEORIT_ERR_STALE_GEN (-2)
 #define METEORIT_ERR_TIMEOUT   (-3)
 #define METEORIT_ERR_DENIED    (-4)
+#define METEORIT_ERR_INVALID   (-5)
+#define METEORIT_ERR_BUSY      (-6)
+#define METEORIT_ERR_NO_RES    (-7)
+#define METEORIT_ERR_BUS       (-8)
+#define METEORIT_ERR_SERVER    (-9)
 
 /* Разрешение по умолчанию, если графический драйвер не инициализирован.
  * При инициализированном драйвере Meteorit автоматически берёт доступное
@@ -143,6 +148,21 @@ typedef struct MeteoritCompositorStats {
     uint32_t last_compose_area;
     uint32_t full_frame_fallbacks;
     uint32_t dropped_commits;
+    /* 9.1.2: расширенные счётчики (GET_STATS_EXT, страницы 0..2). */
+    uint32_t frames_presented;
+    uint32_t frames_dropped;
+    uint32_t commits;
+    uint32_t damage_rects;
+    uint32_t damage_area_px;
+    uint32_t pixels_cleared;
+    uint32_t pixels_blended;
+    uint32_t pixels_copied;
+    uint32_t bytes_copied_front_back;
+    uint32_t ipc_messages;
+    uint32_t ipc_roundtrips;
+    uint32_t flip_latency_us;
+    uint32_t fps_x100;
+    uint32_t frame_time_p95_us;
 } MeteoritCompositorStats;
 
 const char *meteorit_version(void);
@@ -174,6 +194,10 @@ int meteorit_window_present_rect(MeteoritWindow *window, unsigned frame,
                                  int x, int y, unsigned width, unsigned height);
 /* Запросить frame callback и узнать возраст текущего back-буфера. */
 int meteorit_window_request_frame(MeteoritWindow *window);
+/* Дождаться FRAME_DONE именно этого окна; событие копируется в out (если
+ * задан). Возвращает 0, METEORIT_ERR_TIMEOUT или отрицательный код ошибки. */
+int meteorit_window_wait_frame(MeteoritWindow *window, unsigned timeout_ms,
+                               MeteoritEvent *out);
 int meteorit_window_buffer_age(MeteoritWindow *window);
 /* Acquire-fence для следующего COMMIT (0 — уже signaled, CPU-клиент). */
 int meteorit_window_set_acquire_fence(MeteoritWindow *window, uint32_t fence_id);
@@ -200,8 +224,14 @@ void meteorit_gradient_rect(MeteoritContext *context, int x, int y,
 void meteorit_line(MeteoritContext *context, int x0, int y0,
                    int x1, int y1, uint32_t argb);
 
-/* Очередь событий клавиатуры/мыши (неблокирующий опрос). */
+/* Очередь событий клавиатуры/мыши (неблокирующий опрос).
+ * Для нескольких окон используйте meteorit_window_poll_event; старый
+ * meteorit_poll_event оставлен для совместимости и агрегирует окна
+ * первого зарегистрированного дисплея. */
 int meteorit_poll_event(MeteoritEvent *event);
+int meteorit_window_poll_event(MeteoritWindow *window, MeteoritEvent *event);
+int meteorit_display_poll_event(MeteoritDisplay *display,
+                                MeteoritEvent *event);
 
 #ifdef __cplusplus
 }

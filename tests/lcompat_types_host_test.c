@@ -631,6 +631,52 @@ static const linuxk_netdev_ops_t fn_ops = {
     fn_open, fn_stop, fn_xmit, fn_poll
 };
 
+static void check_netdev_external(void)
+{
+    const uint8_t mac[6] = { 0x02, 0x52, 0x54, 0x00, 0x12, 0x34 };
+    const uint8_t tx[4] = { 'p', 'i', 'n', 'g' };
+    const uint8_t rx[4] = { 'p', 'o', 'n', 'g' };
+    linuxk_netdev_info_t info;
+    linuxk_netdev_stats_t stats;
+    uint8_t buf[8];
+    int slot;
+
+    CHECK(linuxk_netdev_external_register("eth1", mac, 1500, 0) < 0,
+          "external netdev rejects invalid owner");
+    slot = linuxk_netdev_external_register("eth1", mac, 1500, 12345);
+    CHECK(slot >= 0, "external netdev register");
+    CHECK(linuxk_netdev_info("eth1", &info) == 1 &&
+          strcmp(info.name, "eth1") == 0 && info.up == 1 &&
+          info.mtu == 1500 && info.mac[0] == 0x02 &&
+          info.mac[5] == 0x34, "external netdev auto-open info");
+    CHECK(linuxk_netdev_send("eth1", tx, sizeof(tx)) == 0,
+          "external netdev send queues tx");
+    CHECK(linuxk_netdev_external_tx_pop(slot, 999, buf, sizeof(buf)) < 0,
+          "external netdev tx_pop rejects foreign owner");
+    memset(buf, 0, sizeof(buf));
+    CHECK(linuxk_netdev_external_tx_pop(slot, 12345, buf, sizeof(buf)) == 4 &&
+          memcmp(buf, tx, 4) == 0, "external netdev tx_pop returns packet");
+    CHECK(linuxk_netdev_external_tx_pop(slot, 12345, buf, sizeof(buf)) == 0,
+          "external netdev tx queue empty");
+    CHECK(linuxk_netdev_external_rx_push(slot, 12345, rx, sizeof(rx)) == 0,
+          "external netdev rx_push");
+    memset(buf, 0, sizeof(buf));
+    CHECK(linuxk_netdev_receive("eth1", buf, sizeof(buf)) == 4 &&
+          memcmp(buf, rx, 4) == 0, "external netdev rx into netdev");
+    CHECK(linuxk_netdev_stats("eth1", &stats) == 1 &&
+          stats.tx_packets == 1 && stats.rx_packets == 1,
+          "external netdev stats");
+    linuxk_netdev_external_cleanup_pid(12345);
+    CHECK(linuxk_netdev_info("eth1", &info) == 0,
+          "external netdev cleanup on process exit");
+    slot = linuxk_netdev_external_register("eth1", mac, 1500, 12345);
+    CHECK(slot >= 0, "external netdev register after cleanup");
+    CHECK(linuxk_netdev_external_unregister(slot, 12345) == 0,
+          "external netdev can be removed");
+    CHECK(linuxk_netdev_info("eth1", &info) == 0,
+          "external netdev removed after unregister");
+}
+
 static void check_netdev(void)
 {
     fake_net_t fake;
@@ -735,6 +781,7 @@ int main(void)
     check_drm();
     check_drm_ext();
     check_alsa();
+    check_netdev_external();
     check_netdev();
 
     if (failures) {

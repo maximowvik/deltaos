@@ -32,6 +32,10 @@ typedef struct dgl_stats {
     unsigned frame_ms;
     unsigned last_frame_us;
     unsigned long long raster_cycles;
+    /* 9.5.2: учёт памяти контекста/текстур/depth. */
+    unsigned texture_bytes;
+    unsigned depth_bytes;
+    unsigned context_bytes;
 } dgl_stats_t;
 
 DGLContext *dglCreateContext(int width, int height, int depth_bits,

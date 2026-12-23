@@ -9,7 +9,7 @@
  * (пункт 2.3.2). Каждый пакет: driver_manifest.json, <name>.drv (ELF64) и
  * необязательные *.conf / вспомогательные файлы. */
 
-#define DRIVERPKG_MAX        24u
+#define DRIVERPKG_MAX        64u
 #define DRIVERPKG_PATH_MAX   64u
 
 typedef struct driverpkg_info {

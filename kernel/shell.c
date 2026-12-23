@@ -285,6 +285,7 @@ static void shell_help(void) {
     dbg_print("  dmesg           - Print full boot/kernel/program log\n");
     dbg_print("  /system/bin/delta-driver.elf [list|info|load|unload|autoload|set-resolution] - manage drivers\n");
     dbg_print("  set-resolution WxH [bpp] - change screen resolution through DRM driver\n");
+    dbg_print("  drmperf         - Print Meteorit performance report to COM1\n");
     dbg_print("  power off|reboot|sleep - Power management\n");
     dbg_print("  clear           - Clear the screen\n");
     dbg_print("  help            - Show this help\n");
@@ -1622,6 +1623,10 @@ static void shell_execute(const char* cmd) {
     } else if (cmd[0] == 'd' && cmd[1] == 'a' && cmd[2] == 't' && cmd[3] == 'e' &&
                (cmd[4] == ' ' || cmd[4] == '\t')) {
         shell_date(cmd + 5);
+    } else if (str_eq(cmd, "drmperf")) {
+        meteorit_perf_report();
+        out("DRMPERF: Meteorit baseline report written to COM1\n",
+            VGA_LIGHTCYAN);
     } else if (str_eq(cmd, "power off")) {
         out("Powering off...\n", VGA_YELLOW);
         kernel_poweroff();

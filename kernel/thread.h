@@ -13,7 +13,7 @@
  * (SYS_TLS_GET/SYS_TLS_SET, pthread_getspecific/setspecific).
  */
 
-#define THREAD_MAX         32
+#define THREAD_MAX         64
 #define THREAD_NAME_MAX    32
 #define THREAD_TLS_SLOTS   16
 #define THREAD_STACK_PAGES 8u

@@ -49,6 +49,22 @@ uint32_t dmem_generation(const delta_mem_manager_t *m)
     return m ? m->generation : 0u;
 }
 
+uint32_t dmem_owner_bytes(const delta_mem_manager_t *m, int32_t pid)
+{
+    uint32_t i, total = 0u;
+    if (!m || pid <= 0)
+        return 0u;
+    for (i = 0; i < DMEM_MAX_OBJECTS; i++) {
+        const delta_mem_t *o = &m->objects[i];
+        if (o->used && o->owner_pid == pid) {
+            if (o->size > 0xFFFFFFFFu - total)
+                return 0xFFFFFFFFu;
+            total += o->size;
+        }
+    }
+    return total;
+}
+
 void dmem_advance_generation(delta_mem_manager_t *m)
 {
     uint32_t i;
@@ -112,6 +128,14 @@ int dmem_create(delta_mem_manager_t *m, int32_t owner_pid,
     }
     if (!o)
         return DMEM_ERR_NO_RES;
+    {
+        uint32_t pitch = dmem_align_pitch(width, 32u, 256u);
+        uint32_t size = dmem_size_for(width, height, pitch);
+        uint32_t used = dmem_owner_bytes(m, owner_pid);
+        if (size > DMEM_MAX_BYTES_PER_PROC ||
+            used > DMEM_MAX_BYTES_PER_PROC - size)
+            return DMEM_ERR_NO_RES;
+    }
     dmem_zero(o, (uint32_t)sizeof(*o));
     o->used = 1;
     o->mem_id = m->next_mem_id++;
@@ -261,7 +285,7 @@ int dmem_set_format(delta_mem_manager_t *m, uint32_t mem_id, uint32_t format,
         return DMEM_ERR_INVALID;
     if (pitch == 0u)
         pitch = dmem_align_pitch(o->width, 32u, 256u);
-    if (pitch < o->width * 4u || (pitch & 3u) != 0u)
+    if (pitch < o->width * 4u || (pitch & 255u) != 0u)
         return DMEM_ERR_ALIGN;
     o->format = format;
     o->pitch = pitch;

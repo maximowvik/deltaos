@@ -60,10 +60,26 @@ typedef struct lx_net_slot {
     linuxk_netdev_stats_t stats;
 } lx_net_slot_t;
 
+#define LX_NET_EXT_QUEUE 2u
+typedef struct lx_ext_net_slot {
+    int used;
+    int owner_pid;
+    char name[LINUXK_TYPE_NAME_MAX];
+    uint8_t mac[6];
+    uint32_t mtu;
+    uint32_t tx_head, tx_tail, tx_count;
+    uint32_t rx_head, rx_tail, rx_count;
+    uint16_t tx_len[LX_NET_EXT_QUEUE];
+    uint16_t rx_len[LX_NET_EXT_QUEUE];
+    uint8_t tx_data[LX_NET_EXT_QUEUE][LINUXK_NET_MAX_PACKET];
+    uint8_t rx_data[LX_NET_EXT_QUEUE][LINUXK_NET_MAX_PACKET];
+} lx_ext_net_slot_t;
+
 static lx_input_slot_t g_inputs[LINUXK_TYPE_MAX];
 static lx_drm_slot_t g_drm[LINUXK_TYPE_MAX];
 static lx_alsa_slot_t g_alsa[LINUXK_TYPE_MAX];
 static lx_net_slot_t g_nets[LINUXK_TYPE_MAX];
+static lx_ext_net_slot_t g_ext_nets[LINUXK_NET_EXT_MAX];
 static int g_types_ready;
 
 static unsigned lx_strlen(const char *s)
@@ -810,6 +826,197 @@ int linuxk_netdev_get(unsigned index, linuxk_netdev_info_t *info,
     return 0;
 }
 
+/* --- Внешний сетевой мост ----------------------------------------------- */
+
+static lx_ext_net_slot_t *lx_ext_net_find(int slot, int owner_pid)
+{
+    if (slot < 0 || slot >= (int)LINUXK_NET_EXT_MAX)
+        return NULL;
+    if (!g_ext_nets[slot].used || g_ext_nets[slot].owner_pid != owner_pid)
+        return NULL;
+    return &g_ext_nets[slot];
+}
+
+static void lx_ext_net_reset_queues(lx_ext_net_slot_t *slot)
+{
+    if (!slot)
+        return;
+    slot->tx_head = slot->tx_tail = slot->tx_count = 0;
+    slot->rx_head = slot->rx_tail = slot->rx_count = 0;
+}
+
+static int lx_ext_net_open(void *ctx)
+{
+    lx_ext_net_slot_t *slot = (lx_ext_net_slot_t *)ctx;
+    if (!slot)
+        return -1;
+    lx_ext_net_reset_queues(slot);
+    return 0;
+}
+
+static void lx_ext_net_stop(void *ctx)
+{
+    lx_ext_net_reset_queues((lx_ext_net_slot_t *)ctx);
+}
+
+static int lx_ext_net_xmit(void *ctx, const void *data, uint32_t len)
+{
+    lx_ext_net_slot_t *slot = (lx_ext_net_slot_t *)ctx;
+    uint32_t i;
+    uint32_t q;
+
+    if (!slot || !data || len == 0 || len > LINUXK_NET_MAX_PACKET ||
+        slot->tx_count >= LX_NET_EXT_QUEUE)
+        return -1;
+    q = slot->tx_tail;
+    for (i = 0; i < len; i++)
+        slot->tx_data[q][i] = ((const uint8_t *)data)[i];
+    slot->tx_len[q] = (uint16_t)len;
+    slot->tx_tail = (slot->tx_tail + 1u) % LX_NET_EXT_QUEUE;
+    slot->tx_count++;
+    return 0;
+}
+
+static int lx_ext_net_poll(void *ctx, void *buf, uint32_t capacity)
+{
+    lx_ext_net_slot_t *slot = (lx_ext_net_slot_t *)ctx;
+    uint32_t i;
+    uint32_t q;
+    uint32_t len;
+
+    if (!slot || (!buf && capacity))
+        return -1;
+    if (slot->rx_count == 0)
+        return 0;
+    q = slot->rx_head;
+    len = slot->rx_len[q];
+    if (capacity < len)
+        return -1;
+    for (i = 0; i < len; i++)
+        ((uint8_t *)buf)[i] = slot->rx_data[q][i];
+    slot->rx_head = (slot->rx_head + 1u) % LX_NET_EXT_QUEUE;
+    slot->rx_count--;
+    return (int)len;
+}
+
+static const linuxk_netdev_ops_t g_ext_net_ops = {
+    lx_ext_net_open,
+    lx_ext_net_stop,
+    lx_ext_net_xmit,
+    lx_ext_net_poll
+};
+
+int linuxk_netdev_external_register(const char *name, const uint8_t mac[6],
+                                    uint32_t mtu, int owner_pid)
+{
+    lx_ext_net_slot_t *slot;
+    linuxk_netdev_desc_t desc;
+    unsigned i, j;
+
+    if (!g_types_ready || !name || !mac || owner_pid <= 0 ||
+        !lx_name_ok(name) || lx_net_find(name))
+        return -1;
+    for (i = 0; i < LINUXK_NET_EXT_MAX; i++) {
+        if (!g_ext_nets[i].used)
+            break;
+    }
+    if (i == LINUXK_NET_EXT_MAX)
+        return -1;
+    slot = &g_ext_nets[i];
+    lx_zero(slot, sizeof(*slot));
+    slot->used = 1;
+    slot->owner_pid = owner_pid;
+    lx_copy(slot->name, sizeof(slot->name), name);
+    for (j = 0; j < 6u; j++)
+        slot->mac[j] = mac[j];
+    slot->mtu = mtu ? mtu : 1500u;
+
+    desc.name = slot->name;
+    desc.mac = slot->mac;
+    desc.mtu = slot->mtu;
+    desc.ops = &g_ext_net_ops;
+    desc.ctx = slot;
+    if (linuxk_netdev_register(&desc) < 0) {
+        lx_zero(slot, sizeof(*slot));
+        return -1;
+    }
+    /* Аппаратный драйвер зарегистрировал готовый интерфейс: поднимаем
+     * netdev сразу, чтобы сетевой стек/программы могли работать с ним. */
+    if (linuxk_netdev_open(slot->name) < 0) {
+        (void)linuxk_netdev_unregister(slot->name);
+        lx_zero(slot, sizeof(*slot));
+        return -1;
+    }
+    return (int)i;
+}
+
+int linuxk_netdev_external_unregister(int slot_id, int owner_pid)
+{
+    lx_ext_net_slot_t *slot = lx_ext_net_find(slot_id, owner_pid);
+    lx_net_slot_t *net;
+
+    if (!slot)
+        return -1;
+    net = lx_net_find(slot->name);
+    if (net) {
+        if (net->up)
+            (void)linuxk_netdev_stop(slot->name);
+        (void)linuxk_netdev_unregister(slot->name);
+    }
+    lx_zero(slot, sizeof(*slot));
+    return 0;
+}
+
+int linuxk_netdev_external_tx_pop(int slot_id, int owner_pid,
+                                  void *buf, uint32_t capacity)
+{
+    lx_ext_net_slot_t *slot = lx_ext_net_find(slot_id, owner_pid);
+    uint32_t q, len, i;
+
+    if (!slot || !buf)
+        return -1;
+    if (slot->tx_count == 0)
+        return 0;
+    q = slot->tx_head;
+    len = slot->tx_len[q];
+    if (capacity < len)
+        return -1;
+    for (i = 0; i < len; i++)
+        ((uint8_t *)buf)[i] = slot->tx_data[q][i];
+    slot->tx_head = (slot->tx_head + 1u) % LX_NET_EXT_QUEUE;
+    slot->tx_count--;
+    return (int)len;
+}
+
+int linuxk_netdev_external_rx_push(int slot_id, int owner_pid,
+                                   const void *data, uint32_t len)
+{
+    lx_ext_net_slot_t *slot = lx_ext_net_find(slot_id, owner_pid);
+    uint32_t q, i;
+
+    if (!slot || !data || len == 0 || len > LINUXK_NET_MAX_PACKET ||
+        slot->rx_count >= LX_NET_EXT_QUEUE)
+        return -1;
+    q = slot->rx_tail;
+    for (i = 0; i < len; i++)
+        slot->rx_data[q][i] = ((const uint8_t *)data)[i];
+    slot->rx_len[q] = (uint16_t)len;
+    slot->rx_tail = (slot->rx_tail + 1u) % LX_NET_EXT_QUEUE;
+    slot->rx_count++;
+    return 0;
+}
+
+void linuxk_netdev_external_cleanup_pid(int owner_pid)
+{
+    unsigned i;
+    if (owner_pid <= 0)
+        return;
+    for (i = 0; i < LINUXK_NET_EXT_MAX; i++) {
+        if (g_ext_nets[i].used && g_ext_nets[i].owner_pid == owner_pid)
+            (void)linuxk_netdev_external_unregister((int)i, owner_pid);
+    }
+}
+
 /* --- Встроенные виртуальные драйверы ----------------------------------- */
 
 static int lx_snd_open(void *ctx, int flags)
@@ -936,6 +1143,7 @@ void lcompat_types_init(void)
     lx_zero(g_drm, sizeof(g_drm));
     lx_zero(g_alsa, sizeof(g_alsa));
     lx_zero(g_nets, sizeof(g_nets));
+    lx_zero(g_ext_nets, sizeof(g_ext_nets));
     g_lo_len = 0;
     g_types_ready = 1;
 

@@ -947,6 +947,60 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
         break;
     }
+    case SYS_NET_OPEN: {
+        char name[LINUXK_TYPE_NAME_MAX];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = linuxk_netdev_open(name) == 0 ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_NET_STOP: {
+        char name[LINUXK_TYPE_NAME_MAX];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = linuxk_netdev_stop(name) == 0 ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_NET_SEND: {
+        char name[LINUXK_TYPE_NAME_MAX];
+        uint8_t tmp[LINUXK_NET_MAX_PACKET];
+        if (!a2 || a3 == 0 || a3 > LINUXK_NET_MAX_PACKET ||
+            !is_user_ptr_valid((const void *)(uintptr_t)a2, (uint32_t)a3) ||
+            copy_from_user(tmp, (uintptr_t)a2, (uint32_t)a3) != 0 ||
+            copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = linuxk_netdev_send(name, tmp, (uint32_t)a3) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_NET_RECV: {
+        char name[LINUXK_TYPE_NAME_MAX];
+        uint8_t tmp[LINUXK_NET_MAX_PACKET];
+        uint32_t cap = (uint32_t)a3;
+        int n;
+        if (!a2 || cap == 0 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2, cap) ||
+            copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (cap > LINUXK_NET_MAX_PACKET)
+            cap = LINUXK_NET_MAX_PACKET;
+        n = linuxk_netdev_receive(name, tmp, cap);
+        if (n > 0 &&
+            copy_to_user((uintptr_t)a2, tmp, (uint32_t)n) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)n;
+        break;
+    }
     default:
         return 0;
     }

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "system/meteorit/src/meteorit_client.h"
+#include "system/meteorit/include/meteorit/meteorit.h"
 
 static int fails;
 static void check(int ok, const char *what)
@@ -42,6 +43,11 @@ int main(void)
     uint32_t args[6] = {10u, 20u, 30u, 40u, 50u, 60u};
     unsigned len;
 
+    check(METEORIT_ERR_STALE_GEN == -2 && METEORIT_ERR_TIMEOUT == -3 &&
+          METEORIT_ERR_DENIED == -4 && METEORIT_ERR_INVALID == -5 &&
+          METEORIT_ERR_BUSY == -6 && METEORIT_ERR_NO_RES == -7 &&
+          METEORIT_ERR_BUS == -8 && METEORIT_ERR_SERVER == -9,
+          "explicit public error codes");
     memset(&req, 0, sizeof(req));
     check(mcl_make_request(&req, MCL_OP_ATTACH_MEM, 42, 7u, args) == 0,
           "make request");
@@ -164,6 +170,7 @@ int main(void)
     buf[0] ^= 0xFFu;
     check(mcl_decode(buf, len, &dec) != 0, "bad magic rejected");
 
+    check(MCL_OP_GET_STATS_EXT == 23u, "extended stats opcode stable");
     if (fails) {
         printf("METEORIT SDK TEST: FAIL (%d)\n", fails);
         return 1;

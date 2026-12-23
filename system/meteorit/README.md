@@ -150,3 +150,14 @@ freestanding ОС без libc/POSIX/pthread/dlopen и без LLVM, тогда к
   `MBUS_MSG_COMPUTE_SUBMIT/DONE` и control-plane `org.deltaos.Compute`
   (`Submit`, `WaitFence`, `GetInfo`).
 - Host-тест: `make test-meteorit-compute`.
+
+## 8.5 Контракт клиента
+
+- События привязаны к окну: `meteorit_window_poll_event(win, &ev)` и
+  `meteorit_window_wait_frame(win, timeout_ms, &ev)`; `meteorit_display_poll_event`
+  и старый `meteorit_poll_event` оставлены для одного окна/совместимости.
+- Буферы окон создаются через `DeltaMemObject` (`dmem_os_create`), но при
+  передаче в `meteoritd` пока используется переходный `mem_id`/shm-id.
+- Публичные ошибки: `METEORIT_ERR_STALE_GEN/TIMEOUT/DENIED/INVALID/BUSY/NO_RES/BUS/SERVER`.
+- TUI: `meteorit_tui_put_utf8`, UTF-8/кириллица, per-window события, resize
+  без пересоздания окна. `glcube` рисует в поверхность окна напрямую.

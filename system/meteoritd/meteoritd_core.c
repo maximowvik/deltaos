@@ -4,6 +4,13 @@
 #include "meteoritd.h"
 #include "meteoritd_font5x12.h"
 #include "meteorit/accel.h"
+#ifndef METEORITD_HOST_TEST
+#include "kernel/meteorit_perf.h"
+extern uint32_t delta_perf_now_us(void);
+extern void delta_perf_record(unsigned stage, uint32_t duration_us,
+                              uint32_t bytes);
+#define MD_PERF_DEFINED 1
+#endif
 
 void md_zero(void *dst, uint32_t n)
 {
@@ -13,6 +20,7 @@ void md_zero(void *dst, uint32_t n)
 }
 
 static void md_copy_str(char *dst, uint32_t cap, const char *src);
+static int md_rect_contains(const md_rect_t *r, int32_t x, int32_t y);
 
 void md_theme_init(md_theme_t *t)
 {
@@ -62,6 +70,17 @@ void md_theme_init(md_theme_t *t)
     t->taskbar_pad = 8u;
     t->taskbar_gap = 4u;
     t->taskbar_start_w = 76u;
+    t->start_bg = 0x00C0C0C0u;
+    t->start_fg = 0x00000000u;
+    t->start_hover_bg = 0x00000080u;
+    t->start_hover_fg = 0x00FFFFFFu;
+    t->start_border = 0x00000000u;
+    t->start_item_h = 28u;
+    t->start_w = 220u;
+    t->clock_bg = 0x00C0C0C0u;
+    t->clock_fg = 0x00000000u;
+    t->clock_font_px = 12u;
+    t->clock_w = 132u;
     md_copy_str(t->font_family, (uint32_t)sizeof(t->font_family),
                 "OpenSans-Regular.ttf");
 }
@@ -100,6 +119,104 @@ void md_set_taskbar_text(md_compositor_t *c, const char *text)
         r.h = c->theme.taskbar_h;
         md_damage_add(c, r);
     }
+}
+
+void md_set_taskbar_clock(md_compositor_t *c, const char *text)
+{
+    if (!c)
+        return;
+    md_copy_str(c->taskbar_clock, (uint32_t)sizeof(c->taskbar_clock),
+                text ? text : "");
+    if (c->shell_ui && c->width && c->height && c->theme.taskbar_h) {
+        md_rect_t r;
+        r.x = 0;
+        r.y = (int32_t)(c->height - c->theme.taskbar_h);
+        r.w = c->width;
+        r.h = c->theme.taskbar_h;
+        md_damage_add(c, r);
+    }
+}
+
+void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
+                             uint32_t count)
+{
+    uint32_t i;
+    if (!c)
+        return;
+    if (count > MD_START_MENU_MAX)
+        count = MD_START_MENU_MAX;
+    md_zero(c->start_menu_items, (uint32_t)sizeof(c->start_menu_items));
+    c->start_menu_count = 0u;
+    for (i = 0u; i < count; i++) {
+        if (!items || !items[i] || !items[i][0])
+            continue;
+        md_copy_str(c->start_menu_items[c->start_menu_count],
+                    MD_START_MENU_ITEM_MAX, items[i]);
+        c->start_menu_count++;
+    }
+    if (c->start_menu_count == 0u)
+        c->start_menu_open = 0;
+    c->damage_full = 1;
+    c->damage_serial++;
+}
+
+void md_set_start_menu_open(md_compositor_t *c, int open)
+{
+    if (!c)
+        return;
+    c->start_menu_open = open ? 1 : 0;
+    c->start_menu_hover = -1;
+    c->damage_full = 1;
+    c->damage_serial++;
+}
+
+int md_start_menu_open(const md_compositor_t *c)
+{
+    return c && c->start_menu_open;
+}
+
+int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out)
+{
+    uint32_t item_h, h, w;
+    int32_t y;
+    if (!c || !out || !c->start_menu_open || !c->start_menu_count ||
+        !c->theme.taskbar_h || !c->width || !c->height)
+        return 0;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+    w = c->theme.start_w ? c->theme.start_w : 220u;
+    if (w > c->width)
+        w = c->width;
+    h = c->start_menu_count * item_h + 8u;
+    y = (int32_t)c->height - (int32_t)c->theme.taskbar_h - (int32_t)h;
+    if (y < 0)
+        y = 0;
+    out->x = 2;
+    out->y = y;
+    out->w = w;
+    out->h = h;
+    return 1;
+}
+
+int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                      uint32_t *index_out)
+{
+    md_rect_t r;
+    uint32_t item_h, idx;
+    int32_t rel_y;
+    if (index_out)
+        *index_out = 0u;
+    if (!md_start_menu_rect(c, &r) || !md_rect_contains(&r, x, y))
+        return 0;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+    rel_y = y - (r.y + 4);
+    if (rel_y < 0)
+        return 0;
+    idx = (uint32_t)rel_y / item_h;
+    if (idx >= c->start_menu_count)
+        return 0;
+    if (index_out)
+        *index_out = idx;
+    return 1;
 }
 
 void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,
@@ -1284,6 +1401,18 @@ static int md_taskbar_start_rect(const md_compositor_t *c, md_rect_t *out)
     return 1;
 }
 
+static int32_t md_taskbar_tray_w(const md_compositor_t *c)
+{
+    int32_t w = 8;
+    if (!c)
+        return w;
+    if (c->taskbar_text[0])
+        w += 170;
+    if (c->taskbar_clock[0])
+        w += (int32_t)(c->theme.clock_w ? c->theme.clock_w : 132u);
+    return w;
+}
+
 static int md_taskbar_item_rect(const md_compositor_t *c, uint32_t id,
                                 md_rect_t *out)
 {
@@ -1308,7 +1437,7 @@ static int md_taskbar_item_rect(const md_compositor_t *c, uint32_t id,
         return 0;
     gap = (int32_t)(c->theme.taskbar_gap ? c->theme.taskbar_gap : 4u);
     start_w = sr.x + (int32_t)sr.w + gap;
-    tray_w = c->taskbar_text[0] ? 170 : 8;
+    tray_w = md_taskbar_tray_w(c);
     avail = (int32_t)c->width - start_w - tray_w;
     if (avail < 56)
         avail = 56;
@@ -1494,6 +1623,9 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
     md_surface_t *s = md_surface_find(c, id);
     uint32_t i;
     int first_frame;
+#ifdef MD_PERF_DEFINED
+    uint32_t perf_t0 = delta_perf_now_us();
+#endif
 
     if (!c || !s)
         return MD_ERR_NOT_FOUND;
@@ -1509,12 +1641,14 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
     if (acquire_fence_id != 0u &&
         !md_fence_signaled(c, acquire_fence_id)) {
         c->dropped_commits++;
+        c->frames_dropped++;
         return MD_ERR_BUSY;
     }
     if (s->pending_count >= MD_MAX_PENDING) {
         /* Детерминированный backpressure: новый кадр не принимается,
          * пока очередь pending не освободится через compose. */
         c->dropped_commits++;
+        c->frames_dropped++;
         return MD_ERR_QUEUE_FULL;
     }
     {
@@ -1528,6 +1662,7 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
         s->buffers[buffer_index].in_use++;
         s->last_commit_seq = commit_seq;
         s->acquire_fence_id = acquire_fence_id;
+        c->commits++;
 
         first_frame = (s->display_seq == 0u);
         {
@@ -1559,7 +1694,16 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
                 s->pending_damage[slot][0] = full;
             }
         }
+        c->damage_rects += s->pending_damage_count[slot];
+        for (i = 0; i < s->pending_damage_count[slot]; i++)
+            c->damage_area_px +=
+                s->pending_damage[slot][i].w * s->pending_damage[slot][i].h;
     }
+#ifdef MD_PERF_DEFINED
+    delta_perf_record(METEORIT_PERF_SERVER_COMMIT,
+                      delta_perf_now_us() - perf_t0,
+                      (uint32_t)(damage_count * sizeof(md_rect_t)));
+#endif
     return MD_OK;
 }
 
@@ -1589,6 +1733,47 @@ int md_frame_done(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
 uint32_t md_dropped_commits(const md_compositor_t *c)
 {
     return c ? c->dropped_commits : 0u;
+}
+
+void md_note_frame_time(md_compositor_t *c, uint32_t us)
+{
+    uint32_t n, i;
+    if (!c)
+        return;
+    c->frame_time_last_us = us;
+    c->frame_times[c->frame_time_pos] = us;
+    c->frame_time_pos = (c->frame_time_pos + 1u) % 32u;
+    if (c->frame_time_count < 32u)
+        c->frame_time_count++;
+    n = c->frame_time_count;
+    if (n) {
+        uint32_t tmp[32];
+        for (i = 0; i < n; i++)
+            tmp[i] = c->frame_times[i];
+        for (i = 1; i < n; i++) {
+            uint32_t v = tmp[i], j = i;
+            while (j > 0u && tmp[j - 1u] > v) {
+                tmp[j] = tmp[j - 1u];
+                j--;
+            }
+            tmp[j] = v;
+        }
+        c->frame_time_p95_us = tmp[(n * 95u + 99u) / 100u - 1u];
+        if (c->frame_time_last_us)
+            c->fps_x100 = (100000000u / c->frame_time_last_us);
+    }
+}
+
+void md_note_flip_latency(md_compositor_t *c, uint32_t us)
+{
+    if (c)
+        c->flip_latency_us = us;
+}
+
+void md_note_present(md_compositor_t *c)
+{
+    if (c)
+        c->frames_presented++;
 }
 
 uint32_t md_dropped_events(const md_compositor_t *c)
@@ -1707,8 +1892,10 @@ static uint32_t md_blend(uint32_t dst, uint32_t src)
     r = ((src >> 16) & 0xFFu) * a + dr * (255u - a);
     g = ((src >> 8) & 0xFFu) * a + dg * (255u - a);
     b = (src & 0xFFu) * a + db * (255u - a);
-    return 0xFF000000u | ((r / 255u) << 16) | ((g / 255u) << 8) |
-           (b / 255u);
+    return 0xFF000000u |
+           (meteorit_accel_div255(r) << 16) |
+           (meteorit_accel_div255(g) << 8) |
+           meteorit_accel_div255(b);
 }
 
 static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
@@ -1740,6 +1927,7 @@ static void md_fill_clip(md_compositor_t *c, md_rect_t r, uint32_t color,
     if ((uint32_t)out.y + out.h > c->height)
         out.h = c->height - (uint32_t)out.y;
     raw = meteorit_accel_pack(color, c->format == MD_FMT_BGR ? 1u : 0u);
+    c->pixels_cleared += out.w * out.h;
     for (y = out.y; y < out.y + (int32_t)out.h; y++) {
         uint32_t *dst = (uint32_t *)
             ((uint8_t *)c->fb + (uint64_t)(uint32_t)y * c->pitch) + out.x;
@@ -2108,7 +2296,7 @@ static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
 {
     md_rect_t bar, start, item;
     uint32_t i;
-    int32_t tray_w = c->taskbar_text[0] ? 170 : 8;
+    int32_t tray_w = md_taskbar_tray_w(c);
     if (!c || !c->shell_ui || !c->width || !c->height ||
         !c->theme.taskbar_h || !md_taskbar_start_rect(c, &start))
         return;
@@ -2147,16 +2335,89 @@ static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
                           s->icon, c->theme.taskbar_font_px,
                           c->theme.taskbar_pad);
     }
-    if (c->taskbar_text[0]) {
-        uint32_t fpx = c->theme.taskbar_font_px ?
-                       c->theme.taskbar_font_px : 12u;
-        int32_t tw = md_text_width_px(c, c->taskbar_text, fpx);
-        int32_t x = (int32_t)c->width - tray_w + (tray_w - tw) / 2;
-        int32_t y = bar.y + ((int32_t)c->theme.taskbar_h -
-                             md_font_h_px(c, fpx)) / 2;
-        if (x < 66) x = 66;
-        md_draw_text_clip_px(c, x, y, c->taskbar_text, c->theme.taskbar_fg,
-                             clip, (int32_t)c->width - x - 4, fpx);
+    {
+        int32_t clock_w = c->taskbar_clock[0] ?
+            (int32_t)(c->theme.clock_w ? c->theme.clock_w : 132u) : 0;
+        int32_t tray_right = (int32_t)c->width - clock_w;
+        if (c->taskbar_text[0]) {
+            uint32_t fpx = c->theme.taskbar_font_px ?
+                           c->theme.taskbar_font_px : 12u;
+            int32_t text_w = 170;
+            int32_t tw = md_text_width_px(c, c->taskbar_text, fpx);
+            int32_t x = tray_right - text_w + (text_w - tw) / 2;
+            int32_t y = bar.y + ((int32_t)c->theme.taskbar_h -
+                                 md_font_h_px(c, fpx)) / 2;
+            if (x < 66) x = 66;
+            md_draw_text_clip_px(c, x, y, c->taskbar_text, c->theme.taskbar_fg,
+                                 clip, tray_right - x - 4, fpx);
+        }
+        if (c->taskbar_clock[0] && clock_w > 0) {
+            md_rect_t cr;
+            uint32_t fpx = c->theme.clock_font_px ?
+                           c->theme.clock_font_px : 12u;
+            int32_t tw = md_text_width_px(c, c->taskbar_clock, fpx);
+            int32_t x, y;
+            cr.x = tray_right;
+            cr.y = bar.y;
+            cr.w = (uint32_t)clock_w;
+            cr.h = c->theme.taskbar_h;
+            md_fill_clip(c, cr, c->theme.clock_bg, clip);
+            md_fill_clip(c, (md_rect_t){cr.x, cr.y, 1, cr.h},
+                         c->theme.window_shadow, clip);
+            x = cr.x + ((int32_t)cr.w - tw) / 2;
+            if (x < cr.x + 2) x = cr.x + 2;
+            y = bar.y + ((int32_t)c->theme.taskbar_h -
+                         md_font_h_px(c, fpx)) / 2;
+            md_draw_text_clip_px(c, x, y, c->taskbar_clock,
+                                 c->theme.clock_fg, clip,
+                                 (int32_t)cr.w - 4, fpx);
+        }
+    }
+}
+
+static int md_format_fast_compatible(uint32_t src_fmt, uint32_t dst_fmt)
+{
+    return (src_fmt == MD_FMT_RGB && dst_fmt != MD_FMT_BGR) ||
+           (src_fmt == MD_FMT_BGR && dst_fmt == MD_FMT_BGR);
+}
+
+/* 9.2.2: специализированный blit масштабированной поверхности с
+ * nearest-neighbor через фиксированную точку 16.16 (без делений в цикле). */
+static void md_draw_surface_scale(md_compositor_t *c, const md_surface_t *s,
+                                  const md_buffer_t *b, md_rect_t sr)
+{
+    int32_t x0 = sr.x, y0 = sr.y;
+    int32_t x1 = sr.x + (int32_t)sr.w;
+    int32_t y1 = sr.y + (int32_t)sr.h;
+    uint32_t lx0 = (uint32_t)(x0 - s->x);
+    uint32_t ly0 = (uint32_t)(y0 - s->y);
+    uint64_t step_x = ((uint64_t)b->width << 16) / s->width;
+    uint64_t step_y = ((uint64_t)b->height << 16) / s->height;
+    uint64_t acc_y = (uint64_t)ly0 * step_y;
+    int32_t y;
+    if (!step_x) step_x = 1u;
+    if (!step_y) step_y = 1u;
+    for (y = y0; y < y1; y++, acc_y += step_y) {
+        uint32_t sy = (uint32_t)(acc_y >> 16);
+        uint64_t acc_x = (uint64_t)lx0 * step_x;
+        int32_t x;
+        if (sy >= b->height) sy = b->height - 1u;
+        for (x = x0; x < x1; x++, acc_x += step_x) {
+            uint32_t sx = (uint32_t)(acc_x >> 16);
+            uint32_t src, dst, out;
+            if (sx >= b->width) sx = b->width - 1u;
+            src = md_fb_read(b, sx, sy);
+            if (b->format != MD_FMT_ARGB || ((src >> 24) & 0xFFu) == 0u)
+                src |= 0xFF000000u;
+            if (b->format == MD_FMT_ARGB && ((src >> 24) & 0xFFu) != 255u) {
+                dst = md_fb_read_out(c->fb, c->pitch, c->format, x, y);
+                c->pixels_blended++;
+                out = md_blend(dst, src);
+            } else {
+                out = src;
+            }
+            md_fb_write(c->fb, c->pitch, c->format, x, y, out);
+        }
     }
 }
 
@@ -2179,13 +2440,37 @@ static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
     y0 = sr.y;
     x1 = sr.x + (int32_t)sr.w;
     y1 = sr.y + (int32_t)sr.h;
+    c->pixels_copied += sr.w * sr.h;
+    /* 9.2.2: быстрый путь 1:1 без масштаба/альфы — SSE2 copy с alpha-маской. */
     if (b->width == s->width && b->height == s->height &&
-        (b->format == MD_FMT_RGB || b->format == MD_FMT_BGR) &&
-        ((b->format == MD_FMT_RGB && c->format != MD_FMT_BGR) ||
-         (b->format == MD_FMT_BGR && c->format == MD_FMT_BGR))) {
+        md_format_fast_compatible(b->format, c->format)) {
         uint32_t lx = (uint32_t)(x0 - s->x);
         uint32_t ly = (uint32_t)(y0 - s->y);
         uint32_t count = sr.w;
+        uint32_t row;
+        uint32_t mask = (b->format == MD_FMT_RGB ||
+                         b->format == MD_FMT_BGR) ? 0xFF000000u : 0u;
+        for (row = 0; row < sr.h; row++) {
+            const uint32_t *src = (const uint32_t *)
+                ((const uint8_t *)b->pixels +
+                 (uint64_t)(ly + row) * b->pitch) + lx;
+            uint32_t *dst = (uint32_t *)
+                ((uint8_t *)c->fb +
+                 (uint64_t)(y0 + row) * c->pitch) + (uint32_t)x0;
+            if (mask)
+                meteorit_accel_copy_row_or(dst, 0u, src, 0u, count, mask);
+            else
+                meteorit_accel_copy_row(dst, 0u, src, 0u, count);
+        }
+        return;
+    }
+    /* 9.2.2: ARGB overlay 1:1 для совместимого порядка байт — построчный
+     * fast-path alpha=0/255 + formula (src*a+dst*(255-a)+127)/255. */
+    if (b->width == s->width && b->height == s->height &&
+        b->format == MD_FMT_ARGB &&
+        (c->format == MD_FMT_RGB || c->format == MD_FMT_ARGB)) {
+        uint32_t lx = (uint32_t)(x0 - s->x);
+        uint32_t ly = (uint32_t)(y0 - s->y);
         uint32_t row;
         for (row = 0; row < sr.h; row++) {
             const uint32_t *src = (const uint32_t *)
@@ -2194,38 +2479,50 @@ static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
             uint32_t *dst = (uint32_t *)
                 ((uint8_t *)c->fb +
                  (uint64_t)(y0 + row) * c->pitch) + (uint32_t)x0;
-            uint32_t i = 0;
-            if ((((unsigned long long)src) & 7ull) == 0ull &&
-                ((((unsigned long long)dst) & 7ull) == 0ull)) {
-                const unsigned long long *s64 =
-                    (const unsigned long long *)src;
-                unsigned long long *d64 = (unsigned long long *)dst;
-                for (; i + 1u < count; i += 2u)
-                    d64[i >> 1] = s64[i >> 1] |
-                                  0xFF000000FF000000ull;
-            }
-            for (; i < count; i++)
-                dst[i] = src[i] | 0xFF000000u;
+            c->pixels_blended +=
+                meteorit_accel_blend_argb_row(dst, src, sr.w);
         }
         return;
     }
+    /* 9.2.2: 1:1 смена порядка R/B через SSE2 swap (RGB<->BGR). */
+    if (b->width == s->width && b->height == s->height &&
+        ((b->format == MD_FMT_RGB && c->format == MD_FMT_BGR) ||
+         (b->format == MD_FMT_BGR && c->format == MD_FMT_RGB)) &&
+        (b->format == MD_FMT_RGB || b->format == MD_FMT_BGR)) {
+        uint32_t lx = (uint32_t)(x0 - s->x);
+        uint32_t ly = (uint32_t)(y0 - s->y);
+        uint32_t row;
+        for (row = 0; row < sr.h; row++) {
+            const uint32_t *src = (const uint32_t *)
+                ((const uint8_t *)b->pixels +
+                 (uint64_t)(ly + row) * b->pitch) + lx;
+            uint32_t *dst = (uint32_t *)
+                ((uint8_t *)c->fb +
+                 (uint64_t)(y0 + row) * c->pitch) + (uint32_t)x0;
+            meteorit_accel_swap_rb_row(dst, 0u, src, 0u, sr.w);
+            meteorit_accel_copy_row_or(dst, 0u, dst, 0u, sr.w, 0xFF000000u);
+        }
+        return;
+    }
+    if (b->width != s->width || b->height != s->height) {
+        md_draw_surface_scale(c, s, b, sr);
+        return;
+    }
+    /* Универсальный (редкий) путь: ARGB/BGR/масштабирование/каналы. */
     for (int32_t y = y0; y < y1; y++) {
         for (int32_t x = x0; x < x1; x++) {
             uint32_t lx = (uint32_t)(x - s->x);
             uint32_t ly = (uint32_t)(y - s->y);
-            uint32_t bx = (s->width == b->width) ? lx :
-                          (uint32_t)(((uint64_t)lx * b->width) / s->width);
-            uint32_t by = (s->height == b->height) ? ly :
-                          (uint32_t)(((uint64_t)ly * b->height) / s->height);
-            uint32_t src = md_fb_read(b, bx, by);
+            uint32_t src = md_fb_read(b, lx, ly);
             uint32_t dst = md_fb_read_out(c->fb, c->pitch, c->format, x, y);
-            /* RGB/BGR-буферы непрозрачные: старший байт может быть 0. */
             if (b->format != MD_FMT_ARGB || ((src >> 24) & 0xFFu) == 0u)
                 src |= 0xFF000000u;
-            uint32_t out = (b->format == MD_FMT_ARGB &&
-                            ((src >> 24) & 0xFFu) != 0u) ?
-                           md_blend(dst, src) : src;
-            md_fb_write(c->fb, c->pitch, c->format, x, y, out);
+            if (b->format == MD_FMT_ARGB && ((src >> 24) & 0xFFu) != 0xFFu)
+                c->pixels_blended++;
+            md_fb_write(c->fb, c->pitch, c->format, x, y,
+                        (b->format == MD_FMT_ARGB &&
+                         ((src >> 24) & 0xFFu) != 0u) ?
+                        md_blend(dst, src) : src);
         }
     }
 }
@@ -2244,6 +2541,26 @@ static void md_draw_cursor(md_compositor_t *c, md_rect_t clip)
     x1 = cr.x + (int32_t)cr.w;
     y1 = cr.y + (int32_t)cr.h;
     if (c->cursor.has_pixels) {
+        if (c->format == MD_FMT_RGB || c->format == MD_FMT_ARGB) {
+            for (int32_t y = y0; y < y1; y++) {
+                uint32_t ly = (uint32_t)(y - c->cursor.y);
+                uint32_t *drow = (uint32_t *)
+                    ((uint8_t *)c->fb + (uint64_t)(uint32_t)y * c->pitch);
+                for (int32_t x = x0; x < x1; x++) {
+                    uint32_t lx = (uint32_t)(x - c->cursor.x);
+                    uint32_t src, dst, out;
+                    if (lx >= c->cursor.width || ly >= c->cursor.height)
+                        continue;
+                    src = c->cursor.pixels[ly * c->cursor.width + lx];
+                    if (((src >> 24) & 255u) == 0u)
+                        continue;
+                    dst = drow[(uint32_t)x] | 0xFF000000u;
+                    out = md_blend(dst, src);
+                    drow[(uint32_t)x] = out;
+                }
+            }
+            return;
+        }
         for (int32_t y = y0; y < y1; y++) {
             for (int32_t x = x0; x < x1; x++) {
                 uint32_t lx = (uint32_t)(x - c->cursor.x);
@@ -2279,6 +2596,133 @@ static void md_draw_cursor(md_compositor_t *c, md_rect_t clip)
     }
 }
 
+static int md_surface_opaque_covers(const md_compositor_t *c,
+                                   const md_surface_t *s, md_rect_t r)
+{
+    const md_buffer_t *b;
+    md_rect_t outer;
+    if (!c || !s || !s->visible || s->minimized)
+        return 0;
+    if (s->current_buffer >= s->buffer_count)
+        return 0;
+    b = &s->buffers[s->current_buffer];
+    if (!b->pixels || b->width == 0u || b->height == 0u)
+        return 0;
+    if (b->width != s->width || b->height != s->height)
+        return 0;
+    if (b->format != MD_FMT_RGB && b->format != MD_FMT_BGR)
+        return 0;
+    if (c->shell_ui && (s->flags & MD_SURF_DECORATED) &&
+        !(s->flags & MD_SURF_FULLSCREEN))
+        return 0;
+    md_surface_outer_rect(c, s, &outer);
+    return outer.x <= r.x && outer.y <= r.y &&
+           outer.x + (int32_t)outer.w >= r.x + (int32_t)r.w &&
+           outer.y + (int32_t)outer.h >= r.y + (int32_t)r.h;
+}
+
+int md_can_direct_scanout(const md_compositor_t *c, uint32_t *surface_id_out)
+{
+    const md_surface_t *s = 0;
+    const md_buffer_t *b;
+    uint32_t i, visible = 0;
+    if (!c || !c->fb || c->width == 0u || c->height == 0u)
+        return 0;
+    if (c->cursor.visible)
+        return 0;
+    if (c->shell_ui && c->theme.taskbar_h != 0u)
+        return 0;
+    for (i = 0; i < c->order_count; i++) {
+        md_surface_t *cs = md_surface_find((md_compositor_t *)c, c->order[i]);
+        if (!cs || !cs->visible || cs->minimized)
+            continue;
+        visible++;
+        s = cs;
+        if (visible > 1u)
+            return 0;
+    }
+    if (!s || visible != 1u)
+        return 0;
+    if ((s->flags & MD_SURF_DECORATED) && !(s->flags & MD_SURF_FULLSCREEN))
+        return 0;
+    if (s->x != 0 || s->y != 0 || s->width != c->width ||
+        s->height != c->height)
+        return 0;
+    if (s->current_buffer >= s->buffer_count)
+        return 0;
+    b = &s->buffers[s->current_buffer];
+    if (!b->pixels || b->width != s->width || b->height != s->height)
+        return 0;
+    if (!md_format_fast_compatible(b->format, c->format))
+        return 0;
+    if (surface_id_out)
+        *surface_id_out = s->id;
+    return 1;
+}
+
+int md_compose_direct(md_compositor_t *c)
+{
+    uint32_t sid = 0;
+    md_surface_t *s;
+    const md_buffer_t *b;
+    uint32_t row;
+    if (!c || !md_can_direct_scanout(c, &sid))
+        return 0;
+    s = md_surface_find(c, sid);
+    if (!s || s->current_buffer >= s->buffer_count)
+        return 0;
+    b = &s->buffers[s->current_buffer];
+    for (row = 0; row < c->height; row++) {
+        const uint32_t *src = (const uint32_t *)
+            ((const uint8_t *)b->pixels + (uint64_t)row * b->pitch);
+        uint32_t *dst = (uint32_t *)
+            ((uint8_t *)c->fb + (uint64_t)row * c->pitch);
+        meteorit_accel_copy_row_or(dst, 0u, src, 0u, c->width,
+                                   0xFF000000u);
+    }
+    c->pixels_copied += c->width * c->height;
+    c->direct_scanouts++;
+    c->frames_presented++;
+    c->frame_seq++;
+    md_damage_reset(c);
+    return 1;
+}
+
+static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
+{
+    md_rect_t r, in;
+    uint32_t i, item_h, fpx;
+    int32_t pad;
+    if (!c || !c->start_menu_open || !md_start_menu_rect(c, &r))
+        return;
+    md_fill_clip(c, r, c->theme.start_border, clip);
+    in = r;
+    in.x += 1;
+    in.y += 1;
+    if (in.w > 2u) in.w -= 2u;
+    if (in.h > 2u) in.h -= 2u;
+    md_fill_clip(c, in, c->theme.start_bg, clip);
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+    fpx = c->theme.taskbar_font_px ? c->theme.taskbar_font_px : 12u;
+    pad = 8;
+    for (i = 0u; i < c->start_menu_count; i++) {
+        md_rect_t row;
+        int hovered = (c->start_menu_hover == (int)i);
+        int32_t ty;
+        row.x = r.x + 4;
+        row.y = r.y + 4 + (int32_t)(i * item_h);
+        row.w = r.w > 8u ? r.w - 8u : 1u;
+        row.h = item_h;
+        if (hovered)
+            md_fill_clip(c, row, c->theme.start_hover_bg, clip);
+        ty = row.y + ((int32_t)item_h - md_font_h_px(c, fpx)) / 2;
+        md_draw_text_clip_px(c, row.x + pad, ty, c->start_menu_items[i],
+                             hovered ? c->theme.start_hover_fg :
+                                       c->theme.start_fg,
+                             clip, (int32_t)row.w - pad - 4, fpx);
+    }
+}
+
 static void md_draw_rect(md_compositor_t *c, md_rect_t r)
 {
     uint32_t i, j;
@@ -2287,26 +2731,28 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
     md_rect_t screen = {0, 0, c->width, c->height};
     if (!c->fb || !md_rect_intersect(&r, &screen, &r))
         return;
-    /* One-level occlusion: непрозрачное масштабированное 1:1 RGB/BGR-окно,
-     * покрывающее весь damage rect, скрывает всё под собой. В режиме WM с
-     * декорациями/панелью задач отключаем оптимизацию. */
-    if (!c->shell_ui) {
+#ifdef MD_PERF_DEFINED
+    uint32_t perf_t0 = delta_perf_now_us();
+#endif
+    /* 9.2.3: обходим поверхности сверху вниз; первая полностью
+     * непрозрачная 1:1 RGB/BGR-поверхность, покрывающая damage, отсекает
+     * всё, что ниже неё. В WM декорированные окна не считаются полностью
+     * непрозрачными из-за рамки/заголовка. */
+    {
+        int taskbar_hit = 0;
+        if (c->shell_ui && c->theme.taskbar_h) {
+            md_rect_t tb = {0, (int32_t)(c->height - c->theme.taskbar_h),
+                            c->width, c->theme.taskbar_h};
+            taskbar_hit = md_rect_touch(&tb, &r);
+        }
         for (j = c->order_count; j > 0u; j--) {
             md_surface_t *s = md_surface_find(c, c->order[j - 1u]);
-            if (!s || !s->visible || s->minimized ||
-                s->current_buffer >= s->buffer_count)
+            if (!s)
                 continue;
-            if (s->buffers[s->current_buffer].width != s->width ||
-                s->buffers[s->current_buffer].height != s->height)
-                continue;
-            if (s->buffers[s->current_buffer].format != MD_FMT_RGB &&
-                s->buffers[s->current_buffer].format != MD_FMT_BGR)
-                continue;
-            if (s->x <= r.x && s->y <= r.y &&
-                (int64_t)s->x + s->width >= (int64_t)r.x + r.w &&
-                (int64_t)s->y + s->height >= (int64_t)r.y + r.h) {
+            if (md_surface_opaque_covers(c, s, r)) {
                 start = j - 1u;
-                occluded = 1;
+                occluded = !taskbar_hit;
+                c->occlusion_culled += j - 1u;
                 break;
             }
         }
@@ -2336,7 +2782,13 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
             for (; i < count; i++)
                 dst[i] = raw;
         }
+        c->pixels_cleared += count * r.h;
     }
+#ifdef MD_PERF_DEFINED
+    uint32_t perf_draw_start = delta_perf_now_us();
+    delta_perf_record(METEORIT_PERF_CLEAR,
+                      perf_draw_start - perf_t0, r.w * r.h);
+#endif
     for (j = start; j < c->order_count; j++) {
         md_surface_t *s = md_surface_find(c, c->order[j]);
         if (!s)
@@ -2347,9 +2799,20 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
         else
             md_draw_surface(c, s, r);
     }
-    if (c->shell_ui)
+    if (c->shell_ui) {
         md_draw_taskbar(c, r);
+        md_draw_start_menu(c, r);
+    }
+#ifdef MD_PERF_DEFINED
+    uint32_t perf_cur = delta_perf_now_us();
+    delta_perf_record(METEORIT_PERF_DRAW_SURFACES,
+                      perf_cur - perf_draw_start, r.w * r.h);
+#endif
     md_draw_cursor(c, r);
+#ifdef MD_PERF_DEFINED
+    delta_perf_record(METEORIT_PERF_CURSOR,
+                      delta_perf_now_us() - perf_cur, 0);
+#endif
     (void)i;
 }
 
@@ -2362,6 +2825,9 @@ int md_apply_pending_commits(md_compositor_t *c)
 {
     uint32_t i;
     int changed = 0;
+#ifdef MD_PERF_DEFINED
+    uint32_t perf_t0 = delta_perf_now_us();
+#endif
     for (i = 0; i < MD_MAX_SURFACES; i++) {
         md_surface_t *s = &c->surfaces[i];
         if (!s->used || s->pending_count == 0u)
@@ -2399,6 +2865,10 @@ int md_apply_pending_commits(md_compositor_t *c)
         }
         changed++;
     }
+#ifdef MD_PERF_DEFINED
+    delta_perf_record(METEORIT_PERF_APPLY_PENDING,
+                      delta_perf_now_us() - perf_t0, 0);
+#endif
     return changed;
 }
 
@@ -2416,6 +2886,7 @@ int md_compose_rect(md_compositor_t *c, md_rect_t rect)
     c->last_compose_area = clipped.w * clipped.h;
     c->composed_rects++;
     c->composed_frames++;
+    c->frames_presented++;
     c->frame_seq++;
     return 1;
 }
@@ -2432,6 +2903,7 @@ int md_compose(md_compositor_t *c)
         c->last_compose_area = c->width * c->height;
         c->composed_rects += 1u;
         c->composed_frames++;
+        c->frames_presented++;
         c->frame_seq++;
         md_damage_clear_internal(c);
         return 1;
@@ -2453,6 +2925,7 @@ int md_compose(md_compositor_t *c)
     c->last_compose_rects = n;
     c->composed_rects += n;
     c->composed_frames++;
+    c->frames_presented++;
     c->frame_seq++;
     md_damage_clear_internal(c);
     return 1;
@@ -2729,9 +3202,12 @@ int md_keymap_translate(uint32_t key, uint32_t mods, uint32_t layout,
             if (cp && upper)
                 cp -= 0x20u; /* Cyrillic uppercase */
         } else {
-            if (key <= 25u) cp = (uint32_t)('q' + (key - 16u));
-            else if (key <= 38u) cp = (uint32_t)('a' + (key - 30u));
-            else cp = (uint32_t)('z' + (key - 44u));
+            static const char row1[] = "qwertyuiop";
+            static const char row2[] = "asdfghjkl";
+            static const char row3[] = "zxcvbnm";
+            if (key <= 25u) cp = (uint32_t)row1[key - 16u];
+            else if (key <= 38u) cp = (uint32_t)row2[key - 30u];
+            else cp = (uint32_t)row3[key - 44u];
             if (upper) cp -= 0x20u;
         }
     } else if (key == 57u) cp = ' ';

@@ -1,4 +1,4 @@
-#include "meteorit/accel.h"
+#include "meteorit/blitter.h"
 /* system/meteorit/src/dgl.c — программная реализация OpenGL 1.1-совместимого
  * конвейера DeltaOS: матрицы, освещение, текстуры, z-буфер, blending,
  * клиппинг, immediate mode, vertex arrays, display lists, 2D-ускоритель.
@@ -25,6 +25,7 @@ typedef unsigned long long u64;
 typedef __int128 i128;
 
 #define DGL_MAX_TEXTURES 64
+#define DGL_MAX_TEXTURE_BYTES (16u * 1024u * 1024u)
 #define DGL_MAX_LIGHTS   8
 #define DGL_MAT_STACK    32
 #define DGL_MAX_VERTS    4096
@@ -80,9 +81,9 @@ struct DGLContext {
     int depth_bits;
     int drawable;
 
-    dgl_mat_t mv, proj, tex, mv_stack[DGL_MAT_STACK], proj_stack[DGL_MAT_STACK],
-              tex_stack[DGL_MAT_STACK];
-    int sp[3], matrix_mode, mat_dirty;
+    dgl_mat_t mv, proj, tex, mvp, mv_stack[DGL_MAT_STACK],
+              proj_stack[DGL_MAT_STACK], tex_stack[DGL_MAT_STACK];
+    int sp[3], matrix_mode, mat_dirty, mvp_valid;
     int texture_matrix_enabled;
 
     float clear_color[4], clear_depth;
@@ -93,6 +94,7 @@ struct DGLContext {
     GLenum blend_src, blend_dst;
     GLenum alpha_func;
     float alpha_ref;
+    u32 alpha_ref_u8;
     GLfloat line_width, point_size;
     GLint pack_align, unpack_align;
 
@@ -170,9 +172,13 @@ static float dgl_clampf(float x, float a, float b)
 static float dgl_sqrtf(float x)
 {
     if (x <= 0.0f) return 0.0f;
+#if defined(__SSE2__)
+    return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+#else
     float g = x > 1.0f ? x * 0.5f : 1.0f;
-    for (int i = 0; i < 24; i++) g = 0.5f * (g + x / g);
+    for (int i = 0; i < 6; i++) g = 0.5f * (g + x / g);
     return g;
+#endif
 }
 static float dgl_sinf(float x)
 {
@@ -244,10 +250,29 @@ static void mat_rotate(dgl_mat_t *m, float ang, float x, float y, float z)
 static void mat_mul_vec4(const dgl_mat_t *m, const float in[4], float out[4])
 {
     float t[4];
+#if defined(__SSE2__)
+    __m128 vin = _mm_loadu_ps(in);
+    for (int r = 0; r < 4; r++) {
+        __m128 vrow = _mm_loadu_ps(m->m[r]);
+        __m128 vp = _mm_mul_ps(vrow, vin);
+        vp = _mm_add_ps(vp, _mm_movehl_ps(vp, vp));
+        vp = _mm_add_ss(vp, _mm_shuffle_ps(vp, vp, 1));
+        t[r] = _mm_cvtss_f32(vp);
+    }
+#else
     for (int r = 0; r < 4; r++)
         t[r] = m->m[r][0] * in[0] + m->m[r][1] * in[1] +
                m->m[r][2] * in[2] + m->m[r][3] * in[3];
+#endif
     for (int i = 0; i < 4; i++) out[i] = t[i];
+}
+
+static void dgl_update_mvp(DGLContext *c)
+{
+    if (!c->mvp_valid) {
+        mat_mul(&c->mvp, &c->proj, &c->mv);
+        c->mvp_valid = 1;
+    }
 }
 
 static int dgl_pow2(int v) { return v > 0 && (v & (v - 1)) == 0; }
@@ -273,6 +298,32 @@ static void dgl_init_state(DGLContext *c);
 static void dgl_sync_draw(DGLContext *c)
 {
     c->draw = (c->has_back && c->back.pixels) ? &c->back : &c->front;
+}
+
+static void dgl_depth_free(DGLContext *c)
+{
+    if (c && c->depth) {
+        delta_free(c->depth);
+        c->depth = NULL;
+    }
+}
+
+static int dgl_depth_ensure(DGLContext *c)
+{
+    dgl_surface_t *s;
+    if (!c || c->depth || c->depth_bits <= 0)
+        return 0;
+    s = c->draw ? c->draw : &c->front;
+    if (s->width <= 0 || s->height <= 0)
+        return -1;
+    c->depth = (u32 *)delta_alloc((unsigned)((unsigned long long)s->width *
+                                             (unsigned long long)s->height *
+                                             sizeof(u32)));
+    if (!c->depth)
+        return -1;
+    memset(c->depth, 0xFF,
+           (size_t)s->width * (size_t)s->height * sizeof(u32));
+    return 0;
 }
 
 static void dgl_stats_pixel(DGLContext *c, unsigned n)
@@ -376,7 +427,7 @@ void dglDestroyContext(DGLContext *c)
     if (c->im_verts) delta_free(c->im_verts);
     if (c->im_vdata) delta_free(c->im_vdata);
     if (c->im_modes) delta_free(c->im_modes);
-    if (c->depth) delta_free(c->depth);
+    dgl_depth_free(c);
     if (c->has_back && c->back.pixels) delta_free(c->back.pixels);
     if (c->own_front && c->front.pixels) delta_free(c->front.pixels);
     delta_free(c);
@@ -412,12 +463,7 @@ void dglSwapBuffers(DGLContext *c)
         for (int y = 0; y < h; y++) {
             u32 *drow = dst + (u64)y * dp;
             const u32 *srow = src + (u64)y * sp;
-            int x = 0;
-            if (((uintptr_t)drow & 7u) && w > 0) { drow[0] = srow[0]; x = 1; }
-            for (; x + 1 < w; x += 2) {
-                *(volatile u64 *)(drow + x) = *(const volatile u64 *)(srow + x);
-            }
-            if (x < w) drow[x] = srow[x];
+            meteorit_accel_copy_row(drow, 0u, srow, 0u, (unsigned)w);
         }
     }
     c->stats.frames++;
@@ -455,8 +501,20 @@ void dglGetStats(DGLContext *c, dgl_stats_t *out)
     if (!c || !out) return;
     *out = c->stats;
     out->textures = 0;
-    for (int i = 0; i < DGL_MAX_TEXTURES; i++)
-        if (c->textures[i].used) out->textures++;
+    out->texture_bytes = 0;
+    out->depth_bytes = 0;
+    out->context_bytes = (unsigned)sizeof(*c);
+    for (int i = 0; i < DGL_MAX_TEXTURES; i++) {
+        if (c->textures[i].used) {
+            out->textures++;
+            out->texture_bytes += (unsigned)c->textures[i].width *
+                                  (unsigned)c->textures[i].height * 4u;
+        }
+    }
+    if (c->depth)
+        out->depth_bytes = (unsigned)(c->draw ? c->draw->width : c->front.width) *
+                           (unsigned)(c->draw ? c->draw->height : c->front.height) * 4u;
+    out->context_bytes += out->texture_bytes + out->depth_bytes;
 }
 void dglResetStats(DGLContext *c) { if (c) memset(&c->stats, 0, sizeof(c->stats)); }
 unsigned long long dglRdtsc(void)
@@ -499,10 +557,10 @@ static inline u32 dgl_argb_raw(u32 argb, unsigned fmt)
     return dgl_pack_fmt((argb >> 16) & 255u, (argb >> 8) & 255u,
                         argb & 255u, fmt);
 }
-static inline void dgl_store2(volatile u32 *p, u32 v)
+static inline void dgl_store2(u32 *p, u32 v)
 {
     u64 pair = (u64)v | ((u64)v << 32);
-    *(volatile u64 *)p = pair;
+    memcpy(p, &pair, sizeof(pair));
 }
 
 /* Быстрая заливка строки: выравнивание до 16 байт, затем SSE2 по 16 байт
@@ -558,14 +616,14 @@ void dgl2dFillRect(DGLContext *c, int x, int y, int w, int h, uint32_t argb)
     dgl_stats_pixel(c, (unsigned)w * (unsigned)h);
 }
 
-static inline u32 dgl_lerp_color(u32 a, u32 b, int t, int total, unsigned fmt)
+static inline u32 dgl_grad_color_q16(u32 a, u32 b, u32 tq, unsigned fmt)
 {
-    u32 ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255;
-    u32 br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255;
-    int it = total - t;
-    u32 r = (ar * (u32)it + br * (u32)t) / (u32)total;
-    u32 g = (ag * (u32)it + bg * (u32)t) / (u32)total;
-    u32 bl = (ab * (u32)it + bb * (u32)t) / (u32)total;
+    u32 ar = (a >> 16) & 255u, ag = (a >> 8) & 255u, ab = a & 255u;
+    u32 br = (b >> 16) & 255u, bg = (b >> 8) & 255u, bb = b & 255u;
+    u32 it = 65536u - tq;
+    u32 r = (ar * it + br * tq + 32768u) >> 16;
+    u32 g = (ag * it + bg * tq + 32768u) >> 16;
+    u32 bl = (ab * it + bb * tq + 32768u) >> 16;
     return dgl_pack_fmt(r, g, bl, fmt);
 }
 
@@ -583,20 +641,24 @@ void dgl2dGradientRect(DGLContext *c, int x, int y, int w, int h,
     u32 stride = s->pitch / 4u;
     u32 *p = (u32 *)s->pixels;
     if (vertical) {
-        for (int yy = 0; yy < h; yy++) {
-            u32 raw = dgl_lerp_color(top, bottom, yy, h - 1 > 0 ? h - 1 : 1,
-                                     s->format);
+        int steps = h - 1 > 0 ? h - 1 : 1;
+        u32 dt = 65536u / (u32)steps;
+        u32 tq = 0u;
+        for (int yy = 0; yy < h; yy++, tq += dt) {
+            u32 raw = (yy == steps) ? dgl_argb_raw(bottom, s->format) :
+                       dgl_grad_color_q16(top, bottom, tq, s->format);
             u32 *row = p + (u64)(y + yy) * stride;
             dgl_fill_row(row, x, x + w, raw);
         }
     } else {
-        u32 araw = dgl_argb_raw(top, s->format);
-        /* горизонтальный градиент: вычисляем на строку по X */
+        int steps = w - 1 > 0 ? w - 1 : 1;
+        u32 dt = 65536u / (u32)steps;
         for (int yy = 0; yy < h; yy++) {
             u32 *row = p + (u64)(y + yy) * stride;
-            for (int xx = 0; xx < w; xx++) {
-                row[x + xx] = (w == 1) ? araw :
-                    dgl_lerp_color(top, bottom, xx, w - 1, s->format);
+            u32 tq = 0u;
+            for (int xx = 0; xx < w; xx++, tq += dt) {
+                row[x + xx] = (xx == steps) ? dgl_argb_raw(bottom, s->format) :
+                              dgl_grad_color_q16(top, bottom, tq, s->format);
             }
         }
     }
@@ -714,6 +776,7 @@ static void dgl_init_state(DGLContext *c)
     mat_identity(&c->mv);
     mat_identity(&c->proj);
     mat_identity(&c->tex);
+    c->mvp_valid = 0;
     c->sp[0] = c->sp[1] = c->sp[2] = 1;
     c->matrix_mode = GL_MODELVIEW;
     c->texture_matrix_enabled = 1;
@@ -733,6 +796,7 @@ static void dgl_init_state(DGLContext *c)
     c->blend_src = GL_SRC_ALPHA;
     c->blend_dst = GL_ONE_MINUS_SRC_ALPHA;
     c->alpha_func = GL_ALWAYS;
+    c->alpha_ref_u8 = 0;
     c->line_width = 1.0f;
     c->point_size = 1.0f;
     c->pack_align = c->unpack_align = 4;
@@ -916,6 +980,8 @@ void glEnable(GLenum cap)
     int i = dgl_cap_index(cap);
     if (i < 0) { dgl_set_error(c, GL_INVALID_ENUM); return; }
     c->caps[i] = 1;
+    if (i == CAP_DEPTH)
+        (void)dgl_depth_ensure(c);
 }
 void glDisable(GLenum cap)
 {
@@ -928,6 +994,8 @@ void glDisable(GLenum cap)
     int i = dgl_cap_index(cap);
     if (i < 0) { dgl_set_error(c, GL_INVALID_ENUM); return; }
     c->caps[i] = 0;
+    if (i == CAP_DEPTH)
+        dgl_depth_free(c);
 }
 GLboolean glIsEnabled(GLenum cap)
 {
@@ -981,7 +1049,12 @@ void glBlendFunc(GLenum s, GLenum d)
 }
 void glAlphaFunc(GLenum func, GLclampf ref)
 {
-    if (g_dgl_ctx) { g_dgl_ctx->alpha_func = func; g_dgl_ctx->alpha_ref = ref; }
+    if (g_dgl_ctx) {
+        g_dgl_ctx->alpha_func = func;
+        g_dgl_ctx->alpha_ref = ref;
+        g_dgl_ctx->alpha_ref_u8 =
+            (u32)(dgl_clamp01(ref) * 255.0f + 0.5f);
+    }
 }
 void glPixelStorei(GLenum pname, GLint param)
 {
@@ -1015,6 +1088,7 @@ void glLoadIdentity(void)
     DGLContext *c = g_dgl_ctx;
     if (!c) return;
     mat_identity(dgl_cur_matrix(c));
+    c->mvp_valid = 0;
 }
 void glLoadMatrixf(const GLfloat *m)
 {
@@ -1024,6 +1098,7 @@ void glLoadMatrixf(const GLfloat *m)
     for (int r = 0; r < 4; r++)
         for (int col = 0; col < 4; col++)
             mm->m[r][col] = m[col * 4 + r];
+    c->mvp_valid = 0;
 }
 void glLoadMatrixd(const GLdouble *m)
 {
@@ -1033,6 +1108,7 @@ void glLoadMatrixd(const GLdouble *m)
     for (int r = 0; r < 4; r++)
         for (int col = 0; col < 4; col++)
             mm->m[r][col] = (float)m[col * 4 + r];
+    c->mvp_valid = 0;
 }
 void glMultMatrixf(const GLfloat *m)
 {
@@ -1044,6 +1120,7 @@ void glMultMatrixf(const GLfloat *m)
             t.m[r][col] = m[col * 4 + r];
     dgl_mat_t *mm = dgl_cur_matrix(c);
     mat_mul(mm, mm, &t);
+    c->mvp_valid = 0;
 }
 void glMultMatrixd(const GLdouble *m)
 {
@@ -1073,10 +1150,12 @@ void glPopMatrix(void)
     if (mi == 0) *cur = c->mv_stack[--c->sp[mi]];
     else if (mi == 1) *cur = c->proj_stack[--c->sp[mi]];
     else *cur = c->tex_stack[--c->sp[mi]];
+    c->mvp_valid = 0;
 }
 void glTranslatef(GLfloat x, GLfloat y, GLfloat z)
 {
-    DGLContext *c = g_dgl_ctx; if (c) mat_translate(dgl_cur_matrix(c), x, y, z);
+    DGLContext *c = g_dgl_ctx;
+    if (c) { mat_translate(dgl_cur_matrix(c), x, y, z); c->mvp_valid = 0; }
 }
 void glTranslated(GLdouble x, GLdouble y, GLdouble z)
 {
@@ -1084,7 +1163,8 @@ void glTranslated(GLdouble x, GLdouble y, GLdouble z)
 }
 void glScalef(GLfloat x, GLfloat y, GLfloat z)
 {
-    DGLContext *c = g_dgl_ctx; if (c) mat_scale(dgl_cur_matrix(c), x, y, z);
+    DGLContext *c = g_dgl_ctx;
+    if (c) { mat_scale(dgl_cur_matrix(c), x, y, z); c->mvp_valid = 0; }
 }
 void glScaled(GLdouble x, GLdouble y, GLdouble z)
 {
@@ -1093,7 +1173,10 @@ void glScaled(GLdouble x, GLdouble y, GLdouble z)
 void glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z)
 {
     DGLContext *c = g_dgl_ctx;
-    if (c) mat_rotate(dgl_cur_matrix(c), angle * 0.0174532925199433f, x, y, z);
+    if (c) {
+        mat_rotate(dgl_cur_matrix(c), angle * 0.0174532925199433f, x, y, z);
+        c->mvp_valid = 0;
+    }
 }
 void glRotated(GLdouble angle, GLdouble x, GLdouble y, GLdouble z)
 {
@@ -1119,6 +1202,7 @@ void glFrustum(GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
     m.m[3][2] = -1.0f;
     if (c->matrix_mode == GL_PROJECTION) mat_mul(&c->proj, &c->proj, &m);
     else mat_mul(dgl_cur_matrix(c), dgl_cur_matrix(c), &m);
+    c->mvp_valid = 0;
 }
 void glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
              GLdouble nearVal, GLdouble farVal)
@@ -1141,6 +1225,7 @@ void glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
     m.m[2][3] = -(f + n) / (f - n);
     m.m[3][3] = 1.0f;
     mat_mul(dgl_cur_matrix(c), dgl_cur_matrix(c), &m);
+    c->mvp_valid = 0;
 }
 /* ---------------------------------------------------------------------- */
 /* Вершинный конвейер: освещение, матрицы, клиппинг                       */
@@ -1173,8 +1258,12 @@ static float powf_approx(float b, float e)
     int ie = (int)e;
     float f = e - (float)ie;
     if (ie > 64) ie = 64;
-    float r = 1.0f;
-    for (int i = 0; i < ie; i++) r *= b;
+    float r = 1.0f, base = b;
+    while (ie > 0) {
+        if (ie & 1) r *= base;
+        base *= base;
+        ie >>= 1;
+    }
     if (f > 0.5f) r *= b;
     return r;
 }
@@ -1260,8 +1349,10 @@ static void dgl_transform_vertex(DGLContext *c, float x, float y, float z,
 {
     float obj[4] = { x, y, z, w };
     float eye[4], clip[4];
-    mat_mul_vec4(&c->mv, obj, eye);
-    mat_mul_vec4(&c->proj, eye, clip);
+    if (c->caps[CAP_LIGHTING])
+        mat_mul_vec4(&c->mv, obj, eye);
+    dgl_update_mvp(c);
+    mat_mul_vec4(&c->mvp, obj, clip);
     out->x = clip[0]; out->y = clip[1]; out->z = clip[2]; out->w = clip[3];
     if (c->caps[CAP_LIGHTING]) {
         float col[4];
@@ -1412,6 +1503,17 @@ static inline int dgl_clip_bounds(DGLContext *c, int *x0, int *y0,
     return bx1 > bx0 && by1 > by0;
 }
 
+static inline int dgl_depth_early_ok(DGLContext *c, int x, int y, i64 zq)
+{
+    if (!c->caps[CAP_DEPTH] || !c->depth)
+        return 1;
+    dgl_surface_t *s = c->draw;
+    int row = s->height - 1 - y;
+    u32 zd = zq <= 0 ? 0 : (zq >> 16) > 0xFFFFFF ? 0xFFFFFFu : (u32)(zq >> 16);
+    u32 oldz = c->depth[(u64)row * s->width + x];
+    return dgl_depth_ok(c->depth_func, zd, oldz);
+}
+
 static inline void dgl_put_pixel(DGLContext *c, int x, int y, u32 r, u32 g,
                                  u32 b, u32 a, i64 zq)
 {
@@ -1426,7 +1528,7 @@ static inline void dgl_put_pixel(DGLContext *c, int x, int y, u32 r, u32 g,
         if (!dgl_depth_ok(c->depth_func, zd, oldz)) return;
         if (c->depth_mask) c->depth[(u64)row * s->width + x] = zd;
     }
-    u32 ref = (u32)(dgl_clamp01(c->alpha_ref) * 255.0f + 0.5f);
+    u32 ref = c->alpha_ref_u8;
     if (c->caps[CAP_ALPHA] && !dgl_alpha_ok(c->alpha_func, a, ref)) return;
     if (c->caps[CAP_FOG] && c->fog_mode != 0) {
         float t = 1.0f;
@@ -1499,20 +1601,14 @@ static inline void tex_wrap_coord(GLint mode, int size, i64 coord_q16,
     *idx0 = i0; *idx1 = i1; *frac = f;
 }
 
-static void dgl_sample_texture(DGLContext *c, i64 uq, i64 vq,
-                               u32 *tr, u32 *tg, u32 *tb, u32 *ta)
+static void dgl_sample_tex_cached(const dgl_tex_t *t, int linear,
+                                  i64 uq, i64 vq,
+                                  u32 *tr, u32 *tg, u32 *tb, u32 *ta)
 {
-    if (c->bound_texture == 0 || c->bound_texture >= DGL_MAX_TEXTURES) {
-        *tr = *tg = *tb = 255; *ta = 255; return;
-    }
-    dgl_tex_t *t = &c->textures[c->bound_texture];
-    if (!t->used || !t->pixels || t->width <= 0 || t->height <= 0) {
-        *tr = *tg = *tb = 255; *ta = 255; return;
-    }
     int x0, x1, y0, y1, fx, fy;
     tex_wrap_coord(t->wrap_s, t->width, uq, &x0, &x1, &fx);
     tex_wrap_coord(t->wrap_t, t->height, vq, &y0, &y1, &fy);
-    if (t->mag == GL_LINEAR || t->min == GL_LINEAR) {
+    if (linear) {
         u32 p00 = t->pixels[y0 * t->width + x0];
         u32 p10 = t->pixels[y0 * t->width + x1];
         u32 p01 = t->pixels[y1 * t->width + x0];
@@ -1536,6 +1632,20 @@ static void dgl_sample_texture(DGLContext *c, i64 uq, i64 vq,
     u32 p = t->pixels[y0 * t->width + x0];
     *tr = (p >> 16) & 255; *tg = (p >> 8) & 255; *tb = p & 255;
     *ta = (p >> 24) & 255;
+}
+
+static void dgl_sample_texture(DGLContext *c, i64 uq, i64 vq,
+                               u32 *tr, u32 *tg, u32 *tb, u32 *ta)
+{
+    if (c->bound_texture == 0 || c->bound_texture >= DGL_MAX_TEXTURES) {
+        *tr = *tg = *tb = 255; *ta = 255; return;
+    }
+    const dgl_tex_t *t = &c->textures[c->bound_texture];
+    if (!t->used || !t->pixels || t->width <= 0 || t->height <= 0) {
+        *tr = *tg = *tb = 255; *ta = 255; return;
+    }
+    dgl_sample_tex_cached(t, t->mag == GL_LINEAR || t->min == GL_LINEAR,
+                          uq, vq, tr, tg, tb, ta);
 }
 
 static i64 dgl_clamp_i64(i64 v, i64 lo, i64 hi)
@@ -1658,9 +1768,18 @@ static void dgl_raster_triangle(DGLContext *c, scr_v_t a, scr_v_t b, scr_v_t d)
 
     i64 row[8];
     for (int i = 0; i < 8; i++) row[i] = dgl_attr_start(&ra, i, lb, lc);
+    dgl_tex_t *tex = NULL;
+    int tex_linear = 0;
     int use_tex = c->caps[CAP_TEXTURE] && c->bound_texture > 0 &&
                   c->bound_texture < DGL_MAX_TEXTURES &&
                   c->textures[c->bound_texture].used;
+    if (use_tex) {
+        tex = &c->textures[c->bound_texture];
+        if (!tex->pixels || tex->width <= 0 || tex->height <= 0)
+            use_tex = 0;
+        else
+            tex_linear = (tex->mag == GL_LINEAR || tex->min == GL_LINEAR);
+    }
     int tl_a = (d.y < b.y) || (d.y == b.y && d.x < b.x);
     int tl_b = (a.y < d.y) || (a.y == d.y && a.x < d.x);
     int tl_c = (b.y < a.y) || (b.y == a.y && b.x < a.x);
@@ -1677,6 +1796,16 @@ static void dgl_raster_triangle(DGLContext *c, scr_v_t a, scr_v_t b, scr_v_t d)
             int in_c = cl > 0 || (cl == 0 && tl_c);
             if (in_a && in_b && in_c) {
                 u32 rr, gg, bb, aa;
+                if (use_tex && !dgl_depth_early_ok(c, xx, yy, attr[0])) {
+                    al += gax; bl += gbx; cl += gcx;
+                    if (!flat) {
+                        attr[1] += ra.dx[1]; attr[2] += ra.dx[2];
+                        attr[3] += ra.dx[3]; attr[4] += ra.dx[4];
+                    }
+                    attr[0] += ra.dx[0];
+                    attr[5] += ra.dx[5]; attr[6] += ra.dx[6]; attr[7] += ra.dx[7];
+                    continue;
+                }
                 if (flat) {
                     rr = (u32)dgl_clamp_i64(const_r >> 16, 0, 255);
                     gg = (u32)dgl_clamp_i64(const_g >> 16, 0, 255);
@@ -1694,7 +1823,8 @@ static void dgl_raster_triangle(DGLContext *c, scr_v_t a, scr_v_t b, scr_v_t d)
                         i64 uq = (attr[5] * 65536) / q;
                         i64 vq = (attr[6] * 65536) / q;
                         u32 tr, tg, tb, ta;
-                        dgl_sample_texture(c, uq, vq, &tr, &tg, &tb, &ta);
+                        dgl_sample_tex_cached(tex, tex_linear, uq, vq,
+                                              &tr, &tg, &tb, &ta);
                         if (c->tex_env_mode == GL_REPLACE) {
                             rr = tr; gg = tg; bb = tb; aa = ta;
                         } else {
@@ -2105,9 +2235,9 @@ void glRecti(GLint x1, GLint y1, GLint x2, GLint y2)
 
 static void dgl_update_raster_window(DGLContext *c)
 {
-    float eye[4], clip[4];
-    mat_mul_vec4(&c->mv, c->raster_pos, eye);
-    mat_mul_vec4(&c->proj, eye, clip);
+    float clip[4];
+    dgl_update_mvp(c);
+    mat_mul_vec4(&c->mvp, c->raster_pos, clip);
     if (clip[3] == 0.0f) return;
     float nx = clip[0] / clip[3], ny = clip[1] / clip[3];
     c->raster_x = (int)((float)c->viewport[0] +
@@ -2451,6 +2581,19 @@ void glTexImage2D(GLenum target, GLint level, GLint internalformat,
         dgl_set_error(c, GL_INVALID_ENUM);
         return;
     }
+    {
+        unsigned total = 0;
+        for (int i = 0; i < DGL_MAX_TEXTURES; i++) {
+            if (c->textures[i].used && &c->textures[i] != t)
+                total += (unsigned)c->textures[i].width *
+                         (unsigned)c->textures[i].height * 4u;
+        }
+        if (total + (unsigned)width * (unsigned)height * 4u >
+            DGL_MAX_TEXTURE_BYTES) {
+            dgl_set_error(c, GL_OUT_OF_MEMORY);
+            return;
+        }
+    }
     u32 *np = (u32 *)delta_alloc((unsigned)(width * height * 4));
     if (!np) { dgl_set_error(c, GL_OUT_OF_MEMORY); return; }
     int bpp = (format == GL_RGBA) ? 4 : (format == GL_RGB ? 3 : 1);
@@ -2492,20 +2635,33 @@ void glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
     if (!c) return;
     dgl_tex_t *t = dgl_bound_tex(c);
     if (!t || !t->pixels || !pixels || level != 0 || type != GL_UNSIGNED_BYTE ||
-        format != GL_RGBA && format != GL_RGB) {
+        (format != GL_RGBA && format != GL_RGB && format != GL_ALPHA &&
+         format != GL_LUMINANCE)) {
         dgl_set_error(c, GL_INVALID_OPERATION);
         return;
     }
-    int bpp = (format == GL_RGBA) ? 4 : 3;
+    if (xoffset < 0 || yoffset < 0 || width <= 0 || height <= 0 ||
+        xoffset + width > t->width || yoffset + height > t->height) {
+        dgl_set_error(c, GL_INVALID_VALUE);
+        return;
+    }
+    int bpp = (format == GL_RGBA) ? 4 : (format == GL_RGB ? 3 : 1);
     int align = c->unpack_align ? c->unpack_align : 4;
     for (int y = 0; y < height; y++) {
-        if (yoffset + y >= t->height) break;
-        const u8 *row = (const u8 *)pixels + (u64)y * (((width * bpp + align - 1) / align) * align);
+        const u8 *row = (const u8 *)pixels +
+            (u64)y * (((width * bpp + align - 1) / align) * align);
         for (int x = 0; x < width; x++) {
-            if (xoffset + x >= t->width) break;
-            int tmp = bpp;
-            t->pixels[(yoffset + y) * t->width + xoffset + x] =
-                dgl_tex_pixel_rgba(format, row + x * bpp, &tmp);
+            u32 pv;
+            if (format == GL_ALPHA) {
+                pv = 0xFFFFFF00u | row[x];
+            } else if (format == GL_LUMINANCE) {
+                u32 v = row[x];
+                pv = 0xFF000000u | (v << 16) | (v << 8) | v;
+            } else {
+                int tmp = bpp;
+                pv = dgl_tex_pixel_rgba(format, row + x * bpp, &tmp);
+            }
+            t->pixels[(yoffset + y) * t->width + xoffset + x] = pv;
         }
     }
 }
@@ -2548,40 +2704,31 @@ void glCopyTexImage2D(GLenum target, GLint level, GLint internalformat,
     DGLContext *c = g_dgl_ctx;
     if (!c || !c->drawable || !c->draw || !c->draw->pixels || width <= 0 ||
         height <= 0) return;
-    u32 *tmp = (u32 *)delta_alloc((unsigned)(width * height * 4));
-    if (!tmp) return;
+    GLubyte *rgba = (GLubyte *)delta_alloc((unsigned)(width * height * 4));
+    if (!rgba) return;
     u32 *src = (u32 *)c->draw->pixels;
     u32 stride = c->draw->pitch / 4u;
     for (int row = 0; row < height; row++) {
         int gy = y + row;
         int fy = c->draw->height - 1 - gy;
-        if (fy < 0 || fy >= c->draw->height) { memset(tmp + row * width, 0, width * 4u); continue; }
-        u32 *srow = src + (u64)fy * stride;
+        GLubyte *orow = rgba + (u64)row * width * 4u;
+        if (fy < 0 || fy >= c->draw->height) { memset(orow, 0, (u32)width * 4u); continue; }
+        const u32 *srow = src + (u64)fy * stride;
         for (int col = 0; col < width; col++) {
             int gx = x + col;
             u32 v = (gx >= 0 && gx < c->draw->width) ? srow[gx] : 0;
             u32 r, g, b;
             if (c->draw->format == 1u) { r = v & 255; g = (v >> 8) & 255; b = (v >> 16) & 255; }
             else { r = (v >> 16) & 255; g = (v >> 8) & 255; b = v & 255; }
-            tmp[row * width + col] = 0xFF000000u | (r << 16) | (g << 8) | b;
+            orow[col * 4] = (GLubyte)r;
+            orow[col * 4 + 1] = (GLubyte)g;
+            orow[col * 4 + 2] = (GLubyte)b;
+            orow[col * 4 + 3] = 255;
         }
     }
-    u32 bytes[4 * 1];
-    (void)bytes;
-    GLubyte *rgba = (GLubyte *)delta_alloc((unsigned)(width * height * 4));
-    if (rgba) {
-        for (int i = 0; i < width * height; i++) {
-            u32 v = tmp[i];
-            rgba[i * 4] = (v >> 16) & 255;
-            rgba[i * 4 + 1] = (v >> 8) & 255;
-            rgba[i * 4 + 2] = v & 255;
-            rgba[i * 4 + 3] = 255;
-        }
-        glTexImage2D(target, level, internalformat, width, height, border,
-                     GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        delta_free(rgba);
-    }
-    delta_free(tmp);
+    glTexImage2D(target, level, internalformat, width, height, border,
+                 GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    delta_free(rgba);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -3231,13 +3378,15 @@ void dglDrawCellsGL(DGLFont *font, int x, int y, int cols, int rows,
                     if (bot < cy1) cy1 = bot;
                 }
                 for (r = 0; r < rows; r++) {
+                    uint32_t last_fg = 0xFFFFFFFFu;
+                    uint32_t sr = 255u, sg = 255u, sb = 255u;
                     for (c = 0; c < cols; c++) {
                         const dgl_cell_t *cell = &cells[r * cols + c];
                         uint32_t cp = cell->ch;
                         int slot, gsx, gsy, gx, gy;
                         float fx, fy;
                         int px0, py0;
-                        uint32_t fg_rgb, sr, sg, sb;
+                        uint32_t fg_rgb;
                         if (cp == 0 || cp == ' ' || cp == 0xFFFFu) continue;
                         if (cp >= DGL_FONT_CP_MAX || font->map[cp] == 0xFFFF)
                             cp = '?';
@@ -3254,9 +3403,12 @@ void dglDrawCellsGL(DGLFont *font, int x, int y, int cols, int rows,
                         if (px0 + cw <= cx0 || px0 >= cx1 ||
                             py0 + ch <= cy0 || py0 >= cy1) continue;
                         fg_rgb = dgl_cell_rgb(cell, 1);
-                        sr = (fg_rgb >> 16) & 255u;
-                        sg = (fg_rgb >> 8) & 255u;
-                        sb = fg_rgb & 255u;
+                        if (fg_rgb != last_fg) {
+                            sr = (fg_rgb >> 16) & 255u;
+                            sg = (fg_rgb >> 8) & 255u;
+                            sb = fg_rgb & 255u;
+                            last_fg = fg_rgb;
+                        }
                         {
                             const uint16_t *gbits = font->bits[slot];
                             for (gy = 0; gy < ch; gy++) {

@@ -43,6 +43,7 @@ const char *driver_event_type_name(uint32_t type)
     case DRIVER_EVENT_LEASE_REVOKE: return "lease_revoke";
     case DRIVER_EVENT_FRAME_DONE: return "frame_done";
     case DRIVER_EVENT_FALLBACK:   return "fallback";
+    case DRIVER_EVENT_DISPLAY_CHANGE: return "display_change";
     default:                      return "event";
     }
 }

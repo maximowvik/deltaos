@@ -35,6 +35,8 @@ static unsigned parse_uint_arg(const char *args, const char *key)
             continue;
         unsigned v = 0;
         i += j;
+        if (args[i] == '=') i++;
+        while (args[i] == ' ' || args[i] == '\t') i++;
         while (args[i] >= '0' && args[i] <= '9') {
             v = v * 10u + (unsigned)(args[i] - '0');
             i++;
@@ -42,6 +44,39 @@ static unsigned parse_uint_arg(const char *args, const char *key)
         return v;
     }
     return 0;
+}
+
+/* --size=WxH: окно фиксированного размера (для замеров 256×192 и т.п.). */
+static void parse_size_arg(const char *args, const char *key,
+                           unsigned *w_out, unsigned *h_out)
+{
+    unsigned i, j;
+    for (i = 0; args && args[i]; i++) {
+        for (j = 0; key[j] && args[i + j] == key[j]; j++) ;
+        if (key[j]) continue;
+        i += j;
+        if (args[i] == '=') i++;
+        while (args[i] == ' ' || args[i] == '\t') i++;
+        {
+            unsigned w = 0, h = 0;
+            while (args[i] >= '0' && args[i] <= '9') {
+                w = w * 10u + (unsigned)(args[i] - '0');
+                i++;
+            }
+            if (w && (args[i] == 'x' || args[i] == 'X')) {
+                i++;
+                while (args[i] >= '0' && args[i] <= '9') {
+                    h = h * 10u + (unsigned)(args[i] - '0');
+                    i++;
+                }
+            }
+            if (w && h) {
+                *w_out = w;
+                *h_out = h;
+            }
+        }
+        return;
+    }
 }
 
 static void draw_background(DGLContext *ctx, int w, int h)
@@ -126,77 +161,90 @@ static void cube_scene(DGLContext *ctx, int w, int h, float angle)
     draw_cube(angle);
 }
 
-static void blit_scale(uint32_t *dst, unsigned dw, unsigned dh, unsigned pitch,
-                       unsigned format, const uint32_t *src, int sw, int sh)
+static uint32_t scale_rgb(uint32_t v, unsigned format)
+{
+    if (format == 1u)
+        return ((v & 255u) << 16) | (v & 0xFF00u) | ((v >> 16) & 255u);
+    return v;
+}
+
+static void __attribute__((unused))
+blit_scale(uint32_t *dst, unsigned dw, unsigned dh, unsigned pitch,
+           unsigned format, const uint32_t *src, int sw, int sh)
 {
     uint32_t dstride = pitch / 4u;
-    int sx = (int)dw / sw;
-    int sy = (int)dh / sh;
+    uint64_t xstep, xpos;
+    uint64_t ystep, ypos;
+    int sx, sy;
 
+    if (!dst || !src || sw <= 0 || sh <= 0 || dw == 0 || dh == 0) return;
+    sx = (int)dw / sw;
+    sy = (int)dh / sh;
     if (sx < 1) sx = 1;
     if (sy < 1) sy = 1;
-    if ((unsigned)(sw * sx) == dw && (unsigned)(sh * sy) == dh) {
+    /* 9.3.5: без деления на каждый пиксель — fixed-point DDA-шаги.
+     * Для целочисленного увеличения сохраняется быстрый путь по строкам. */
+    xstep = ((uint64_t)(unsigned)sw << 32) / (uint64_t)dw;
+    ystep = ((uint64_t)(unsigned)sh << 32) / (uint64_t)dh;
+    if ((unsigned)(sw * sx) == dw && (unsigned)(sh * sy) == dh &&
+        sx == 4) {
         for (int y = 0; y < sh; y++) {
             const uint32_t *srow = src + (uint64_t)y * (unsigned)sw;
             for (int yy = 0; yy < sy; yy++) {
                 uint32_t *drow = dst + (uint64_t)(y * sy + yy) * dstride;
-                if (sx == 4) {
-                    uint64_t *drow64 = (uint64_t *)drow;
-                    for (int x = 0; x < sw; x++) {
-                        uint32_t v = srow[x];
-                        if (format == 1u)
-                            v = ((v & 255u) << 16) | (v & 0xFF00u) |
-                                ((v >> 16) & 255u);
-                        uint64_t pair = ((uint64_t)v << 32) | v;
-                        drow64[x * 2] = pair;
-                        drow64[x * 2 + 1] = pair;
-                    }
-                } else {
-                    for (int x = 0; x < sw; x++) {
-                        uint32_t v = srow[x];
-                        if (format == 1u)
-                            v = ((v & 255u) << 16) | (v & 0xFF00u) |
-                                ((v >> 16) & 255u);
-                        for (int k = 0; k < sx && x * sx + k < (int)dw; k++)
-                            drow[x * sx + k] = v;
-                    }
+                uint64_t *drow64 = (uint64_t *)drow;
+                for (int x = 0; x < sw; x++) {
+                    uint32_t v = scale_rgb(srow[x], format);
+                    uint64_t pair = ((uint64_t)v << 32) | v;
+                    drow64[x * 2] = pair;
+                    drow64[x * 2 + 1] = pair;
                 }
             }
         }
         return;
     }
     for (unsigned y = 0; y < dh; y++) {
-        unsigned syy = y / (unsigned)sy;
-        if (syy >= (unsigned)sh) syy = (unsigned)sh - 1;
-        const uint32_t *srow = src + (uint64_t)syy * (unsigned)sw;
+        unsigned syy = (unsigned)(ypos >> 32);
+        const uint32_t *srow;
         uint32_t *drow = dst + (uint64_t)y * dstride;
-        for (unsigned x = 0; x < dw; x++) {
-            unsigned sxx = x / (unsigned)sx;
-            if (sxx >= (unsigned)sw) sxx = (unsigned)sw - 1;
-            uint32_t v = srow[sxx];
-            if (format == 1u)
-                v = ((v & 255u) << 16) | (v & 0xFF00u) |
-                    ((v >> 16) & 255u);
-            drow[x] = v;
+        if (syy >= (unsigned)sh) syy = (unsigned)sh - 1;
+        srow = src + (uint64_t)syy * (unsigned)sw;
+        if ((unsigned)(sw * sx) == dw && sx > 1) {
+            for (int x = 0; x < sw; x++) {
+                uint32_t v = scale_rgb(srow[x], format);
+                for (int k = 0; k < sx && x * sx + k < (int)dw; k++)
+                    drow[x * sx + k] = v;
+            }
+        } else {
+            xpos = 0;
+            for (unsigned x = 0; x < dw; x++) {
+                unsigned sxx = (unsigned)(xpos >> 32);
+                if (sxx >= (unsigned)sw) sxx = (unsigned)sw - 1;
+                drow[x] = scale_rgb(srow[sxx], format);
+                xpos += xstep;
+            }
         }
+        ypos += ystep;
     }
 }
 
 int delta_main(unsigned drive)
 {
     char args[64];
-    unsigned frames;
+    unsigned frames, win_w = 0, win_h = 0;
     MeteoritDisplay *dpy = 0;
     MeteoritDisplayInfo di;
     MeteoritWindowDesc wd;
     MeteoritWindow *win = 0;
     MeteoritSurface *ws;
-    const int OW = 256, OH = 192;
+    dgl_surface_t ds;
+    int OW, OH;
     (void)drive;
     args[0] = 0;
     delta_prog_args(args, sizeof(args));
-    frames = parse_uint_arg(args, "--frames=");
+    frames = parse_uint_arg(args, "--frames");
     if (frames > 240) frames = 240;
+    parse_size_arg(args, "--size", &win_w, &win_h);
 
     if (meteorit_init(&dpy) != 0 || !dpy ||
         meteorit_get_display_info(dpy, &di) != 0 ||
@@ -206,12 +254,24 @@ int delta_main(unsigned drive)
         return 1;
     }
     for (unsigned i = 0; i < sizeof(wd); i++) ((unsigned char *)&wd)[i] = 0;
-    wd.width = 0;
-    wd.height = 0;
-    wd.flags = METEORIT_WINDOW_FULLSCREEN;
-    wd.title[0] = 'g'; wd.title[1] = 'l'; wd.title[2] = 'c';
-    wd.title[3] = 'u'; wd.title[4] = 'b'; wd.title[5] = 'e';
-    wd.title[6] = '\0';
+    {
+        unsigned ww = win_w ? win_w : (di.width > 640u ? 640u : di.width);
+        unsigned hh = win_h ? win_h : (di.height > 480u ? 480u : di.height);
+        if (ww > di.width) ww = di.width;
+        if (hh > di.height) hh = di.height;
+        wd.width = ww;
+        wd.height = hh;
+        wd.x = (int)((di.width - ww) / 2u);
+        wd.y = (int)((di.height - hh) / 2u);
+        wd.flags = METEORIT_WINDOW_DECORATED;
+    }
+    {
+        static const char title[] = "windows_gl_cube";
+        unsigned ti;
+        for (ti = 0u; title[ti] && ti + 1u < sizeof(wd.title); ti++)
+            wd.title[ti] = title[ti];
+        wd.title[ti] = '\0';
+    }
     if (meteorit_window_create(dpy, &wd, &win) != 0 || !win) {
         gsay("GLCUBE: FAIL window create\n");
         meteorit_shutdown(dpy);
@@ -224,9 +284,17 @@ int delta_main(unsigned drive)
         meteorit_shutdown(dpy);
         return 1;
     }
-    DGLContext *ctx = dglCreateContext(OW, OH, 24, 0);
+    OW = ws->width;
+    OH = ws->height;
+    memset(&ds, 0, sizeof(ds));
+    ds.pixels = ws->pixels;
+    ds.width = ws->width;
+    ds.height = ws->height;
+    ds.pitch = ws->pitch;
+    ds.format = ws->format;
+    DGLContext *ctx = dglCreateContextSurface(&ds, 0, 24, 0);
     if (!ctx) {
-        gsay("GLCUBE: FAIL offscreen context\n");
+        gsay("GLCUBE: FAIL window context\n");
         meteorit_window_destroy(win);
         meteorit_shutdown(dpy);
         return 1;
@@ -275,9 +343,6 @@ int delta_main(unsigned drive)
         elapsed = delta_uptime_ms() - t0;
         if (!elapsed) elapsed = 1;
         total_frames = frames;
-        blit_scale((uint32_t *)ws->pixels, (unsigned)ws->width,
-                   (unsigned)ws->height, ws->pitch, ws->format,
-                   (const uint32_t *)dglGetFrontBuffer(ctx), OW, OH);
         (void)meteorit_window_present(win, 0);
     } else {
         float angle = 0.0f;
@@ -291,7 +356,7 @@ int delta_main(unsigned drive)
         for (;;) {
             int key = 0;
             MeteoritEvent ev;
-            while (meteorit_poll_event(&ev)) {
+            while (meteorit_window_poll_event(win, &ev)) {
                 if (ev.type == METEORIT_EVENT_KEY && ev.pressed) {
                     if (ev.key == 1)
                         key = 27;
@@ -312,9 +377,6 @@ int delta_main(unsigned drive)
             }
             cube_scene(ctx, OW, OH, angle);
             glFinish();
-            blit_scale((uint32_t *)ws->pixels, (unsigned)ws->width,
-                       (unsigned)ws->height, ws->pitch, ws->format,
-                       (const uint32_t *)dglGetFrontBuffer(ctx), OW, OH);
             (void)meteorit_window_present(win, total_frames);
             total_frames++;
             delta_yield();

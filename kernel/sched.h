@@ -15,7 +15,7 @@
  * сохраняется как 64-битный кадр idt_common_stub.
  */
 
-#define SCHED_MAX_TASKS       32
+#define SCHED_MAX_TASKS       64
 #define SCHED_MAX_CPUS        8
 #define SCHED_STACK_SIZE      16384u
 #define SCHED_QUANTUM_TICKS   2u

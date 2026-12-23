@@ -195,6 +195,21 @@ static int test_buffers_backpressure_grab_cursor(void)
     CHECK(md_compose(&c) == 1, "compose with cursor");
     CHECK((g_fb[4 * 128 + 4] & 0xFFFFFFu) == 0xF2F2F2u,
           "cursor pixel drawn");
+    /* 9.1.2: расширенные счётчики производительности. */
+    CHECK(c.commits == 3u, "commit counter");
+    CHECK(c.frames_dropped == 1u, "dropped frame counter");
+    CHECK(c.frames_presented >= 4u, "presented frame counter");
+    CHECK(c.damage_rects > 0u && c.damage_area_px > 0u,
+          "damage counters");
+    CHECK(c.pixels_cleared > 0u && c.pixels_copied > 0u,
+          "pixel counters");
+    md_note_frame_time(&c, 1000u);
+    md_note_frame_time(&c, 2000u);
+    CHECK(c.frame_time_last_us == 2000u && c.frame_time_p95_us == 2000u,
+          "frame time p95");
+    CHECK(c.fps_x100 == 50000u, "fps_x100 derived from frame time");
+    md_note_flip_latency(&c, 123u);
+    CHECK(c.flip_latency_us == 123u, "flip latency counter");
 
     /* Ввод и implicit grab. */
     md_surface_move(&c, id, 10, 10);
@@ -773,6 +788,13 @@ static int test_input_cursor_wm_84(void)
                               &cp, &mods) && cp == 'A', "US keymap shift");
     CHECK(md_keymap_translate(30u, MD_MOD_CAPS, MD_KEY_LAYOUT_US,
                               &cp, &mods) && cp == 'A', "US keymap caps");
+    CHECK(md_keymap_translate(35u, 0u, MD_KEY_LAYOUT_US, &cp, &mods) &&
+          cp == 'h', "US keymap QWERTY H");
+    CHECK(md_keymap_translate(31u, 0u, MD_KEY_LAYOUT_US, &cp, &mods) &&
+          cp == 's', "US keymap QWERTY S");
+    CHECK(md_keymap_translate(44u, 0u, MD_KEY_LAYOUT_US, &cp, &mods) &&
+          cp == 'z' && md_keymap_translate(49u, 0u, MD_KEY_LAYOUT_US,
+          &cp, &mods) && cp == 'n', "US keymap QWERTY Z/N");
     CHECK(md_keymap_translate(30u, 0u, MD_KEY_LAYOUT_RU, &cp, &mods) &&
           cp == 0x0444u, "RU keymap lower");
     CHECK(md_keymap_translate(30u, MD_MOD_SHIFT, MD_KEY_LAYOUT_RU,
@@ -879,6 +901,185 @@ static int test_input_cursor_wm_84(void)
     return 0;
 }
 
+
+static int test_pipeline_92_direct_occlusion_accel(void)
+{
+    md_compositor_t c;
+    uint32_t id = 0, sid = 0, id2 = 0;
+    md_buffer_t b, b2;
+    static uint32_t full[128 * 128];
+    static uint32_t scale[16 * 16];
+    static uint32_t blend[16 * 16];
+    md_rect_t dmg;
+
+    /* 9.2.1: одиночное fullscreen-окно без оверлеев → direct scanout. */
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(full, 128, 128, 0xFF112233u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 31, 128, 128, MD_SURF_FULLSCREEN,
+                            MD_FMT_RGB, &id) == MD_OK, "direct create");
+    memset(&b, 0, sizeof(b));
+    b.pixels = full; b.width = 128; b.height = 128; b.pitch = 128 * 4;
+    b.format = MD_FMT_RGB; b.size = sizeof(full);
+    CHECK(attach_commit(&c, id, &b, 1u, 0, 0u) == MD_OK,
+          "direct commit");
+    CHECK(md_apply_pending_commits(&c) == 1, "direct apply");
+    md_damage_reset(&c);
+    md_damage_add(&c, (md_rect_t){0, 0, 128, 128});
+    CHECK(md_can_direct_scanout(&c, &sid) == 1 && sid == id,
+          "direct eligibility");
+    CHECK(md_compose_direct(&c) == 1, "direct compose");
+    CHECK((g_fb[0] & 0xFFFFFFu) == 0x112233u, "direct payload");
+    CHECK((g_fb[127 * 128 + 127] & 0xFFFFFFu) == 0x112233u,
+          "direct last pixel");
+    CHECK(c.direct_scanouts == 1u && md_damage_count(&c) == 0u,
+          "direct counters/damage reset");
+    md_cursor_set_visible(&c, 1);
+    CHECK(md_can_direct_scanout(&c, &sid) == 0,
+          "cursor disables direct scanout");
+    md_cursor_set_visible(&c, 0);
+    CHECK(md_surface_create(&c, 32, 32, 32, 0, MD_FMT_RGB, &id2) == MD_OK,
+          "direct overlay create");
+    CHECK(md_can_direct_scanout(&c, &sid) == 0,
+          "second visible surface disables direct scanout");
+    md_surface_destroy(&c, id2);
+
+    /* 9.2.3: верхняя непрозрачная поверхность отсекает нижнюю (occlusion). */
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFFFF0000u);
+    fill_px(g_px1, 32, 32, 0xFF00FF00u);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 41, 32, 32, 0, MD_FMT_RGB, &id) == MD_OK &&
+          md_surface_create(&c, 42, 32, 32, 0, MD_FMT_RGB, &id2) == MD_OK,
+          "occlusion surfaces");
+    memset(&b, 0, sizeof(b));
+    b.pixels = g_px0; b.width = 32; b.height = 32; b.pitch = 128;
+    b.format = MD_FMT_RGB; b.size = sizeof(g_px0);
+    b2 = b; b2.pixels = g_px1;
+    CHECK(attach_commit(&c, id, &b, 1u, 0, 0u) == MD_OK &&
+          attach_commit(&c, id2, &b2, 1u, 0, 0u) == MD_OK,
+          "occlusion commits");
+    CHECK(md_apply_pending_commits(&c) == 2, "occlusion apply");
+    md_surface_move(&c, id, 0, 0);
+    md_surface_move(&c, id2, 0, 0);
+    md_damage_reset(&c);
+    dmg = (md_rect_t){0, 0, 32, 32};
+    md_damage_add(&c, dmg);
+    CHECK(md_compose(&c) == 1, "occlusion compose");
+    CHECK((g_fb[0] & 0xFFFFFFu) == 0x00FF00u, "top opaque pixel");
+    CHECK(c.occlusion_culled >= 1u, "occlusion culls lower surface");
+
+    /* 9.2.2: nearest-neighbor масштабирование с фиксированной точкой. */
+    memset(scale, 0, sizeof(scale));
+    fill_px(scale, 16, 16, 0xFFFF0000u);
+    scale[15] = 0xFF00FF00u;                 /* (15,0) */
+    scale[15 * 16] = 0xFF0000FFu;            /* (0,15) */
+    scale[15 * 16 + 15] = 0xFFFFFF00u;       /* (15,15) */
+    memset(g_fb, 0, sizeof(g_fb));
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 51, 32, 32, 0, MD_FMT_RGB, &id) == MD_OK,
+          "scale create");
+    memset(&b, 0, sizeof(b));
+    b.pixels = scale; b.width = 16; b.height = 16; b.pitch = 64;
+    b.format = MD_FMT_RGB; b.size = sizeof(scale);
+    CHECK(attach_commit(&c, id, &b, 1u, 0, 0u) == MD_OK,
+          "scale commit");
+    CHECK(md_apply_pending_commits(&c) == 1, "scale apply");
+    md_damage_reset(&c);
+    md_damage_add(&c, (md_rect_t){0, 0, 32, 32});
+    CHECK(md_compose(&c) == 1, "scale compose");
+    CHECK((g_fb[0] & 0xFFFFFFu) == 0xFF0000u &&
+          (g_fb[31] & 0xFFFFFFu) == 0x00FF00u &&
+          (g_fb[31 * 128] & 0xFFFFFFu) == 0x0000FFu &&
+          (g_fb[31 * 128 + 31] & 0xFFFFFFu) == 0xFFFF00u,
+          "scaled nearest-neighbor quadrants");
+
+    /* 9.2.2: ARGB blend fast-path (alpha=128 красный на чёрном). */
+    fill_px(blend, 16, 16, 0x80FF0000u);
+    memset(g_fb, 0, sizeof(g_fb));
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    md_set_background(&c, 0x00000000u);
+    CHECK(md_surface_create(&c, 61, 16, 16, 0, MD_FMT_ARGB, &id) == MD_OK,
+          "blend create");
+    memset(&b, 0, sizeof(b));
+    b.pixels = blend; b.width = 16; b.height = 16; b.pitch = 64;
+    b.format = MD_FMT_ARGB; b.size = sizeof(blend);
+    CHECK(attach_commit(&c, id, &b, 1u, 0, 0u) == MD_OK,
+          "blend commit");
+    CHECK(md_apply_pending_commits(&c) == 1, "blend apply");
+    md_damage_reset(&c);
+    md_damage_add(&c, (md_rect_t){0, 0, 16, 16});
+    CHECK(md_compose(&c) == 1, "blend compose");
+    CHECK(((g_fb[0] >> 16) & 0xFFu) == 128u &&
+          ((g_fb[0] >> 8) & 0xFFu) == 0u &&
+          (g_fb[0] & 0xFFu) == 0u &&
+          c.pixels_blended > 0u, "argb blend result/counter");
+
+    /* 9.2.2: RGB→BGR смена каналов через SSE2 swap. */
+    fill_px(g_px0, 16, 16, 0x00FF0000u);
+    memset(g_fb, 0, sizeof(g_fb));
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_BGR, g_fb);
+    CHECK(md_surface_create(&c, 71, 16, 16, 0, MD_FMT_RGB, &id) == MD_OK,
+          "swap create");
+    memset(&b, 0, sizeof(b));
+    b.pixels = g_px0; b.width = 16; b.height = 16; b.pitch = 64;
+    b.format = MD_FMT_RGB; b.size = sizeof(g_px0);
+    CHECK(attach_commit(&c, id, &b, 1u, 0, 0u) == MD_OK, "swap commit");
+    CHECK(md_apply_pending_commits(&c) == 1, "swap apply");
+    md_damage_reset(&c);
+    md_damage_add(&c, (md_rect_t){0, 0, 16, 16});
+    CHECK(md_compose(&c) == 1, "swap compose");
+    CHECK(g_fb[0] == 0xFF0000FFu, "rgb->bgr swapped pixel");
+    return 0;
+}
+
+
+static int test_perf_96_damage_proportional(void)
+{
+    md_compositor_t c;
+    uint32_t id = 0;
+    md_buffer_t b;
+    uint32_t cleared0, copied0;
+
+    memset(g_fb, 0, sizeof(g_fb));
+    fill_px(g_px0, 32, 32, 0xFFFFFFFFu);
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    CHECK(md_surface_create(&c, 96, 32, 32, 0, MD_FMT_RGB, &id) == MD_OK,
+          "perf96 create");
+    memset(&b, 0, sizeof(b));
+    b.pixels = g_px0; b.width = 32; b.height = 32; b.pitch = 128;
+    b.format = MD_FMT_RGB; b.size = sizeof(g_px0);
+    CHECK(attach_commit(&c, id, &b, 1u, 0, 0u) == MD_OK, "perf96 commit");
+    CHECK(md_apply_pending_commits(&c) == 1, "perf96 apply");
+    md_surface_move(&c, id, 64, 64);
+    md_damage_reset(&c);
+    cleared0 = c.pixels_cleared;
+    copied0 = c.pixels_copied;
+    md_damage_add(&c, (md_rect_t){0, 0, 64, 64});
+    CHECK(md_compose(&c) == 1, "perf96 partial compose");
+    CHECK(c.last_compose_area == 64u * 64u &&
+          c.pixels_cleared - cleared0 == 64u * 64u,
+          "partial damage clears only damage area");
+    CHECK(c.bytes_copied_front_back == 0u,
+          "retained damage does not copy front->back");
+    {
+        uint32_t partial_cleared = c.pixels_cleared - cleared0;
+        uint32_t copied_partial = c.pixels_copied - copied0;
+        md_damage_reset(&c);
+        cleared0 = c.pixels_cleared;
+        copied0 = c.pixels_copied;
+        md_damage_add(&c, (md_rect_t){0, 0, 128, 128});
+        CHECK(md_compose(&c) == 1, "perf96 full compose");
+        CHECK(c.last_compose_area == 128u * 128u,
+              "full damage area exact");
+        CHECK(c.pixels_cleared - cleared0 == 4u * partial_cleared,
+              "clear cost scales with damage area 4x");
+        CHECK(c.pixels_copied - copied0 == 32u * 32u && copied_partial == 0u,
+              "surface blit only where damaged");
+    }
+    return 0;
+}
+
 int main(void)
 {
     if (test_scene_zorder_damage() != 0)
@@ -902,6 +1103,10 @@ int main(void)
     if (test_partial_occlusion_title_resize() != 0)
         return 1;
     if (test_input_cursor_wm_84() != 0)
+        return 1;
+    if (test_pipeline_92_direct_occlusion_accel() != 0)
+        return 1;
+    if (test_perf_96_damage_proportional() != 0)
         return 1;
     printf("METEORITD TEST: PASS\n");
     return 0;

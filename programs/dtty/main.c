@@ -555,8 +555,11 @@ static void dtty_gfx_sync(void)
     struct sys_screen_cell *cells;
     int cols = meteorit_tui_cols();
     int rows = meteorit_tui_rows();
-    int term_cols, term_rows, grid_rows, live_rows, top, r, c;
+    int term_cols, term_rows, grid_rows, live_rows, r, c;
     uint32_t hist, snap_cols;
+    int chunks[64];
+    int cx, cy, cursor_chunk = 0, cursor_col = 0, cursor_log = 0;
+    int total_log = 0, top_log = 0, out_r = 0, logical_pos = 0;
     if (!g_snap_buf || cols <= 0 || rows <= 0)
         return;
     need = delta_screen_snapshot(g_snap_buf, 131072u);
@@ -570,49 +573,98 @@ static void dtty_gfx_sync(void)
                                      sizeof(struct sys_screen_cell)))
         return;
     cells = (struct sys_screen_cell *)(hdr + 1);
-    if (rows < 1) {
-        meteorit_tui_present();
-        return;
-    }
     term_cols = cols;
     term_rows = rows;
     grid_rows = (int)hdr->rows;
     live_rows = grid_rows > 1 ? grid_rows - 1 : 0;
+    if (live_rows > 64)
+        live_rows = 64;
     snap_cols = hdr->cols;
     hist = hdr->history_rows;
-    top = 1;
-    if (live_rows > term_rows) {
-        int cur = (int)hdr->cursor_y;
-        int max_top = grid_rows - term_rows;
-        if (max_top < 1) max_top = 1;
-        top = cur - term_rows + 1;
-        if (top < 1) top = 1;
-        if (top > max_top) top = max_top;
-    }
-    for (r = 0; r < term_rows; r++) {
-        int gy = top + r;
-        if (gy < 1 || gy >= grid_rows) {
-            for (c = 0; c < term_cols; c++)
-                meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
-            continue;
-        }
-        {
-            uint32_t row_idx = hist + (uint32_t)(gy - 1);
-            if (row_idx >= hdr->cell_count / snap_cols) {
-                for (c = 0; c < term_cols; c++)
-                    meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
-                continue;
-            }
-            for (c = 0; c < term_cols; c++) {
-                if ((uint32_t)c < snap_cols) {
-                    struct sys_screen_cell *sc = &cells[row_idx * snap_cols + (uint32_t)c];
-                    meteorit_tui_put_cell_cp(c, r, sc->ch,
-                                             sc->fg, sc->bg);
-                } else {
-                    meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
+    cx = (int)hdr->cursor_x;
+    cy = (int)hdr->cursor_y - 1; /* CONSOLE_TOP = 1 */
+    if (cy < 0) cy = 0;
+    if (cy >= live_rows) cy = live_rows - 1;
+    if (cx < 0) cx = 0;
+    if ((uint32_t)cx >= snap_cols) cx = (int)snap_cols - 1;
+
+    /* Ширина VGA-сетки (до 96 колонок) может превышать окно TUI (80).
+     * Переносим каждую строку снимка по term_cols, чтобы длинные строки
+     * shell не обрезались справа. */
+    for (int i = 0; i < live_rows; i++) {
+        uint32_t row_idx = hist + (uint32_t)i;
+        int content_w = 1;
+        int nchunks;
+        if (row_idx < hdr->cell_count / snap_cols) {
+            for (int cc = (int)snap_cols - 1; cc >= 1; cc--) {
+                struct sys_screen_cell *sc =
+                    &cells[row_idx * snap_cols + (uint32_t)cc];
+                if (sc->ch != ' ' && sc->ch != 0u) {
+                    content_w = cc + 1;
+                    break;
                 }
             }
         }
+        nchunks = (content_w + term_cols - 1) / term_cols;
+        if (nchunks < 1) nchunks = 1;
+        if (i == cy) {
+            cursor_chunk = cx / term_cols;
+            if (cursor_chunk + 1 > nchunks) nchunks = cursor_chunk + 1;
+            cursor_col = cx - cursor_chunk * term_cols;
+            cursor_log = total_log + cursor_chunk;
+        }
+        chunks[i] = nchunks;
+        total_log += nchunks;
+    }
+    if (live_rows <= 0) {
+        for (r = 0; r < term_rows; r++)
+            for (c = 0; c < term_cols; c++)
+                meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
+        meteorit_tui_cursor_visibility(0);
+        meteorit_tui_present();
+        return;
+    }
+    if (total_log > term_rows) {
+        int max_top = total_log - term_rows;
+        top_log = cursor_log - term_rows + 1;
+        if (top_log < 0) top_log = 0;
+        if (top_log > max_top) top_log = max_top;
+    }
+    for (int i = 0; i < live_rows && out_r < term_rows; i++) {
+        uint32_t row_idx = hist + (uint32_t)i;
+        for (int ch = 0; ch < chunks[i]; ch++, logical_pos++) {
+            if (logical_pos < top_log)
+                continue;
+            if (out_r >= term_rows)
+                break;
+            for (c = 0; c < term_cols; c++) {
+                int src_col = ch * term_cols + c;
+                if (row_idx < hdr->cell_count / snap_cols &&
+                    src_col < (int)snap_cols) {
+                    struct sys_screen_cell *sc =
+                        &cells[row_idx * snap_cols + (uint32_t)src_col];
+                    meteorit_tui_put_cell_cp(c, out_r, sc->ch,
+                                             sc->fg, sc->bg);
+                } else {
+                    meteorit_tui_put_cell(c, out_r, ' ',
+                                          VGA_LIGHTGRAY, 18u);
+                }
+            }
+            out_r++;
+        }
+    }
+    while (out_r < term_rows) {
+        for (c = 0; c < term_cols; c++)
+            meteorit_tui_put_cell(c, out_r, ' ', VGA_LIGHTGRAY, 18u);
+        out_r++;
+    }
+    {
+        int cy_view = cursor_log - top_log;
+        if (cursor_col >= 0 && cursor_col < term_cols &&
+            cy_view >= 0 && cy_view < term_rows)
+            meteorit_tui_set_cursor(cursor_col, cy_view, 1);
+        else
+            meteorit_tui_cursor_visibility(0);
     }
     meteorit_tui_present();
 }
@@ -643,7 +695,6 @@ static void dtty_gfx_loop(void)
     }
     meteorit_tui_shutdown();
     g_gfx = 0;
-    delta_vga_shadow_mode(0);
 }
 
 int delta_main(unsigned drive)
@@ -679,7 +730,6 @@ int delta_main(unsigned drive)
             g_snap_buf = (unsigned char *)delta_alloc(131072u);
             if (g_snap_buf) {
                 g_gfx = 1;
-                delta_vga_shadow_mode(1);
                 delta_shell_init();
                 (void)dtty_spawn_shell();
                 dtty_prompt();

@@ -116,7 +116,11 @@ static uint64_t g_usrdrv_restarts;
 static int g_initial_frame_log;
 
 static const char *g_op_names[METEORIT_PERF_OPS] = {
-    "surf_commit", "compose", "mmio_copy", "page_flip"
+    "surf_commit", "compose_us", "mmio_copy", "page_flip",
+    "client_draw_us", "client_present_call_us", "ipc_queue_wait_us",
+    "server_commit_handle_us", "apply_pending_us", "clear_us",
+    "draw_surfaces_us", "cursor_us", "copy_back_us", "flip_rpc_us",
+    "vblank_wait_us", "fence_wait_us", "input_to_present_us"
 };
 
 const char *meteorit_perf_op_name(int op)
@@ -134,6 +138,9 @@ void meteorit_perf_reset(void)
         g_ops[i].min_us = 0;
         g_ops[i].max_us = 0;
         g_ops[i].bytes = 0;
+        g_ops[i].p95_us = 0;
+        g_ops[i].sample_count = 0;
+        g_ops[i].sample_pos = 0;
     }
     g_frames = 0;
     g_frame_us_total = 0;
@@ -205,25 +212,40 @@ static void perf_emit_event(int op, uint64_t dur_us, uint64_t bytes,
     perf_serial_puts(line);
 }
 
-void meteorit_perf_record(int op, uint64_t start_us, uint64_t bytes)
+void meteorit_perf_record_duration(int op, uint64_t dur_us, uint64_t bytes)
 {
-    uint64_t now, dur;
     meteorit_perf_op_t *s;
 
     if (op < 0 || op >= METEORIT_PERF_OPS)
         return;
-    now = meteorit_perf_now_us();
-    dur = now >= start_us ? now - start_us : 0;
     s = &g_ops[op];
     s->count++;
-    s->total_us += dur;
-    if (s->count == 1 || dur < s->min_us)
-        s->min_us = dur;
-    if (dur > s->max_us)
-        s->max_us = dur;
+    s->total_us += dur_us;
+    if (s->count == 1 || dur_us < s->min_us)
+        s->min_us = dur_us;
+    if (dur_us > s->max_us)
+        s->max_us = dur_us;
     s->bytes += bytes;
-    if (s->count <= 8ull)
-        perf_emit_event(op, dur, bytes, s->count);
+    s->samples[s->sample_pos] = dur_us > 0xFFFFFFFFull ?
+                                0xFFFFFFFFu : (uint32_t)dur_us;
+    s->sample_pos = (s->sample_pos + 1u) % 32u;
+    if (s->sample_count < 32u)
+        s->sample_count++;
+    /* Потоковые строки в COM1 сохраняем только для базовых стадий
+     * (этап 0), чтобы не конкурировать с вводом/эхом shell. Новые стадии
+     * 9.1.1 доступны в компактной сводке `drmperf` (op=report). */
+    if (op < 4 && s->count <= 8ull)
+        perf_emit_event(op, dur_us, bytes, s->count);
+}
+
+void meteorit_perf_record(int op, uint64_t start_us, uint64_t bytes)
+{
+    uint64_t now, dur;
+    if (op < 0 || op >= METEORIT_PERF_OPS)
+        return;
+    now = meteorit_perf_now_us();
+    dur = now >= start_us ? now - start_us : 0;
+    meteorit_perf_record_duration(op, dur, bytes);
 }
 
 void meteorit_perf_frame(uint64_t start_us)
@@ -287,12 +309,34 @@ void meteorit_perf_driver_event(const char *driver, const char *event,
     perf_serial_puts(line);
 }
 
+static uint64_t perf_op_p95(const meteorit_perf_op_t *s)
+{
+    uint32_t n, i, j, tmp[32];
+    if (!s || s->sample_count == 0u)
+        return 0u;
+    n = s->sample_count;
+    for (i = 0; i < n; i++)
+        tmp[i] = s->samples[i];
+    for (i = 1; i < n; i++) {
+        uint32_t v = tmp[i];
+        j = i;
+        while (j > 0u && tmp[j - 1u] > v) {
+            tmp[j] = tmp[j - 1u];
+            j--;
+        }
+        tmp[j] = v;
+    }
+    return tmp[(n * 95u + 99u) / 100u - 1u];
+}
+
 void meteorit_perf_snapshot(meteorit_perf_snapshot_t *out)
 {
     if (!out)
         return;
-    for (int i = 0; i < METEORIT_PERF_OPS; i++)
+    for (int i = 0; i < METEORIT_PERF_OPS; i++) {
         out->ops[i] = g_ops[i];
+        out->ops[i].p95_us = perf_op_p95(&g_ops[i]);
+    }
     out->frames = g_frames;
     out->frame_us_total = g_frame_us_total;
     out->frame_us_last = g_frame_us_last;
@@ -331,10 +375,12 @@ void meteorit_perf_report(void)
         uint64_t avg = g_ops[i].count ? g_ops[i].total_us / g_ops[i].count : 0;
         ksnprintf(line, sizeof(line),
                   "METEORIT_PERF op=%s count=%llu total_us=%llu avg_us=%llu "
-                  "min_us=%llu max_us=%llu bytes=%llu\n",
+                  "p95_us=%llu min_us=%llu max_us=%llu bytes=%llu\n",
                   g_op_names[i], (unsigned long long)g_ops[i].count,
                   (unsigned long long)g_ops[i].total_us,
-                  (unsigned long long)avg, (unsigned long long)g_ops[i].min_us,
+                  (unsigned long long)avg,
+                  (unsigned long long)perf_op_p95(&g_ops[i]),
+                  (unsigned long long)g_ops[i].min_us,
                   (unsigned long long)g_ops[i].max_us,
                   (unsigned long long)g_ops[i].bytes);
         perf_serial_puts(line);

@@ -1,12 +1,12 @@
 {
   "format": 1,
   "name": "vboxvideo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "binary": "vboxvideo.drv",
   "type": "drm_kms",
   "max_restarts": 2,
   "deps": [
     "drm-kms"
   ],
-  "description": "Oracle VirtualBox VBoxVideo external display driver"
+  "description": "VirtualBox VBoxVGA/VBoxSVGA and VMSVGA external display driver"
 }

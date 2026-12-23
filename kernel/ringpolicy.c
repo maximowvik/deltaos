@@ -131,6 +131,11 @@ static int rp_is_driver_syscall(uint32_t nr)
     case SYS_DRV_USB_REPORT:
     case SYS_DRV_ACPI_CLAIM:
     case SYS_DRV_ACPI_NOTIFY:
+    case SYS_DRV_NET_REGISTER:
+    case SYS_DRV_NET_UNREGISTER:
+    case SYS_DRV_NET_TX_POP:
+    case SYS_DRV_NET_RX_PUSH:
+    case SYS_DRV_DISPLAY_EVENT:
         return 1;
     default:
         return 0;

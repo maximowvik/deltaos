@@ -5,7 +5,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
-CANONICAL_DIRS = ("input", "block", "net", "gpu", "audio", "usb", "virt")
+CANONICAL_DIRS = ("input", "block", "net", "gpu", "audio", "usb", "virt", "chipset")
 
 LEGACY_FILES = (
     "drivers/input/keyboard/ps2.c",

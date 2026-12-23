@@ -260,6 +260,17 @@ typedef struct md_theme {
     uint32_t taskbar_pad;
     uint32_t taskbar_gap;
     uint32_t taskbar_start_w;
+    uint32_t start_bg;
+    uint32_t start_fg;
+    uint32_t start_hover_bg;
+    uint32_t start_hover_fg;
+    uint32_t start_border;
+    uint32_t start_item_h;
+    uint32_t start_w;
+    uint32_t clock_bg;
+    uint32_t clock_fg;
+    uint32_t clock_font_px;
+    uint32_t clock_w;
     char font_family[56];
 } md_theme_t;
 
@@ -330,9 +341,38 @@ typedef struct md_compositor {
     uint32_t last_compose_rects;
     uint32_t last_compose_area;
 
+    /* 9.1.2: расширенные счётчики производительности. */
+    uint32_t frames_presented;
+    uint32_t frames_dropped;
+    uint32_t commits;
+    uint32_t damage_rects;
+    uint32_t damage_area_px;
+    uint32_t pixels_cleared;
+    uint32_t pixels_blended;
+    uint32_t pixels_copied;
+    uint32_t bytes_copied_front_back;
+    uint32_t ipc_messages;
+    uint32_t ipc_roundtrips;
+    uint32_t flip_latency_us;
+    uint32_t fps_x100;
+    uint32_t frame_time_p95_us;
+    uint32_t frame_times[32];
+    uint32_t frame_time_count;
+    uint32_t frame_time_pos;
+    uint32_t frame_time_last_us;
+    uint32_t direct_scanouts;     /* 9.2.1: fast direct scanout frames */
+    uint32_t occlusion_culled;    /* 9.2.3: skipped lower surfaces */
+
     md_theme_t theme;
     int shell_ui;           /* рисовать декорации/панель задач (режим WM) */
     char taskbar_text[48];  /* системная сводка справа на панели задач */
+    char taskbar_clock[32]; /* дата/время справа в панели задач */
+#define MD_START_MENU_MAX 12u
+#define MD_START_MENU_ITEM_MAX 24u
+    int start_menu_open;
+    int start_menu_hover;
+    uint32_t start_menu_count;
+    char start_menu_items[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
 
     /* Подготовленный, но ещё не применённый режим (атомарный modeset). */
     int modeset_pending;
@@ -351,6 +391,14 @@ void md_theme_init(md_theme_t *t);
 void md_set_theme(md_compositor_t *c, const md_theme_t *t);
 void md_set_shell_ui(md_compositor_t *c, int enabled);
 void md_set_taskbar_text(md_compositor_t *c, const char *text);
+void md_set_taskbar_clock(md_compositor_t *c, const char *text);
+void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
+                             uint32_t count);
+void md_set_start_menu_open(md_compositor_t *c, int open);
+int md_start_menu_open(const md_compositor_t *c);
+int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out);
+int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                      uint32_t *index_out);
 void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,
                  void *ctx, uint32_t px);
 void md_set_icon_ops(md_compositor_t *c, const md_icon_ops_t *ops, void *ctx);
@@ -417,6 +465,11 @@ int md_surface_request_frame(md_compositor_t *c, uint32_t id);
 uint32_t md_buffer_age(const md_compositor_t *c, uint32_t id,
                        uint32_t buffer_index);
 uint32_t md_dropped_commits(const md_compositor_t *c);
+int md_can_direct_scanout(const md_compositor_t *c, uint32_t *surface_id_out);
+int md_compose_direct(md_compositor_t *c);
+void md_note_frame_time(md_compositor_t *c, uint32_t us);
+void md_note_flip_latency(md_compositor_t *c, uint32_t us);
+void md_note_present(md_compositor_t *c);
 uint32_t md_dropped_events(const md_compositor_t *c);
 uint32_t md_evicted_surfaces(const md_compositor_t *c);
 uint32_t md_full_frame_fallbacks(const md_compositor_t *c);

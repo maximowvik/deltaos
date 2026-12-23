@@ -22,6 +22,9 @@
 #define MD_IPC_KIND_RESP   2u
 #define MD_IPC_KIND_EVENT  3u
 
+/* 9.6.3: one-way запросы (COMMIT) обрабатываются без отправки RESP. */
+#define MD_FLAG_NO_REPLY 0x80000000u
+
 #define MD_OP_PING            1u
 #define MD_OP_GET_INFO        2u
 #define MD_OP_CREATE_SURFACE  3u
@@ -44,6 +47,7 @@
 #define MD_OP_GET_STATS       20u
 #define MD_OP_SET_ICON        21u
 #define MD_OP_SET_BUTTONS     22u
+#define MD_OP_GET_STATS_EXT   23u /* v[0]=page -> 6 полей расширенной статистики */
 #define MD_EVENT_SURFACE_LOST 0x0101u
 #define MD_EVENT_FRAME_DONE   0x0102u
 

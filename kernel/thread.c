@@ -7,6 +7,7 @@
 #ifdef THREAD_HOST_TEST
 #define THREAD_YIELD() do { } while (0)
 #else
+#include "heap.h"
 #include "sched.h"
 #define THREAD_YIELD() sched_yield()
 #endif
@@ -29,7 +30,10 @@ static uint32_t thread_irq_save(void) { return 0; }
 static void thread_irq_restore(uint32_t flags) { (void)flags; }
 #endif
 
-static thread_t g_threads[THREAD_MAX];
+static thread_t *g_threads;
+#ifdef THREAD_HOST_TEST
+static thread_t g_threads_storage[THREAD_MAX];
+#endif
 
 static void thread_copy_name(char *dst, const char *src)
 {
@@ -68,6 +72,15 @@ static void thread_clear(thread_t *t)
 
 void thread_init(void)
 {
+#ifdef THREAD_HOST_TEST
+    g_threads = g_threads_storage;
+#else
+    if (!g_threads)
+        g_threads = (thread_t *)kzalloc(
+            (uint32_t)(sizeof(thread_t) * THREAD_MAX));
+    if (!g_threads)
+        return;
+#endif
     for (int i = 0; i < THREAD_MAX; i++)
         thread_clear(&g_threads[i]);
 }

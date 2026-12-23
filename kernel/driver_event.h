@@ -8,7 +8,7 @@
 /* Очередь событий DriverEvent(driver_name, state, generation) для
  * пользовательских наблюдателей (этап 1 Meteorit). */
 
-#define DRIVER_EVENT_QUEUE_MAX 16u
+#define DRIVER_EVENT_QUEUE_MAX 64u
 
 void driver_event_init(void);
 void driver_event_emit(const char *driver, uint32_t type, uint32_t state,

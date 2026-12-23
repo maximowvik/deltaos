@@ -1340,6 +1340,73 @@ int delta_drv_acpi_notify(unsigned event, uint32_t value0, uint32_t value1)
                ? 0 : -1;
 }
 
+int delta_drv_net_register(const char *name, const uint8_t *mac,
+                           unsigned mtu)
+{
+    return sys_call3(SYS_DRV_NET_REGISTER, (uint32_t)(uintptr_t)name,
+                     (uint32_t)(uintptr_t)mac, mtu);
+}
+
+int delta_drv_net_unregister(int slot)
+{
+    return sys_call1(SYS_DRV_NET_UNREGISTER, (uint32_t)slot) == 0 ? 0 : -1;
+}
+
+int delta_drv_net_tx_pop(int slot, void *buf, unsigned capacity)
+{
+    return sys_call3(SYS_DRV_NET_TX_POP, (uint32_t)slot,
+                     (uint32_t)(uintptr_t)buf, capacity);
+}
+
+int delta_drv_net_rx_push(int slot, const void *data, unsigned len)
+{
+    return sys_call3(SYS_DRV_NET_RX_PUSH, (uint32_t)slot,
+                     (uint32_t)(uintptr_t)data, len) == 0 ? 0 : -1;
+}
+
+int delta_drv_display_event(unsigned width, unsigned height, unsigned bpp)
+{
+    return sys_call3(SYS_DRV_DISPLAY_EVENT, width, height, bpp) == 0
+               ? 0 : -1;
+}
+
+int delta_net_open(const char *name)
+{
+    return sys_call1(SYS_NET_OPEN, (uint32_t)(uintptr_t)name) == 0 ? 0 : -1;
+}
+
+int delta_net_stop(const char *name)
+{
+    return sys_call1(SYS_NET_STOP, (uint32_t)(uintptr_t)name) == 0 ? 0 : -1;
+}
+
+int delta_net_send(const char *name, const void *data, unsigned len)
+{
+    return sys_call3(SYS_NET_SEND, (uint32_t)(uintptr_t)name,
+                     (uint32_t)(uintptr_t)data, len) == 0 ? 0 : -1;
+}
+
+int delta_net_recv(const char *name, void *buf, unsigned capacity)
+{
+    return sys_call3(SYS_NET_RECV, (uint32_t)(uintptr_t)name,
+                     (uint32_t)(uintptr_t)buf, capacity);
+}
+
+
+uint32_t delta_perf_now_us(void)
+{
+    return (uint32_t)sys_call1(SYS_METEORIT_PERF_NOW, 0);
+}
+
+void delta_perf_record(unsigned stage, uint32_t duration_us, uint32_t bytes)
+{
+    (void)sys_call3(SYS_METEORIT_PERF_RECORD, stage, duration_us, bytes);
+}
+
+void delta_perf_frame(uint32_t start_us)
+{
+    (void)sys_call1(SYS_METEORIT_PERF_FRAME, start_us);
+}
 
 uint32_t delta_uptime_ms(void)
 {

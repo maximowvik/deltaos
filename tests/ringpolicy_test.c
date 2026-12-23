@@ -66,6 +66,10 @@ static void test_matrix(void)
     assert(ringpolicy_allows_syscall(3, 0, SYS_DRV_PCI_FIND) == 0);
     assert(ringpolicy_allows_syscall(3, 0, SYS_DRV_MMIO_MAP) == 0);
     assert(ringpolicy_allows_syscall(3, 0, SYS_DRV_USB_CLAIM) == 0);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRV_NET_REGISTER) == 0);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_DRV_NET_TX_POP) == 0);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_NET_OPEN) == 1);
+    assert(ringpolicy_allows_syscall(3, 0, SYS_NET_SEND) == 1);
     assert(ringpolicy_allows_syscall(3, 0, SYS_HW_MATCH) == 0);
     assert(ringpolicy_allows_syscall(3, 0, SYS_DELTA_DRIVER_LOAD) == 0);
     assert(ringpolicy_allows_syscall(3, 0, SYS_USERDRV_REGISTER) == 0);

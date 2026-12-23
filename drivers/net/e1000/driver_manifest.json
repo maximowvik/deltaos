@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "e1000",
+  "version": "1.0.0",
+  "binary": "e1000.drv",
+  "type": "net",
+  "max_restarts": 0,
+  "description": "Intel e1000 Ethernet driver (Linux port)"
+}

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "intel-host",
+  "version": "1.0.0",
+  "binary": "intel-host.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "Intel i440FX/Q35 host bridge (northbridge) driver"
+}

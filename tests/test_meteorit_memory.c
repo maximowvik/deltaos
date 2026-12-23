@@ -184,11 +184,44 @@ static int test_fences_sync_queue(void)
     return 0;
 }
 
+
+static int test_budget_and_pitch256(void)
+{
+    delta_mem_manager_t m;
+    delta_mem_t *o = 0, *o2 = 0;
+
+    dmem_manager_init(&m);
+    /* Объект больше бюджета процесса отклоняется до выделения shm. */
+    CHECK(dmem_create(&m, 61, 8192, 4320, DMEM_FMT_RGB, DMEM_DOMAIN_ALL,
+                      0, &o) == DMEM_ERR_NO_RES,
+          "object exceeding per-process budget rejected");
+    CHECK(o == 0, "rejected object not created");
+    CHECK(dmem_create(&m, 61, 4096, 2160, DMEM_FMT_RGB, DMEM_DOMAIN_ALL,
+                      0, &o) == DMEM_OK, "first large object accepted");
+    CHECK(dmem_create(&m, 61, 4096, 2160, DMEM_FMT_RGB, DMEM_DOMAIN_ALL,
+                      0, &o2) == DMEM_ERR_NO_RES,
+          "second object over budget rejected");
+    CHECK(dmem_destroy(&m, o->mem_id, 61) == DMEM_OK,
+          "destroy first large object");
+    CHECK(dmem_owner_bytes(&m, 61) == 0u, "owner bytes freed after destroy");
+
+    /* pitch должен быть выровнен на 256 байт на всех уровнях. */
+    CHECK(dmem_create(&m, 62, 32, 16, DMEM_FMT_RGB, DMEM_DOMAIN_ALL,
+                      0, &o) == DMEM_OK, "create pitch256 object");
+    CHECK(dmem_set_format(&m, o->mem_id, DMEM_FMT_BGR, 512u) == DMEM_OK &&
+          o->pitch == 512u, "512-byte pitch accepted");
+    CHECK(dmem_set_format(&m, o->mem_id, DMEM_FMT_BGR, 384u) ==
+          DMEM_ERR_ALIGN, "non-256 pitch rejected");
+    CHECK(dmem_destroy(&m, o->mem_id, 62) == DMEM_OK, "cleanup pitch object");
+    return 0;
+}
 int main(void)
 {
     if (test_pitch_and_lifecycle() != 0)
         return 1;
     if (test_fences_sync_queue() != 0)
+        return 1;
+    if (test_budget_and_pitch256() != 0)
         return 1;
     printf("METEORIT MEMORY TEST: PASS\n");
     return 0;

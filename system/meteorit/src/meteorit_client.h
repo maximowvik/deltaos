@@ -21,6 +21,9 @@
 #define MCL_KIND_RESP   2u
 #define MCL_KIND_EVENT  3u
 
+/* 9.6.3: клиент не ждёт RESP на горячие COMMIT (swapchain present). */
+#define MCL_FLAG_NO_REPLY 0x80000000u
+
 #define MCL_OP_PING            1u
 #define MCL_OP_GET_INFO        2u
 #define MCL_OP_CREATE_SURFACE  3u
@@ -43,6 +46,7 @@
 #define MCL_OP_GET_STATS       20u
 #define MCL_OP_SET_ICON        21u
 #define MCL_OP_SET_BUTTONS     22u
+#define MCL_OP_GET_STATS_EXT   23u
 
 #define MCL_INPUT_KEY   1u
 #define MCL_INPUT_REL   2u

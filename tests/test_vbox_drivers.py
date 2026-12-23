@@ -32,6 +32,7 @@ PROMPT = rb"deltaos> "
 VBOXGUEST_MARKER = (rb"VBOXGUEST ready io=0x[0-9A-F]+ mmio=0x[0-9A-F]+ "
                     rb"size=\d+ host=\d+\.\d+\.\d+ r\d+ features=0x[0-9A-F]+")
 VBOXVIDEO_MARKER = (rb"VBOXVIDEO ready id=0x[0-9A-F]+ active=[01] set=ok "
+                    rb"ctrl=(?:vbox-vbe|vmsvga) accel2d=[01] accel3d=0 "
                     rb"mode=\d+x\d+ bpp=32 fb=0x[0-9A-F]+ vram=0x[0-9A-F]+")
 
 

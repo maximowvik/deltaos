@@ -14,6 +14,7 @@
 #include "driverpkg.h"
 #include "drm.h"
 #include "lcompat.h"
+#include "lcompat_types.h"
 #include "timer.h"
 #include "printk.h"
 
@@ -443,6 +444,11 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_BLOCK_WRITE:
     case SYS_DRV_ACPI_CLAIM:
     case SYS_DRV_ACPI_NOTIFY:
+    case SYS_DRV_NET_REGISTER:
+    case SYS_DRV_NET_UNREGISTER:
+    case SYS_DRV_NET_TX_POP:
+    case SYS_DRV_NET_RX_PUSH:
+    case SYS_DRV_DISPLAY_EVENT:
     case SYS_GET_UPTIME_MS:
     case SYS_DRM_INFO:
     case SYS_DRM_MODE_GET:
@@ -477,6 +483,9 @@ void usrdrv_on_process_exit(int pid, int status)
 
     if (!g_usrdrv_ready || pid <= 0)
         return;
+    /* Сетевой мост не должен оставлять netdev после гибели/выгрузки
+     * процесса-драйвера. */
+    linuxk_netdev_external_cleanup_pid(pid);
     for (i = 0; i < USRDRV_MAX; i++) {
         usrdrv_entry_t *e = &g_usrdrv[i];
         if (!e->used || e->pid != pid || e->state != USRDRV_STATE_RUNNING)

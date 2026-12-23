@@ -57,11 +57,15 @@ typedef struct {
     uint32_t idle_ticks;                /* простой: нет задачи или фоновая петля ядра */
 } sched_cpu_t;
 
-static sched_task_t g_tasks[SCHED_MAX_TASKS];
+static sched_task_t *g_tasks;
 /* Initial iret frames of user tasks live in supervisor-only kernel memory:
  * if they stayed in user-writable stacks, another thread of the same process
  * could rewrite CS/RIP before iretq and enter ring0. */
-static uint64_t g_initial_frames[SCHED_MAX_TASKS][23];
+static uint64_t (*g_initial_frames)[23];
+#ifdef SCHED_HOST_TEST
+static sched_task_t g_tasks_storage[SCHED_MAX_TASKS];
+static uint64_t g_initial_frames_storage[SCHED_MAX_TASKS][23];
+#endif
 static sched_cpu_t g_cpus[SCHED_MAX_CPUS];
 static int g_queue_next[SCHED_MAX_TASKS];
 static uint8_t g_in_queue[SCHED_MAX_TASKS];
@@ -603,6 +607,21 @@ uint32_t sched_default_affinity(void)
 
 void sched_init(void)
 {
+#ifdef SCHED_HOST_TEST
+    g_tasks = g_tasks_storage;
+    g_initial_frames = g_initial_frames_storage;
+#else
+    if (!g_tasks)
+        g_tasks = (sched_task_t *)kzalloc(
+            (uint32_t)(sizeof(sched_task_t) * SCHED_MAX_TASKS));
+    if (!g_initial_frames)
+        g_initial_frames = (uint64_t (*)[23])kzalloc(
+            (uint32_t)(sizeof(*g_initial_frames) * SCHED_MAX_TASKS));
+    if (!g_tasks || !g_initial_frames) {
+        g_initialized = 0;
+        return;
+    }
+#endif
     for (int i = 0; i < SCHED_MAX_TASKS; i++)
         sched_reset_task(&g_tasks[i]);
     sched_queue_init();

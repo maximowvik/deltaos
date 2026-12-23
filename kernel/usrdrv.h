@@ -20,7 +20,7 @@
  * lcompat_poll(); путь системных вызовов больше не опрашивает драйверы.
  * Перед перезапуском упавшего драйвера применяется экспоненциальный backoff. */
 
-#define USRDRV_MAX 20u
+#define USRDRV_MAX 64u
 
 void usrdrv_init(void);
 int usrdrv_ready(void);

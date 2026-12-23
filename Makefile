@@ -574,7 +574,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
-	test-vbox-drivers test-status test-boot test-iso test-iso-qemu test-mkfs test-uefi test-legacy \
+	test-vbox-drivers test-chipset-qemu test-status test-boot test-iso test-iso-qemu test-mkfs test-uefi test-legacy \
 	test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu \
 	test-heap test-heap-qemu test-exceptions test-keyinput test-nano test-iso9660 test-cdrom \
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
@@ -593,13 +593,15 @@ test-host: \
 	test-panic test-printk test-physmem test-vmem test-heap test-ringpolicy test-sched \
 	test-smp test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
-	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-meteorit-sdk
+	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-meteorit-sdk \
+	test-blitter test-dgl-host
 
 test-qemu: \
 	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
 	test-physmem-qemu test-vmem-qemu test-heap-qemu test-shell-qemu \
 	test-shell-commands-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
-	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-btop-qemu test-meteoritd-qemu
+	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-btop-qemu test-meteoritd-qemu \
+	test-chipset-qemu
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -812,6 +814,9 @@ test-driver-entry:
 
 test-vbox-drivers:
 	$(PYTHON) $(SRC_DIR)/tests/test_vbox_drivers.py
+
+test-chipset-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_chipset_qemu.py
 
 test-lcompat:
 	sh $(SRC_DIR)/tests/run_lcompat_test.sh
@@ -1370,6 +1375,16 @@ $(BUILD_DIR)/meteorit-sdk-test: $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/
 $(BUILD_DIR)/meteoritd-test: $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DMETEORITD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c -o $@
 
+test-blitter: $(BUILD_DIR)/blitter-test
+	$<
+$(BUILD_DIR)/blitter-test: $(SRC_DIR)/tests/test_blitter.c $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_blitter.c -o $@
+
+test-dgl-host: $(BUILD_DIR)/dgl-host-test
+	$<
+$(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h | $(BUILD_DIR)
+	$(CC) -std=c11 -O2 -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c -o $@
+
 test-meteoritd-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteoritd_qemu.py
 
@@ -1509,6 +1524,7 @@ help:
 	@echo "  test-driver-entry - Host-тест шаблона driver_entry.c и макроса DELTA_DRIVER_REGISTER"
 	@echo "  test-driver-packages - Собрать тестовые пакеты *.drv (tests/drivers/*)"
 	@echo "  test-vbox-drivers - QEMU/VirtualBox-тест внешних vboxguest (VMMDev) и vboxvideo"
+	@echo "  test-chipset-qemu - QEMU-тест внешних драйверов чипсета (i440FX/PIIX3/SMBus)"
 	@echo "  test-iso9660      - Host-тест ISO9660/Joliet драйвера CD/DVD (read-only)"
 	@echo "  test-cdrom        - Проверка чтения ISO9660 с CD в QEMU (ls, read-only)"
 	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
@@ -1541,6 +1557,8 @@ help:
 	@echo "  test-meteorit-compute - Host-тест этапа 7/T2: Vulkan/OpenCL заделы на DeltaMemObject и org.deltaos.Compute"
 	@echo "  test-gpu-contract  - Host-тест этапа 7/7.1.1: общий контракт GPU-драйверов и DRM caps lease/fence"
 	@echo "  test-meteorit-sdk - Host-тест 5.T2: протокол клиента, ответы, ошибки и события meteoritd"
+	@echo "  test-blitter      - Host-тест 9.3.6: общие CPU-примитивы (fill/copy/swap/blend/scale)"
+	@echo "  test-dgl-host     - Host-тест 9.3: математика/MVP, растеризатор, 2D и текстуры DGL"
 	@echo "  test-wayland      - Host-тест Wayland-протокола (4.2.1/4.2.2): wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell"
 	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
 	@echo "  test-shell-gl-qemu - Проверка OpenGL-рендера shell: статус, текст, курсор и прокрутка в QEMU"

@@ -14,8 +14,8 @@
  * остаётся unmapped. */
 
 #define KSTACK_VA_BASE      0xFFFF800000000000ULL
-#define KSTACK_WINDOW_SIZE  0x00200000ULL /* одно 2-МиБ окно */
-#define KSTACK_MAX_SLOTS    31u         /* SCHED_MAX_TASKS - 1 (slot 0 = boot) */
+#define KSTACK_WINDOW_SIZE  0x00400000ULL /* одно 4-МиБ окно */
+#define KSTACK_MAX_SLOTS    63u         /* SCHED_MAX_TASKS - 1 (slot 0 = boot) */
 #define KSTACK_GUARD_PAGES  1u
 /* 48 КиБ на задачу: файловые операции DeltaFS держат на стеке несколько
  * 4-КиБ блоков (create -> txn_commit -> checkpoint -> journal). */
@@ -25,8 +25,8 @@
 #define KSTACK_SLOT_SIZE    (KSTACK_SLOT_PAGES * 4096u)
 
 /* Отдельные IST-стеки (#DF/NMI/#MC) в свободной части окна kstack:
- * 31 слот по 13 страниц занимают 0x193000, IST-область — 0x1A0000..0x1C4000. */
-#define KSTACK_IST_BASE         (KSTACK_VA_BASE + 0x001A0000ULL)
+ * 63 слота по 13 страниц занимают 0x333000, IST-область — 0x380000..0x389000. */
+#define KSTACK_IST_BASE         (KSTACK_VA_BASE + 0x00380000ULL)
 #define KSTACK_IST_COUNT        3u
 #define KSTACK_IST_DF           0u
 #define KSTACK_IST_NMI          1u

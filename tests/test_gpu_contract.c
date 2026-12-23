@@ -42,7 +42,9 @@ static const gpu_driver_ops_t dummy_ops = {
     dummy_flip,
     dummy_fb_create,
     dummy_fb_destroy,
-    dummy_event_poll
+    dummy_event_poll,
+    0, 0, 0,
+    0, 0, 0
 };
 
 static int test_contract(void)

@@ -52,4 +52,17 @@
     --taskbar-pad: 8px;
     --taskbar-gap: 4px;
     --taskbar-start-w: 76px;
+
+    /* Меню Пуск и часы на панели задач */
+    --start-bg: #c0c0c0;
+    --start-fg: #000000;
+    --start-hover-bg: #000080;
+    --start-hover-fg: #ffffff;
+    --start-border: #000000;
+    --start-item-h: 28px;
+    --start-w: 220px;
+    --clock-bg: #c0c0c0;
+    --clock-fg: #000000;
+    --clock-font-size: 12px;
+    --clock-w: 132px;
 }

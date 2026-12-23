@@ -16,6 +16,7 @@
 #define DMEM_MAX_SYNC        16u
 #define DMEM_MAX_CMDS        16u
 #define DMEM_MAX_FENCES      16u
+#define DMEM_MAX_BYTES_PER_PROC (64u * 1024u * 1024u)
 
 /* Домены кэширования (битовая маска). */
 #define DMEM_DOMAIN_CPU      0x0001u
@@ -133,6 +134,7 @@ typedef struct delta_mem_manager {
 /* --- Инициализация/генерации ------------------------------------------ */
 
 void dmem_manager_init(delta_mem_manager_t *m);
+uint32_t dmem_owner_bytes(const delta_mem_manager_t *m, int32_t pid);
 uint32_t dmem_generation(const delta_mem_manager_t *m);
 void dmem_advance_generation(delta_mem_manager_t *m);
 

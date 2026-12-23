@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "intel-lpc",
+  "version": "1.0.0",
+  "binary": "intel-lpc.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "Intel PIIX/ICH LPC/ISA bridge driver"
+}

@@ -252,8 +252,26 @@
 #define SYS_DELTA_IPC_WAIT           215 /* (type, timeout_ms) -> 1/0; блокирующее ожидание сообщения (0 = без таймаута) */
 #define SYS_KEY_INJECT               216 /* (key, mods) -> 0/-1; инъекция декодированной клавиши в консольную очередь (cmd/dtty для legacy-приложений) */
 
+/* Внешний сетевой драйвер (HAL netdev <-> процесс delta-driver.elf). */
+#define SYS_DRV_NET_REGISTER         217 /* (name, mac, mtu) -> slot/-1 */
+#define SYS_DRV_NET_UNREGISTER       218 /* (slot) -> 0/-1 */
+#define SYS_DRV_NET_TX_POP           219 /* (slot, buf, capacity) -> len/0/-1 */
+#define SYS_DRV_NET_RX_PUSH          220 /* (slot, data, len) -> 0/-1 */
+
+/* Сетевой API для программ (netdev-интерфейсы). */
+#define SYS_NET_OPEN                 221 /* (name) -> 0/-1 */
+#define SYS_NET_STOP                 222 /* (name) -> 0/-1 */
+#define SYS_NET_SEND                 223 /* (name, data, len) -> 0/-1 */
+#define SYS_NET_RECV                 224 /* (name, buf, capacity) -> len/-1 */
+
+/* Событие изменения размеров экрана от display-драйвера (vboxvideo/vmsvga). */
+#define SYS_DRV_DISPLAY_EVENT        225 /* (width, height, bpp) -> 0/-1 */
+#define SYS_METEORIT_PERF_RECORD     226 /* (stage, duration_us, bytes) -> 0/-1 */
+#define SYS_METEORIT_PERF_NOW        227 /* () -> monotonic perf us */
+#define SYS_METEORIT_PERF_FRAME      228 /* (start_us) -> record frame */
+
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
-#define SYS_THREAD_MAX               32u  /* совпадает с THREAD_MAX */
+#define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */
 
 /* Input / evdev (TODO 4.3.1). Numbers are append-only.
  * Devices are queried as an index table (event0..eventN), events are
@@ -459,14 +477,6 @@ struct sys_screen_snapshot {
 #define DRM_CAP_FENCE                16u
 #define DRM_FB_SCANOUT               1u
 #define DRM_FB_ACTIVE                2u
-#define DRM_FB_CURSOR                4u
-#define DRM_FB_RENDER                8u
-#define DRM_FB_SHAREABLE             16u
-
-/* Домены размещения/использования BO (8.3.2). */
-#define DELTA_BO_DOMAIN_CPU          1u
-#define DELTA_BO_DOMAIN_GPU          2u
-#define DELTA_BO_DOMAIN_DISPLAY      4u
 
 #define DRM_LEASE_OWNER_MAX          32u
 #define DRM_LEASE_FLAG_STRICT        1u
@@ -480,9 +490,9 @@ struct sys_screen_snapshot {
 #define DRIVER_EVENT_LEASE_REVOKE    7u
 #define DRIVER_EVENT_FRAME_DONE      8u
 #define DRIVER_EVENT_FALLBACK        9u
-#define DRIVER_EVENT_OUTPUT_CHANGED  10u
+#define DRIVER_EVENT_DISPLAY_CHANGE  10u /* state=(w<<16)|h, status=bpp */
 
-#define LCOMPAT_MODULE_MAX           20u
+#define LCOMPAT_MODULE_MAX           64u
 #define LCOMPAT_NAME_MAX             32u
 #define LCOMPAT_VERSION_MAX          16u
 #define LCOMPAT_PATH_MAX             64u
@@ -782,7 +792,6 @@ struct sys_drm_info {
     uint32_t caps;
     char name[16];
     char driver[16];
-    uint32_t pool_generation;
 };
 
 struct sys_drm_mode {
@@ -822,9 +831,6 @@ struct sys_drm_fb_info {
     uint32_t phys_hi;
     uint32_t owner;
     uint32_t flags;
-    uint32_t generation;
-    uint32_t domain;
-    uint32_t refcount;
 };
 
 /* Window/compositor request: content source is a sub-rect of fb_id
@@ -857,7 +863,6 @@ struct sys_drm_fence_info {
     uint32_t seq;
     int32_t owner_pid;
     uint32_t reserved;
-    uint32_t signaled_seq;
 };
 
 struct sys_driver_event {

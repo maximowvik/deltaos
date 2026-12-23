@@ -19,21 +19,32 @@ static inline void gpu_vbe_write(unsigned index, unsigned value)
     (void)delta_drv_io_write(GPU_VBE_DATA_PORT, 2, value & 0xFFFFu);
 }
 
+/* Проверка поддержки VBE ID записью в INDEX_ID (нужна VBoxVideo для
+ * ID_VBOX_VIDEO/ID_HGSMI/ID_ANYX). Для QEMU ID только читается. */
+static inline int gpu_vbe_check_id(unsigned id)
+{
+    gpu_vbe_write(GPU_VBE_INDEX_ID, id);
+    return gpu_vbe_read(GPU_VBE_INDEX_ID) == (unsigned)(uint16_t)id;
+}
+
 static inline int gpu_vbe_program(unsigned width, unsigned height,
                                   unsigned bpp)
 {
     gpu_vbe_write(GPU_VBE_INDEX_ENABLE, 0);
     gpu_vbe_write(GPU_VBE_INDEX_XRES, width);
     gpu_vbe_write(GPU_VBE_INDEX_YRES, height);
-    gpu_vbe_write(GPU_VBE_INDEX_BPP, bpp);
     gpu_vbe_write(GPU_VBE_INDEX_VIRT_WIDTH, width);
-    gpu_vbe_write(GPU_VBE_INDEX_X_OFFSET, 0);
-    gpu_vbe_write(GPU_VBE_INDEX_Y_OFFSET, 0);
+    gpu_vbe_write(GPU_VBE_INDEX_BPP, bpp);
     gpu_vbe_write(GPU_VBE_INDEX_ENABLE,
                   GPU_VBE_ENABLED | GPU_VBE_LFB_ENABLED);
+    /* Смещения задаются после ENABLE: и QEMU, и VirtualBox сбрасывают
+     * X/Y_OFFSET при включении режима. */
+    gpu_vbe_write(GPU_VBE_INDEX_X_OFFSET, 0);
+    gpu_vbe_write(GPU_VBE_INDEX_Y_OFFSET, 0);
     return gpu_vbe_read(GPU_VBE_INDEX_XRES) == (uint16_t)width &&
            gpu_vbe_read(GPU_VBE_INDEX_YRES) == (uint16_t)height &&
-           gpu_vbe_read(GPU_VBE_INDEX_BPP) == (uint16_t)bpp;
+           gpu_vbe_read(GPU_VBE_INDEX_BPP) == (uint16_t)bpp &&
+           (gpu_vbe_read(GPU_VBE_INDEX_ENABLE) & GPU_VBE_ENABLED) != 0u;
 }
 
 /* Общие операции VBE-драйверов для gpu_driver_ops_t (8.3.7).
@@ -88,7 +99,8 @@ static inline int gpu_vbe_ops_event_poll(void *out)
     gpu_vbe_ops_flip, \
     gpu_vbe_ops_fb_create, \
     gpu_vbe_ops_fb_destroy, \
-    gpu_vbe_ops_event_poll \
+    gpu_vbe_ops_event_poll, \
+    0, 0, 0, 0, 0, 0 \
 }
 
 #endif /* DELTA_GPU_VBE_H */

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "i801-smbus",
+  "version": "1.0.0",
+  "binary": "i801-smbus.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "Intel ICH I801 SMBus controller driver"
+}

@@ -1002,3 +1002,7 @@ cmdline). Подробности и результаты тестов — в
   (`programs/env-desktop/`) — окно Meteorit GUI/DGL с обоями, значками,
   панелью задач и надписями, ESC/CLOSE завершает.
 
+
+## 8.5 Клиенты Meteorit
+
+`meteorit.c` использует per-window очереди событий и DeltaMemObject-буферы; `glcube` рисует напрямую в окно, `mc`/`nano`/`dtty` — через `meteorit_tui`, X11-шим — через `meteorit_display_poll_event`. Подробности: `Documents/os/4.5-meteorit-clients.md`.
