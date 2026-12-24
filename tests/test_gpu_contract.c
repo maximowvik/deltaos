@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "drivers/gpu/gpu_driver.h"
+#include "drivers/gpu/gpu_plane.h"
 #include "drivers/gpu/delta_fmt.h"
 #include "drivers/gpu/drm-kms/vram_alloc.h"
 #include "kernel/drm_rpc.h"
@@ -55,7 +56,9 @@ static int test_contract(void)
         GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
         GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
         GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
-        GPU_DRIVER_CAP_VBE,
+        GPU_DRIVER_CAP_VBE | GPU_DRIVER_CAP_ACCEL2D |
+        GPU_DRIVER_CAP_CURSOR_PLANE | GPU_DRIVER_CAP_OVERLAY_PLANE |
+        GPU_DRIVER_CAP_HW_CURSOR | GPU_DRIVER_CAP_VBLANK,
         &dummy_ops
     };
     gpu_driver_desc_t bad;
@@ -78,6 +81,21 @@ static int test_contract(void)
           "contract caps match DRM caps");
     CHECK(DRM_CAP_LEASE != 0u && DRM_CAP_FENCE != 0u,
           "DRM lease/fence caps defined");
+    CHECK(DRM_CAP_CURSOR_PLANE != 0u && DRM_CAP_OVERLAY_PLANE != 0u &&
+          DRM_CAP_HW_CURSOR != 0u && DRM_CAP_VBLANK != 0u,
+          "DRM plane/cursor/vblank caps defined");
+    CHECK(DRM_PLANE_COUNT == 3u && DRM_PLANE_PRIMARY == 0u &&
+          DRM_PLANE_CURSOR == 1u && DRM_PLANE_OVERLAY == 2u,
+          "DRM plane ids");
+    CHECK(DRM_FB_CURSOR != 0u && DRM_FB_CURSOR != DRM_FB_SCANOUT,
+          "DRM cursor BO flag");
+    CHECK(gpu_driver_has_cap(&good, GPU_DRIVER_CAP_ACCEL2D) &&
+          gpu_driver_has_cap(&good, GPU_DRIVER_CAP_CURSOR_PLANE) &&
+          gpu_driver_has_cap(&good, GPU_DRIVER_CAP_VBLANK),
+          "GPU 2D/cursor/vblank caps present");
+    CHECK((GPU_DRIVER_CAP_ALL & GPU_DRIVER_CAP_CURSOR_PLANE) != 0u &&
+          (GPU_DRIVER_CAP_ALL & GPU_DRIVER_CAP_VBLANK) != 0u,
+          "new GPU caps part of capability mask");
 
     bad = good;
     bad.abi_version = GPU_DRIVER_ABI_VERSION + 1u;
@@ -226,6 +244,10 @@ static int test_ring_protocol(void)
           "mode_get has normal priority");
     CHECK(drm_rpc_priority_for_op(DRM_RPC_OP_FB_CREATE) == DRM_RPC_PRIO_NORMAL,
           "fb_create has normal priority");
+    CHECK(drm_rpc_priority_for_op(DRM_RPC_OP_PLANE_SET) == DRM_RPC_PRIO_HIGH,
+          "plane set has high priority");
+    CHECK(drm_rpc_priority_for_op(DRM_RPC_OP_VBLANK_WAIT) == DRM_RPC_PRIO_HIGH,
+          "vblank wait has high priority");
     memset(&ring, 0, sizeof(ring));
     ring.magic = DRM_RING_MAGIC;
     ring.slots = DRM_RING_SLOTS;
@@ -238,6 +260,85 @@ static int test_ring_protocol(void)
     return 0;
 }
 
+static int test_planes_ops(void)
+{
+    uint8_t fb[16 * 16 * 4];
+    uint8_t fb_rgb[4 * 4 * 4];
+    uint32_t *px = (uint32_t *)fb;
+    uint32_t *px_rgb = (uint32_t *)fb_rgb;
+    uint32_t argb[4] = { 0xFFFF0000u, 0x8000FF00u, 0x00000000u, 0xFF0000FFu };
+    uint32_t src[4] = { 0x00111111u, 0x00222222u,
+                        0x00333333u, 0x00444444u };
+    gpu_sw_cursor_t cur;
+    gpu_vblank_pacer_t pacer;
+    uint32_t bg = 0x00102030u;
+
+    memset(fb, 0, sizeof(fb));
+    CHECK(gpu_plane_fill(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                         2, 3, 4u, 2u, 0x00112233u) == 0, "plane fill");
+    CHECK(px[3u * 16u + 2u] == 0x00112233u &&
+          px[4u * 16u + 5u] == 0x00112233u,
+          "plane fill pixels");
+    CHECK(gpu_plane_fill(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                         -2, -1, 4u, 4u, 0x00445566u) == 0,
+          "plane fill clipped negative");
+    CHECK(px[0] == 0x00445566u, "plane fill clip pixel");
+
+    CHECK(gpu_plane_copy(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                         2u, 3u, 8u, 8u, 4u, 2u) == 0, "plane copy");
+    CHECK(px[8u * 16u + 8u] == 0x00112233u &&
+          px[9u * 16u + 11u] == 0x00112233u, "plane copy pixels");
+    px[0] = 1u; px[1] = 2u; px[2] = 3u; px[3] = 4u;
+    CHECK(gpu_plane_copy(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                         0u, 0u, 1u, 0u, 3u, 1u) == 0,
+          "plane copy overlap");
+    CHECK(px[0] == 1u && px[1] == 1u && px[2] == 2u && px[3] == 3u,
+          "plane copy overlap direction");
+
+    CHECK(gpu_plane_blit(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                         10u, 10u, src, 2u, 2u) == 0, "plane blit");
+    CHECK(px[10u * 16u + 10u] == 0x00111111u &&
+          px[11u * 16u + 11u] == 0x00444444u, "plane blit pixels");
+
+    memset(fb_rgb, 0, sizeof(fb_rgb));
+    CHECK(gpu_plane_fill(fb_rgb, 4u, 4u, 16u, GPU_PLANE_FMT_RGB,
+                         0, 0, 1u, 1u, 0x00123456u) == 0,
+          "plane fill RGB");
+    CHECK(px_rgb[0] == 0x00563412u, "plane RGB channel order");
+
+    memset(fb, 0, sizeof(fb));
+    CHECK(gpu_plane_fill(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                         0, 0, 16u, 16u, bg) == 0, "cursor background");
+    gpu_sw_cursor_reset(&cur);
+    CHECK(gpu_sw_cursor_update(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                               &cur, 2, 3, 2u, 2u, 1, 1, argb) == 0,
+          "cursor draw");
+    CHECK(px[3u * 16u + 2u] == 0x00FF0000u, "cursor opaque pixel");
+    CHECK(px[3u * 16u + 3u] ==
+          gpu_plane_blend_pixel(bg, argb[1], GPU_PLANE_FMT_BGR),
+          "cursor alpha blend");
+    CHECK(px[4u * 16u + 2u] == bg, "cursor transparent pixel");
+    CHECK(px[4u * 16u + 3u] == 0x000000FFu, "cursor blue pixel");
+    CHECK(gpu_sw_cursor_update(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                               &cur, 8, 8, 2u, 2u, 0, 0, argb) == 0,
+          "cursor move");
+    CHECK(px[3u * 16u + 2u] == bg && px[3u * 16u + 3u] == bg,
+          "cursor old position restored");
+    CHECK(px[8u * 16u + 8u] == 0x00FF0000u, "cursor new position");
+    CHECK(gpu_sw_cursor_restore(fb, 16u, 16u, 64u, &cur) == 0,
+          "cursor hide");
+    CHECK(px[8u * 16u + 8u] == bg, "cursor hide restores background");
+
+    gpu_vblank_init(&pacer, 60u);
+    CHECK(pacer.period_ms == 16u, "vblank 60Hz period");
+    gpu_vblank_mark(&pacer, 100u);
+    CHECK(gpu_vblank_next_ms(&pacer, 100u) == 116u, "vblank next deadline");
+    CHECK(gpu_vblank_next_ms(&pacer, 120u) == 120u, "vblank overdue deadline");
+    gpu_vblank_init(&pacer, 0u);
+    CHECK(pacer.period_ms == 16u, "vblank default period");
+    return 0;
+}
+
 int main(void)
 {
     if (test_contract() != 0)
@@ -247,6 +348,8 @@ int main(void)
     if (test_vram_allocator() != 0)
         return 1;
     if (test_ring_protocol() != 0)
+        return 1;
+    if (test_planes_ops() != 0)
         return 1;
     printf("GPU CONTRACT TEST: PASS\n");
     return 0;
