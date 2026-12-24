@@ -1,6 +1,7 @@
 /* kernel/usrdrv.c — менеджер user-space драйверов (TODO 2.1.2). */
 
 #include "usrdrv.h"
+#include "shutdown.h"
 
 #include <stddef.h>
 
@@ -473,7 +474,7 @@ void usrdrv_sandbox_deny(int id)
     if (!e->used)
         return;
     e->sandbox_denials++;
-    if (e->critical)
+    if (e->critical && !kernel_shutdown_in_progress())
         bsod_fatal(BSOD_STOP_DRIVER_SANDBOX_VIOLATION, e->name, 0, 0);
 }
 
@@ -495,6 +496,7 @@ void usrdrv_on_process_exit(int pid, int status)
         driver_event_emit(e->name, DRIVER_EVENT_CRASH,
                           (uint32_t)status, status);
         if (e->critical && !e->unload_requested &&
+            !kernel_shutdown_in_progress() &&
             !driverpkg_is_display_name(e->name))
             bsod_fatal(BSOD_STOP_DRIVER_CRASHED, e->name, 0, 0);
         return;

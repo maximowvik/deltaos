@@ -21,15 +21,37 @@ void delta_free(void *p)
     free(p);
 }
 uint32_t delta_uptime_ms(void) { static uint32_t t; return ++t; }
+static const char *host_path(const char *path)
+{
+    if (path && path[0] == '/' && path[1] == 's' && path[2] == 'y' &&
+        path[3] == 's' && path[4] == 't' && path[5] == 'e' && path[6] == 'm' &&
+        path[7] == '/')
+        return path + 1; /* /system/resources/... -> system/resources/... */
+    return path;
+}
 int fs_stat(const char *path, unsigned *size, int *is_dir)
 {
-    (void)path; if (size) *size = 0; if (is_dir) *is_dir = 0; return 0;
+    FILE *f = fopen(host_path(path), "rb");
+    long n;
+    if (!f) { if (size) *size = 0; if (is_dir) *is_dir = 0; return 0; }
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fclose(f);
+    if (n < 0) return 0;
+    if (size) *size = (unsigned)n;
+    if (is_dir) *is_dir = 0;
+    return 1;
 }
 int fs_file_read(const char *path, void *buffer, unsigned capacity,
                  unsigned *out_len)
 {
-    (void)path; (void)buffer; (void)capacity;
-    if (out_len) *out_len = 0; return 0;
+    FILE *f = fopen(host_path(path), "rb");
+    size_t n;
+    if (!f) { if (out_len) *out_len = 0; return 0; }
+    n = fread(buffer, 1, capacity, f);
+    fclose(f);
+    if (out_len) *out_len = (unsigned)n;
+    return 1;
 }
 
 static int fails;
@@ -129,6 +151,32 @@ int main(void)
     glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 4, 4, 0);
     check(glGetError() == GL_NO_ERROR, "copy tex image");
 
+    /* Redox/orbfont-подобный TrueType путь: загрузка TTF из файла,
+     * кэш глифов и вывод alpha-смешиванием в поверхность. */
+    {
+        DGLFont *tf = dglFontLoadTrueType(0,
+            "/system/resources/fonts/OpenSans-Regular.ttf", 16);
+        check(tf != NULL, "load TrueType font");
+        if (tf) {
+            int tw = 0, th = 0;
+            dgl2dClear(c, 0xFF000000u);
+            tw = dglTextWidth(tf, "Test", &th);
+            check(tw > 0 && th > 0, "TrueType text metrics");
+            dglDrawStringGL(tf, 2, 2, "Test", 0xFFFFFFu);
+            {
+                dgl_surface_t out;
+                uint32_t *px;
+                int changed = 0, i;
+                dglGetSurface(c, &out);
+                px = (uint32_t *)out.pixels;
+                for (i = 0; i < 64 * 64; i++) {
+                    if ((px[i] & 0xFFFFFFu) != 0u) { changed = 1; break; }
+                }
+                check(changed, "TrueType glyph pixels");
+            }
+            dglFontFree(tf);
+        }
+    }
     dglDestroyContext(c);
     /* 9.6.5: повторное создание/уничтожение контекстов, depth и текстур
      * не должно оставлять выделений (live_allocs == 0). */

@@ -94,7 +94,7 @@ SYSTEM_METEORIT_BUILD := $(BUILD_DIR)/meteorit
 SYSTEM_METEORIT_LIB := $(SYSTEM_LIB_OUT)/libmeteorit.dlib
 SYSTEM_GRAPHICS_LIB := $(SYSTEM_LIB_OUT)/libGL.dlib
 SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/.meteorit.stamp
-SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o $(SYSTEM_METEORIT_BUILD)/backend.o
+SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o $(SYSTEM_METEORIT_BUILD)/backend.o
 SYSTEM_METEORITD_ELF := $(call program_elf_path,meteoritd)
 SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/services/meteoritd
 SYSTEM_METEORITD_STAMP := $(SYSTEM_METEORITD_DIR)/package.stamp
@@ -1314,6 +1314,9 @@ $(SYSTEM_METEORIT_BUILD)/dgl.o: $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEOR
 $(SYSTEM_METEORIT_BUILD)/glu.o: $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
+$(SYSTEM_METEORIT_BUILD)/res_font.o: $(PROG_COMMON_DIR)/res_font.c $(PROG_COMMON_DIR)/resources.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
 $(SYSTEM_METEORIT_BUILD)/meteorit.o: $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
@@ -1339,9 +1342,9 @@ $(SYSTEM_METEORIT_BUILD):
 $(SYSTEM_LIB_OUT) $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib:
 	@mkdir -p $@
 
-$(SYSTEM_GRAPHICS_LIB): $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o | $(SYSTEM_LIB_OUT)
+$(SYSTEM_GRAPHICS_LIB): $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o | $(SYSTEM_LIB_OUT)
 	@echo "📚 Archiving libGL.dlib..."
-	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o
+	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o
 
 $(SYSTEM_METEORIT_LIB): $(SYSTEM_METEORIT_OBJS) | $(SYSTEM_LIB_OUT)
 	@echo "📚 Archiving libmeteorit.dlib..."
@@ -1413,8 +1416,8 @@ $(BUILD_DIR)/client-damage-test: $(SRC_DIR)/tests/test_client_damage.c $(SRC_DIR
 
 test-dgl-host: $(BUILD_DIR)/dgl-host-test
 	$<
-$(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h | $(BUILD_DIR)
-	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c -o $@
+$(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h $(PROG_COMMON_DIR)/res_font.c $(PROG_COMMON_DIR)/resources.h | $(BUILD_DIR)
+	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(PROG_COMMON_DIR)/res_font.c -o $@
 
 test-meteoritd-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteoritd_qemu.py

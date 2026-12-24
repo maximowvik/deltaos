@@ -7,6 +7,7 @@
  * Управление: стрелки/Enter/PgUp/PgDn/Home/End, Tab, 1..5, p/P, f//,
  * e, r, s, k/K, h/?, o/F2, Esc/m, q; мышь — выбор процесса и фокус. */
 #include "libdelta.h"
+#include "meteorit_tui.h"
 
 #define MAX_COLS 96
 #define MAX_ROWS 42
@@ -362,24 +363,33 @@ static void clear_cells(void)
 static void flush_screen(void)
 {
     int x, y;
+    int tui = meteorit_tui_active();
     for (y = 1; y < rows; y++) {
         for (x = 0; x < cols; x++) {
             if (shown_ch[y][x] == cell_ch[y][x] &&
                 shown_fg[y][x] == cell_fg[y][x] &&
                 shown_bg[y][x] == cell_bg[y][x])
                 continue;
-            vga_put_cell_cp(x, y, cell_ch[y][x], cell_fg[y][x], cell_bg[y][x]);
+            if (tui)
+                meteorit_tui_put_cell_cp(x, y, cell_ch[y][x],
+                                         cell_fg[y][x], cell_bg[y][x]);
+            else
+                vga_put_cell_cp(x, y, cell_ch[y][x], cell_fg[y][x],
+                                cell_bg[y][x]);
             shown_ch[y][x] = cell_ch[y][x];
             shown_fg[y][x] = cell_fg[y][x];
             shown_bg[y][x] = cell_bg[y][x];
         }
     }
+    if (tui)
+        meteorit_tui_present();
 }
 
 static int update_geometry(void)
 {
-    int nc = (int)vga_screen_cols();
-    int nr = (int)vga_screen_rows();
+    int tui = meteorit_tui_active();
+    int nc = tui ? meteorit_tui_cols() : (int)vga_screen_cols();
+    int nr = tui ? meteorit_tui_rows() : (int)vga_screen_rows();
     int old_text = text_mode;
     int changed;
     if (nc > MAX_COLS) nc = MAX_COLS;
@@ -389,7 +399,7 @@ static int update_geometry(void)
     changed = (nc != cols || nr != rows);
     cols = nc;
     rows = nr;
-    text_mode = (cols <= 80 && rows <= 25);
+    text_mode = !tui && cols <= 80 && rows <= 25;
     if (text_mode != old_text || changed) {
         set_theme(theme_idx);
         invalidate_shown();
@@ -452,6 +462,24 @@ typedef struct {
     int hist_len, hist_pos;
 } mem_state_t;
 static mem_state_t g_memd;
+
+typedef struct {
+    int ok;
+    uint32_t active;
+    uint32_t frames;
+    uint32_t fps_x100;
+    uint32_t frame_us_last;
+    uint32_t frame_us_avg;
+    uint32_t compose_us_avg;
+    uint32_t compose_us_p95;
+    uint32_t copy_back_us_avg;
+    uint32_t draw_us_avg;
+    uint32_t cursor_us_avg;
+    uint32_t load_pm;
+    uint32_t hist[HIST_LEN];
+    int hist_len, hist_pos;
+} gpu_state_t;
+static gpu_state_t g_gpud;
 
 typedef struct {
     struct sys_disk_info info;
@@ -611,6 +639,31 @@ static void sample_mem(void)
     hist_push(g_memd.hist, &g_memd.hist_len, &g_memd.hist_pos, pct);
 }
 
+static void sample_gpu(void)
+{
+    struct sys_gpu_stats g;
+    if (!delta_gpu_stats(&g)) {
+        g_gpud.ok = 0;
+        g_gpud.load_pm = 0;
+        hist_push(g_gpud.hist, &g_gpud.hist_len, &g_gpud.hist_pos, 0u);
+        return;
+    }
+    g_gpud.ok = 1;
+    g_gpud.active = g.active;
+    g_gpud.frames = g.frames;
+    g_gpud.fps_x100 = g.fps_x100;
+    g_gpud.frame_us_last = g.frame_us_last;
+    g_gpud.frame_us_avg = g.frame_us_avg;
+    g_gpud.compose_us_avg = g.compose_us_avg;
+    g_gpud.compose_us_p95 = g.compose_us_p95;
+    g_gpud.copy_back_us_avg = g.copy_back_us_avg;
+    g_gpud.draw_us_avg = g.draw_us_avg;
+    g_gpud.cursor_us_avg = g.cursor_us_avg;
+    g_gpud.load_pm = g.load_pm > 1000u ? 1000u : g.load_pm;
+    hist_push(g_gpud.hist, &g_gpud.hist_len, &g_gpud.hist_pos,
+              g_gpud.load_pm);
+}
+
 static void sample_disks(uint32_t elapsed_ms)
 {
     int idx, nn = 0;
@@ -734,6 +787,7 @@ static void sample_all(void)
     sample_cpu();
     sample_load();
     sample_mem();
+    sample_gpu();
     sample_disks(elapsed);
     sample_nets(elapsed);
     sample_procs(elapsed);
@@ -917,17 +971,17 @@ static void rebuild_proc_rows(void)
 /* --- геометрия блоков --------------------------------------------------- */
 
 typedef struct { int x, y, w, h, shown; } box_t;
-static box_t bx_cpu, bx_mem, bx_disks, bx_net, bx_proc;
+static box_t bx_cpu, bx_mem, bx_disks, bx_net, bx_gpu, bx_proc;
 
 static void layout_boxes(void)
 {
     int top = 2;
     int ah = rows - top;
-    int right_n = show_mem + show_disks + show_net;
+    int right_n = show_mem + show_disks + show_net + 1;
     int i;
 
     bx_cpu.shown = bx_mem.shown = bx_disks.shown = bx_net.shown =
-        bx_proc.shown = 0;
+        bx_gpu.shown = bx_proc.shown = 0;
     if (ah < 4) return;
 
     if (show_proc && right_n > 0) {
@@ -949,23 +1003,26 @@ static void layout_boxes(void)
         ry = top;
         {
             int wsum = 0, used_h = 0;
-            int heights[3] = { 0, 0, 0 };
-            int flags[3];
-            flags[0] = show_mem; flags[1] = show_disks; flags[2] = show_net;
+            int heights[4] = { 0, 0, 0, 0 };
+            int flags[4];
+            flags[0] = show_mem; flags[1] = show_disks;
+            flags[2] = show_net; flags[3] = 1;
             if (flags[0]) wsum += 3;
             if (flags[1]) wsum += 3;
             if (flags[2]) wsum += 4;
-            for (i = 0; i < 3; i++) {
+            if (flags[3]) wsum += 3;
+            for (i = 0; i < 4; i++) {
                 if (!flags[i]) continue;
                 {
-                    int wgt = i == 2 ? 4 : 3;
+                    int wgt = (i == 1 || i == 3) ? 3 :
+                              (i == 2 ? 4 : 3);
                     heights[i] = ah * wgt / (wsum ? wsum : 1);
                     if (heights[i] < 4) heights[i] = 4;
                     used_h += heights[i];
                 }
             }
             if (used_h != ah && wsum > 0) {
-                for (i = 2; i >= 0; i--)
+                for (i = 3; i >= 0; i--)
                     if (flags[i]) { heights[i] += ah - used_h; break; }
             }
             if (flags[0]) {
@@ -981,18 +1038,23 @@ static void layout_boxes(void)
             if (flags[2]) {
                 bx_net.x = lw; bx_net.y = ry; bx_net.w = rem_w;
                 bx_net.h = heights[2]; bx_net.shown = bx_net.h >= 3;
+                ry += heights[2];
+            }
+            if (flags[3]) {
+                bx_gpu.x = lw; bx_gpu.y = ry; bx_gpu.w = rem_w;
+                bx_gpu.h = heights[3]; bx_gpu.shown = bx_gpu.h >= 3;
             }
         }
     } else if (show_proc && right_n == 0) {
         bx_proc.x = 0; bx_proc.y = top; bx_proc.w = cols; bx_proc.h = ah;
         bx_proc.shown = 1;
     } else if (!show_proc) {
-        int flags[4], wsum = 0, used_h = 0, height[4] = { 0, 0, 0, 0 };
+        int flags[5], wsum = 0, used_h = 0, height[5] = { 0, 0, 0, 0, 0 };
         int y = top;
-        int wgt[4] = { 4, 3, 3, 4 };
+        int wgt[5] = { 4, 3, 3, 4, 3 };
         flags[0] = show_cpu; flags[1] = show_mem;
-        flags[2] = show_disks; flags[3] = show_net;
-        for (i = 0; i < 4; i++) {
+        flags[2] = show_disks; flags[3] = show_net; flags[4] = 1;
+        for (i = 0; i < 5; i++) {
             if (!flags[i]) continue;
             wsum += wgt[i];
             height[i] = ah * wgt[i] / (wsum ? wsum : 1);
@@ -1000,13 +1062,14 @@ static void layout_boxes(void)
             used_h += height[i];
         }
         if (used_h != ah && wsum > 0) {
-            for (i = 3; i >= 0; i--)
+            for (i = 4; i >= 0; i--)
                 if (flags[i]) { height[i] += ah - used_h; break; }
         }
         if (flags[0]) { bx_cpu = (box_t){0, y, cols, height[0], 1}; y += height[0]; }
         if (flags[1]) { bx_mem = (box_t){0, y, cols, height[1], 1}; y += height[1]; }
         if (flags[2]) { bx_disks = (box_t){0, y, cols, height[2], 1}; y += height[2]; }
-        if (flags[3]) { bx_net = (box_t){0, y, cols, height[3], 1}; }
+        if (flags[3]) { bx_net = (box_t){0, y, cols, height[3], 1}; y += height[3]; }
+        if (flags[4]) { bx_gpu = (box_t){0, y, cols, height[4], 1}; }
     } else {
         /* show_proc, right_n=0 уже обработан выше */
     }
@@ -1356,6 +1419,74 @@ static void draw_mem_box(void)
         draw_graph(ix, iy + 1 + info_lines, iw, gh, g_memd.hist,
                    g_memd.hist_len, g_memd.hist_pos, 1000u, tc[TC_BLUE],
                    tc[TC_MAGENTA], tc[TC_RED]);
+}
+
+static void draw_gpu_box(void)
+{
+    const box_t *b = &bx_gpu;
+    int ix, iy, iw, ih, meter_w, gh;
+    char pct[16], s[160];
+    unsigned len;
+    uint8_t fg = tc[TC_FG], bg = tc[TC_PANEL];
+    uint32_t lp;
+
+    if (!b->shown) return;
+    draw_box(b, "gpu", "Meteorit", 0);
+    ix = b->x + 1; iy = b->y + 1; iw = b->w - 2; ih = b->h - 2;
+    if (iw < 8 || ih < 1) return;
+    lp = g_gpud.ok ? g_gpud.load_pm : 0u;
+    if (lp > 1000u) lp = 1000u;
+    fmt_pct(pct, sizeof(pct), lp);
+    draw_str(ix, iy, "GPU", 3, tc[TC_TITLE], bg);
+    meter_w = iw - 4 - (int)slen(pct) - 1;
+    if (meter_w < 4) meter_w = 4;
+    {
+        uint8_t mc = lp < 600 ? tc[TC_CYAN] :
+                     (lp < 850 ? tc[TC_YELLOW] : tc[TC_RED]);
+        draw_meter(ix + 4, iy, meter_w, lp, mc);
+        draw_str(ix + 4 + meter_w + 1, iy, pct,
+                 iw - 4 - meter_w - 1, tc[TC_BRIGHT], bg);
+    }
+    gh = ih - 1 - 2;
+    if (gh < 0) gh = 0;
+    if (ih >= 2) {
+        len = 0; s[0] = '\0';
+        if (!g_gpud.ok) {
+            sapp(s, sizeof(s), &len, "no perf data");
+        } else {
+            sapp(s, sizeof(s), &len, "FPS ");
+            sapp_u64(s, sizeof(s), &len, g_gpud.fps_x100 / 100u);
+            sapp_ch(s, sizeof(s), &len, '.');
+            sapp_u64(s, sizeof(s), &len, (g_gpud.fps_x100 / 10u) % 10u);
+            sapp(s, sizeof(s), &len, "  Frame ");
+            sapp_u64(s, sizeof(s), &len, g_gpud.frame_us_avg / 1000u);
+            sapp_ch(s, sizeof(s), &len, '.');
+            sapp_u64(s, sizeof(s), &len, (g_gpud.frame_us_avg / 100u) % 10u);
+            sapp(s, sizeof(s), &len, "ms");
+        }
+        draw_str(ix, iy + 1, s, iw, fg, bg);
+    }
+    if (ih >= 3) {
+        len = 0; s[0] = '\0';
+        if (g_gpud.ok) {
+            sapp(s, sizeof(s), &len, "Compose ");
+            sapp_u64(s, sizeof(s), &len, g_gpud.compose_us_avg / 1000u);
+            sapp_ch(s, sizeof(s), &len, '.');
+            sapp_u64(s, sizeof(s), &len,
+                     (g_gpud.compose_us_avg / 100u) % 10u);
+            sapp(s, sizeof(s), &len, "ms p95 ");
+            sapp_u64(s, sizeof(s), &len, g_gpud.compose_us_p95 / 1000u);
+            sapp_ch(s, sizeof(s), &len, '.');
+            sapp_u64(s, sizeof(s), &len,
+                     (g_gpud.compose_us_p95 / 100u) % 10u);
+            sapp(s, sizeof(s), &len, "ms");
+        }
+        draw_str(ix, iy + 2, s, iw, tc[TC_GRAY], bg);
+    }
+    if (gh > 0)
+        draw_graph(ix, iy + 3, iw, gh, g_gpud.hist, g_gpud.hist_len,
+                   g_gpud.hist_pos, 1000u, tc[TC_CYAN], tc[TC_YELLOW],
+                   tc[TC_RED]);
 }
 
 static void draw_disks_box(void)
@@ -1947,6 +2078,7 @@ static void draw_all(void)
     draw_header();
     draw_cpu_box();
     draw_mem_box();
+    draw_gpu_box();
     draw_disks_box();
     draw_net_box();
     draw_proc_box();
@@ -2371,15 +2503,26 @@ static void handle_key(int key, unsigned mods)
 static void handle_mouse(void)
 {
     struct sys_mouse_info mi;
+    unsigned buttons;
     unsigned left;
-    int pressed, mx, my;
-    if (!delta_mouse_state(&mi)) return;
-    left = mi.buttons & 1u;
-    pressed = (left != 0) && ((last_mouse_buttons & 1u) == 0);
-    last_mouse_buttons = mi.buttons;
-    if (!pressed || mode != MODE_MAIN) return;
-    mx = mi.x / 12;
-    my = mi.y / 24;
+    int pressed, mx, my, px = 0, py = 0;
+    if (meteorit_tui_active()) {
+        if (!meteorit_tui_mouse_state(&px, &py, &buttons)) return;
+        left = buttons & 1u;
+        pressed = (left != 0) && ((last_mouse_buttons & 1u) == 0);
+        last_mouse_buttons = buttons;
+        if (!pressed || mode != MODE_MAIN) return;
+        mx = px / meteorit_tui_cell_width();
+        my = py / meteorit_tui_cell_height();
+    } else {
+        if (!delta_mouse_state(&mi)) return;
+        left = mi.buttons & 1u;
+        pressed = (left != 0) && ((last_mouse_buttons & 1u) == 0);
+        last_mouse_buttons = mi.buttons;
+        if (!pressed || mode != MODE_MAIN) return;
+        mx = mi.x / 12;
+        my = mi.y / 24;
+    }
     if (bx_proc.shown && mx >= bx_proc.x && mx < bx_proc.x + bx_proc.w &&
         my >= bx_proc.y && my < bx_proc.y + bx_proc.h) {
         int fl = (filtering || filter_text[0]) ? 1 : 0;
@@ -2413,14 +2556,21 @@ int delta_main(unsigned drive)
     uint32_t last_tick;
     char ready[64];
     unsigned len = 0;
+    int tui;
     (void)drive;
 
+    (void)meteorit_tui_init_terminal("DeltaOS Terminal - btop", 960u, 624u);
+    tui = meteorit_tui_active();
     g_sys_ok = delta_sysinfo(&g_sys);
     update_geometry();
     set_theme(0);
     update_ms = g_intervals[interval_idx];
-    delta_screen_save();
-    vga_cursor_set_visibility(0);
+    if (tui) {
+        meteorit_tui_clear();
+    } else {
+        delta_screen_save();
+        vga_cursor_set_visibility(0);
+    }
     last_mouse_buttons = 0;
     sample_all();
     draw_all();
@@ -2437,10 +2587,15 @@ int delta_main(unsigned drive)
     while (running) {
         int key;
         unsigned mods = 0;
+        if (tui && meteorit_tui_close_requested())
+            break;
         update_geometry();
-        key = keyboard_poll_key();
+        if (tui)
+            key = meteorit_tui_poll_key();
+        else
+            key = keyboard_poll_key();
         if (key) {
-            mods = keyboard_mods();
+            mods = tui ? meteorit_tui_mods() : keyboard_mods();
             handle_key(key, mods);
             need_redraw = 1;
         }
@@ -2463,11 +2618,19 @@ int delta_main(unsigned drive)
             draw_all();
             need_redraw = 0;
         }
-        if (!key)
-            delta_sleep_idle(5);
+        if (!key) {
+            if (tui)
+                delta_yield();
+            else
+                delta_sleep_idle(5);
+        }
     }
     serial_line("BTOP QUIT\n");
-    vga_cursor_set_visibility(1);
-    delta_screen_restore();
+    if (tui)
+        meteorit_tui_shutdown();
+    else {
+        vga_cursor_set_visibility(1);
+        delta_screen_restore();
+    }
     return 0;
 }

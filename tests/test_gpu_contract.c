@@ -296,6 +296,16 @@ static int test_planes_ops(void)
     CHECK(px[0] == 1u && px[1] == 1u && px[2] == 2u && px[3] == 3u,
           "plane copy overlap direction");
 
+    memset(fb, 0, sizeof(fb));
+    px[0u * 16u] = 1u;
+    px[1u * 16u] = 2u;
+    px[2u * 16u] = 3u;
+    CHECK(gpu_plane_copy(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
+                         0u, 0u, 0u, 1u, 1u, 3u) == 0,
+          "plane copy vertical overlap");
+    CHECK(px[1u * 16u] == 1u && px[2u * 16u] == 2u && px[3u * 16u] == 3u,
+          "plane copy vertical overlap direction");
+
     CHECK(gpu_plane_blit(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,
                          10u, 10u, src, 2u, 2u) == 0, "plane blit");
     CHECK(px[10u * 16u + 10u] == 0x00111111u &&
@@ -306,6 +316,13 @@ static int test_planes_ops(void)
                          0, 0, 1u, 1u, 0x00123456u) == 0,
           "plane fill RGB");
     CHECK(px_rgb[0] == 0x00563412u, "plane RGB channel order");
+    {
+        uint32_t one = 0x00112233u;
+        CHECK(gpu_plane_blit(fb_rgb, 4u, 4u, 16u, GPU_PLANE_FMT_RGB,
+                             1u, 0u, &one, 1u, 1u) == 0,
+              "plane blit RGB");
+        CHECK(px_rgb[1] == 0x00332211u, "plane blit RGB channel order");
+    }
 
     memset(fb, 0, sizeof(fb));
     CHECK(gpu_plane_fill(fb, 16u, 16u, 64u, GPU_PLANE_FMT_BGR,

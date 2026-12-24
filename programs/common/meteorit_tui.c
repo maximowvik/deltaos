@@ -474,6 +474,21 @@ static int tui_ctrl_ascii(uint32_t code, unsigned mods)
     return ch;
 }
 
+static void tui_handle_configure(int x, int y, unsigned width,
+                                 unsigned height)
+{
+    if (!tui_active || !tui_win || width == 0u || height == 0u)
+        return;
+    if ((int)width == tui_w && (int)height == tui_h) {
+        /* WM сам переместил окно: обновляем локальные координаты, но не
+         * отправляем MOVE обратно и не инвалидируем строки. */
+        tui_x = x;
+        tui_y = y;
+        return;
+    }
+    (void)meteorit_tui_set_window_rect(x, y, width, height);
+}
+
 static void tui_pump_events(void)
 {
     MeteoritEvent ev;
@@ -483,9 +498,7 @@ static void tui_pump_events(void)
         if (ev.type == METEORIT_EVENT_CLOSE) {
             tui_close_flag = 1;
         } else if (ev.type == METEORIT_EVENT_CONFIGURE) {
-            if (ev.width > 0u && ev.height > 0u)
-                (void)meteorit_tui_set_window_rect(ev.x, ev.y,
-                                                   ev.width, ev.height);
+            tui_handle_configure(ev.x, ev.y, ev.width, ev.height);
         } else if (ev.type == METEORIT_EVENT_TEXT) {
             if (ev.codepoint)
                 tui_push_key((int)ev.codepoint, ev.mods);
@@ -566,6 +579,10 @@ static int tui_init_common(const char *title, int x, int y,
         if (hh > di.height) hh = di.height;
         if (ww == 0) ww = 1;
         if (hh == 0) hh = 1;
+        if (sx < 0)
+            sx = di.width > ww ? (int)((di.width - ww) / 2u) : 0;
+        if (sy < 0)
+            sy = di.height > hh ? (int)((di.height - hh) / 2u) : 0;
         if (sx < 0) sx = 0;
         if (sy < 0) sy = 0;
         if ((unsigned)sx + ww > di.width)
@@ -717,6 +734,15 @@ int meteorit_tui_init_window(const char *title, int x, int y,
     return tui_init_common(title, x, y, width, height, 0);
 }
 
+int meteorit_tui_init_terminal(const char *title, unsigned width,
+                               unsigned height)
+{
+    unsigned ww = width ? width : 960u;
+    unsigned hh = height ? height : 624u;
+    return tui_init_common(title ? title : "DeltaOS Terminal", -1, -1,
+                           ww, hh, 0);
+}
+
 int meteorit_tui_active(void) { return tui_active; }
 int meteorit_tui_close_requested(void) { return tui_close_flag; }
 int meteorit_tui_cols(void) { return tui_cols; }
@@ -838,11 +864,11 @@ int meteorit_tui_set_window_rect(int x, int y, unsigned width, unsigned height)
                              (unsigned)tui_surf->height) != 0)
             return -1;
     } else {
+        /* Перемещение окна не меняет содержимое сетки и буфер поверхности:
+         * не помечаем все строки грязными, иначе drag вызывает полную
+         * перерисовку TUI на каждом событии мыши. */
         tui_w = tui_surf->width;
         tui_h = tui_surf->height;
-        tui_dirty = 1;
-        for (int r = 0; r < tui_rows; r++)
-            tui_row_dirty[r] = 1;
     }
     return 0;
 }

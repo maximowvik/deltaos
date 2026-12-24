@@ -290,14 +290,8 @@ static const char *di_basename(const char *path)
 
 static di_service_t *di_find_session(void)
 {
-    di_service_t *s = di_find_service("cmd");
-    if (s && di_file_exists(s->path))
-        return s;
-    s = di_find_service("dtty");
-    if (s && di_file_exists(s->path))
-        return s;
     for (int i = 0; i < g_service_count; i++) {
-        s = &g_services[i];
+        di_service_t *s = &g_services[i];
         if (s->session && di_file_exists(s->path))
             return s;
     }
@@ -309,7 +303,7 @@ static int di_run_session(void)
     di_service_t *s = di_find_session();
     const char *base;
     if (!s || !di_file_exists(s->path)) {
-        di_say("[deltaInit] session program (cmd.elf) missing\n");
+        di_say("[deltaInit] session program missing\n");
         return -1;
     }
     base = di_basename(s->path);
@@ -403,14 +397,16 @@ int delta_main(unsigned drive)
     di_say("[deltaInit] OpenRC runlevels: sysinit -> boot -> default\n");
     di_run_level("sysinit");
     di_run_level("boot");
-    /* Графический уровень: meteoritd становится WM/композитором, затем
-     * сессия dtty открывает в нём окно командной строки. */
+    /* Графический уровень: meteoritd становится WM/композитором. Терминал
+     * по умолчанию не запускается (cmd.link → manual) и открывается из
+     * меню «Пуск»; если в /etc/services появится session=1, она стартует
+     * как раньше. */
     di_run_level("graphics");
     di_cmd_status();
     for (;;) {
         di_run_level("default");
         di_run_level("graphics");
-        if (di_run_session() != 0)
+        if (di_find_session() && di_run_session() != 0)
             di_say("[deltaInit] no session available\n");
         delta_sleep(500);
     }

@@ -16,6 +16,10 @@ int meteorit_tui_init(const char *title);
  * TUI). Координаты/размер клампятся по размеру дисплея. */
 int meteorit_tui_init_window(const char *title, int x, int y,
                              unsigned width, unsigned height);
+/* Создать отдельное оформленное окно терминала (по умолчанию 960x624,
+ * центрируется на дисплее) и инициализировать TUI-сетку. */
+int meteorit_tui_init_terminal(const char *title, unsigned width,
+                               unsigned height);
 /* Переместить/изменить размер окна; сетка и DGL-поверхность обновляются. */
 int meteorit_tui_set_window_rect(int x, int y, unsigned width, unsigned height);
 void meteorit_tui_get_window_rect(int *x, int *y, unsigned *width,

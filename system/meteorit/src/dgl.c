@@ -10,6 +10,7 @@
 #include "libdelta.h"
 #include "drivers/video/fbfont.h"
 #include "drivers/gpu/delta_fmt.h"
+#include "resources.h"
 
 #include <stdint.h>
 #include <stddef.h>
@@ -3400,6 +3401,14 @@ void glCopyPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum type)
 #define DGL_ATLAS_W (DGL_ATLAS_COLS * DGL_FONT_CW)
 #define DGL_ATLAS_H (DGL_ATLAS_ROWS * DGL_FONT_CH)
 
+#define DGL_TTF_CACHE_MAX 128
+
+typedef struct dgl_ttf_glyph {
+    uint32_t cp;
+    int w, h, adv, bx, by;
+    unsigned char *alpha;
+} dgl_ttf_glyph_t;
+
 struct DGLFont {
     int cw, ch;
     int slots;
@@ -3409,7 +3418,18 @@ struct DGLFont {
     uint16_t bits[DGL_ATLAS_SLOTS][DGL_FONT_CH];
     GLuint tex;
     unsigned char *alpha;
+    /* TrueType/OpenType путь (аналог orbfont в Redox): шрифт грузится из
+     * файла, глиф растеризуется по требованию в 8-битную alpha-маску и
+     * кэшируется для повторного вывода. */
+    res_font_t *ttf;
+    int ttf_px;
+    int ttf_ascent;
+    int ttf_descent;
+    int ttf_cache_slot;
+    dgl_ttf_glyph_t ttf_cache[DGL_TTF_CACHE_MAX];
 };
+
+static unsigned char g_dgl_ttf_tmp[128u * 128u];
 
 static DGLFont *g_dgl_font;
 static u32 g_dgl_palette[256];
@@ -3467,6 +3487,97 @@ static int dgl_font_add(DGLFont *f, uint32_t cp, const unsigned char *bmp)
     return 1;
 }
 
+static uint32_t dgl_utf8_next(const char **pp)
+{
+    const unsigned char *p = (const unsigned char *)*pp;
+    uint32_t cp;
+    if (!p || !*p) return 0;
+    if (p[0] < 0x80u) { cp = p[0]; *pp += 1; return cp; }
+    if ((p[0] & 0xE0u) == 0xC0u && p[1]) {
+        cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu);
+        *pp += 2; return cp;
+    }
+    if ((p[0] & 0xF0u) == 0xE0u && p[1] && p[2]) {
+        cp = ((uint32_t)(p[0] & 0x0Fu) << 12) |
+             ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu);
+        *pp += 3; return cp;
+    }
+    if ((p[0] & 0xF8u) == 0xF0u && p[1] && p[2] && p[3]) {
+        cp = ((uint32_t)(p[0] & 0x07u) << 18) |
+             ((uint32_t)(p[1] & 0x3Fu) << 12) |
+             ((uint32_t)(p[2] & 0x3Fu) << 6) | (uint32_t)(p[3] & 0x3Fu);
+        *pp += 4; return cp;
+    }
+    *pp += 1; return '?';
+}
+
+/* Найти/растеризовать глиф TrueType в кэше. Аналог orbfont::Font::render
+ * в Redox: шрифт читается из файла, каждый глиф превращается в 8-битную
+ * alpha-маску и затем смешивается с буфером поверхности. */
+static dgl_ttf_glyph_t *dgl_ttf_glyph(DGLFont *font, uint32_t cp)
+{
+    int i, w = 0, h = 0, adv = 0, bx = 0, by = 0;
+    dgl_ttf_glyph_t *e;
+    if (!font || !font->ttf) return NULL;
+    for (i = 0; i < DGL_TTF_CACHE_MAX; i++) {
+        e = &font->ttf_cache[i];
+        if (e->alpha && e->cp == cp)
+            return e;
+    }
+    if (!res_font_glyph(font->ttf, cp, font->ttf_px,
+                        g_dgl_ttf_tmp, &w, &h, &adv, &bx, &by))
+        return NULL;
+    e = &font->ttf_cache[font->ttf_cache_slot % DGL_TTF_CACHE_MAX];
+    font->ttf_cache_slot = (font->ttf_cache_slot + 1) % DGL_TTF_CACHE_MAX;
+    if (e->alpha) {
+        delta_free(e->alpha);
+        e->alpha = NULL;
+    }
+    e->cp = cp;
+    e->w = w; e->h = h; e->adv = adv; e->bx = bx; e->by = by;
+    if (w > 0 && h > 0 && w <= 128 && h <= 128) {
+        unsigned n = (unsigned)w * (unsigned)h;
+        e->alpha = (unsigned char *)delta_alloc(n);
+        if (!e->alpha) return NULL;
+        memcpy(e->alpha, g_dgl_ttf_tmp, n);
+    }
+    return e;
+}
+
+DGLFont *dglFontLoadTrueType(DGLFont *font, const char *path, int pixel_size)
+{
+    res_font_t *f;
+    int i;
+    if (!path || !path[0]) return font;
+    if (!font) {
+        font = (DGLFont *)delta_alloc((unsigned)sizeof(DGLFont));
+        if (!font) return NULL;
+        memset(font, 0, sizeof(*font));
+        font->cw = DGL_FONT_CW;
+        font->ch = DGL_FONT_CH;
+        for (i = 0; i < DGL_FONT_CP_MAX; i++) font->map[i] = 0xFFFF;
+    }
+    f = res_font_load(path);
+    if (!f) return font;
+    if (font->ttf) res_font_free(font->ttf);
+    for (i = 0; i < DGL_TTF_CACHE_MAX; i++) {
+        if (font->ttf_cache[i].alpha) {
+            delta_free(font->ttf_cache[i].alpha);
+            font->ttf_cache[i].alpha = NULL;
+        }
+        font->ttf_cache[i].cp = 0;
+    }
+    font->ttf = f;
+    font->ttf_px = (pixel_size >= 6 && pixel_size <= 64) ? pixel_size : 16;
+    font->ttf_ascent = res_font_ascent(f, font->ttf_px);
+    font->ttf_descent = res_font_descent(f, font->ttf_px);
+    if (font->ttf_ascent < 1) font->ttf_ascent = font->ttf_px;
+    if (font->ttf_descent < 0) font->ttf_descent = -font->ttf_descent;
+    font->ttf_cache_slot = 0;
+    if (!g_dgl_font) g_dgl_font = font;
+    return font;
+}
+
 DGLFont *dglFontLoadBuiltin(DGLFont *font)
 {
     int i;
@@ -3495,9 +3606,32 @@ DGLFont *dglFontLoadFile(DGLFont *font, const char *path)
     int is_dir = 0;
     unsigned char *buf;
     unsigned count, stride, i;
-    if (!font || !path) return font;
-    if (!fs_stat(path, &size, &is_dir) || is_dir || size < 16 ||
-        size > 131072u) return font;
+    if (!path) return font;
+    if (!fs_stat(path, &size, &is_dir) || is_dir || size < 4) return font;
+    {
+        unsigned char hdr[4];
+        unsigned hg = 0;
+        if (fs_file_read(path, hdr, 4u, &hg) && hg == 4u) {
+            int ttf = (hdr[0] == 0x00 && hdr[1] == 0x01 &&
+                       hdr[2] == 0x00 && hdr[3] == 0x00) ||
+                      (hdr[0] == 'O' && hdr[1] == 'T' && hdr[2] == 'T' &&
+                       hdr[3] == 'O') ||
+                      (hdr[0] == 't' && hdr[1] == 'r' && hdr[2] == 'u' &&
+                       hdr[3] == 'e') ||
+                      (hdr[0] == 't' && hdr[1] == 't' && hdr[2] == 'c' &&
+                       hdr[3] == 'f');
+            if (ttf) {
+                int px = (font && font->ttf_px) ? font->ttf_px : 16;
+                return dglFontLoadTrueType(font, path, px);
+            }
+        }
+    }
+    if (!font || size < 16 || size > 131072u) return font;
+    if (!font->alpha) {
+        font->alpha = (unsigned char *)delta_alloc(DGL_ATLAS_W * DGL_ATLAS_H);
+        if (!font->alpha) return font;
+        memset(font->alpha, 0, DGL_ATLAS_W * DGL_ATLAS_H);
+    }
     buf = (unsigned char *)delta_alloc(size);
     if (!buf) return font;
     if (!fs_file_read(path, buf, size, &got) || got != size ||
@@ -3526,15 +3660,23 @@ DGLFont *dglFontLoadFile(DGLFont *font, const char *path)
 
 void dglFontFree(DGLFont *font)
 {
+    int i;
     if (!font) return;
     if (font->tex) glDeleteTextures(1, &font->tex);
     if (font->alpha) delta_free(font->alpha);
+    if (font->ttf) res_font_free(font->ttf);
+    for (i = 0; i < DGL_TTF_CACHE_MAX; i++) {
+        if (font->ttf_cache[i].alpha)
+            delta_free(font->ttf_cache[i].alpha);
+    }
     if (g_dgl_font == font) g_dgl_font = NULL;
     delta_free(font);
 }
-int dglFontHas(const DGLFont *font, uint32_t cp)
+int dglFontHas(DGLFont *font, uint32_t cp)
 {
-    return font && cp < DGL_FONT_CP_MAX && font->map[cp] != 0xFFFF;
+    if (!font) return 0;
+    if (font->ttf) return res_font_has_glyph(font->ttf, cp);
+    return cp < DGL_FONT_CP_MAX && font->map[cp] != 0xFFFF;
 }
 int dglFontCellW(const DGLFont *font) { return font ? font->cw : DGL_FONT_CW; }
 int dglFontCellH(const DGLFont *font) { return font ? font->ch : DGL_FONT_CH; }
@@ -3754,19 +3896,161 @@ void dglDrawCellsGL(DGLFont *font, int x, int y, int cols, int rows,
     glDisable(GL_TEXTURE_2D);
 }
 
+
+static void dgl_draw_ttf_string(DGLFont *font, int x, int y,
+                                const char *text, uint32_t fg)
+{
+    DGLContext *fc = dgl_current_ctx();
+    dgl_surface_t *ds;
+    u32 *fb;
+    u32 stride, fmt;
+    int pen, top, baseline, cx0 = 0, cy0 = 0, cx1, cy1;
+    u32 sr, sg, sb;
+    const char *p = text;
+    if (!font || !font->ttf || !text || !fc || !fc->drawable ||
+        !fc->draw || !fc->draw->pixels)
+        return;
+    ds = fc->draw;
+    fb = (u32 *)ds->pixels;
+    stride = ds->pitch / 4u;
+    fmt = ds->format;
+    cx1 = (int)ds->width;
+    cy1 = (int)ds->height;
+    if (fc->caps[CAP_SCISSOR]) {
+        int sx = fc->scissor[0], sy = fc->scissor[1];
+        int sw = fc->scissor[2], sh = fc->scissor[3];
+        int top_s, bot_s;
+        if (sx > cx0) cx0 = sx;
+        if (sx + sw < cx1) cx1 = sx + sw;
+        top_s = (int)ds->height - (sy + sh);
+        bot_s = (int)ds->height - sy;
+        if (top_s > cy0) cy0 = top_s;
+        if (bot_s < cy1) cy1 = bot_s;
+    }
+    pen = x + (int)fc->mv.m[0][3];
+    top = y + (int)fc->mv.m[1][3];
+    baseline = top + font->ttf_ascent;
+    sr = (fg >> 16) & 255u;
+    sg = (fg >> 8) & 255u;
+    sb = fg & 255u;
+    while (*p) {
+        uint32_t cp = dgl_utf8_next(&p);
+        dgl_ttf_glyph_t *g;
+        int gy;
+        if (cp == '\n') {
+            pen = x + (int)fc->mv.m[0][3];
+            baseline += font->ttf_ascent + font->ttf_descent;
+            continue;
+        }
+        g = dgl_ttf_glyph(font, cp);
+        if (!g) {
+            pen += font->ttf_px / 2;
+            continue;
+        }
+        if (g->alpha && g->w > 0 && g->h > 0) {
+            int gx0 = pen + g->bx;
+            int gy0 = top + g->by;
+            for (gy = 0; gy < g->h; gy++) {
+                int dy = gy0 + gy;
+                int gx;
+                if (dy < cy0 || dy >= cy1) continue;
+                for (gx = 0; gx < g->w; gx++) {
+                    int dx = gx0 + gx;
+                    u32 a, old, dr, dg, db, ia, nr, ng, nb;
+                    if (dx < cx0 || dx >= cx1) continue;
+                    a = g->alpha[(unsigned)gy * (unsigned)g->w + (unsigned)gx];
+                    if (!a) continue;
+                    old = fb[(u64)dy * stride + (u32)dx];
+                    if (fmt == DELTA_FMT_XBGR8888_LE) {
+                        dr = old & 255u;
+                        dg = (old >> 8) & 255u;
+                        db = (old >> 16) & 255u;
+                    } else {
+                        dr = (old >> 16) & 255u;
+                        dg = (old >> 8) & 255u;
+                        db = old & 255u;
+                    }
+                    if (a >= 255u) {
+                        nr = sr; ng = sg; nb = sb;
+                    } else {
+                        ia = 255u - a;
+                        nr = dgl_div255(sr * a + dr * ia);
+                        ng = dgl_div255(sg * a + dg * ia);
+                        nb = dgl_div255(sb * a + db * ia);
+                    }
+                    fb[(u64)dy * stride + (u32)dx] = dgl_pack_fmt(nr, ng, nb, fmt);
+                }
+            }
+        }
+        pen += g->adv > 0 ? g->adv : font->ttf_px / 2;
+        g_dgl_text_drawn++;
+    }
+}
+
+int dglTextWidth(DGLFont *font, const char *text, int *out_height)
+{
+    int w = 0;
+    const char *p;
+    if (!font) font = g_dgl_font;
+    if (out_height) *out_height = 0;
+    if (!font || !text) return 0;
+    if (font->ttf) {
+        int h = font->ttf_ascent + font->ttf_descent;
+        if (h < 1) h = font->ttf_px;
+        p = text;
+        while (*p) {
+            uint32_t cp = dgl_utf8_next(&p);
+            if (cp == '\n') continue;
+            {
+                dgl_ttf_glyph_t *g = dgl_ttf_glyph(font, cp);
+                if (g && g->adv > 0) w += g->adv;
+                else w += font->ttf_px / 2;
+            }
+        }
+        if (out_height) *out_height = h;
+        return w;
+    }
+    p = text;
+    while (*p) {
+        dgl_utf8_next(&p);
+        w += font->cw;
+    }
+    if (out_height) *out_height = font->ch;
+    return w;
+}
+
+void dglDrawStringGL(DGLFont *font, int x, int y, const char *text, uint32_t fg)
+{
+    if (!font) font = g_dgl_font;
+    if (!font || !text) return;
+    if (font->ttf) {
+        dgl_draw_ttf_string(font, x, y, text, fg);
+        return;
+    }
+    dglDrawTextGL(font, x, y, text, fg, 0);
+}
+
 void dglDrawTextGL(DGLFont *font, int x, int y, const char *text,
                    uint32_t fg, uint32_t bg)
 {
     dgl_cell_t cells[96];
-    int n = 0, i = 0;
+    int n = 0;
+    const char *p;
+    if (!font) font = g_dgl_font;
     if (!text) return;
-    while (text[i] && n < 96) {
-        cells[n].ch = (unsigned char)text[i];
+    if (font && font->ttf) {
+        dgl_draw_ttf_string(font, x, y, text, fg);
+        return;
+    }
+    p = text;
+    while (*p && n < 96) {
+        uint32_t cp = dgl_utf8_next(&p);
+        cells[n].ch = cp;
         cells[n].fg = fg;
         cells[n].bg = bg;
         cells[n].fg_idx = 0;
         cells[n].bg_idx = 0;
-        n++; i++;
+        n++;
     }
     dglDrawCellsGL(font, x, y, n, 1, cells);
 }

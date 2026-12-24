@@ -32,6 +32,8 @@ static int cmd_origin_y;
 static int cmd_drawn;
 static int shell_pid;
 static int shell_busy;
+static int g_app_pid;
+static char g_app_name[32];
 
 static void say_serial(const char *s)
 {
@@ -362,6 +364,148 @@ static int dtty_exec_shell(const char *line)
     return 0;
 }
 
+/* --- Прямой запуск приложений (без общего shell.elf) ------------------- */
+
+static const char *dtty_base_name(const char *path)
+{
+    const char *base = path ? path : "";
+    const char *p;
+    for (p = base; *p; p++)
+        if (*p == '/' || *p == ':')
+            base = p + 1;
+    return base;
+}
+
+static int dtty_same_text(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == 0 && *b == 0;
+}
+
+static void dtty_append_text(char *dst, unsigned cap, const char *src)
+{
+    unsigned n = 0;
+    if (!dst || !cap) return;
+    while (n + 1u < cap && dst[n]) n++;
+    while (src && *src && n + 1u < cap) dst[n++] = *src++;
+    dst[n] = '\0';
+}
+
+static int dtty_file_exists(const char *path)
+{
+    unsigned size = 0;
+    int is_dir = 0;
+    if (!path || !path[0]) return 0;
+    return fs_stat(path, &size, &is_dir) && !is_dir;
+}
+
+static int dtty_resolve_elf(const char *token, char *out, unsigned cap)
+{
+    char cand[160];
+    const char *base;
+    if (!token || !token[0] || !out || cap == 0) return 0;
+    if (dtty_file_exists(token)) {
+        dtty_strncpy(out, token, cap);
+        return 1;
+    }
+    if (token[0] != '/') {
+        cand[0] = '\0';
+        dtty_append_text(cand, sizeof(cand), "/programs/");
+        dtty_append_text(cand, sizeof(cand), token);
+        if (dtty_file_exists(cand)) {
+            dtty_strncpy(out, cand, cap);
+            return 1;
+        }
+        if (!dtty_same_text(token + (dtty_strlen(token) >= 4 ?
+                                     dtty_strlen(token) - 4 : 0), ".elf")) {
+            dtty_append_text(cand, sizeof(cand), ".elf");
+            if (dtty_file_exists(cand)) {
+                dtty_strncpy(out, cand, cap);
+                return 1;
+            }
+        }
+    }
+    base = dtty_base_name(token);
+    if (base && base[0]) {
+        cand[0] = '\0';
+        dtty_append_text(cand, sizeof(cand), "/programs/");
+        dtty_append_text(cand, sizeof(cand), base);
+        if (dtty_file_exists(cand)) {
+            dtty_strncpy(out, cand, cap);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int dtty_is_standalone_ui(const char *path)
+{
+    const char *b = dtty_base_name(path);
+    return dtty_same_text(b, "btop.elf") ||
+           dtty_same_text(b, "mc.elf") ||
+           dtty_same_text(b, "nano.elf") ||
+           dtty_same_text(b, "windows_gl_cube.elf") ||
+           dtty_same_text(b, "env-desktop.elf") ||
+           dtty_same_text(b, "meteorit_bench.elf");
+}
+
+/* Разобрать "path [args]". Возвращает 1, если это существующий ELF.
+ * track=1 — запомнить pid для --exec-режима окна терминала.
+ * wrapper_if_console=1 — для обычного консольного приложения открыть
+ * отдельное окно терминала (cmd.elf --exec ...), а не использовать
+ * текущий shell. */
+static int dtty_launch_elf_line(const char *line, int track,
+                                int wrapper_if_console)
+{
+    char token[128];
+    char args[128];
+    char path[160];
+    const char *p = line;
+    unsigned n = 0, an = 0;
+    int pid;
+    if (!line) return 0;
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != ' ' && *p != '\t' && n + 1u < sizeof(token))
+        token[n++] = *p++;
+    token[n] = '\0';
+    if (!n) return 0;
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && an + 1u < sizeof(args)) args[an++] = *p++;
+    args[an] = '\0';
+    if (!dtty_resolve_elf(token, path, sizeof(path)))
+        return 0;
+    if (wrapper_if_console && !dtty_is_standalone_ui(path)) {
+        char wrapper[160];
+        wrapper[0] = '\0';
+        dtty_append_text(wrapper, sizeof(wrapper), "--exec ");
+        dtty_append_text(wrapper, sizeof(wrapper), path);
+        if (args[0]) {
+            dtty_append_text(wrapper, sizeof(wrapper), " ");
+            dtty_append_text(wrapper, sizeof(wrapper), args);
+        }
+        (void)delta_set_prog_args(wrapper);
+        pid = delta_spawn("/system/bin/cmd.elf", 0);
+        (void)delta_set_prog_args("");
+        if (pid <= 0) {
+            say_serial(DTTY_TAG " failed to open terminal for app\n");
+        }
+        return 1;
+    }
+    (void)delta_set_prog_args(args);
+    pid = delta_spawn(path, 0);
+    (void)delta_set_prog_args("");
+    if (pid <= 0) {
+        say_serial(DTTY_TAG " failed to launch app\n");
+        return 1;
+    }
+    if (track) {
+        g_app_pid = pid;
+        dtty_strncpy(g_app_name, dtty_base_name(path), sizeof(g_app_name));
+    }
+    return 1;
+}
+
 static void dtty_handle_key(int key)
 {
     if (key == KEY_PGUP) {
@@ -382,9 +526,11 @@ static void dtty_handle_key(int key)
             dtty_out("Command too long; not executed.\n");
         } else {
             dtty_history_add(cmd_line);
-            if (dtty_exec_shell(cmd_line) != 0) {
-                dtty_out(DTTY_TAG " shell execution failed\n");
-                shell_busy = 0;
+            if (!dtty_launch_elf_line(cmd_line, 0, 1)) {
+                if (dtty_exec_shell(cmd_line) != 0) {
+                    dtty_out(DTTY_TAG " shell execution failed\n");
+                    shell_busy = 0;
+                }
             }
         }
         cmd_len = 0;
@@ -463,6 +609,8 @@ static int g_prev_top_log;
 static int g_prev_vis_rows;
 static int g_close_requested;
 static char g_title[48];
+static int g_exec_mode;
+static char g_exec_cmd[128];
 
 static int dtty_key_eq(const char *a, const char *b)
 {
@@ -784,19 +932,35 @@ static void dtty_gfx_loop(void)
             if (!key)
                 break;
             handled++;
-            if (shell_busy) {
+            if (shell_busy || g_app_pid > 0) {
                 unsigned mods = meteorit_tui_mods();
                 (void)delta_key_inject(key, mods);
             } else {
                 dtty_handle_key(key);
             }
         }
-        done = dtty_poll_shell_done();
-        if (done == 1)
-            dtty_prompt();
-        else if (done < 0) {
-            dtty_out(DTTY_TAG " shell execution failed\n");
-            dtty_prompt();
+        if (g_app_pid > 0) {
+            if (delta_find_process(g_app_name) <= 0) {
+                int st = 0;
+                (void)delta_wait(g_app_pid, &st);
+                g_app_pid = 0;
+                if (g_exec_mode)
+                    break;
+                dtty_prompt();
+            }
+            done = 0;
+        } else {
+            done = dtty_poll_shell_done();
+            if (done == 1) {
+                if (g_exec_mode)
+                    break;
+                dtty_prompt();
+            } else if (done < 0) {
+                dtty_out(DTTY_TAG " shell execution failed\n");
+                if (g_exec_mode)
+                    break;
+                dtty_prompt();
+            }
         }
         /* Ввод рендерим сразу; фоновый вывод shell обновляем не чаще
          * 8 мс, чтобы не грузить композитор/снимок экрана каждый тик. */
@@ -817,6 +981,30 @@ static void dtty_gfx_loop(void)
     g_gfx = 0;
 }
 
+static void dtty_parse_exec_args(void)
+{
+    char args[160];
+    unsigned n;
+    char *p;
+    n = delta_prog_args(args, (unsigned)sizeof(args) - 1u);
+    if (n >= sizeof(args))
+        n = (unsigned)sizeof(args) - 1u;
+    args[n] = '\0';
+    p = args;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (p[0] == '-' && p[1] == '-' && p[2] == 'e' && p[3] == 'x' &&
+        p[4] == 'e' && p[5] == 'c' && (p[6] == ' ' || p[6] == '\t')) {
+        p += 7;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p) {
+            dtty_strncpy(g_exec_cmd, p, sizeof(g_exec_cmd));
+            g_exec_mode = 1;
+        }
+    }
+}
+
 int delta_main(unsigned drive)
 {
     dtty_cfg_t cfg;
@@ -826,6 +1014,7 @@ int delta_main(unsigned drive)
     say_serial(DTTY_TAG " starting\n");
     dtty_load_config(&cfg);
     dtty_strncpy(g_title, cfg.title, sizeof(g_title));
+    dtty_parse_exec_args();
     g_gfx = 0;
     if (delta_find_process("meteorit-wm.elf") > 0 ||
         delta_find_process("meteoritd.elf") > 0) {
@@ -852,8 +1041,15 @@ int delta_main(unsigned drive)
             if (g_snap_buf) {
                 g_gfx = 1;
                 delta_shell_init();
-                (void)dtty_spawn_shell();
-                dtty_prompt();
+                if (g_exec_mode) {
+                    if (!dtty_launch_elf_line(g_exec_cmd, 1, 0)) {
+                        dtty_out(DTTY_TAG " exec failed\n");
+                        g_close_requested = 1;
+                    }
+                } else {
+                    (void)dtty_spawn_shell();
+                    dtty_prompt();
+                }
                 dtty_gfx_loop();
                 if (g_snap_buf) { delta_free(g_snap_buf); g_snap_buf = 0; }
                 if (g_prev_snap) {
@@ -866,24 +1062,45 @@ int delta_main(unsigned drive)
         }
     }
     delta_shell_init();
-    (void)dtty_spawn_shell();
-    dtty_prompt();
+    if (g_exec_mode) {
+        if (!dtty_launch_elf_line(g_exec_cmd, 1, 0))
+            return 1;
+    } else {
+        (void)dtty_spawn_shell();
+        dtty_prompt();
+    }
 
     for (;;) {
         int key;
         int wheel;
         int done;
-        if (!shell_busy) {
+        if (!shell_busy && g_app_pid <= 0) {
             key = keyboard_poll_key();
             if (key)
                 dtty_handle_key(key);
         }
-        done = dtty_poll_shell_done();
-        if (done == 1)
-            dtty_prompt();
-        else if (done < 0) {
-            dtty_out(DTTY_TAG " shell execution failed\n");
-            dtty_prompt();
+        if (g_app_pid > 0) {
+            if (delta_find_process(g_app_name) <= 0) {
+                int st = 0;
+                (void)delta_wait(g_app_pid, &st);
+                g_app_pid = 0;
+                if (g_exec_mode)
+                    return 0;
+                dtty_prompt();
+            }
+            done = 0;
+        } else {
+            done = dtty_poll_shell_done();
+            if (done == 1) {
+                if (g_exec_mode)
+                    return 0;
+                dtty_prompt();
+            } else if (done < 0) {
+                dtty_out(DTTY_TAG " shell execution failed\n");
+                if (g_exec_mode)
+                    return 1;
+                dtty_prompt();
+            }
         }
         wheel = delta_ui_poll();
         if (wheel)

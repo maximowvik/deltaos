@@ -93,29 +93,13 @@ static void draw_icon(DGLContext *ctx, DGLFont *font, int x, int y,
     }
     draw_text(ctx, font, x - 4, y + 40, label, 0xFFFFFFFFu, 0xFF008080u, 16);
 }
-static unsigned char g_ttf_alpha[128 * 128];
-static uint32_t g_ttf_img[128 * 128];
-static void draw_ttf_text(DGLContext *ctx, res_font_t *f, int x, int baseline,
-                          const char *text, int px)
+/* TrueType-текст рисуется общим DGL-путём (Redox/orbfont-подход):
+ * dglFontLoadTrueType() читает TTF из файла, dglDrawStringGL() растеризует
+ * глифы в alpha-маску и смешивает их с поверхностью окна. */
+static void draw_ttf_text(DGLFont *ttf, int x, int y, const char *text,
+                          uint32_t rgb)
 {
-    int pen = x;
-    while (text && *text) {
-        uint32_t cp = (unsigned char)*text++;
-        int w = 0, h = 0, adv = 0, bx = 0, by = 0, yy, xx;
-        if (!res_font_glyph(f, cp, px, g_ttf_alpha, &w, &h, &adv, &bx, &by)) {
-            pen += adv ? adv : px / 2;
-            continue;
-        }
-        for (yy = 0; yy < h; yy++)
-            for (xx = 0; xx < w; xx++) {
-                unsigned a = g_ttf_alpha[yy * w + xx];
-                g_ttf_img[yy * w + xx] = (a << 24) | 0x00FFFFFFu;
-            }
-        if (w > 0 && h > 0)
-            dgl2dBlitAlpha(ctx, pen + bx, baseline - res_font_ascent(f, px) + by,
-                           g_ttf_img, w, h, w * 4, 0);
-        pen += adv;
-    }
+    if (ttf) dglDrawStringGL(ttf, x, y, text, rgb);
 }
 int delta_main(unsigned drive)
 {
@@ -232,21 +216,25 @@ int delta_main(unsigned drive)
         {
             res_entry_t fe[16];
             int nf = res_list(RES_KIND_FONT, fe, 16), k;
-            res_font_t *tf = 0;
+            DGLFont *ttf = 0;
             for (k = 0; k < nf; k++) {
                 const char *nm = fe[k].name;
                 unsigned L = 0; while (nm[L]) L++;
                 if (L >= 4 && ((nm[L-4]=='.' && (nm[L-3]=='t'||nm[L-3]=='T') && (nm[L-2]=='t'||nm[L-2]=='T') && (nm[L-1]=='f'||nm[L-1]=='F')) ||
                                (nm[L-4]=='.' && (nm[L-3]=='o'||nm[L-3]=='O') && (nm[L-2]=='t'||nm[L-2]=='T') && (nm[L-1]=='f'||nm[L-1]=='F')))) {
-                    tf = res_font_load(fe[k].path);
-                    if (tf) break;
+                    ttf = dglFontLoadTrueType(0, fe[k].path, 24);
+                    if (ttf && dglFontHas(ttf, 'A')) break;
+                    if (ttf) { dglFontFree(ttf); ttf = 0; }
                 }
             }
-            if (tf) {
-                draw_ttf_text(ctx, tf, w / 2 - 150, h / 2 + 60,
-                              "DeltaOS TTF/OTF", 24);
-                res_font_free(tf);
+            if (!ttf)
+                ttf = dglFontLoadTrueType(0,
+                          "/system/resources/fonts/OpenSans-Regular.ttf", 24);
+            if (ttf && dglFontHas(ttf, 'A')) {
+                draw_ttf_text(ttf, w / 2 - 150, h / 2 + 44,
+                              "DeltaOS TTF/OTF", 0xFFFFFFu);
             }
+            if (ttf) dglFontFree(ttf);
         }
         /* Панель задач */
         bevel(ctx, 0, h - taskbar_h, w, taskbar_h, 0xFFC0C0C0u, 0);

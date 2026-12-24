@@ -1,6 +1,7 @@
 /* kernel/driverpkg.c — загрузчик внешних пакетов драйверов при старте. */
 
 #include "driverpkg.h"
+#include "shutdown.h"
 
 #include <stddef.h>
 
@@ -133,6 +134,8 @@ static int dp_path_join(char *dst, unsigned cap, const char *base,
 
 static void driverpkg_fatal(uint32_t code, const char *detail)
 {
+    if (kernel_shutdown_in_progress())
+        return;
     bsod_fatal(code, detail, 0, 0);
 }
 

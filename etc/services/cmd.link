@@ -1,4 +1,4 @@
 # cmd — командная строка/терминал в окне Meteorit (отдельное приложение).
-level=default
-session=1
+# По умолчанию не запускается: терминал открывается из меню «Пуск».
+level=manual
 exec=/system/bin/cmd.elf

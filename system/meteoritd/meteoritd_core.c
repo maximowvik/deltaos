@@ -2062,8 +2062,14 @@ static unsigned char md_glyph_rgb[128 * 128 * 3];
 
 static int32_t md_font_h_px(const md_compositor_t *c, uint32_t fpx)
 {
-    (void)c;
     if (!fpx) fpx = 12u;
+    if (c && c->font.ascent && c->font.descent) {
+        int32_t a = c->font.ascent(c->font_ctx, (int)fpx);
+        int32_t d = c->font.descent(c->font_ctx, (int)fpx);
+        if (d < 0) d = -d;
+        if (a > 0 && a + d > 0)
+            return a + d;
+    }
     return (int32_t)fpx + 2;
 }
 
@@ -2281,9 +2287,11 @@ static void md_draw_button_ex(md_compositor_t *c, md_rect_t r, uint32_t face,
             int32_t tx = centered && !icon ?
                          r.x + ((int32_t)r.w - tw) / 2 : content_x;
             int32_t ty = r.y + ((int32_t)r.h - md_font_h_px(c, fpx)) / 2;
+            md_rect_t tclip;
             if (pressed) tx++;
-            md_draw_text_clip_px(c, tx, ty, label, fg, clip,
-                                 content_w, fpx);
+            if (md_rect_intersect(&r, &clip, &tclip))
+                md_draw_text_clip_px(c, tx, ty, label, fg, tclip,
+                                     content_w, fpx);
         }
     }
 }
@@ -2374,11 +2382,14 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
         max_w -= (text_x - title.x - pad);
         if (max_w < 8)
             max_w = 8;
-        if (md_rect_touch(&title, &clip))
-            md_draw_text_clip_px(c, text_x,
-                                 title.y + ((int32_t)title.h -
-                                            md_font_h_px(c, fpx)) / 2,
-                                 label, title_fg, clip, max_w, fpx);
+        if (md_rect_touch(&title, &clip)) {
+            md_rect_t tclip;
+            if (md_rect_intersect(&title, &clip, &tclip))
+                md_draw_text_clip_px(c, text_x,
+                                     title.y + ((int32_t)title.h -
+                                                md_font_h_px(c, fpx)) / 2,
+                                     label, title_fg, tclip, max_w, fpx);
+        }
     }
     md_draw_surface(c, s, clip);
     (void)btn;
@@ -2441,9 +2452,12 @@ static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
             int32_t x = tray_right - text_w + (text_w - tw) / 2;
             int32_t y = bar.y + ((int32_t)c->theme.taskbar_h -
                                  md_font_h_px(c, fpx)) / 2;
+            md_rect_t tclip;
             if (x < 66) x = 66;
-            md_draw_text_clip_px(c, x, y, c->taskbar_text, c->theme.taskbar_fg,
-                                 clip, tray_right - x - 4, fpx);
+            if (md_rect_intersect(&bar, &clip, &tclip))
+                md_draw_text_clip_px(c, x, y, c->taskbar_text,
+                                     c->theme.taskbar_fg, tclip,
+                                     tray_right - x - 4, fpx);
         }
         if (c->taskbar_clock[0] && clock_w > 0) {
             md_rect_t cr;
@@ -2462,9 +2476,13 @@ static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
             if (x < cr.x + 2) x = cr.x + 2;
             y = bar.y + ((int32_t)c->theme.taskbar_h -
                          md_font_h_px(c, fpx)) / 2;
-            md_draw_text_clip_px(c, x, y, c->taskbar_clock,
-                                 c->theme.clock_fg, clip,
-                                 (int32_t)cr.w - 4, fpx);
+            {
+                md_rect_t cclip;
+                if (md_rect_intersect(&cr, &clip, &cclip))
+                    md_draw_text_clip_px(c, x, y, c->taskbar_clock,
+                                         c->theme.clock_fg, cclip,
+                                         (int32_t)cr.w - 4, fpx);
+            }
         }
     }
 }
@@ -2807,11 +2825,13 @@ int md_compose_direct(md_compositor_t *c)
 
 static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
 {
-    md_rect_t r, in;
+    md_rect_t r, in, sb;
     uint32_t i, item_h, fpx;
-    int32_t pad;
+    int32_t pad, item_x, stripe_w = 24;
     if (!c || !c->start_menu_open || !md_start_menu_rect(c, &r))
         return;
+    /* Windows 98: объёмная рамка меню, левая синяя полоса с названием
+     * системы и серые пункты с синей подсветкой наведения. */
     md_fill_clip(c, r, c->theme.start_border, clip);
     in = r;
     in.x += 1;
@@ -2819,16 +2839,53 @@ static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
     if (in.w > 2u) in.w -= 2u;
     if (in.h > 2u) in.h -= 2u;
     md_fill_clip(c, in, c->theme.start_bg, clip);
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+    if (in.w > 2u && in.h > 2u) {
+        md_fill_clip(c, (md_rect_t){in.x, in.y, in.w, 2},
+                     c->theme.button_light, clip);
+        md_fill_clip(c, (md_rect_t){in.x, in.y, 2, in.h},
+                     c->theme.button_light, clip);
+        md_fill_clip(c, (md_rect_t){in.x, in.y + (int32_t)in.h - 2,
+                                    in.w, 2},
+                     c->theme.button_shadow, clip);
+        md_fill_clip(c, (md_rect_t){in.x + (int32_t)in.w - 2, in.y,
+                                    2, in.h},
+                     c->theme.button_shadow, clip);
+    }
+    sb.x = r.x + 2;
+    sb.y = r.y + 2;
+    sb.w = r.w > (uint32_t)(stripe_w + 4) ? (uint32_t)stripe_w : r.w;
+    sb.h = r.h > 4u ? r.h - 4u : 1u;
+    md_fill_clip(c, sb, 0x000080u, clip);
+    {
+        static const char *brand = "Windows 98";
+        int32_t fpx_v = c->theme.taskbar_font_px ?
+                        (int32_t)c->theme.taskbar_font_px : 12;
+        int32_t step = md_font_h_px(c, (uint32_t)fpx_v);
+        int32_t by;
+        uint32_t k;
+        if (step < 6) step = 6;
+        by = sb.y + (int32_t)sb.h - step - 2;
+        for (k = 0; brand[k] && by + step > sb.y + 2; k++) {
+            char ch[2];
+            ch[0] = brand[k];
+            ch[1] = '\0';
+            md_draw_text_clip_px(c, sb.x + 7, by, ch, 0xffffffu,
+                                 clip, (int32_t)sb.w - 8, (uint32_t)fpx_v);
+            by -= step;
+        }
+    }
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
     fpx = c->theme.taskbar_font_px ? c->theme.taskbar_font_px : 12u;
-    pad = 8;
+    pad = 6;
+    item_x = r.x + 2 + stripe_w + 4;
     for (i = 0u; i < c->start_menu_count; i++) {
         md_rect_t row;
         int hovered = (c->start_menu_hover == (int)i);
         int32_t ty;
-        row.x = r.x + 4;
+        row.x = item_x;
         row.y = r.y + 4 + (int32_t)(i * item_h);
-        row.w = r.w > 8u ? r.w - 8u : 1u;
+        row.w = (r.x + (int32_t)r.w - 4) > item_x ?
+                (uint32_t)(r.x + (int32_t)r.w - 4 - item_x) : 1u;
         row.h = item_h;
         if (hovered)
             md_fill_clip(c, row, c->theme.start_hover_bg, clip);

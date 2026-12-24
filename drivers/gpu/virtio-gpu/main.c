@@ -11,6 +11,7 @@
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 #include "gpu/gpu_driver.h"
+#include "gpu/gpu_plane.h"
 #include <string.h>
 
 #define VIRTIO_GPU_VENDOR       0x1AF4u
@@ -451,14 +452,15 @@ static int virtio_gpu_ops_fill(uint32_t x, uint32_t y, uint32_t w,
                                uint32_t h, uint32_t argb)
 {
     vg_fb_t *fb = g_active_fb;
-    uint32_t yy, xx;
+    uint32_t raw;
     if (!g_ready || !fb || !fb->pixels) return -1;
     if (x >= fb->width || y >= fb->height) return -1;
     if (w > fb->width - x || h > fb->height - y) return -1;
-    for (yy = 0; yy < h; yy++) {
+    raw = gpu_plane_pixel_pack(argb, fb->format);
+    for (uint32_t yy = 0; yy < h; yy++) {
         uint32_t *row = (uint32_t *)(fb->pixels +
                            (uint64_t)(y + yy) * fb->pitch) + x;
-        for (xx = 0; xx < w; xx++) row[xx] = argb;
+        for (uint32_t xx = 0; xx < w; xx++) row[xx] = raw;
     }
     return vg_transfer_flush(fb, x, y, w, h);
 }
@@ -475,14 +477,16 @@ static int virtio_gpu_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
         return -1;
     pixels = (uint32_t *)fb->pixels;
     stride = fb->pitch / 4u;
-    for (uint32_t yy = 0; yy < h; yy++) {
-        uint32_t *s = pixels + (uint64_t)(sy + yy) * stride + sx;
-        uint32_t *d = pixels + (uint64_t)(dy + yy) * stride + dx;
-        uint32_t n = w;
-        if (d > s) {
+    /* При перекрытии по вертикали копируем снизу вверх, если dst ниже src. */
+    for (uint32_t i = 0; i < h; i++) {
+        uint32_t ry = (dy > sy) ? (h - 1u - i) : i;
+        uint32_t *s = pixels + (uint64_t)(sy + ry) * stride + sx;
+        uint32_t *d = pixels + (uint64_t)(dy + ry) * stride + dx;
+        if (dy == sy && dx > sx) {
+            uint32_t n = w;
             while (n) { n--; d[n] = s[n]; }
         } else {
-            for (uint32_t k = 0; k < n; k++) d[k] = s[k];
+            for (uint32_t k = 0; k < w; k++) d[k] = s[k];
         }
     }
     return vg_transfer_flush(fb, dx, dy, w, h);
@@ -502,7 +506,8 @@ static int virtio_gpu_ops_blit_locked(uint32_t dx, uint32_t dy,
     for (uint32_t yy = 0; yy < h; yy++) {
         uint32_t *d = pixels + (uint64_t)(dy + yy) * stride + dx;
         for (uint32_t xx = 0; xx < w; xx++)
-            d[xx] = src[(uint64_t)yy * w + xx];
+            d[xx] = gpu_plane_pixel_pack(src[(uint64_t)yy * w + xx] |
+                                         0xFF000000u, fb->format);
     }
     return vg_transfer_flush(fb, dx, dy, w, h);
 }

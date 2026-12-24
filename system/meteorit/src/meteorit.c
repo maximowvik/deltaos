@@ -865,6 +865,12 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
     (void)meteorit_window_set_title(w, desc->title);
     if (w->icon[0]) (void)meteorit_window_set_icon(w, w->icon);
     (void)meteorit_window_set_buttons(w, w->buttons);
+    {
+        uint32_t margs[6] = { w->ipc_surface, (uint32_t)sx, (uint32_t)sy,
+                              0u, 0u, 0u };
+        uint32_t mrep[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+        (void)mt_ipc_call(display, MCL_OP_MOVE, margs, mrep);
+    }
     *out = w;
     return 0;
 }

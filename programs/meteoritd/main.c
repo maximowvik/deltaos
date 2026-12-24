@@ -287,8 +287,10 @@ static uint32_t md_wm_shape_for_part(int part)
     case MD_HIT_MIN: case MD_HIT_MAX: case MD_HIT_CLOSE: return MD_CURSOR_HAND;
     case MD_HIT_RESIZE_E: case MD_HIT_RESIZE_W: return MD_CURSOR_SIZE_WE;
     case MD_HIT_RESIZE_N: case MD_HIT_RESIZE_S: return MD_CURSOR_SIZE_NS;
-    case MD_HIT_RESIZE_NW: case MD_HIT_RESIZE_SE: return MD_CURSOR_SIZE_NWSE;
-    case MD_HIT_RESIZE_NE: case MD_HIT_RESIZE_SW: return MD_CURSOR_SIZE_NESW;
+    /* Имена файлов в наборе Windows 10 заданы по направлению стрелок,
+     * а не по главной диагонали: aero_nwse.cur рисует «/», aero_nesw.cur — «\\». */
+    case MD_HIT_RESIZE_NW: case MD_HIT_RESIZE_SE: return MD_CURSOR_SIZE_NESW;
+    case MD_HIT_RESIZE_NE: case MD_HIT_RESIZE_SW: return MD_CURSOR_SIZE_NWSE;
     case MD_HIT_TITLE: return MD_CURSOR_ARROW;
     case MD_HIT_CONTENT: return MD_CURSOR_TEXT;
     default: return MD_CURSOR_ARROW;
@@ -1988,11 +1990,31 @@ static void md_wm_update_clock(void)
     md_set_taskbar_clock(&g_comp, text);
 }
 
+/* В меню «Пуск» показываем только графические приложения; из терминальных
+ * оставляем nano и btop. */
+static int wm_menu_program_allowed(const char *name)
+{
+    return wm_ends_with(name, "windows_gl_cube.elf") ||
+           wm_ends_with(name, "meteorit_bench.elf") ||
+           wm_ends_with(name, "env-desktop.elf") ||
+           wm_ends_with(name, "nano.elf") ||
+           wm_ends_with(name, "btop.elf");
+}
+
 static void md_wm_load_programs(void)
 {
     struct sys_dirent ents[64];
     int n, i;
     uint32_t count = 0u;
+    /* Терминал не автозапускается: открывается из меню «Пуск». */
+    if (count < MD_START_MENU_MAX) {
+        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
+                "Terminal");
+        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
+                "/system/bin/cmd.elf");
+        g_start_ptr[count] = g_start_labels[count];
+        count++;
+    }
     n = delta_read_dir("/programs", ents, 64);
     if (n < 0)
         n = 0;
@@ -2001,6 +2023,8 @@ static void md_wm_load_programs(void)
         unsigned len = 0u, lab, k;
         char *dst;
         if (ents[i].is_dir || name[0] == '.' || !wm_ends_with(name, ".elf"))
+            continue;
+        if (!wm_menu_program_allowed(name))
             continue;
         while (name[len])
             len++;
@@ -2021,6 +2045,45 @@ static void md_wm_load_programs(void)
     }
     g_start_count = count;
     md_set_start_menu_items(&g_comp, g_start_ptr, count);
+}
+
+static int wm_path_is_gui_or_tui(const char *path)
+{
+    return wm_ends_with(path, "windows_gl_cube.elf") ||
+           wm_ends_with(path, "env-desktop.elf") ||
+           wm_ends_with(path, "meteorit_bench.elf") ||
+           wm_ends_with(path, "compositor.elf") ||
+           wm_ends_with(path, "meteorit-wm.elf") ||
+           wm_ends_with(path, "meteoritd.elf") ||
+           wm_ends_with(path, "btop.elf") ||
+           wm_ends_with(path, "mc.elf") ||
+           wm_ends_with(path, "nano.elf") ||
+           wm_ends_with(path, "cmd.elf") ||
+           wm_ends_with(path, "dtty.elf");
+}
+
+static void md_wm_launch_path(const char *path)
+{
+    char args[160];
+    char cmd[128];
+    unsigned n;
+    if (!path || !*path)
+        return;
+    if (!wm_path_is_gui_or_tui(path)) {
+        /* Консольное приложение открываем в отдельном терминале:
+         * cmd.elf --exec <program>. Аргументы наследуются spawn'ом. */
+        n = delta_prog_args(args, (unsigned)sizeof(args) - 1u);
+        if (n >= sizeof(args))
+            n = (unsigned)sizeof(args) - 1u;
+        args[n] = '\0';
+        wm_copy(cmd, sizeof(cmd), "--exec ");
+        wm_append(cmd, sizeof(cmd), path);
+        (void)delta_set_prog_args(cmd);
+        (void)delta_spawn("/system/bin/cmd.elf", 0);
+        (void)delta_set_prog_args(args);
+        return;
+    }
+    (void)delta_spawn(path, 0);
 }
 
 static void md_wm_load_theme(void)
@@ -2811,11 +2874,22 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
             if (ny + nh > (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h) nh = (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h - ny;
             if (nw < 120) nw = 120;
             if (nh < 80) nh = 80;
-            (void)md_surface_move(&g_comp, g_resize_id, nx, ny);
-            if ((uint32_t)nw != s->width || (uint32_t)nh != s->height) {
-                md_detach_surface_buffers(s);
-                if (md_surface_resize(&g_comp, g_resize_id, (uint32_t)nw, (uint32_t)nh) == MD_OK)
-                    md_wm_send_event(g_resize_id, MD_EVENT_CONFIGURE, (uint32_t)nx, ny, nw, nh);
+            {
+                int32_t old_x = s->x, old_y = s->y;
+                uint32_t old_w = s->width, old_h = s->height;
+                if (nx != old_x || ny != old_y)
+                    (void)md_surface_move(&g_comp, g_resize_id, nx, ny);
+                if ((uint32_t)nw != old_w || (uint32_t)nh != old_h) {
+                    md_detach_surface_buffers(s);
+                    (void)md_surface_resize(&g_comp, g_resize_id,
+                                            (uint32_t)nw, (uint32_t)nh);
+                }
+                s = md_surface_get(&g_comp, g_resize_id);
+                if (s && (s->x != old_x || s->y != old_y ||
+                          s->width != old_w || s->height != old_h))
+                    md_wm_send_event(g_resize_id, MD_EVENT_CONFIGURE,
+                                     (uint32_t)s->x, s->y,
+                                     s->width, s->height);
             }
         }
         dispatch = 0;
@@ -2903,7 +2977,7 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                 wm_copy(path, sizeof(path), g_start_paths[idx]);
                 md_set_start_menu_open(&g_comp, 0);
                 if (path[0]) {
-                    (void)delta_spawn(path, 0);
+                    md_wm_launch_path(path);
                     md_log("METEORIT_WM: start ");
                     md_log(path);
                     md_log("\n");

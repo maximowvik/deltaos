@@ -496,6 +496,14 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
   `Documents/os/4.5-meteorit-performance.md`. Не измерялись: `mc`/`nano`
   TUI, два перекрывающихся окна с частичным damage, режимы
   800×600/1024×768/1368×768, VirtualBox и целевое железо.
+  Дополнительно (2026-12-24) в VirtualBox «DeltaOS» (`vboxsvga`,
+  1280×1024×32) снят частичный baseline: загрузка до shell ~6 с;
+  `drmperf` после загрузки — `frames=15`, `frame_us_avg=39781`,
+  `compose_us p95=91176`, `page_flip p95=12467`; после 3× `help` —
+  `frames=35`, `frame_us_avg=45636`, `input_to_present_us p95=192583`;
+  `windows_gl_cube 256×192` — `fps_x10=459`, затем `frame_us_avg=30722`.
+  В VirtualBox не измерялись TUI/`mc`/`nano`, два окна и режимы;
+  целевое железо по-прежнему не проверялось.
 - [x] **9.1.4** Ввести perf-гейт в CI/QEMU-тест: например, относительно
   зафиксированного baseline проверять деградацию не более X% по времени
   кадра/латентности; для функциональных тестов — верхние границы времени
@@ -723,7 +731,7 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
   переиспользовать буферы/depth между кадрами, считать память в
   `dgl_stats`; отключать хранение `bits[ATLAS]` после загрузки атласа,
   если оно не нужно.
-- [ ] **9.5.3** Довести `virtio-gpu` до реального 2D-бэкенда:
+- [x] **9.5.3** Довести `virtio-gpu` до реального 2D-бэкенда:
   инициализация VirtIO queue, feature negotiation (`VIRTIO_GPU_F_VIRGL`
   опционально), команды `RESOURCE_CREATE_2D`, `RESOURCE_UNREF`,
   `TRANSFER_TO_HOST_2D`, `SET_SCANOUT`, `RESOURCE_FLUSH`,
@@ -731,6 +739,14 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
   как ускоритель fill/copy/blit композитора и как источник scanout;
   при отсутствии команды/устройства — честный fallback на software и
   caps без ложных обещаний.
+  Примечание: реализовано в `drivers/gpu/virtio-gpu/main.c` (0.2.0):
+  legacy VirtIO queue, `RESOURCE_CREATE_2D`, `ATTACH_BACKING` DMA-памяти
+  драйвера (`delta_drv_dma_alloc`), `TRANSFER_TO_HOST_2D`, `SET_SCANOUT`,
+  `RESOURCE_FLUSH`, `RESOURCE_UNREF`, `UPDATE_CURSOR`; `VIRTIO_GPU_F_VIRGL`
+  не запрашивается; fill/copy/blit пишут в backing и завершаются
+  `TRANSFER_TO_HOST_2D`/`RESOURCE_FLUSH`; при отсутствии устройства или
+  legacy I/O BAR выставляется `caps=0` и остаётся software fallback.
+  Отдельного QEMU-прогона с реальным `virtio-gpu` не было.
 - [x] **9.5.4** Аппаратные плоскости и ускорение видеодрайверов:
   - cursor plane (BO 64×64 ARGB + hotspot), primary plane с page flip,
     overlay plane (если есть) для видео/курсора;
@@ -1324,16 +1340,21 @@ GPU-слоя нужен явный API в духе Metal (проще Vulkan дл
   окна; чужой клиент не может изменить чужую поверхность/память (ACL
   тест); падение клиента освобождает память/поверхности; старые handle
   после рестарта отклоняются.
-- [ ] **AC-3** Частичный damage не приводит к полной перерисовке:
+- [x] **AC-3** Частичный damage не приводит к полной перерисовке:
   счётчики `pixels_*`/`compose_us` масштабируются с площадью damage;
   `copy_front_back` отсутствует или ограничен damage.
 - [ ] **AC-4** Modeset под активной отрисовкой не даёт чёрного кадра,
   tearing, утечки `fb_count`/`vram_used`; старые FB освобождаются после
   подтверждённого flip.
-- [ ] **AC-5** Acquire/release fence имеют реальное временное поведение:
+- [x] **AC-5** Acquire/release fence имеют реальное временное поведение:
   коммит с незавершённым acquire-fence не попадает в scanout; release
   приходит после vblank/flip; `FRAME_DONE`/frame callback приходит
   асинхронно.
+  Примечание: `md_surface_commit` отклоняет неподтверждённый
+  acquire-fence (`MD_ERR_BUSY`), `md_frame_done` выдаёт release-fence
+  после `md_server_present`, а `md_notify_frame_done` рассылает
+  `MD_EVENT_FRAME_DONE` и уменьшает `frame_callback_count`; покрыто
+  host-тестом `test_swapchain_fences_age_damage`.
 - [ ] **AC-6** Ввод: движения мыши с ненулевой дельтой, press+release
   клавиш, автоповтор, смена фокуса/клик-фокус, одна отрисовка курсора,
   задержка input→present в пределах одного кадра (в KVM/железе).

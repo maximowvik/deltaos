@@ -950,6 +950,12 @@ static int proc_system_duplicate(const char *path)
     for (p = base; *p; p++)
         if (*p == '/' || *p == ':')
             base = p + 1;
+    /* Терминал и shell.elf — экземплярные системные программы: у каждого
+     * окна терминала должен быть свой процесс, а не один общий shell. */
+    if (proc_ci_name_eq(base, "shell.elf") ||
+        proc_ci_name_eq(base, "cmd.elf") ||
+        proc_ci_name_eq(base, "dtty.elf"))
+        return 0;
     for (i = 0; i < PROC_MAX; i++) {
         const process_t *q = &g_procs[i];
         if (q->state == PROC_STATE_FREE || q->state == PROC_STATE_ZOMBIE ||
@@ -1250,9 +1256,12 @@ int proc_shutdown_all(int keep_pid)
         task_id = p->task_id;
         if (task_id > 0)
             (void)sched_terminate_task(task_id);
-        if (p->state != PROC_STATE_ZOMBIE)
-            (void)proc_exit(pid, 0);
-        (void)proc_reap_pid(pid, &status);
+        /* При выключении не выполняем тяжёлый proc_exit/proc_reap_pid:
+         * RPC к выгружаемым DRM-драйверам и разрушение чужих VM в
+         * syscall-контексте приводили к kernel panic. Машина сейчас
+         * уйдёт в S5/halt, поэтому слот просто освобождаем. */
+        (void)status;
+        proc_clear_slot(p);
         count++;
     }
     return count;

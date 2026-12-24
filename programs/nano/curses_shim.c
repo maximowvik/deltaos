@@ -156,7 +156,7 @@ static void win_free(WINDOW *win) {
 /* ===== ncurses API Implementation ===== */
 
 WINDOW *initscr(void) {
-    (void)meteorit_tui_init("nano");
+    (void)meteorit_tui_init_terminal("DeltaOS Terminal - nano", 0u, 0u);
     if (meteorit_tui_active()) {
         LINES = meteorit_tui_rows();
         COLS = meteorit_tui_cols();

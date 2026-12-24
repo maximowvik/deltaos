@@ -9,6 +9,12 @@
 #include "sched.h"
 
 static int g_shutdown_prepared;
+static int g_shutdown_in_progress;
+
+int kernel_shutdown_in_progress(void)
+{
+    return g_shutdown_in_progress;
+}
 
 void kernel_shutdown_prepare(void)
 {
@@ -16,6 +22,7 @@ void kernel_shutdown_prepare(void)
     if (g_shutdown_prepared)
         return;
     g_shutdown_prepared = 1;
+    g_shutdown_in_progress = 1;
     klog_print(KLOG_INFO, "[shutdown] begin\n");
     usrdrv_shutdown_all();
     n = driver_shutdown_all();

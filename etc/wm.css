@@ -35,23 +35,23 @@
     --taskbar-active-bg: #000080;
     --taskbar-active-fg: #ffffff;
 
-    --titlebar-h: 32px;
-    --border-w: 4px;
-    --taskbar-h: 40px;
-    --button-w: 24px;
-    --button-h: 22px;
+    --titlebar-h: 20px;
+    --border-w: 3px;
+    --taskbar-h: 28px;
+    --button-w: 16px;
+    --button-h: 14px;
 
     /* Шрифты и элементы окна */
     --font-family: "OpenSans-Regular.ttf";
-    --title-font-size: 24px;
-    --button-font-size: 12px;
-    --taskbar-font-size: 15px;
-    --title-pad: 6px;
-    --button-pad: 4px;
+    --title-font-size: 12px;
+    --button-font-size: 11px;
+    --taskbar-font-size: 12px;
+    --title-pad: 4px;
+    --button-pad: 2px;
     --button-gap: 2px;
-    --taskbar-pad: 8px;
-    --taskbar-gap: 4px;
-    --taskbar-start-w: 76px;
+    --taskbar-pad: 6px;
+    --taskbar-gap: 3px;
+    --taskbar-start-w: 58px;
 
     /* Меню Пуск и часы на панели задач */
     --start-bg: #c0c0c0;
@@ -59,10 +59,10 @@
     --start-hover-bg: #000080;
     --start-hover-fg: #ffffff;
     --start-border: #000000;
-    --start-item-h: 28px;
-    --start-w: 220px;
+    --start-item-h: 22px;
+    --start-w: 200px;
     --clock-bg: #c0c0c0;
     --clock-fg: #000000;
-    --clock-font-size: 12px;
-    --clock-w: 132px;
+    --clock-font-size: 11px;
+    --clock-w: 76px;
 }

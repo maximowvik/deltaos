@@ -23,6 +23,47 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         meteorit_perf_frame(a1);
         ret = 0;
         break;
+    case SYS_GPU_STATS: {
+        struct sys_gpu_stats out;
+        meteorit_perf_snapshot_t snap;
+        if (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1,
+                                         (uint32_t)sizeof(out))) {
+            ret = 0u;
+            break;
+        }
+        sys_memzero(&out, (uint32_t)sizeof(out));
+        meteorit_perf_snapshot(&snap);
+        out.active = 1u;
+        out.frames = (uint32_t)snap.frames;
+        out.fps_x100 = (uint32_t)snap.fps_x100;
+        out.frame_us_last = (uint32_t)snap.frame_us_last;
+        out.frame_us_avg = snap.frames ?
+            (uint32_t)(snap.frame_us_total / snap.frames) : 0u;
+        {
+            const meteorit_perf_op_t *op = &snap.ops[METEORIT_PERF_COMPOSE];
+            if (op->count) {
+                out.compose_us_avg = (uint32_t)(op->total_us / op->count);
+                out.compose_us_p95 = (uint32_t)op->p95_us;
+            }
+            op = &snap.ops[METEORIT_PERF_COPY_BACK];
+            if (op->count)
+                out.copy_back_us_avg = (uint32_t)(op->total_us / op->count);
+            op = &snap.ops[METEORIT_PERF_DRAW_SURFACES];
+            if (op->count)
+                out.draw_us_avg = (uint32_t)(op->total_us / op->count);
+            op = &snap.ops[METEORIT_PERF_CURSOR];
+            if (op->count)
+                out.cursor_us_avg = (uint32_t)(op->total_us / op->count);
+        }
+        {
+            uint32_t load = out.frame_us_avg / 17u; /* 16.7 мс -> ~1000 */
+            if (load > 1000u) load = 1000u;
+            out.load_pm = load;
+        }
+        ret = copy_to_user((uintptr_t)a1, &out, (uint32_t)sizeof(out)) == 0
+                  ? 1u : 0u;
+        break;
+    }
     case SYS_DRM_INFO: {
         struct sys_drm_info info;
         if (!a2 || !is_user_ptr_writable((void *)(uintptr_t)a2, (uint32_t)sizeof(info))) {

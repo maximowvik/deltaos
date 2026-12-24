@@ -1212,6 +1212,13 @@ int delta_sysinfo(struct sys_system_info *out)
     return sys_call1(SYS_SYSINFO, (uint32_t)(uintptr_t)out);
 }
 
+int delta_gpu_stats(struct sys_gpu_stats *out)
+{
+    if (!out)
+        return 0;
+    return sys_call1(SYS_GPU_STATS, (uint32_t)(uintptr_t)out) == 1;
+}
+
 int delta_cpu_stats(unsigned index, struct sys_cpu_stat *out)
 {
     return sys_call2(SYS_CPU_STATS, index, (uint32_t)(uintptr_t)out);

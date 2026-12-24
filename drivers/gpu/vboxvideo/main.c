@@ -278,53 +278,21 @@ static char *append_hex32(char *p, uint32_t value)
 static int vboxvideo_ops_fill(uint32_t x, uint32_t y, uint32_t w,
                               uint32_t h, uint32_t argb)
 {
-    uint32_t row, col;
-    uint32_t *base;
-
-    if (!g_fb_map || w == 0u || h == 0u ||
-        x > g_fb_map_width || y > g_fb_map_height ||
-        w > g_fb_map_width - x || h > g_fb_map_height - y)
+    if (!g_fb_map)
         return -1;
-    base = (uint32_t *)(void *)g_fb_map;
-    for (row = 0; row < h; row++) {
-        uint32_t *line = base + (uint64_t)(y + row) *
-                         (g_fb_map_pitch / 4u) + x;
-        for (col = 0; col < w; col++)
-            line[col] = argb;
-    }
-    return 0;
+    return gpu_plane_fill(g_fb_map, g_fb_map_width, g_fb_map_height,
+                          g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                          (int32_t)x, (int32_t)y, w, h, argb);
 }
 
 static int vboxvideo_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
                               uint32_t dy, uint32_t w, uint32_t h)
 {
-    uint32_t row, col;
-    uint32_t *base;
-
-    if (!g_fb_map || w == 0u || h == 0u ||
-        sx > g_fb_map_width || sy > g_fb_map_height ||
-        w > g_fb_map_width - sx || h > g_fb_map_height - sy ||
-        dx > g_fb_map_width || dy > g_fb_map_height ||
-        w > g_fb_map_width - dx || h > g_fb_map_height - dy)
+    if (!g_fb_map)
         return -1;
-    base = (uint32_t *)(void *)g_fb_map;
-    /* Копирование снизу вверх при перекрытии областей. */
-    row = h;
-    while (row--) {
-        uint32_t *src = base + (uint64_t)(sy + row) *
-                        (g_fb_map_pitch / 4u) + sx;
-        uint32_t *dst = base + (uint64_t)(dy + row) *
-                        (g_fb_map_pitch / 4u) + dx;
-        if (dy > sy || (dy == sy && dx > sx)) {
-            col = w;
-            while (col--)
-                dst[col] = src[col];
-        } else {
-            for (col = 0; col < w; col++)
-                dst[col] = src[col];
-        }
-    }
-    return 0;
+    return gpu_plane_copy(g_fb_map, g_fb_map_width, g_fb_map_height,
+                          g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                          sx, sy, dx, dy, w, h);
 }
 
 static int vboxvideo_ops_submit_3d(uint32_t cmd, const void *data, uint32_t len)

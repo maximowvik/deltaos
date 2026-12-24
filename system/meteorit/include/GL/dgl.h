@@ -74,8 +74,14 @@ typedef struct dgl_cell {
 
 DGLFont *dglFontLoadFile(DGLFont *font, const char *path);
 DGLFont *dglFontLoadBuiltin(DGLFont *font); /* NULL -> allocate new font */
+/* Redox/orbfont-совместимый путь: TrueType/OpenType шрифт из файла,
+ * растеризация глифа в 8-битную alpha-маску и кэширование. */
+DGLFont *dglFontLoadTrueType(DGLFont *font, const char *path, int pixel_size);
+int dglTextWidth(DGLFont *font, const char *utf8, int *out_height);
+void dglDrawStringGL(DGLFont *font, int x, int y, const char *utf8,
+                     uint32_t rgb);
 void dglFontFree(DGLFont *font);
-int dglFontHas(const DGLFont *font, uint32_t cp);
+int dglFontHas(DGLFont *font, uint32_t cp);
 int dglFontCellW(const DGLFont *font);
 int dglFontCellH(const DGLFont *font);
 void dglFontPalette(uint32_t index, uint32_t rgb);

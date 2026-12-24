@@ -275,6 +275,7 @@
 #define SYS_DRM_VBLANK_WAIT          231 /* (card, timeout_ms) -> 0/-1 */
 #define SYS_METEORIT_ABI             232 /* (const struct meteorit_abi_call *) -> status (10.1.1) */
 #define SYS_DELTA_MEM                233 /* (const struct delta_mem_call *) -> status (10.1.2) */
+#define SYS_GPU_STATS                234 /* (struct sys_gpu_stats *) -> 1/0 */
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */
@@ -928,6 +929,21 @@ struct sys_cpu_stat {
     uint32_t preempts;
     uint32_t current_task;  /* 1-based id задачи или 0 */
     uint32_t ready;         /* задач в очереди READY на CPU */
+};
+
+/* Нагрузка графической подсистемы Meteorit для btop. */
+struct sys_gpu_stats {
+    uint32_t active;           /* 1 если композитор/графика работает */
+    uint32_t frames;           /* всего отрисованных кадров */
+    uint32_t fps_x100;         /* FPS * 100 */
+    uint32_t frame_us_last;    /* длительность последнего кадра, мкс */
+    uint32_t frame_us_avg;     /* средняя длительность кадра, мкс */
+    uint32_t compose_us_avg;   /* среднее время композитинга, мкс */
+    uint32_t compose_us_p95;   /* p95 композитинга, мкс */
+    uint32_t copy_back_us_avg; /* среднее время copy-back, мкс */
+    uint32_t draw_us_avg;      /* среднее время отрисовки поверхностей, мкс */
+    uint32_t cursor_us_avg;    /* среднее время курсора, мкс */
+    uint32_t load_pm;          /* загрузка GPU-конвейера в промилле (0..1000) */
 };
 
 struct sys_load_avg {

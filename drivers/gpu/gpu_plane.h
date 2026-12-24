@@ -142,8 +142,8 @@ static inline int gpu_plane_blit(uint8_t *fb, uint32_t fb_w, uint32_t fb_h,
 {
     uint32_t x, y;
 
-    (void)format;
-    if (!fb || !src || pitch < fb_w * 4u || w == 0u || h == 0u)
+    if (!fb || !src || pitch < fb_w * 4u || w == 0u || h == 0u ||
+        !gpu_plane_format_valid(format))
         return -1;
     if (dx >= fb_w || dy >= fb_h || w > fb_w - dx || h > fb_h - dy)
         return -1;
@@ -151,7 +151,7 @@ static inline int gpu_plane_blit(uint8_t *fb, uint32_t fb_w, uint32_t fb_h,
         uint32_t *d = (uint32_t *)(fb + (uint64_t)(dy + y) * pitch) + dx;
         const uint32_t *s = src + (uint64_t)y * w;
         for (x = 0u; x < w; x++)
-            d[x] = s[x];
+            d[x] = gpu_plane_pixel_pack(s[x] | 0xFF000000u, format);
     }
     return 0;
 }
