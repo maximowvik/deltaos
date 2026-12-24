@@ -414,6 +414,7 @@ int md_start_menu_open(const md_compositor_t *c);
 int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out);
 int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
                       uint32_t *index_out);
+void md_set_start_menu_hover(md_compositor_t *c, int hover);
 void md_set_move_preview(md_compositor_t *c, int active,
                          int32_t x, int32_t y, uint32_t w, uint32_t h);
 void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,

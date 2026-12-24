@@ -131,9 +131,12 @@ void md_set_taskbar_clock(md_compositor_t *c, const char *text)
                 text ? text : "");
     if (c->shell_ui && c->width && c->height && c->theme.taskbar_h) {
         md_rect_t r;
-        r.x = 0;
+        uint32_t cw = c->theme.clock_w ? c->theme.clock_w : 132u;
+        if (cw > c->width)
+            cw = c->width;
+        r.x = (int32_t)(c->width - cw);
         r.y = (int32_t)(c->height - c->theme.taskbar_h);
-        r.w = c->width;
+        r.w = cw;
         r.h = c->theme.taskbar_h;
         md_damage_add(c, r);
     }
@@ -143,8 +146,14 @@ void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
                              uint32_t count)
 {
     uint32_t i;
+    md_rect_t oldr, newr;
+    int had_old = 0;
     if (!c)
         return;
+    if (c->start_menu_open && md_start_menu_rect(c, &oldr)) {
+        md_damage_add(c, oldr);
+        had_old = 1;
+    }
     if (count > MD_START_MENU_MAX)
         count = MD_START_MENU_MAX;
     md_zero(c->start_menu_items, (uint32_t)sizeof(c->start_menu_items));
@@ -158,17 +167,62 @@ void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
     }
     if (c->start_menu_count == 0u)
         c->start_menu_open = 0;
-    c->damage_full = 1;
+    c->start_menu_hover = -1;
+    if (c->start_menu_open && md_start_menu_rect(c, &newr))
+        md_damage_add(c, newr);
+    else if (had_old)
+        md_damage_add(c, oldr);
     c->damage_serial++;
 }
 
 void md_set_start_menu_open(md_compositor_t *c, int open)
 {
+    md_rect_t r;
+    int had_old = 0;
     if (!c)
         return;
+    if (c->start_menu_open && md_start_menu_rect(c, &r)) {
+        md_damage_add(c, r);
+        had_old = 1;
+    }
     c->start_menu_open = open ? 1 : 0;
     c->start_menu_hover = -1;
-    c->damage_full = 1;
+    if (c->start_menu_open && md_start_menu_rect(c, &r))
+        md_damage_add(c, r);
+    else if (had_old)
+        md_damage_add(c, r);
+    c->damage_serial++;
+}
+
+void md_set_start_menu_hover(md_compositor_t *c, int hover)
+{
+    md_rect_t r, row;
+    uint32_t item_h;
+    int32_t item_x;
+    if (!c || c->start_menu_hover == hover)
+        return;
+    if (md_start_menu_rect(c, &r)) {
+        item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+        item_x = r.x + 2 + 24 + 4;
+        if (c->start_menu_hover >= 0 &&
+            (uint32_t)c->start_menu_hover < c->start_menu_count) {
+            row.x = item_x;
+            row.y = r.y + 4 + (int32_t)((uint32_t)c->start_menu_hover * item_h);
+            row.w = (r.x + (int32_t)r.w - 4) > item_x ?
+                    (uint32_t)(r.x + (int32_t)r.w - 4 - item_x) : 1u;
+            row.h = item_h;
+            md_damage_add(c, row);
+        }
+        if (hover >= 0 && (uint32_t)hover < c->start_menu_count) {
+            row.x = item_x;
+            row.y = r.y + 4 + (int32_t)((uint32_t)hover * item_h);
+            row.w = (r.x + (int32_t)r.w - 4) > item_x ?
+                    (uint32_t)(r.x + (int32_t)r.w - 4 - item_x) : 1u;
+            row.h = item_h;
+            md_damage_add(c, row);
+        }
+    }
+    c->start_menu_hover = hover;
     c->damage_serial++;
 }
 
@@ -256,7 +310,6 @@ void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,
     if (ops) c->font = *ops; else md_zero(&c->font, (uint32_t)sizeof(c->font));
     c->font_ctx = ctx;
     c->font_px = px ? px : 12u;
-    c->damage_full = 1;
     c->damage_serial++;
 }
 
@@ -265,7 +318,6 @@ void md_set_icon_ops(md_compositor_t *c, const md_icon_ops_t *ops, void *ctx)
     if (!c) return;
     if (ops) c->icon_ops = *ops; else md_zero(&c->icon_ops, (uint32_t)sizeof(c->icon_ops));
     c->icon_ctx = ctx;
-    c->damage_full = 1;
     c->damage_serial++;
 }
 
@@ -478,7 +530,6 @@ void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
     c->generation = 1u;
     c->next_surface_id = 1u;
     c->next_fence_id = 1u;
-    c->damage_full = 1;
     c->font_px = 12u;
     md_theme_init(&c->theme);
     md_cursor_init(&c->cursor);
@@ -772,10 +823,6 @@ void md_set_cursor_plane(md_compositor_t *c, int enabled)
     }
     c->cursor_plane = enabled;
     c->cursor_serial++;
-    if (c->cursor.visible) {
-        md_cursor_rect(&c->cursor, &r);
-        md_damage_add(c, r);
-    }
 }
 
 void md_cursor_set_visible(md_compositor_t *c, int visible)
@@ -787,14 +834,18 @@ void md_cursor_set_visible(md_compositor_t *c, int visible)
     c->cursor_serial++;
     if (c->cursor.visible == visible)
         return;
-    if (c->cursor.visible) {
-        md_cursor_rect(&c->cursor, &r);
-        md_damage_add(c, r);
-    }
-    c->cursor.visible = visible;
-    if (c->cursor.visible) {
-        md_cursor_rect(&c->cursor, &r);
-        md_damage_add(c, r);
+    if (!c->cursor_plane) {
+        if (c->cursor.visible) {
+            md_cursor_rect(&c->cursor, &r);
+            md_damage_add(c, r);
+        }
+        c->cursor.visible = visible;
+        if (c->cursor.visible) {
+            md_cursor_rect(&c->cursor, &r);
+            md_damage_add(c, r);
+        }
+    } else {
+        c->cursor.visible = visible;
     }
 }
 
@@ -809,7 +860,7 @@ void md_cursor_set_position(md_compositor_t *c, int32_t x, int32_t y)
     if (c->cursor.x == nx && c->cursor.y == ny &&
         c->pointer_x == x && c->pointer_y == y)
         return;
-    if (c->cursor.visible) {
+    if (c->cursor.visible && !c->cursor_plane) {
         md_cursor_rect(&c->cursor, &oldr);
         md_damage_add(c, oldr);
     }
@@ -818,7 +869,7 @@ void md_cursor_set_position(md_compositor_t *c, int32_t x, int32_t y)
     c->pointer_x = x;
     c->pointer_y = y;
     c->cursor_serial++;
-    if (c->cursor.visible) {
+    if (c->cursor.visible && !c->cursor_plane) {
         md_cursor_rect(&c->cursor, &newr);
         md_damage_add(c, newr);
     }
@@ -1430,8 +1481,8 @@ static void md_title_button_rects(const md_compositor_t *c,
     bh = (int32_t)(c->theme.button_h ? c->theme.button_h : 14u);
     gap = (int32_t)(c->theme.button_gap ? c->theme.button_gap : 2u);
     by = title.y + ((int32_t)title.h > bh ? ((int32_t)title.h - bh) / 2 : 0);
-    /* Классический отступ кнопок от правой границы заголовка. */
-    right = title.x + (int32_t)title.w - 2;
+    /* Отступ кнопок от правой границы заголовка — из темы (по умолчанию 2). */
+    right = title.x + (int32_t)title.w - gap;
     if (s->buttons & MD_BUTTON_CLOSE) {
         md_title_button_set(close_r, right - bw, by, bw, bh, &title);
         right = close_r->x - gap;
@@ -2253,6 +2304,9 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
         uint32_t fgg = (fg >> 8) & 255u;
         uint32_t fb = fg & 255u;
         int xbgr = (c->format == DELTA_FMT_XBGR8888_LE);
+        uint32_t fg_packed = xbgr ?
+            (0xFF000000u | (fb << 16) | (fgg << 8) | fr) :
+            (0xFF000000u | (fr << 16) | (fgg << 8) | fb);
         int32_t x_limit = max_w > 0 ? x + max_w : (int32_t)c->width;
         const char *p = str;
         if (clip.w == 0u || clip.h == 0u)
@@ -2294,6 +2348,10 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
                         uint32_t d, dr, dg, db, r, g, b, out;
                         if (!(a0 | a1 | a2))
                             continue;
+                        if (a0 == 255u && a1 == 255u && a2 == 255u) {
+                            drow[xx] = fg_packed;
+                            continue;
+                        }
                         d = drow[xx];
                         if (xbgr) {
                             dr = d & 255u;
@@ -2970,6 +3028,28 @@ static void md_draw_cursor(md_compositor_t *c, md_rect_t clip)
         }
         return;
     }
+    if (c->format == DELTA_FMT_XRGB8888_LE ||
+        c->format == DELTA_FMT_ARGB8888_LE) {
+        uint32_t fg = c->cursor.color | 0xFF000000u;
+        uint32_t bg = c->cursor.outline | 0xFF000000u;
+        for (int32_t y = y0; y < y1; y++) {
+            uint32_t ly = (uint32_t)(y - c->cursor.y);
+            uint32_t *drow = (uint32_t *)
+                ((uint8_t *)c->fb + (uint64_t)(uint32_t)y * c->pitch);
+            for (int32_t x = x0; x < x1; x++) {
+                uint32_t lx = (uint32_t)(x - c->cursor.x);
+                uint8_t v;
+                if (lx >= 16u || ly >= 20u)
+                    continue;
+                v = c->cursor.bitmap[ly][lx];
+                if (v == 1u)
+                    drow[(uint32_t)x] = fg;
+                else if (v == 2u)
+                    drow[(uint32_t)x] = bg;
+            }
+        }
+        return;
+    }
     for (int32_t y = y0; y < y1; y++) {
         for (int32_t x = x0; x < x1; x++) {
             uint32_t lx = (uint32_t)(x - c->cursor.x);
@@ -3020,7 +3100,7 @@ int md_can_direct_scanout(const md_compositor_t *c, uint32_t *surface_id_out)
     uint32_t i, visible = 0;
     if (!c || !c->fb || c->width == 0u || c->height == 0u)
         return 0;
-    if (c->cursor.visible)
+    if (c->cursor.visible && !c->cursor_plane)
         return 0;
     if (c->shell_ui && c->theme.taskbar_h != 0u)
         return 0;

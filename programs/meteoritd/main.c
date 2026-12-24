@@ -58,6 +58,7 @@ static void *g_fb_map_b;
 static int g_fb_double;
 static int g_fb_front;
 static int g_cursor_plane;
+static int g_vblank_sync;
 static uint32_t g_cursor_bo_id;
 static uint32_t *g_cursor_bo_map;
 static uint32_t g_cursor_synced_serial;
@@ -423,6 +424,9 @@ static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
     for (y = 0; y < WM_RASTER_H; y++) {
         for (x = 0; x < WM_RASTER_W; x++) {
             int a = wm_raster_sample(bmp, cw, ch, x, y);
+            /* Растеризованный DFNT: бинарная маска 0/255 вместо
+             * полутонов ускоряет вывод (непрозрачный fast-path). */
+            a = a >= 96 ? 255 : 0;
             k = (y * WM_RASTER_W + x) * 3;
             rgb[k] = (unsigned char)a;
             rgb[k + 1] = (unsigned char)a;
@@ -1058,6 +1062,7 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
     *out_h = g_card_h;
     *out_pitch = g_card_pitch;
     *out_format = g_card_format;
+    g_vblank_sync = (info.caps & DRM_CAP_VBLANK) ? 1 : 0;
     (void)md_cursor_plane_open(info.caps);
     g_drm_active = 1;
     return 0;
@@ -1110,6 +1115,7 @@ static void md_drm_close(void)
     }
     g_drm_active = 0;
     g_fb_front = 0;
+    g_vblank_sync = 0;
     md_retained_reset();
 }
 
@@ -1125,6 +1131,17 @@ static int md_drm_flip_to(uint32_t fb_id)
     req.fb_id = fb_id;
     req.fence_id = 0;
     req.timeout_ms = 500;
+    if (g_vblank_sync) {
+        uint32_t v0 = delta_perf_now_us();
+        if (delta_drm_vblank_wait(0u, 32u) == 0) {
+            delta_perf_record(METEORIT_PERF_VBLANK_WAIT,
+                              delta_perf_now_us() - v0, 0);
+        } else {
+            /* Драйвер не дал vblank за отведённое время — не тормозим
+             * каждый последующий кадр таймаутом. */
+            g_vblank_sync = 0;
+        }
+    }
     {
         uint32_t perf_t0 = delta_perf_now_us();
         if (delta_drm_flip_fence(&req) != 0)
@@ -2295,7 +2312,6 @@ static void wm_start_apply_view(int view)
         count++;
     }
     g_start_count = count;
-    g_comp.start_menu_hover = -1;
     md_set_start_menu_items(&g_comp, g_start_ptr, count);
 }
 
@@ -3147,11 +3163,8 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
     if (g_comp.start_menu_open) {
         uint32_t idx = 0u;
         int hover = md_start_menu_hit(&g_comp, x, y, &idx) ? (int)idx : -1;
-        if (hover != g_comp.start_menu_hover) {
-            g_comp.start_menu_hover = hover;
-            g_comp.damage_full = 1;
-            g_comp.damage_serial++;
-        }
+        if (hover != g_comp.start_menu_hover)
+            md_set_start_menu_hover(&g_comp, hover);
         md_wm_apply_cursor_shape(hover >= 0 ? MD_CURSOR_HAND :
                                                 MD_CURSOR_ARROW);
         md_wm_pointer_enter_notify(0);
@@ -3313,16 +3326,10 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                 wm_copy(path, sizeof(path), g_start_paths[idx]);
                 if (wm_ncmp(path, "@programs", 10) == 0 && !path[9]) {
                     wm_start_apply_view(1);
-                    g_comp.damage_full = 1;
-                    g_comp.damage_serial++;
                 } else if (wm_ncmp(path, "@power", 7) == 0 && !path[6]) {
                     wm_start_apply_view(2);
-                    g_comp.damage_full = 1;
-                    g_comp.damage_serial++;
                 } else if (wm_ncmp(path, "@back", 6) == 0 && !path[5]) {
                     wm_start_apply_view(0);
-                    g_comp.damage_full = 1;
-                    g_comp.damage_serial++;
                 } else if (wm_ncmp(path, "@poweroff", 10) == 0 && !path[9]) {
                     md_set_start_menu_open(&g_comp, 0);
                     delta_power(0);
