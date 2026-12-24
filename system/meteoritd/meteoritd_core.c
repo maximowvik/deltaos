@@ -1071,6 +1071,32 @@ int md_surface_resize(md_compositor_t *c, uint32_t id, uint32_t w, uint32_t h)
     return MD_OK;
 }
 
+int md_surface_resize_keep_buffers(md_compositor_t *c, uint32_t id,
+                                   uint32_t w, uint32_t h)
+{
+    md_surface_t *s = md_surface_find(c, id);
+    md_rect_t oldr, newr;
+    if (!s)
+        return MD_ERR_NOT_FOUND;
+    if (w == 0 || h == 0 || w > 4096u || h > 2160u)
+        return MD_ERR_INVALID;
+    if (s->width == w && s->height == h)
+        return MD_OK;
+    md_surface_outer_rect(c, s, &oldr);
+    if (s->visible && !s->minimized)
+        md_damage_add(c, oldr);
+    s->width = w;
+    s->height = h;
+    /* Буферы не отвязываем: md_draw_surface() временно масштабирует
+     * старый кадр под новую геометрию, пока клиент не пришлёт новые
+     * буферы после завершения ресайза. */
+    md_surface_outer_rect(c, s, &newr);
+    if (s->visible && !s->minimized)
+        md_damage_add(c, newr);
+    md_taskbar_damage(c);
+    return MD_OK;
+}
+
 int md_surface_minimize(md_compositor_t *c, uint32_t id, int minimized)
 {
     md_surface_t *s = md_surface_find(c, id);
@@ -1759,7 +1785,8 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
         /* Полный кадр только для первого кадра (в т.ч. после resize) или
          * явного COMмита без damage; частичный damage сохраняется как есть
          * и попадёт в композит в md_apply_pending_commits(). */
-        if (first_frame || damage_count == 0u) {
+        if (first_frame || damage_count == 0u ||
+            s->pending_damage_count[slot] == 0u) {
             md_rect_t full = md_surface_rect(s);
             md_surface_clip_rect(s, &full);
             if (!md_rect_empty(&full)) {

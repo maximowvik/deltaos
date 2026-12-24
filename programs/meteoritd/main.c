@@ -2543,6 +2543,13 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
              * чем коммитов в очереди pending. */
             if (cs && cs->frame_callback_count < cs->pending_count)
                 cs->frame_callback_count = cs->pending_count;
+            /* Синхронный COMMIT (TUI/btop/nano, frame=0) композитим и
+             * показываем до ответа, чтобы клиент не перерисовал
+             * единственный буфер, пока композитор его ещё читает. */
+            if (g_drm_active && !(req->flags & MD_FLAG_NO_REPLY)) {
+                if (md_server_present())
+                    md_notify_frame_done();
+            }
         }
         break;
     }
@@ -2879,17 +2886,15 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
                 uint32_t old_w = s->width, old_h = s->height;
                 if (nx != old_x || ny != old_y)
                     (void)md_surface_move(&g_comp, g_resize_id, nx, ny);
-                if ((uint32_t)nw != old_w || (uint32_t)nh != old_h) {
-                    md_detach_surface_buffers(s);
-                    (void)md_surface_resize(&g_comp, g_resize_id,
-                                            (uint32_t)nw, (uint32_t)nh);
-                }
-                s = md_surface_get(&g_comp, g_resize_id);
-                if (s && (s->x != old_x || s->y != old_y ||
-                          s->width != old_w || s->height != old_h))
-                    md_wm_send_event(g_resize_id, MD_EVENT_CONFIGURE,
-                                     (uint32_t)s->x, s->y,
-                                     s->width, s->height);
+                if ((uint32_t)nw != old_w || (uint32_t)nh != old_h)
+                    (void)md_surface_resize_keep_buffers(&g_comp,
+                                                         g_resize_id,
+                                                         (uint32_t)nw,
+                                                         (uint32_t)nh);
+                /* CONFIGURE отправляется один раз при отпускании кнопки:
+                 * иначе каждый пиксель drag вызывал перевыделение буферов
+                 * у клиента и гонку RESIZE/CONFIGURE. */
+                (void)old_x; (void)old_y;
             }
         }
         dispatch = 0;

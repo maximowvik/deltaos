@@ -1009,7 +1009,9 @@ int meteorit_tui_poll_key(void)
         if (tui_dirty)
             tui_render();
         if (tui_qcount == 0) {
-            delta_yield();
+            /* Не busy-loop: спим до прихода IPC-события/ввода, иначе
+             * btop/nano/mc выжигают CPU и душат композитор. */
+            (void)delta_ipc_wait(0u, 5u);
             return 0;
         }
     }

@@ -439,6 +439,10 @@ uint32_t md_surface_at(const md_compositor_t *c, int32_t x, int32_t y);
 
 int md_surface_move(md_compositor_t *c, uint32_t id, int32_t x, int32_t y);
 int md_surface_resize(md_compositor_t *c, uint32_t id, uint32_t w, uint32_t h);
+/* Изменить геометрию, сохранив старые буферы для масштабирования при
+ * интерактивном ресайзе (клиент перевыделит их после CONFIGURE). */
+int md_surface_resize_keep_buffers(md_compositor_t *c, uint32_t id,
+                                   uint32_t w, uint32_t h);
 int md_surface_minimize(md_compositor_t *c, uint32_t id, int minimized);
 int md_surface_set_visible(md_compositor_t *c, uint32_t id, int visible);
 int md_surface_set_flags(md_compositor_t *c, uint32_t id, uint32_t flags);
