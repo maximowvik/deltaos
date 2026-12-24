@@ -124,6 +124,26 @@ int mcl_is_response(const mcl_msg_t *m, uint32_t seq)
            m->seq == seq;
 }
 
+int mcl_v2_make_request(meteorit_wire_msg_t *m, uint16_t op, int32_t pid,
+                        uint32_t seq, uint32_t generation)
+{
+    if (!m)
+        return -1;
+    meteorit_wire_init(m, METEORIT_WIRE_KIND_REQ, op, pid, seq);
+    m->generation = generation;
+    return 0;
+}
+
+unsigned mcl_v2_encode(const meteorit_wire_msg_t *m, void *buf, unsigned cap)
+{
+    return meteorit_wire_encode(m, buf, cap);
+}
+
+int mcl_v2_decode(const void *buf, unsigned len, meteorit_wire_msg_t *out)
+{
+    return meteorit_wire_decode(buf, len, out);
+}
+
 int mcl_map_status(int32_t status)
 {
     if (status == 0)

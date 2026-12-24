@@ -443,9 +443,18 @@ static int test_policy_rights_and_validation(void)
     m.damage[0][2] = 10; m.damage[0][3] = 10;
     CHECK(md_policy_validate_request(&m) == MD_OK,
           "valid commit accepted");
+    /* 9.6.3: горячий COMMIT с NO_REPLY — допустимый one-way запрос. */
+    m.flags = MD_FLAG_NO_REPLY;
+    CHECK(md_policy_validate_request(&m) == MD_OK,
+          "no-reply flag accepted for commit");
+    CHECK(md_policy_check_request(&c, 21, &m) == MD_OK,
+          "one-way commit passes full policy check");
     m.flags = 1u;
     CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
           "unknown protocol flags rejected");
+    m.flags = MD_FLAG_NO_REPLY | 1u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "unknown bits along with no-reply rejected");
     m.flags = 0u;
     m.magic = 0u;
     CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,

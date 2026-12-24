@@ -2,6 +2,8 @@
 #define METEORIT_CLIENT_H
 
 #include <stdint.h>
+#include "../include/meteorit/abi.h"
+#include "../include/meteorit/wire.h"
 
 /* Внутренний компактный транспорт клиента meteoritd (этап 5).
  * Формат совместим с system/meteoritd/meteoritd_ipc.h: 44/48-байтные
@@ -64,13 +66,19 @@
 #define MCL_EVENT_POINTER_LEAVE 0x0108u
 #define MCL_EVENT_PROPERTY_NOTIFY 0x0109u
 
-#define MCL_OK              0
-#define MCL_ERR_BUS        -1
-#define MCL_ERR_STALE_GEN  -2
-#define MCL_ERR_SERVER     -3
-#define MCL_ERR_BUSY       -4
-#define MCL_ERR_TIMEOUT    -5
-#define MCL_ERR_DENIED     -6
+/* Внутренние коды — алиасы единого meteorit_status_t (10.1.1). */
+#define MCL_OK              METEORIT_STATUS_OK
+#define MCL_ERR_BUS         METEORIT_STATUS_BUS
+#define MCL_ERR_STALE_GEN   METEORIT_STATUS_STALE_GEN
+#define MCL_ERR_SERVER      METEORIT_STATUS_SERVER
+#define MCL_ERR_BUSY        METEORIT_STATUS_BUSY
+#define MCL_ERR_TIMEOUT     METEORIT_STATUS_TIMEOUT
+#define MCL_ERR_DENIED      METEORIT_STATUS_DENIED
+#define MCL_ERR_STALE_HANDLE METEORIT_STATUS_STALE_HANDLE
+#define MCL_ERR_VERSION_MISMATCH METEORIT_STATUS_VERSION_MISMATCH
+#define MCL_WIRE_VERSION    METEORIT_WIRE_VERSION
+#define MCL_OP_ABI_INFO     METEORIT_WIRE_OP_ABI_INFO
+#define MCL_OP_STATS_V2     METEORIT_WIRE_OP_STATS
 
 typedef struct mcl_msg {
     uint32_t magic;
@@ -110,6 +118,12 @@ int mcl_make_request_gen(mcl_msg_t *m, uint16_t op, int32_t pid,
 int mcl_is_response(const mcl_msg_t *m, uint32_t seq);
 int mcl_map_status(int32_t status);
 int mcl_decode_event(const mcl_msg_t *m, mcl_event_t *out);
+
+/* Wire v2: явная схема с атрибутами (10.1.1). */
+int mcl_v2_make_request(meteorit_wire_msg_t *m, uint16_t op, int32_t pid,
+                        uint32_t seq, uint32_t generation);
+unsigned mcl_v2_encode(const meteorit_wire_msg_t *m, void *buf, unsigned cap);
+int mcl_v2_decode(const void *buf, unsigned len, meteorit_wire_msg_t *out);
 
 typedef int (*mcl_fence_poll_fn)(void *ctx);
 typedef void (*mcl_sleep_fn)(void *ctx, unsigned ms);

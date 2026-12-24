@@ -34,6 +34,9 @@
 #define DRM_RPC_OP_FB_INFO_BATCH 11u
 #define DRM_RPC_OP_FLIP_BATCH    12u
 #define DRM_RPC_OP_RING_ATTACH   13u
+#define DRM_RPC_OP_PLANE_SET     14u
+#define DRM_RPC_OP_PLANE_GET     15u
+#define DRM_RPC_OP_VBLANK_WAIT   16u
 
 /* Приоритеты запросов (8.3.6): завершение кадра/синхронизация важнее
  * информационных и регистрационных запросов. */
@@ -46,6 +49,8 @@ static inline uint32_t drm_rpc_priority_for_op(uint32_t op)
     case DRM_RPC_OP_FLIP:
     case DRM_RPC_OP_FLIP_BATCH:
     case DRM_RPC_OP_SYNC:
+    case DRM_RPC_OP_PLANE_SET:
+    case DRM_RPC_OP_VBLANK_WAIT:
         return DRM_RPC_PRIO_HIGH;
     default:
         return DRM_RPC_PRIO_NORMAL;

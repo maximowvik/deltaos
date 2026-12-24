@@ -4,6 +4,7 @@
 
 #include "libdelta.h"
 #include "deltaway.h"
+#include "drivers/gpu/delta_fmt.h"
 
 static void copy_title(char *dst, uint32_t cap, const char *src)
 {
@@ -29,7 +30,7 @@ static void copy_rows(const uint8_t *src, uint32_t src_stride,
     for (y = 0; y < height; y++) {
         const uint8_t *srow = src + src_offset + (uint64_t)y * src_stride;
         uint8_t *drow = dst + (uint64_t)y * dst_pitch;
-        if (dst_format == 1u) {
+        if (dst_format == DELTA_FMT_XBGR8888_LE) {
             for (x = 0; x < width; x++) {
                 const uint8_t *sp = srow + (uint64_t)x * 4u;
                 uint8_t *dp = drow + (uint64_t)x * 4u;

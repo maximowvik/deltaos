@@ -269,6 +269,12 @@
 #define SYS_METEORIT_PERF_RECORD     226 /* (stage, duration_us, bytes) -> 0/-1 */
 #define SYS_METEORIT_PERF_NOW        227 /* () -> monotonic perf us */
 #define SYS_METEORIT_PERF_FRAME      228 /* (start_us) -> record frame */
+/* 9.5.4: аппаратные плоскости (primary/cursor/overlay) и vblank. */
+#define SYS_DRM_PLANE_SET            229 /* (card, const struct sys_drm_plane_req *) -> 0/-1 */
+#define SYS_DRM_PLANE_GET            230 /* (card, plane, struct sys_drm_plane_info *) -> 1/0 */
+#define SYS_DRM_VBLANK_WAIT          231 /* (card, timeout_ms) -> 0/-1 */
+#define SYS_METEORIT_ABI             232 /* (const struct meteorit_abi_call *) -> status (10.1.1) */
+#define SYS_DELTA_MEM                233 /* (const struct delta_mem_call *) -> status (10.1.2) */
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */
@@ -436,16 +442,8 @@ struct sys_screen_snapshot {
 #define INPUT_DEV_NAME_MAX           24u
 #define INPUT_DEV_PATH_MAX           28u
 
-/* Canonical pixel formats (8.3.2): explicit memory byte order, little-endian.
- * Values 0/1 stay compatible with FB_FORMAT_BGR/RGB and MD_FMT_RGB/BGR. */
-#define DELTA_FMT_XRGB8888_LE        0u /* bytes B,G,R,X; 32-bit word 0x00RRGGBB */
-#define DELTA_FMT_XBGR8888_LE        1u /* bytes R,G,B,X; 32-bit word 0x00BBGGRR */
-#define DELTA_FMT_ARGB8888_LE        2u /* bytes B,G,R,A; 32-bit word 0xAARRGGBB */
-#define DELTA_FMT_RGB565_LE          3u /* 16-bit LE (R<<11)|(G<<5)|B; 2 bytes/px */
-#define DELTA_PIXEL_FORMAT_XRGB8888_LE DELTA_FMT_XRGB8888_LE
-#define DELTA_PIXEL_FORMAT_XBGR8888_LE DELTA_FMT_XBGR8888_LE
-#define DELTA_PIXEL_FORMAT_ARGB8888_LE DELTA_FMT_ARGB8888_LE
-#define DELTA_PIXEL_FORMAT_RGB565_LE   DELTA_FMT_RGB565_LE
+/* Canonical pixel formats (8.3.2/10.1.3): единый источник — drivers/gpu/delta_fmt.h. */
+#include "drivers/gpu/delta_fmt.h"
 
 #define DRM_MAX_FBS                  16u
 #define DRM_WIN_MAX                  (DRM_MAX_FBS - 1u)
@@ -475,8 +473,22 @@ struct sys_screen_snapshot {
 #define DRM_CAP_MAP_FB               4u
 #define DRM_CAP_LEASE                8u
 #define DRM_CAP_FENCE                16u
+#define DRM_CAP_CURSOR_PLANE         32u
+#define DRM_CAP_OVERLAY_PLANE        64u
+#define DRM_CAP_HW_CURSOR            128u
+#define DRM_CAP_VBLANK               256u
 #define DRM_FB_SCANOUT               1u
 #define DRM_FB_ACTIVE                2u
+#define DRM_FB_CURSOR                4u
+#define DRM_FB_OFFSCREEN             8u
+
+/* 9.5.4: DRM-плоскости. Primary — scanout FB (page flip), cursor — BO
+ * 64x64 ARGB8888 + hotspot, overlay — опциональная видеоплоскость. */
+#define DRM_PLANE_PRIMARY            0u
+#define DRM_PLANE_CURSOR             1u
+#define DRM_PLANE_OVERLAY            2u
+#define DRM_PLANE_COUNT              3u
+#define DRM_PLANE_F_ENABLE           1u
 
 #define DRM_LEASE_OWNER_MAX          32u
 #define DRM_LEASE_FLAG_STRICT        1u
@@ -652,7 +664,7 @@ struct sys_input_dev_info {
     uint32_t seat;        /* seat number (0 = seat0, ...) */
     uint32_t capabilities; /* INPUT_CAP_* bitmask */
     uint32_t event_count; /* pending events in the device queue */
-    uint32_t reserved;
+    uint32_t dropped_events; /* 9.6.4: events lost on ring overflow */
     char name[INPUT_DEV_NAME_MAX];
     char path[INPUT_DEV_PATH_MAX];
 };
@@ -831,6 +843,38 @@ struct sys_drm_fb_info {
     uint32_t phys_hi;
     uint32_t owner;
     uint32_t flags;
+};
+
+/* 9.5.4: запрос настройки плоскости (primary/cursor/overlay).
+ * Для cursor fb_id — BO, созданный SYS_DRM_FB_CREATE с DRM_FB_CURSOR
+ * (64x64 ARGB8888); x,y — левый верхний угол плоскости, hotspot
+ * передаётся композитору/драйверу для позиционирования указателя. */
+struct sys_drm_plane_req {
+    uint32_t card;
+    uint32_t plane;
+    uint32_t fb_id;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    int32_t hot_x;
+    int32_t hot_y;
+    uint32_t flags;
+    uint32_t reserved[2];
+};
+
+struct sys_drm_plane_info {
+    uint32_t plane;
+    uint32_t supported;
+    uint32_t fb_id;
+    int32_t x;
+    int32_t y;
+    uint32_t width;
+    uint32_t height;
+    int32_t hot_x;
+    int32_t hot_y;
+    uint32_t flags;
+    uint32_t hw_cursor;
 };
 
 /* Window/compositor request: content source is a sub-rect of fb_id

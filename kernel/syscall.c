@@ -73,6 +73,8 @@ void syscall_dispatch(struct syscall_regs *regs)
             handled = syscall_drv_dispatch((uint32_t)regs->eax, a1, a2, a3, a4, a5, cur_pid, drv_id, regs, &ret);
         if (!handled)
             handled = syscall_drm_dispatch((uint32_t)regs->eax, a1, a2, a3, a4, a5, cur_pid, drv_id, regs, &ret);
+        if (!handled)
+            handled = syscall_dmem_dispatch((uint32_t)regs->eax, a1, a2, a3, a4, a5, cur_pid, drv_id, regs, &ret);
         (void)handled;
     }
     if (!syscall_redirect_esp) {

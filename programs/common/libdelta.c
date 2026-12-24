@@ -942,6 +942,11 @@ int delta_kill(int pid, int sig)
     return sys_call2(SYS_KILL, (uint32_t)pid, (uint32_t)sig) == 0 ? 0 : -1;
 }
 
+int delta_dmem_call(void *call)
+{
+    return sys_call1(SYS_DELTA_MEM, (uint32_t)(uintptr_t)call);
+}
+
 int delta_shm_create(unsigned key, unsigned size)
 {
     return sys_call2(SYS_SHM_CREATE, key, size);
@@ -1479,8 +1484,9 @@ int delta_drm_set_mode_auto(unsigned card, unsigned width, unsigned height,
                ? 0 : -1;
 }
 
-int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
-                        unsigned bpp, unsigned format, unsigned *id_out)
+int delta_drm_fb_create_flags(unsigned card, unsigned width, unsigned height,
+                              unsigned bpp, unsigned format, unsigned flags,
+                              unsigned *id_out)
 {
     struct sys_drm_fb_req req;
     uint32_t id;
@@ -1489,7 +1495,7 @@ int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
     req.height = height;
     req.bpp = bpp;
     req.format = format;
-    req.flags = 0;
+    req.flags = flags;
     id = (uint32_t)sys_call2(SYS_DRM_FB_CREATE, card,
                              (uint32_t)(uintptr_t)&req);
     if (id == (uint32_t)-1)
@@ -1497,6 +1503,13 @@ int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
     if (id_out)
         *id_out = id;
     return 0;
+}
+
+int delta_drm_fb_create(unsigned card, unsigned width, unsigned height,
+                        unsigned bpp, unsigned format, unsigned *id_out)
+{
+    return delta_drm_fb_create_flags(card, width, height, bpp, format, 0u,
+                                     id_out);
 }
 
 int delta_drm_fb_destroy(unsigned card, unsigned id)
@@ -1532,6 +1545,28 @@ int delta_drm_flip_fence(struct sys_drm_flip_req *req)
 {
     return sys_call1(SYS_DRM_FLIP_FENCE, (uint32_t)(uintptr_t)req) == 0
                ? 0 : -1;
+}
+
+int delta_drm_plane_set(const struct sys_drm_plane_req *req)
+{
+    if (!req)
+        return -1;
+    return sys_call2(SYS_DRM_PLANE_SET, req->card,
+                     (uint32_t)(uintptr_t)req) == 0 ? 0 : -1;
+}
+
+int delta_drm_plane_get(unsigned card, unsigned plane,
+                        struct sys_drm_plane_info *out)
+{
+    if (!out)
+        return -1;
+    return sys_call3(SYS_DRM_PLANE_GET, card, plane,
+                     (uint32_t)(uintptr_t)out) == 1 ? 0 : -1;
+}
+
+int delta_drm_vblank_wait(unsigned card, unsigned timeout_ms)
+{
+    return sys_call2(SYS_DRM_VBLANK_WAIT, card, timeout_ms) == 0 ? 0 : -1;
 }
 
 int delta_drm_lease_acquire(const char *owner, unsigned flags)
@@ -1708,4 +1743,9 @@ blockdev_info_t *delta_blockdev_info(int fd)
     if (!delta_blockdev_info_into(fd, &g_blockdev_info))
         return 0;
     return &g_blockdev_info;
+}
+
+int delta_meteorit_abi(void *call)
+{
+    return sys_call1(SYS_METEORIT_ABI, (uint32_t)(uintptr_t)call);
 }

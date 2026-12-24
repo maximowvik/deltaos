@@ -68,15 +68,46 @@ def run(directory):
             for _ in range(4):
                 guest.type_command("help")
 
-            base = console_region(guest.screenshot())
+            def settle_frame(previous, timeout=15.0):
+                """Wait until the compositor/TUI has drawn the new frame and
+                two consecutive screenshots agree (TCG rendering can lag the
+                serial prompt by a frame)."""
+                until = time.monotonic() + timeout * SCALE
+                cur = console_region(guest.screenshot())
+                stable = 0
+                while time.monotonic() < until:
+                    time.sleep(0.12 * SCALE)
+                    nxt = console_region(guest.screenshot())
+                    if nxt == cur and (previous is None or nxt != previous):
+                        stable += 1
+                        if stable >= 2:
+                            return nxt
+                    else:
+                        stable = 0
+                    cur = nxt
+                return cur
 
             def wait_until_changed(old, timeout=15.0):
                 until = time.monotonic() + timeout * SCALE
                 cur = console_region(guest.screenshot())
                 while cur == old and time.monotonic() < until:
-                    time.sleep(0.1 * SCALE)
+                    time.sleep(0.12 * SCALE)
                     cur = console_region(guest.screenshot())
+                if cur == old:
+                    return cur
+                stable = 0
+                while stable < 2 and time.monotonic() < until:
+                    time.sleep(0.12 * SCALE)
+                    nxt = console_region(guest.screenshot())
+                    if nxt == cur:
+                        stable += 1
+                    else:
+                        stable = 0
+                        cur = nxt
                 return cur
+
+            time.sleep(0.3 * SCALE)
+            base = settle_frame(None)
 
             guest.key("pgup")
             up1 = wait_until_changed(base)

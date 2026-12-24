@@ -7,6 +7,7 @@
 #include "GL/gl.h"
 #include "GL/dgl.h"
 #include "meteorit/meteorit.h"
+#include "meteorit/blitter.h"
 #include "shell_gl.h"
 #include "drivers/video/vga.h"
 
@@ -40,6 +41,10 @@ static unsigned prev_cols, prev_rows, prev_stream, prev_hist;
 static int prev_valid;
 static int prev_cursor_x, prev_cursor_y;
 static unsigned char row_dirty[SHGL_MAX_STREAM];
+/* 9.3.5: кэш преобразованных строк cell->dgl_cell_t (cell->glyph). */
+static dgl_cell_t shgl_line_cache[SHGL_MAX_STREAM][SHGL_MAX_COLS];
+static unsigned char shgl_line_valid[SHGL_MAX_STREAM];
+static unsigned shgl_line_cols;
 static uint32_t last_snap_ms;
 static uint32_t last_render_ms;
 static uint32_t shgl_clear_bg;
@@ -151,7 +156,11 @@ static int shgl_take_snapshot(void)
                                 (snap_stream - old_stream) &&
                             target_scroll == 0 && !animating &&
                             scroll_pos == 0.0f;
-            for (r = 0; r < SHGL_MAX_STREAM; r++) row_dirty[r] = 0;
+            for (r = 0; r < SHGL_MAX_STREAM; r++) {
+                row_dirty[r] = 0;
+                shgl_line_valid[r] = 0;
+            }
+            shgl_line_cols = snap_cols;
             if (scroll_ok) {
                 int status_diff = 1;
                 if (snap_cols == old_cols && old_cols > 0 && prev_valid &&
@@ -188,6 +197,7 @@ static int shgl_take_snapshot(void)
                 struct sys_screen_cell *old = &prev_cells[r * snap_cols];
                 if (!shgl_row_equal(cur, old, snap_cols)) {
                     row_dirty[r] = 1;
+                    shgl_line_valid[r] = 0;
                     dirty_any = 1;
                 }
                 shgl_copy_row(old, cur, snap_cols);
@@ -217,10 +227,17 @@ static int shgl_take_snapshot(void)
     return 1;
 }
 
-static void shgl_fill_line(unsigned stream_idx, dgl_cell_t *line)
+static const dgl_cell_t *shgl_get_line(unsigned stream_idx)
 {
     unsigned x;
-    const struct sys_screen_cell *row = &cells[stream_idx * snap_cols];
+    dgl_cell_t *line;
+    const struct sys_screen_cell *row;
+    if (stream_idx >= SHGL_MAX_STREAM || snap_cols > SHGL_MAX_COLS)
+        return 0;
+    line = shgl_line_cache[stream_idx];
+    if (shgl_line_valid[stream_idx] && shgl_line_cols == snap_cols)
+        return line;
+    row = &cells[stream_idx * snap_cols];
     for (x = 0; x < snap_cols; x++) {
         line[x].ch = row[x].ch;
         line[x].fg = row[x].fg;
@@ -228,6 +245,8 @@ static void shgl_fill_line(unsigned stream_idx, dgl_cell_t *line)
         line[x].fg_idx = 1;
         line[x].bg_idx = 1;
     }
+    shgl_line_valid[stream_idx] = 1;
+    return line;
 }
 
 static void shgl_setup_gl(void)
@@ -381,7 +400,7 @@ static void shgl_render_full(void)
     int ch, cw, status_h, term_h, live_rows;
     float startf, frac;
     int base;
-    dgl_cell_t line[SHGL_MAX_COLS];
+    const dgl_cell_t *line;
 
     if (!active || !ctx || !font || !hdr || !cells) return;
     shgl_damage_reset();
@@ -420,7 +439,8 @@ static void shgl_render_full(void)
         int idx = base + k;
         int y = status_h + k * ch;
         if (idx < 0 || (unsigned)idx >= snap_stream) continue;
-        shgl_fill_line((unsigned)idx, line);
+        line = shgl_get_line((unsigned)idx);
+        if (!line) continue;
         shgl_draw_row_bg(y, (int)snap_cols, cw, ch, line, 0);
         dglDrawCellsGL(font, 0, y, (int)snap_cols, 1, line);
     }
@@ -429,9 +449,11 @@ static void shgl_render_full(void)
 
     /* Статусная строка (строка 0 сетки). */
     if (snap_stream < hdr->cell_count / (snap_cols ? snap_cols : 1)) {
-        shgl_fill_line(snap_stream, line);
-        shgl_draw_row_bg(0, (int)snap_cols, cw, ch, line, 0);
-        dglDrawCellsGL(font, 0, 0, (int)snap_cols, 1, line);
+        line = shgl_get_line(snap_stream);
+        if (line) {
+            shgl_draw_row_bg(0, (int)snap_cols, cw, ch, line, 0);
+            dglDrawCellsGL(font, 0, 0, (int)snap_cols, 1, line);
+        }
     }
 
     shgl_draw_scrollbar();
@@ -449,7 +471,7 @@ static void shgl_render_scroll(int rows)
 {
     int ch, cw, live_rows, shift, top, y, r;
     int start_idx, start_r;
-    dgl_cell_t line[SHGL_MAX_COLS];
+    const dgl_cell_t *line;
     uint32_t *fb;
     uint32_t stride;
 
@@ -477,13 +499,7 @@ static void shgl_render_scroll(int rows)
         for (y = top; y + shift < H; y++) {
             uint32_t *dst = fb + (uint64_t)y * stride;
             const uint32_t *src = fb + (uint64_t)(y + shift) * stride;
-            if ((W & 1) == 0) {
-                uint64_t *d64 = (uint64_t *)dst;
-                const uint64_t *s64 = (const uint64_t *)src;
-                for (int x = 0; x < W / 2; x++) d64[x] = s64[x];
-            } else {
-                for (int x = 0; x < W; x++) dst[x] = src[x];
-            }
+            meteorit_accel_copy_row(dst, 0u, src, 0u, (unsigned)W);
         }
     }
     shgl_setup_gl();
@@ -493,14 +509,17 @@ static void shgl_render_scroll(int rows)
     for (r = start_r; r <= live_rows; r++) {
         int stream_idx = start_idx + (r - 1);
         if (stream_idx < 0 || (unsigned)stream_idx >= snap_stream) continue;
-        shgl_fill_line((unsigned)stream_idx, line);
+        line = shgl_get_line((unsigned)stream_idx);
+        if (!line) continue;
         shgl_draw_row_bg(r * ch, (int)snap_cols, cw, ch, line, 1);
         dglDrawCellsGL(font, 0, r * ch, (int)snap_cols, 1, line);
     }
     if (snap_cols > 0) {
-        shgl_fill_line(snap_stream, line);
-        shgl_draw_row_bg(0, (int)snap_cols, cw, ch, line, 1);
-        dglDrawCellsGL(font, 0, 0, (int)snap_cols, 1, line);
+        line = shgl_get_line(snap_stream);
+        if (line) {
+            shgl_draw_row_bg(0, (int)snap_cols, cw, ch, line, 1);
+            dglDrawCellsGL(font, 0, 0, (int)snap_cols, 1, line);
+        }
     }
     shgl_draw_scrollbar();
     shgl_draw_input_cursor();
@@ -580,7 +599,7 @@ static void shgl_erase_old_overlays(unsigned cols, unsigned rows,
 static void shgl_render_partial(int mouse_moved, int old_mx, int old_my)
 {
     int ch, cw, status_h, live_rows, start_idx;
-    dgl_cell_t line[SHGL_MAX_COLS];
+    const dgl_cell_t *line;
     unsigned r;
 
     (void)mouse_moved;
@@ -601,14 +620,16 @@ static void shgl_render_partial(int mouse_moved, int old_mx, int old_my)
         for (r = 0; r <= snap_stream && r < SHGL_MAX_STREAM; r++) {
             if (!row_dirty[r]) continue;
             if (r == snap_stream) {
-                shgl_fill_line(r, line);
+                line = shgl_get_line(r);
+                if (!line) { row_dirty[r] = 0; continue; }
                 shgl_damage_add(0, 0, (int)(snap_cols * (unsigned)cw), ch);
                 shgl_draw_row_bg(0, (int)snap_cols, cw, ch, line, 1);
                 dglDrawCellsGL(font, 0, 0, (int)snap_cols, 1, line);
             } else if ((int)r >= start_idx &&
                        (int)r < start_idx + live_rows) {
                 int y = status_h + ((int)r - start_idx) * ch;
-                shgl_fill_line(r, line);
+                line = shgl_get_line(r);
+                if (!line) { row_dirty[r] = 0; continue; }
                 shgl_damage_add(0, y, (int)(snap_cols * (unsigned)cw), ch);
                 shgl_draw_row_bg(y, (int)snap_cols, cw, ch, line, 1);
                 dglDrawCellsGL(font, 0, y, (int)snap_cols, 1, line);

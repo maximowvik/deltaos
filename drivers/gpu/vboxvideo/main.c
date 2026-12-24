@@ -1,6 +1,7 @@
 #include "driver_entry.h"
 #include "gpu/gpu_driver.h"
 #include "gpu/gpu_vbe.h"
+#include "gpu/gpu_plane.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -25,6 +26,8 @@ static uint32_t g_fb_map_width;
 static uint32_t g_fb_map_height;
 static uint32_t g_fb_map_pitch;
 static int g_is_vmsvga;
+static gpu_sw_cursor_t g_sw_cursor;
+static gpu_vblank_pacer_t g_vblank;
 
 static int vboxvideo_ops_fill(uint32_t x, uint32_t y, uint32_t w,
                               uint32_t h, uint32_t argb);
@@ -32,6 +35,12 @@ static int vboxvideo_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
                               uint32_t dy, uint32_t w, uint32_t h);
 static int vboxvideo_ops_submit_3d(uint32_t cmd, const void *data,
                                    uint32_t len);
+static int vboxvideo_ops_blit_locked(uint32_t dx, uint32_t dy,
+                                     const uint32_t *src, uint32_t w,
+                                     uint32_t h);
+static int vboxvideo_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
+                                    uint32_t h, const uint32_t *argb);
+static int vboxvideo_ops_vblank_wait(uint32_t timeout_ms);
 
 static const gpu_driver_ops_t g_vboxvideo_ops = {
     GPU_DRIVER_OPS_ABI_VERSION,
@@ -43,7 +52,9 @@ static const gpu_driver_ops_t g_vboxvideo_ops = {
     vboxvideo_ops_fill,
     vboxvideo_ops_copy,
     vboxvideo_ops_submit_3d,
-    0, 0, 0
+    vboxvideo_ops_blit_locked,
+    vboxvideo_ops_cursor_set,
+    vboxvideo_ops_vblank_wait
 };
 
 static gpu_driver_desc_t g_vboxvideo_gpu_desc = {
@@ -53,7 +64,8 @@ static gpu_driver_desc_t g_vboxvideo_gpu_desc = {
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_HOTPLUG |
-    GPU_DRIVER_CAP_MMIO | GPU_DRIVER_CAP_VBE,
+    GPU_DRIVER_CAP_MMIO | GPU_DRIVER_CAP_VBE |
+    GPU_DRIVER_CAP_VBLANK,
     &g_vboxvideo_ops
 };
 
@@ -325,6 +337,55 @@ static int vboxvideo_ops_submit_3d(uint32_t cmd, const void *data, uint32_t len)
     return -1;
 }
 
+static int vboxvideo_ops_blit_locked(uint32_t dx, uint32_t dy,
+                                     const uint32_t *src, uint32_t w,
+                                     uint32_t h)
+{
+    if (!g_fb_map)
+        return -1;
+    return gpu_plane_blit(g_fb_map, g_fb_map_width, g_fb_map_height,
+                          g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                          dx, dy, src, w, h);
+}
+
+static int vboxvideo_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
+                                    uint32_t h, const uint32_t *argb)
+{
+    if (!g_fb_map)
+        return -1;
+    if (!argb || w == 0u || h == 0u) {
+        (void)gpu_sw_cursor_restore(g_fb_map, g_fb_map_width,
+                                    g_fb_map_height, g_fb_map_pitch,
+                                    &g_sw_cursor);
+        return 0;
+    }
+    return gpu_sw_cursor_update(g_fb_map, g_fb_map_width, g_fb_map_height,
+                                g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                                &g_sw_cursor, (int32_t)x, (int32_t)y,
+                                w, h, 0, 0, argb);
+}
+
+static int vboxvideo_ops_vblank_wait(uint32_t timeout_ms)
+{
+    uint32_t now, deadline, start, limit;
+
+    now = delta_uptime_ms();
+    deadline = gpu_vblank_next_ms(&g_vblank, now);
+    if (deadline == now) {
+        gpu_vblank_mark(&g_vblank, now ? now : 1u);
+        return 0;
+    }
+    limit = timeout_ms ? timeout_ms : 1000u;
+    start = now;
+    while ((int32_t)(delta_uptime_ms() - deadline) < 0) {
+        if ((uint32_t)(delta_uptime_ms() - start) >= limit)
+            return -1;
+        delta_sleep(1u);
+    }
+    gpu_vblank_mark(&g_vblank, delta_uptime_ms());
+    return 0;
+}
+
 static uint32_t vbox_vbe_read_vram_size(void)
 {
     uint32_t vram;
@@ -543,7 +604,10 @@ static int vboxvideo_init(unsigned arg)
                 g_fb_map_width = width;
                 g_fb_map_height = height;
                 g_fb_map_pitch = pitch;
-                g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D;
+                g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D |
+                                             GPU_DRIVER_CAP_CURSOR_PLANE;
+                gpu_sw_cursor_reset(&g_sw_cursor);
+                gpu_vblank_init(&g_vblank, GPU_PLANE_REFRESH_DEFAULT_HZ);
             }
         }
     }
@@ -583,6 +647,9 @@ static int vboxvideo_init(unsigned arg)
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);
+    delta_serial_print(g_fb_map ?
+        "VBOXVIDEO 2D: accel2d=1 blit=1 cursor=sw resize=event vblank=sw\n" :
+        "VBOXVIDEO 2D: accel2d=0 blit=0 cursor=0 resize=event vblank=sw\n");
     {
         char perf[176];
         char *q = perf;

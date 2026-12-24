@@ -10,6 +10,7 @@
  *   serve       — явный активный цикл композитора (IPC + ввод);
  *   takeover    — попытаться забрать DRM-lease и работать как владелец. */
 
+#include "meteorit/abi.h"
 #include "libdelta.h"
 #include "meteorit_bus.h"
 #include "system/meteoritd/meteoritd.h"
@@ -44,6 +45,8 @@ static uint8_t g_key_down[256];
 static uint32_t g_key_mods[256];
 static int g_frames;
 static uint32_t g_input_perf_us;
+static uint32_t g_input_arm_ms;
+static void md_input_record_present(void);
 static uint32_t g_fb_id;
 static void *g_fb_map;
 static struct sys_drm_fb_info g_fb_info;
@@ -52,6 +55,11 @@ static uint32_t g_fb_id_b;
 static void *g_fb_map_b;
 static int g_fb_double;
 static int g_fb_front;
+static int g_cursor_plane;
+static uint32_t g_cursor_bo_id;
+static uint32_t *g_cursor_bo_map;
+static uint32_t g_cursor_synced_serial;
+static int g_cursor_plane_logged;
 /* Retained damage двойной буферизации: damage, накопленный для каждого
  * выходного FB-буфера, пока он не был текущим front. Позволяет
  * перерисовывать только его область вместо побайтового копирования
@@ -518,7 +526,7 @@ static void md_log_ready(const char *mode, uint32_t lease, uint32_t drm,
 
 static uint32_t md_fmt_from_drm(uint32_t fmt)
 {
-    return fmt == 1u ? MD_FMT_BGR : MD_FMT_RGB;
+    return fmt == DELTA_FMT_XBGR8888_LE ? DELTA_FMT_XBGR8888_LE : DELTA_FMT_XRGB8888_LE;
 }
 
 static void md_retained_reset(void)
@@ -610,6 +618,142 @@ static void md_auto_select_mode(void)
     md_log(line);
 }
 
+static void md_cursor_plane_close(void)
+{
+    struct sys_drm_plane_req req;
+    unsigned i;
+
+    if (g_cursor_plane || g_cursor_bo_id) {
+        for (i = 0; i < sizeof(req); i++)
+            ((uint8_t *)&req)[i] = 0;
+        req.card = 0;
+        req.plane = DRM_PLANE_CURSOR;
+        req.fb_id = 0;
+        req.flags = 0;
+        (void)delta_drm_plane_set(&req);
+    }
+    if (g_cursor_bo_map) {
+        (void)delta_drm_fb_unmap(0, g_cursor_bo_id, g_cursor_bo_map);
+        g_cursor_bo_map = 0;
+    }
+    if (g_cursor_bo_id) {
+        (void)delta_drm_fb_destroy(0, g_cursor_bo_id);
+        g_cursor_bo_id = 0;
+    }
+    g_cursor_plane = 0;
+    g_cursor_synced_serial = 0;
+    g_cursor_plane_logged = 0;
+    md_set_default_cursor_plane(0);
+    md_set_cursor_plane(&g_comp, 0);
+}
+
+static int md_cursor_plane_open(uint32_t caps)
+{
+    uint32_t id = 0;
+    void *map;
+
+    g_cursor_plane = 0;
+    g_cursor_bo_id = 0;
+    g_cursor_bo_map = 0;
+    g_cursor_synced_serial = 0;
+    g_cursor_plane_logged = 0;
+    if (!(caps & DRM_CAP_CURSOR_PLANE) || !(caps & DRM_CAP_PAGE_FLIP))
+        return 0;
+    if (delta_drm_fb_create_flags(0, 64u, 64u, 32u, DELTA_FMT_ARGB8888_LE,
+                                  DRM_FB_CURSOR, &id) != 0)
+        return 0;
+    map = delta_drm_fb_map(0, id);
+    if (!map) {
+        (void)delta_drm_fb_destroy(0, id);
+        return 0;
+    }
+    g_cursor_bo_id = id;
+    g_cursor_bo_map = (uint32_t *)map;
+    g_cursor_plane = 1;
+    md_set_default_cursor_plane(1);
+    md_set_cursor_plane(&g_comp, 1);
+    return 1;
+}
+
+static void md_sync_cursor_plane(void)
+{
+    struct sys_drm_plane_req req;
+    struct sys_drm_plane_info pi;
+    uint32_t *dst;
+    uint32_t x, y, w, h;
+    unsigned i;
+
+    if (!g_drm_active || !g_cursor_plane || !g_cursor_bo_map)
+        return;
+    if (g_comp.cursor_plane &&
+        g_comp.cursor_serial == g_cursor_synced_serial)
+        return;
+    dst = g_cursor_bo_map;
+    for (y = 0u; y < 64u; y++)
+        for (x = 0u; x < 64u; x++)
+            dst[y * 64u + x] = 0u;
+    if (g_comp.cursor.has_pixels) {
+        w = g_comp.cursor.width;
+        h = g_comp.cursor.height;
+        if (w > 64u) w = 64u;
+        if (h > 64u) h = 64u;
+        for (y = 0u; y < h; y++) {
+            for (x = 0u; x < w; x++) {
+                if (x < g_comp.cursor.width && y < g_comp.cursor.height)
+                    dst[y * 64u + x] =
+                        g_comp.cursor.pixels[y * g_comp.cursor.width + x];
+            }
+        }
+    } else {
+        for (y = 0u; y < 20u; y++) {
+            for (x = 0u; x < 16u; x++) {
+                uint8_t v = g_comp.cursor.bitmap[y][x];
+                if (v == 1u)
+                    dst[y * 64u + x] = g_comp.cursor.color | 0xFF000000u;
+                else if (v == 2u)
+                    dst[y * 64u + x] = g_comp.cursor.outline | 0xFF000000u;
+            }
+        }
+    }
+    for (i = 0; i < sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0;
+    req.card = 0;
+    req.plane = DRM_PLANE_CURSOR;
+    req.fb_id = g_comp.cursor.visible ? g_cursor_bo_id : 0u;
+    req.x = g_comp.cursor.x;
+    req.y = g_comp.cursor.y;
+    req.width = g_comp.cursor.width ? g_comp.cursor.width : 64u;
+    req.height = g_comp.cursor.height ? g_comp.cursor.height : 64u;
+    if (req.width > 64u) req.width = 64u;
+    if (req.height > 64u) req.height = 64u;
+    req.hot_x = g_comp.cursor.hot_x;
+    req.hot_y = g_comp.cursor.hot_y;
+    if (req.hot_x < 0) req.hot_x = 0;
+    if (req.hot_y < 0) req.hot_y = 0;
+    if (req.hot_x > 63) req.hot_x = 63;
+    if (req.hot_y > 63) req.hot_y = 63;
+    req.flags = g_comp.cursor.visible ? DRM_PLANE_F_ENABLE : 0u;
+    if (delta_drm_plane_set(&req) != 0) {
+        g_cursor_plane = 0;
+        md_set_default_cursor_plane(0);
+        md_set_cursor_plane(&g_comp, 0);
+        if (!g_cursor_plane_logged) {
+            g_cursor_plane_logged = 1;
+            md_log("METEORITD CURSOR: plane=0 fallback\n");
+        }
+        return;
+    }
+    g_cursor_synced_serial = g_comp.cursor_serial;
+    if (!g_cursor_plane_logged) {
+        g_cursor_plane_logged = 1;
+        if (delta_drm_plane_get(0, DRM_PLANE_CURSOR, &pi) == 0 &&
+            pi.hw_cursor)
+            md_log("METEORITD CURSOR: plane=1 hw=1\n");
+        else
+            md_log("METEORITD CURSOR: plane=1 hw=0 sw=1\n");
+    }
+}
+
 static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
                        uint32_t *out_format)
 {
@@ -657,6 +801,7 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
     *out_h = g_card_h;
     *out_pitch = g_card_pitch;
     *out_format = g_card_format;
+    (void)md_cursor_plane_open(info.caps);
     g_drm_active = 1;
     return 0;
 
@@ -684,6 +829,7 @@ static void md_drm_close(void)
 {
     uint32_t active_fb = g_fb_front ? g_fb_id_b : g_fb_id;
 
+    md_cursor_plane_close();
     if (g_drm_active && active_fb && g_prev_fb && g_prev_fb != active_fb) {
         /* Вернуть scanout на предыдущий FB, иначе активный FB нельзя
          * уничтожить и VRAM утекает. */
@@ -781,11 +927,7 @@ static int md_server_present(void)
             md_note_frame_time(&g_comp, c_us);
             md_drm_flip();
             delta_perf_frame(frame_t0);
-            if (g_input_perf_us) {
-                delta_perf_record(METEORIT_PERF_INPUT_TO_PRESENT,
-                                  delta_perf_now_us() - g_input_perf_us, 0);
-                g_input_perf_us = 0u;
-            }
+            md_input_record_present();
             return 1;
         }
         return 0;
@@ -814,11 +956,7 @@ static int md_server_present(void)
         md_note_frame_time(&g_comp, d_us);
         md_drm_flip_to(back_id);
         delta_perf_frame(frame_t0);
-        if (g_input_perf_us) {
-            delta_perf_record(METEORIT_PERF_INPUT_TO_PRESENT,
-                              delta_perf_now_us() - g_input_perf_us, 0);
-            g_input_perf_us = 0u;
-        }
+        md_input_record_present();
         g_fb_front = back;
         g_ret_count[back] = 0u;
         g_ret_full[other] = 1;
@@ -856,11 +994,7 @@ static int md_server_present(void)
     }
     md_drm_flip_to(back_id);
     delta_perf_frame(frame_t0);
-    if (g_input_perf_us) {
-        delta_perf_record(METEORIT_PERF_INPUT_TO_PRESENT,
-                          delta_perf_now_us() - g_input_perf_us, 0);
-        g_input_perf_us = 0u;
-    }
+    md_input_record_present();
     g_fb_front = back;
     g_ret_count[back] = 0u;
     g_ret_full[back] = 0;
@@ -919,24 +1053,24 @@ static int md_scene_init(uint32_t w, uint32_t h)
     md_fill_pixels(g_surf_px[3], bw, bh, 0xFFE0D040u);
 
     if (md_surface_create(&g_comp, 1, bw, bh, MD_SURF_FOCUSABLE,
-                          MD_FMT_RGB, &a) != MD_OK)
+                          DELTA_FMT_XRGB8888_LE, &a) != MD_OK)
         return -1;
     if (md_surface_create(&g_comp, 1, bw, bh, MD_SURF_FOCUSABLE,
-                          MD_FMT_RGB, &b) != MD_OK)
+                          DELTA_FMT_XRGB8888_LE, &b) != MD_OK)
         return -1;
-    if (md_surface_create(&g_comp, 1, bw, bh, 0u, MD_FMT_RGB, &c) != MD_OK)
+    if (md_surface_create(&g_comp, 1, bw, bh, 0u, DELTA_FMT_XRGB8888_LE, &c) != MD_OK)
         return -1;
     md_zero(&ba, (uint32_t)sizeof(ba));
     ba.pixels = g_surf_px[0]; ba.width = bw; ba.height = bh;
-    ba.pitch = bw * 4u; ba.format = MD_FMT_RGB; ba.size = bw * bh * 4u;
+    ba.pitch = bw * 4u; ba.format = DELTA_FMT_XRGB8888_LE; ba.size = bw * bh * 4u;
     ba.mem_id = 1u;
     md_zero(&bb, (uint32_t)sizeof(bb));
     bb.pixels = g_surf_px[1]; bb.width = bw; bb.height = bh;
-    bb.pitch = bw * 4u; bb.format = MD_FMT_RGB; bb.size = bw * bh * 4u;
+    bb.pitch = bw * 4u; bb.format = DELTA_FMT_XRGB8888_LE; bb.size = bw * bh * 4u;
     bb.mem_id = 2u;
     md_zero(&bc, (uint32_t)sizeof(bc));
     bc.pixels = g_surf_px[2]; bc.width = bw; bc.height = bh;
-    bc.pitch = bw * 4u; bc.format = MD_FMT_RGB; bc.size = bw * bh * 4u;
+    bc.pitch = bw * 4u; bc.format = DELTA_FMT_XRGB8888_LE; bc.size = bw * bh * 4u;
     bc.mem_id = 3u;
 
     md_surface_move(&g_comp, a, 40, 40);
@@ -983,7 +1117,7 @@ static int md_run_scene(int with_drm, int verbose)
         }
         md_init(&g_comp, w, h, pitch, format, g_fb_map);
     } else {
-        w = 640u; h = 480u; pitch = w * 4u; format = MD_FMT_RGB;
+        w = 640u; h = 480u; pitch = w * 4u; format = DELTA_FMT_XRGB8888_LE;
         md_init(&g_comp, w, h, pitch, format, 0);
     }
     {
@@ -1258,7 +1392,7 @@ static int md_run_mem_test(void)
         return -1;
     }
     md_init(&g_comp, w, h, pitch, format, g_fb_map);
-    dmem_manager_init(&g_dmem);
+    (void)dmem_manager_init_service(&g_dmem);
     if (dmem_os_create(&g_dmem, delta_getpid(), 240u, 160u, DMEM_FMT_RGB,
                        DMEM_DOMAIN_ALL, &obj) != DMEM_OK || !obj ||
         !obj->pixels) {
@@ -1312,7 +1446,7 @@ static int md_run_mem_test(void)
         return -1;
     }
     if (md_surface_create(&g_comp, delta_getpid(), obj->width, obj->height,
-                          MD_SURF_FOCUSABLE, MD_FMT_RGB, &sid) != MD_OK) {
+                          MD_SURF_FOCUSABLE, DELTA_FMT_XRGB8888_LE, &sid) != MD_OK) {
         md_log("METEORITD MEM: FAIL surface\n");
         md_drm_close();
         return -1;
@@ -2118,6 +2252,7 @@ static void md_ipc_reply(int pid, const md_ipc_msg_t *req, int32_t status,
     resp.seq = req->seq;
     resp.status = status;
     resp.generation = md_generation(&g_comp);
+    resp.wire_version = req->wire_version; /* 10.1.1: v2-атрибуты для новых запросов */
     for (i = 0; i < 6u; i++)
         resp.v[i] = v ? v[i] : 0u;
     (void)md_ipc_send_msg(pid, MD_IPC_RESP_TYPE, &resp);
@@ -2170,7 +2305,18 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         out[4] = md_full_frame_fallbacks(&g_comp);
         out[5] = md_dropped_commits(&g_comp);
         break;
+    case MD_OP_ABI_INFO:
+        out[0] = METEORIT_ABI_VERSION;
+        out[1] = METEORIT_WIRE_VERSION;
+        out[2] = METEORIT_BACKEND_ABI_VERSION;
+        out[3] = METEORIT_FEATURE_HANDLE_GENERATION |
+                 METEORIT_FEATURE_RIGHTS |
+                 METEORIT_FEATURE_COPY_USER |
+                 METEORIT_FEATURE_WIRE_V2 |
+                 METEORIT_FEATURE_BACKEND_VTABLE;
+        break;
     case MD_OP_GET_STATS_EXT:
+    case MD_OP_STATS_V2:
         switch (req->v[0]) {
         case 0u:
             out[0] = g_comp.frames_presented;
@@ -2243,17 +2389,32 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             }
             map = dm.pixels;
             if (!map) {
-                st = MD_ERR_INVALID;
-                break;
+                uint32_t virt = 0u;
+                if (dmem_map(&g_dmem, dm.mem_id, delta_getpid(),
+                             DMEM_RIGHT_READ | DMEM_RIGHT_DISPLAY,
+                             DMEM_DOMAIN_DISPLAY, &virt) != DMEM_OK) {
+                    st = MD_ERR_INVALID;
+                    break;
+                }
+                map = (void *)(uintptr_t)virt;
             }
-            md_zero(&b, (uint32_t)sizeof(b));
-            b.pixels = map;
-            b.width = dm.width;
-            b.height = dm.height;
-            b.pitch = dm.pitch;
-            b.format = dm.format <= MD_FMT_ARGB ? dm.format : MD_FMT_RGB;
-            b.size = dm.size;
-            b.mem_id = dm.mem_id;
+            {
+                delta_mem_call_t ex;
+                if (dmem_svc_export(&g_dmem, dm.mem_id, dm.generation,
+                                    sender_pid, &ex) == DMEM_OK &&
+                    md_buffer_from_mem(&b, &ex, map) == MD_OK) {
+                    /* exported metadata + zero-copy pixels */
+                } else {
+                    md_zero(&b, (uint32_t)sizeof(b));
+                    b.pixels = map;
+                    b.width = dm.width;
+                    b.height = dm.height;
+                    b.pitch = dm.pitch;
+                    b.format = dm.format <= DELTA_FMT_ARGB8888_LE ? dm.format : DELTA_FMT_XRGB8888_LE;
+                    b.size = dm.size;
+                    b.mem_id = dm.mem_id;
+                }
+            }
         } else if (dmem_st == DMEM_ERR_STALE_GEN) {
             st = MD_ERR_STALE_GEN;
             break;
@@ -2269,7 +2430,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             b.width = s->width;
             b.height = s->height;
             b.pitch = req->v[3] ? req->v[3] : s->width * 4u;
-            b.format = req->v[4] <= MD_FMT_ARGB ? req->v[4] : MD_FMT_RGB;
+            b.format = req->v[4] <= DELTA_FMT_ARGB8888_LE ? req->v[4] : DELTA_FMT_XRGB8888_LE;
             b.size = req->v[2];
             b.mem_id = req->v[1];
         }
@@ -2312,10 +2473,13 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
                                req->v[3], dp, dc);
         if (st == MD_OK) {
             md_surface_t *cs = md_surface_get(&g_comp, req->v[0]);
-            /* 9.4.1/9.4.5: COMMIT сам планирует FRAME_DONE; клиенту не
-             * нужен отдельный REQUEST_FRAME в горячем пути кадра. */
-            if (cs && cs->frame_callback_count == 0u)
-                cs->frame_callback_count = 1u;
+            /* 9.4.1/9.4.5/9.6.3: COMMIT сам планирует FRAME_DONE; клиенту
+             * не нужен отдельный REQUEST_FRAME в горячем пути кадра.
+             * При двух COMMIT до показа каждый последующий кадр даёт
+             * отдельный FRAME_DONE, поэтому callback'ов нужно не меньше,
+             * чем коммитов в очереди pending. */
+            if (cs && cs->frame_callback_count < cs->pending_count)
+                cs->frame_callback_count = cs->pending_count;
         }
         break;
     }
@@ -2467,13 +2631,48 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
 
 /* --- Ввод -------------------------------------------------------------- */
 
+static int md_has_pending_commits(void)
+{
+    uint32_t i;
+    for (i = 0; i < MD_MAX_SURFACES; i++) {
+        if (g_comp.surfaces[i].used &&
+            g_comp.surfaces[i].pending_count > 0u)
+            return 1;
+    }
+    return 0;
+}
+
+/* 9.6.4: метка времени события приходит из гостевого input-слоя;
+ * храним самую раннюю ещё не показанную метку. */
+static void md_input_arm_latency(uint64_t ts_ns)
+{
+    uint32_t us = ts_ns ? (uint32_t)(ts_ns / 1000ull) :
+                          delta_perf_now_us();
+    if (!g_input_perf_us || (int32_t)(us - g_input_perf_us) < 0) {
+        g_input_perf_us = us;
+        g_input_arm_ms = delta_uptime_ms();
+    }
+}
+
+static void md_input_record_present(void)
+{
+    if (!g_input_perf_us)
+        return;
+    {
+        uint32_t now = delta_perf_now_us();
+        uint32_t dur = now >= g_input_perf_us ?
+                       now - g_input_perf_us : 0u;
+        delta_perf_record(METEORIT_PERF_INPUT_TO_PRESENT, dur, 0);
+    }
+    g_input_perf_us = 0u;
+}
+
 static void md_dispatch_input_client(const md_input_event_t *ev)
 {
     const md_surface_t *s;
     md_ipc_msg_t msg;
     if (!ev || ev->target_surface_id == 0u)
         return;
-    g_input_perf_us = delta_perf_now_us();
     s = md_surface_get_const(&g_comp, ev->target_surface_id);
     if (!s || s->owner_pid <= 0)
         return;
@@ -2492,8 +2691,14 @@ static void md_dispatch_input_client(const md_input_event_t *ev)
     /* Для событий ввода seq/flags несут младшие/старшие 32 бита ts_ns. */
     msg.seq = (uint32_t)ev->ts_ns;
     msg.flags = (uint32_t)(ev->ts_ns >> 32);
-    if (md_ipc_send_msg(s->owner_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
+    if (md_ipc_send_msg(s->owner_pid, MD_IPC_EVENT_TYPE, &msg) != 0) {
         g_comp.dropped_events++;
+        return;
+    }
+    /* 9.6.4: release клавиши не требует нового кадра; остальные события
+     * (press/repeat/text/указатель/колесо) участвуют в input→present. */
+    if (ev->type != MD_INPUT_KEY || ev->pressed)
+        md_input_arm_latency(ev->ts_ns);
 }
 
 static void md_wm_release_held_keys(void)
@@ -2792,6 +2997,7 @@ static void md_poll_repeat(uint32_t now_ms)
         return;
     if ((int32_t)(now_ms - g_repeat_next_ms) < 0)
         return;
+    md_set_input_time(&g_comp, (uint64_t)delta_perf_now_us() * 1000ull);
     md_key_event_ex(&g_comp, g_repeat_code, g_repeat_mods, 1, 1,
                     &key, &text);
     md_dispatch_input_client(&key);
@@ -2825,8 +3031,6 @@ static void md_poll_input(void)
 {
     int n = delta_input_dev_count();
     int i;
-    md_set_input_time(&g_comp,
-                      (uint64_t)delta_uptime_ms() * 1000000ull);
     for (i = 0; i < n; i++) {
         for (;;) {
             struct sys_input_event ev[32];
@@ -2836,6 +3040,15 @@ static void md_poll_input(void)
                 break;
             for (k = 0; k < got; k++) {
                 md_input_event_t out, text;
+                uint32_t now_us = delta_perf_now_us();
+                uint32_t now_ms = delta_uptime_ms();
+                uint32_t ev_ms = ev[k].time_ms ? ev[k].time_ms : now_ms;
+                int32_t age_ms = (int32_t)(now_ms - ev_ms);
+                uint32_t ev_us;
+                if (age_ms < 0)
+                    age_ms = 0;
+                ev_us = now_us - (uint32_t)age_ms * 1000u;
+                md_set_input_time(&g_comp, (uint64_t)ev_us * 1000ull);
                 if (ev[k].type == 1u) { /* EV_KEY */
                     uint32_t code = (uint32_t)ev[k].code;
                     int val = ev[k].value;
@@ -2999,7 +3212,7 @@ int delta_main(unsigned drive)
     mode_mem = md_arg_has(args, "test-mem");
 
     md_ipc_init();
-    dmem_manager_init(&g_dmem);
+    (void)dmem_manager_init_service(&g_dmem);
     mbus_init(&g_bus);
     {
         int pid = delta_getpid();
@@ -3083,6 +3296,12 @@ int delta_main(unsigned drive)
             md_wm_load_theme();
             md_log_ready(mode_name, 0u, 0u, g_comp.width, g_comp.height);
         }
+        if (g_drm_active) {
+            if (delta_drm_vblank_wait(0u, 100u) == 0)
+                md_log("METEORITD VBLANK: ok\n");
+            else
+                md_log("METEORITD VBLANK: fail\n");
+        }
         md_set_generation(&g_comp, md_new_generation());
         (void)delta_ipc_watch_exit(1);
         md_write_pid_file();
@@ -3131,14 +3350,25 @@ int delta_main(unsigned drive)
                 g_taskbar_last_ms = now_ms;
                 md_wm_update_taskbar();
             }
+            md_sync_cursor_plane();
             /* 9.4.3/9.6.4: один композит/flip на кадровый такт; при
              * наличии ввода с готовым damage показываем кадр сразу, не
              * дожидаясь границы refresh (input→present ≤ один кадр). */
             {
                 uint32_t pres_elapsed = last_present_ms ?
                     (uint32_t)(now_ms - last_present_ms) : frame_period_ms;
-                int input_due = g_input_perf_us != 0u &&
-                    (md_damage_full(&g_comp) ||
+                int pending_commits = md_has_pending_commits();
+                int input_due;
+                /* 9.6.4: если клиент не показал кадр в ответ на ввод
+                 * (например, событие не меняет картинку), не держим
+                 * метку бесконечно. */
+                if (g_input_perf_us != 0u && !pending_commits &&
+                    !md_damage_full(&g_comp) &&
+                    md_damage_count(&g_comp) == 0u &&
+                    (uint32_t)(now_ms - g_input_arm_ms) > 200u)
+                    g_input_perf_us = 0u;
+                input_due = g_input_perf_us != 0u &&
+                    (pending_commits || md_damage_full(&g_comp) ||
                      md_damage_count(&g_comp) > 0u);
                 if (last_present_ms == 0u || pres_elapsed >= frame_period_ms ||
                     input_due) {
@@ -3161,10 +3391,10 @@ int delta_main(unsigned drive)
                     (uint32_t)(now2 - last_present_ms) : frame_period_ms;
                 wait_ms = elapsed < frame_period_ms ?
                           frame_period_ms - elapsed : 1u;
-                /* 9.6.4: не спим весь кадр — ввод приходит через poll,
-                 * поэтому просыпаемся не реже 2 мс. */
-                if (wait_ms > 2u)
-                    wait_ms = 2u;
+                /* 9.6.4: не спим весь кадр и не используем delta_sleep(2):
+                 * poll ввода просыпается не реже 1 мс. */
+                if (wait_ms > 1u)
+                    wait_ms = 1u;
             }
             if (wait_ms)
                 (void)delta_ipc_wait(0u, wait_ms);

@@ -5,10 +5,12 @@
 #include "meteorit/meteorit.h"
 #include "GL/gl.h"
 #include "GL/dgl.h"
+#include "meteorit/blitter.h"
+#include "kernel/meteorit_perf.h"
 
 #define TUI_MAX_COLS 160
 #define TUI_MAX_ROWS 60
-#define TUI_KEYQ 32
+#define TUI_KEYQ 256
 
 static MeteoritDisplay *tui_dpy;
 static MeteoritWindow *tui_win;
@@ -50,7 +52,21 @@ static int tui_drawn_cursor_x = -1;
 static int tui_drawn_cursor_y = -1;
 static int tui_drawn_cursor_visible;
 static int tui_need_bg_fill;
+/* 9.6.1: прокрутка содержимого — damage только по строкам, которые
+ * изменились (сдвинутые строки уже перенесены в surface, новые строки
+ * перерисовываются как row_dirty). */
+static int tui_scroll_dmg_valid;
+static int tui_scroll_dmg_rows;
 static dgl_cell_t tui_row_tmp[TUI_MAX_COLS];
+/* 9.3.5: кэш background-спанов по строкам. Инвалидируется только при
+ * смене фона ячейки/сетки; смена глифа или курсора кэш не трогает. */
+typedef struct tui_bg_span {
+    unsigned short x0, x1;
+    uint32_t raw;
+} tui_bg_span_t;
+static tui_bg_span_t tui_bg_spans[TUI_MAX_ROWS][TUI_MAX_COLS];
+static unsigned short tui_bg_span_count[TUI_MAX_ROWS];
+static unsigned char tui_bg_cache_ok[TUI_MAX_ROWS];
 
 static void tui_zero(void *p, unsigned n)
 {
@@ -101,7 +117,7 @@ static uint32_t tui_pack_rgb(uint32_t rgb)
     unsigned r = (rgb >> 16) & 255u;
     unsigned g = (rgb >> 8) & 255u;
     unsigned b = rgb & 255u;
-    if (tui_format == 1u)
+    if (tui_format == DELTA_FMT_XBGR8888_LE)
         return r | (g << 8) | (b << 16);
     return (r << 16) | (g << 8) | b;
 }
@@ -110,7 +126,7 @@ static void tui_fill_rect(int x0, int y0, int x1, int y1, uint32_t raw)
 {
     uint32_t *pixels;
     unsigned stride;
-    int x, y;
+    int y;
     if (!tui_surf || !tui_surf->pixels || x1 <= x0 || y1 <= y0)
         return;
     if (x0 < 0) x0 = 0;
@@ -121,35 +137,53 @@ static void tui_fill_rect(int x0, int y0, int x1, int y1, uint32_t raw)
         return;
     pixels = (uint32_t *)tui_surf->pixels;
     stride = tui_surf->pitch / 4u;
+    /* 9.3.5: общий SSE2-примитив 9.3.6 вместо ручной 64-битной заливки. */
     for (y = y0; y < y1; y++) {
         uint32_t *row = pixels + (unsigned long long)y * stride;
-        if ((((unsigned long long)row) & 7ull) == 0ull && (x0 & 1) == 0) {
-            unsigned long long pair = (unsigned long long)raw |
-                                      ((unsigned long long)raw << 32);
-            unsigned long long *p64 = (unsigned long long *)row;
-            for (x = x0; x + 1 < x1; x += 2)
-                p64[x >> 1] = pair;
-            if (x < x1)
-                row[x] = raw;
-        } else {
-            for (x = x0; x < x1; x++)
-                row[x] = raw;
-        }
+        meteorit_accel_fill_row(row, (unsigned)x0, (unsigned)x1, raw);
     }
 }
 
-static void tui_damage_add(int *x0, int *y0, int *x1, int *y1,
-                           int x, int y, int w, int h)
+static void tui_invalidate_bg(int r)
 {
-    if (w <= 0 || h <= 0) return;
-    if (*x1 <= *x0 || *y1 <= *y0) {
-        *x0 = x; *y0 = y; *x1 = x + w; *y1 = y + h;
+    if (r >= 0 && r < TUI_MAX_ROWS)
+        tui_bg_cache_ok[r] = 0;
+}
+
+static void tui_invalidate_bg_all(void)
+{
+    for (int i = 0; i < TUI_MAX_ROWS; i++)
+        tui_bg_cache_ok[i] = 0;
+}
+
+static void tui_build_bg_spans(int r)
+{
+    const dgl_cell_t *src;
+    tui_bg_span_t *spans;
+    unsigned n = 0;
+    int x = 0;
+
+    if (r < 0 || r >= tui_rows || r >= TUI_MAX_ROWS || !tui_cells)
         return;
+    src = &tui_cells[r * tui_cols];
+    spans = tui_bg_spans[r];
+    while (x < tui_cols) {
+        int x0 = x;
+        uint32_t raw = tui_pack_rgb(
+            tui_bg_color((unsigned short)src[x].bg));
+        x++;
+        while (x < tui_cols &&
+               tui_pack_rgb(tui_bg_color((unsigned short)src[x].bg)) == raw)
+            x++;
+        if (n < TUI_MAX_COLS) {
+            spans[n].x0 = (unsigned short)x0;
+            spans[n].x1 = (unsigned short)x;
+            spans[n].raw = raw;
+            n++;
+        }
     }
-    if (x < *x0) *x0 = x;
-    if (y < *y0) *y0 = y;
-    if (x + w > *x1) *x1 = x + w;
-    if (y + h > *y1) *y1 = y + h;
+    tui_bg_span_count[r] = (unsigned short)n;
+    tui_bg_cache_ok[r] = 1;
 }
 
 static void tui_draw_cursor_cell(int r, int c)
@@ -168,15 +202,112 @@ static void tui_draw_cursor_cell(int r, int c)
     dglDrawCellsGL(tui_font, c * tui_cw, r * tui_ch, 1, 1, &cell);
 }
 
+/* Восстановить пиксели ячейки под нарисованным курсором перед сдвигом
+ * содержимого, чтобы курсор не «уезжал» вместе со строками. */
+static void tui_restore_drawn_cursor(void)
+{
+    dgl_cell_t cell;
+    if (!tui_drawn_cursor_visible || !tui_cells || !tui_font ||
+        tui_drawn_cursor_x < 0 || tui_drawn_cursor_y < 0 ||
+        tui_drawn_cursor_x >= tui_cols || tui_drawn_cursor_y >= tui_rows) {
+        tui_drawn_cursor_visible = 0;
+        tui_drawn_cursor_x = -1;
+        tui_drawn_cursor_y = -1;
+        return;
+    }
+    cell = tui_cells[tui_drawn_cursor_y * tui_cols + tui_drawn_cursor_x];
+    dglMakeCurrent(tui_ctx);
+    tui_fill_rect(tui_drawn_cursor_x * tui_cw,
+                  tui_drawn_cursor_y * tui_ch,
+                  (tui_drawn_cursor_x + 1) * tui_cw,
+                  (tui_drawn_cursor_y + 1) * tui_ch,
+                  tui_pack_rgb(tui_bg_color((unsigned short)cell.bg)));
+    dglDrawCellsGL(tui_font, tui_drawn_cursor_x * tui_cw,
+                   tui_drawn_cursor_y * tui_ch, 1, 1, &cell);
+    tui_drawn_cursor_visible = 0;
+    tui_drawn_cursor_x = -1;
+    tui_drawn_cursor_y = -1;
+}
+
+/* Сдвинуть содержимое первых row_count строк TUI на delta_rows:
+ * delta_rows > 0 — вверх (новая строка появляется снизу, живой вывод
+ * shell), delta_rows < 0 — вниз (PageUp/история). Пиксели переносятся
+ * SSE2 copy_row, сетка ячеек сдвигается, помечаются dirty только
+ * освободившиеся строки; damage отправляется на весь сдвинутый диапазон
+ * строк (а не на полный экран/окно). */
+void meteorit_tui_scroll_content(int delta_rows, int row_count)
+{
+    int r, c, px, grid_w, grid_h, shift_px;
+    uint32_t *pixels;
+    uint32_t stride;
+    uint32_t t0;
+
+    if (!tui_active || !tui_cells || !tui_surf || !tui_surf->pixels ||
+        delta_rows == 0 || row_count <= 0)
+        return;
+    if (row_count > tui_rows)
+        row_count = tui_rows;
+    if (delta_rows >= row_count || delta_rows <= -row_count)
+        return;
+    t0 = delta_perf_now_us();
+    tui_restore_drawn_cursor();
+    grid_w = tui_cols * tui_cw;
+    if (grid_w > tui_w)
+        grid_w = tui_w;
+    grid_h = row_count * tui_ch;
+    if (grid_h > tui_h)
+        grid_h = tui_h;
+    pixels = (uint32_t *)tui_surf->pixels;
+    stride = tui_surf->pitch / 4u;
+    if (delta_rows > 0) {
+        shift_px = delta_rows * tui_ch;
+        for (px = 0; px + shift_px < grid_h; px++) {
+            uint32_t *dst = pixels + (uint64_t)px * stride;
+            const uint32_t *src =
+                pixels + (uint64_t)(px + shift_px) * stride;
+            meteorit_accel_copy_row(dst, 0u, src, 0u, (unsigned)grid_w);
+        }
+        for (r = 0; r < row_count - delta_rows; r++)
+            for (c = 0; c < tui_cols; c++)
+                tui_cells[r * tui_cols + c] =
+                    tui_cells[(r + delta_rows) * tui_cols + c];
+        for (r = row_count - delta_rows; r < row_count; r++)
+            tui_row_dirty[r] = 1;
+    } else {
+        int k = -delta_rows;
+        shift_px = k * tui_ch;
+        for (px = grid_h - 1; px >= shift_px; px--) {
+            uint32_t *dst = pixels + (uint64_t)px * stride;
+            const uint32_t *src =
+                pixels + (uint64_t)(px - shift_px) * stride;
+            meteorit_accel_copy_row(dst, 0u, src, 0u, (unsigned)grid_w);
+        }
+        for (r = row_count - 1; r >= k; r--)
+            for (c = 0; c < tui_cols; c++)
+                tui_cells[r * tui_cols + c] =
+                    tui_cells[(r - k) * tui_cols + c];
+        for (r = 0; r < k; r++)
+            tui_row_dirty[r] = 1;
+    }
+    for (r = 0; r < row_count; r++)
+        tui_invalidate_bg(r);
+    tui_scroll_dmg_valid = 1;
+    tui_scroll_dmg_rows = row_count;
+    tui_dirty = 1;
+    delta_perf_record(METEORIT_PERF_SCROLL, delta_perf_now_us() - t0,
+                      (uint32_t)(row_count * tui_ch * grid_w * 4));
+}
+
 static void tui_render(void)
 {
-    int r, x;
-    int dx0 = 0, dy0 = 0, dx1 = 0, dy1 = 0;
+    int r;
+    MeteoritDamageList dmg;
     if (!tui_active || !tui_surf || !tui_surf->pixels || !tui_font ||
         !tui_cells)
         return;
     if (!tui_dirty)
         return;
+    meteorit_damage_reset(&dmg);
     dglMakeCurrent(tui_ctx);
     for (r = 0; r < tui_rows; r++) {
         const dgl_cell_t *src;
@@ -186,21 +317,29 @@ static void tui_render(void)
         src = &tui_cells[r * tui_cols];
         y0 = r * tui_ch;
         y1 = y0 + tui_ch;
-        x = 0;
-        while (x < tui_cols) {
-            uint32_t rgb = tui_bg_color((unsigned short)src[x].bg);
-            int x1 = x + 1;
-            while (x1 < tui_cols &&
-                   tui_bg_color((unsigned short)src[x1].bg) == rgb)
-                x1++;
-            tui_fill_rect(x * tui_cw, y0, x1 * tui_cw, y1,
-                          tui_pack_rgb(rgb));
-            x = x1;
+        if (!tui_bg_cache_ok[r])
+            tui_build_bg_spans(r);
+        for (unsigned k = 0; k < tui_bg_span_count[r]; k++) {
+            int sx0 = tui_bg_spans[r][k].x0 * tui_cw;
+            int sx1 = tui_bg_spans[r][k].x1 * tui_cw;
+            tui_fill_rect(sx0, y0, sx1, y1, tui_bg_spans[r][k].raw);
         }
         /* Fast alpha path of DGL draws glyphs directly into the same surface. */
         dglDrawCellsGL(tui_font, 0, y0, tui_cols, 1, src);
-        tui_damage_add(&dx0, &dy0, &dx1, &dy1, 0, y0, tui_cols * tui_cw, tui_ch);
+        meteorit_damage_add(&dmg, 0, y0, (unsigned)(tui_cols * tui_cw),
+                            (unsigned)tui_ch);
         tui_row_dirty[r] = 0;
+    }
+    if (tui_scroll_dmg_valid) {
+        int gw = tui_cols * tui_cw;
+        int gh = tui_scroll_dmg_rows * tui_ch;
+        if (gw > tui_w)
+            gw = tui_w;
+        if (gh > tui_h)
+            gh = tui_h;
+        if (gw > 0 && gh > 0)
+            meteorit_damage_add(&dmg, 0, 0, (unsigned)gw, (unsigned)gh);
+        tui_scroll_dmg_valid = 0;
     }
     if (tui_need_bg_fill) {
         int used_w = tui_cols * tui_cw;
@@ -211,13 +350,13 @@ static void tui_render(void)
             uint32_t packed = tui_pack_rgb(bg);
             if (used_w < tui_w) {
                 tui_fill_rect(used_w, 0, tui_w, tui_h, packed);
-                tui_damage_add(&dx0, &dy0, &dx1, &dy1, used_w, 0,
-                               tui_w - used_w, tui_h);
+                meteorit_damage_add(&dmg, used_w, 0, (unsigned)(tui_w - used_w),
+                                    (unsigned)tui_h);
             }
             if (used_h < tui_h) {
                 tui_fill_rect(0, used_h, used_w, tui_h, packed);
-                tui_damage_add(&dx0, &dy0, &dx1, &dy1, 0, used_h,
-                               used_w, tui_h - used_h);
+                meteorit_damage_add(&dmg, 0, used_h, (unsigned)used_w,
+                                    (unsigned)(tui_h - used_h));
             }
         }
         tui_need_bg_fill = 0;
@@ -229,53 +368,47 @@ static void tui_render(void)
         (tui_drawn_cursor_x != tui_cursor_x ||
          tui_drawn_cursor_y != tui_cursor_y ||
          !tui_cursor_visible)) {
-        tui_draw_cursor_cell(tui_drawn_cursor_y, tui_drawn_cursor_x);
-        /* Нарисовать текущую ячейку без инверсии — переиспользуем
-         * функцию через временное скрытие курсора. */
-        {
-            dgl_cell_t cell = tui_cells[tui_drawn_cursor_y * tui_cols +
-                                         tui_drawn_cursor_x];
-            uint32_t fg = cell.fg, bg = cell.bg;
-            tui_fill_rect(tui_drawn_cursor_x * tui_cw,
-                          tui_drawn_cursor_y * tui_ch,
-                          (tui_drawn_cursor_x + 1) * tui_cw,
-                          (tui_drawn_cursor_y + 1) * tui_ch,
-                          tui_pack_rgb(tui_bg_color((unsigned short)bg)));
-            dglDrawCellsGL(tui_font, tui_drawn_cursor_x * tui_cw,
-                           tui_drawn_cursor_y * tui_ch, 1, 1, &cell);
-            (void)fg;
-        }
-        tui_damage_add(&dx0, &dy0, &dx1, &dy1,
-                       tui_drawn_cursor_x * tui_cw,
-                       tui_drawn_cursor_y * tui_ch, tui_cw, tui_ch);
+        dgl_cell_t cell = tui_cells[tui_drawn_cursor_y * tui_cols +
+                                     tui_drawn_cursor_x];
+        uint32_t bg = cell.bg;
+        tui_fill_rect(tui_drawn_cursor_x * tui_cw,
+                      tui_drawn_cursor_y * tui_ch,
+                      (tui_drawn_cursor_x + 1) * tui_cw,
+                      (tui_drawn_cursor_y + 1) * tui_ch,
+                      tui_pack_rgb(tui_bg_color((unsigned short)bg)));
+        dglDrawCellsGL(tui_font, tui_drawn_cursor_x * tui_cw,
+                       tui_drawn_cursor_y * tui_ch, 1, 1, &cell);
+        meteorit_damage_add(&dmg,
+                            tui_drawn_cursor_x * tui_cw,
+                            tui_drawn_cursor_y * tui_ch,
+                            (unsigned)tui_cw, (unsigned)tui_ch);
     }
     if (tui_cursor_visible && tui_cursor_x >= 0 && tui_cursor_y >= 0 &&
         tui_cursor_x < tui_cols && tui_cursor_y < tui_rows) {
         tui_draw_cursor_cell(tui_cursor_y, tui_cursor_x);
-        tui_damage_add(&dx0, &dy0, &dx1, &dy1,
-                       tui_cursor_x * tui_cw, tui_cursor_y * tui_ch,
-                       tui_cw, tui_ch);
+        meteorit_damage_add(&dmg, tui_cursor_x * tui_cw,
+                            tui_cursor_y * tui_ch,
+                            (unsigned)tui_cw, (unsigned)tui_ch);
     }
     tui_drawn_cursor_x = tui_cursor_x;
     tui_drawn_cursor_y = tui_cursor_y;
     tui_drawn_cursor_visible = tui_cursor_visible;
-    if (tui_win && dx1 > dx0 && dy1 > dy0)
-        (void)meteorit_window_present_rect(tui_win, 0, dx0, dy0,
-                                            (unsigned)(dx1 - dx0),
-                                            (unsigned)(dy1 - dy0));
+    if (tui_win && dmg.count > 0u)
+        (void)meteorit_window_present_damage(tui_win, 0, dmg.rects, dmg.count);
     else if (tui_win)
         (void)meteorit_window_present(tui_win, 0);
     tui_dirty = 0;
 }
 
-static void tui_push_key(int key, unsigned mods)
+static int tui_push_key(int key, unsigned mods)
 {
     if (!key || tui_qcount >= TUI_KEYQ)
-        return;
+        return 0;
     tui_keys[tui_qtail] = key;
     tui_key_mods[tui_qtail] = mods;
     tui_qtail = (tui_qtail + 1u) % TUI_KEYQ;
     tui_qcount++;
+    return 1;
 }
 
 static int tui_special_key(uint32_t code)
@@ -297,11 +430,56 @@ static int tui_special_key(uint32_t code)
     return 0;
 }
 
+/* evdev-код обычной клавиши -> ASCII (US-раскладка) для Ctrl-комбинаций.
+ * Композитор не шлёт TEXT-событие при Ctrl, поэтому TUI обязан сам
+ * превратить KEY-событие (например, Ctrl+X для nano) в символ. */
+static int tui_ctrl_ascii(uint32_t code, unsigned mods)
+{
+    static const char row_digits[] = "1234567890";
+    static const char row_digits_shift[] = "!@#$%^&*()";
+    static const char row_qwerty[] = "qwertyuiop";
+    static const char row_asdf[] = "asdfghjkl";
+    static const char row_zxcv[] = "zxcvbnm";
+    unsigned shift = (mods & METEORIT_MOD_SHIFT) ? 1u : 0u;
+    int ch = 0;
+
+    if (code >= 2u && code <= 11u)
+        ch = (shift ? row_digits_shift : row_digits)[code - 2u];
+    else if (code >= 16u && code <= 25u)
+        ch = row_qwerty[code - 16u];
+    else if (code >= 30u && code <= 38u)
+        ch = row_asdf[code - 30u];
+    else if (code >= 44u && code <= 50u)
+        ch = row_zxcv[code - 44u];
+    else {
+        switch (code) {
+        case 12u: ch = shift ? '_' : '-'; break;
+        case 13u: ch = shift ? '+' : '='; break;
+        case 26u: ch = shift ? '{' : '['; break;
+        case 27u: ch = shift ? '}' : ']'; break;
+        case 39u: ch = shift ? ':' : ';'; break;
+        case 40u: ch = shift ? '"' : '\''; break;
+        case 41u: ch = shift ? '~' : '`'; break;
+        case 43u: ch = shift ? '|' : '\\'; break;
+        case 51u: ch = shift ? '<' : ','; break;
+        case 52u: ch = shift ? '>' : '.'; break;
+        case 53u: ch = shift ? '?' : '/'; break;
+        case 57u: ch = ' '; break;
+        default: return 0;
+        }
+        return ch;
+    }
+    if (shift && ch >= 'a' && ch <= 'z')
+        ch -= 32;
+    return ch;
+}
+
 static void tui_pump_events(void)
 {
     MeteoritEvent ev;
     unsigned guard = 0;
-    while (guard++ < 64u && tui_win && meteorit_window_poll_event(tui_win, &ev)) {
+    while (guard++ < 256u && tui_qcount < TUI_KEYQ &&
+           tui_win && meteorit_window_poll_event(tui_win, &ev)) {
         if (ev.type == METEORIT_EVENT_CLOSE) {
             tui_close_flag = 1;
         } else if (ev.type == METEORIT_EVENT_CONFIGURE) {
@@ -318,6 +496,8 @@ static void tui_pump_events(void)
                 continue;
             }
             k = tui_special_key((uint32_t)ev.key);
+            if (!k && (ev.mods & METEORIT_MOD_CTRL))
+                k = tui_ctrl_ascii((uint32_t)ev.key, ev.mods);
             if (k)
                 tui_push_key(k, ev.mods);
         } else if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
@@ -495,6 +675,9 @@ static int tui_init_common(const char *title, int x, int y,
     tui_drawn_cursor_y = -1;
     tui_drawn_cursor_visible = 0;
     tui_need_bg_fill = 1;
+    tui_scroll_dmg_valid = 0;
+    tui_scroll_dmg_rows = 0;
+    tui_invalidate_bg_all();
     for (i = 0; i < TUI_MAX_ROWS; i++)
         tui_row_dirty[i] = 0;
     for (i = 0; i < (unsigned)tui_rows; i++)
@@ -589,6 +772,7 @@ static int tui_rebuild_grid(unsigned surface_w, unsigned surface_h)
     tui_rows = (int)rows;
     tui_w = (int)surface_w;
     tui_h = (int)surface_h;
+    tui_invalidate_bg_all();
     for (unsigned i = 0; i < TUI_MAX_ROWS; i++)
         tui_row_dirty[i] = 0;
     for (unsigned r = 0; r < rows; r++)
@@ -616,6 +800,8 @@ static int tui_rebuild_grid(unsigned surface_w, unsigned surface_h)
     tui_drawn_cursor_y = -1;
     tui_drawn_cursor_visible = 0;
     tui_need_bg_fill = 1;
+    tui_scroll_dmg_valid = 0;
+    tui_scroll_dmg_rows = 0;
     tui_dirty = 1;
     return 0;
 }
@@ -675,6 +861,7 @@ void meteorit_tui_clear(void)
         tui_cells[i].fg_idx = 1u;
         tui_cells[i].bg_idx = 1u;
     }
+    tui_invalidate_bg_all();
     for (i = 0; i < tui_rows; i++)
         tui_row_dirty[i] = 1;
     tui_dirty = 1;
@@ -694,6 +881,8 @@ void meteorit_tui_put_cell(int x, int y, char ch,
     if (c->ch == (uint32_t)uc && c->fg == (uint32_t)fg &&
         c->bg == (uint32_t)bg)
         return;
+    if (c->bg != (uint32_t)bg)
+        tui_invalidate_bg(y);
     c->ch = (uint32_t)uc;
     c->fg = (uint32_t)fg;
     c->bg = (uint32_t)bg;
@@ -714,6 +903,8 @@ void meteorit_tui_put_cell_cp(int x, int y, uint32_t cp,
     c = &tui_cells[y * tui_cols + x];
     if (c->ch == cp && c->fg == (uint32_t)fg && c->bg == (uint32_t)bg)
         return;
+    if (c->bg != (uint32_t)bg)
+        tui_invalidate_bg(y);
     c->ch = cp;
     c->fg = (uint32_t)fg;
     c->bg = (uint32_t)bg;
@@ -845,5 +1036,7 @@ void meteorit_tui_shutdown(void)
     tui_surf = 0;
     tui_active = 0;
     tui_dirty = 0;
+    tui_scroll_dmg_valid = 0;
+    tui_scroll_dmg_rows = 0;
     tui_cols = tui_rows = 0;
 }

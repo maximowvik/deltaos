@@ -672,7 +672,9 @@ static int virtio_gpu_init(unsigned arg)
         }
     }
     g_virtio_gpu_desc.caps = GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
-                             GPU_DRIVER_CAP_VIRTIO | GPU_DRIVER_CAP_ACCEL2D;
+                             GPU_DRIVER_CAP_VIRTIO | GPU_DRIVER_CAP_ACCEL2D |
+                             GPU_DRIVER_CAP_CURSOR_PLANE |
+                             GPU_DRIVER_CAP_HW_CURSOR;
     p = line;
     p = append_str(p, "VIRTIO-GPU ready queue=legacy qsize=");
     p = append_uint(p, g_queue_size);

@@ -157,12 +157,15 @@ def scenario_vbox_present(directory, base):
               f"vboxguest marker missing: {data[-2000:]!r}")
         check(re.search(VBOXVIDEO_MARKER, data) is not None,
               f"vboxvideo marker missing: {data[-2000:]!r}")
+        check(b"VBOXVIDEO 2D: accel2d=1 blit=1 cursor=sw resize=event vblank=sw"
+              in data,
+              f"vboxvideo 2D/cursor/resize marker missing: {data[-2000:]!r}")
         check(b"BOOT SELF-TEST: PASS" in data,
               f"boot self-test failed in VirtualBox: {data[-1500:]!r}")
         check(b"DeltaOS Shell v1.0" in data,
               f"shell did not start in VirtualBox: {data[-1500:]!r}")
-        print("PASS: VirtualBox vboxvga -> vboxguest host version + vboxvideo 1280x1024x32",
-              flush=True)
+        print("PASS: VirtualBox vboxvga -> vboxguest host version + vboxvideo "
+              "1280x1024x32 + 2D/cursor/resize", flush=True)
     finally:
         if process is not None and process.poll() is None:
             vbox_command([vboxmanage, "controlvm", name, "poweroff"],

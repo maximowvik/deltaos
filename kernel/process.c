@@ -27,6 +27,7 @@ static int g_host_current_pid = 1;
 #include "drm.h"
 #include "drm_lease.h"
 #include "drm_fence.h"
+#include "delta_mem.h"
 #include "gdt.h"
 #include "ringpolicy.h"
 #include "exceptions.h"
@@ -558,6 +559,9 @@ int proc_exit(int pid, int status)
 #ifndef PROC_HOST_TEST
     sys_fd_cleanup_pid(pid);
     usrdrv_on_process_exit(pid, status);
+    /* 10.1.2: освобождаем объекты/импорты/маппинги DeltaMemObject до
+     * отзыва DRM lease и очистки пользовательской VM. */
+    (void)delta_mem_registry_process_exit(pid);
     drm_map_release_pid(pid);
     drm_lease_on_process_exit(pid);
     drm_fence_release_pid(pid);
@@ -834,6 +838,15 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
     return -1;
 }
 
+int proc_user_map_fb_current(uint64_t phys, uint32_t length,
+                             uint32_t *addr_out)
+{
+    (void)phys;
+    (void)length;
+    (void)addr_out;
+    return -1;
+}
+
 int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
                                 uint64_t *phys_out)
 {
@@ -1094,31 +1107,46 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
     {
         uint32_t fsize = 0;
         int is_dir = 0;
-        if (!fs_stat_path(path, &fsize, &is_dir) || is_dir)
+        if (!fs_stat_path(path, &fsize, &is_dir) || is_dir) {
+            klog_print(KLOG_WARNING, "[spawn] stat failed path=%s free=%u\n",
+                       path, (unsigned)physmem_free_pages());
             return -1;
+        }
     }
-    if (proc_system_duplicate(path))
+    if (proc_system_duplicate(path)) {
+        klog_print(KLOG_WARNING, "[spawn] duplicate system path=%s\n", path);
         return -1;
+    }
     pid = proc_fork(parent_pid);
-    if (pid <= 0)
+    if (pid <= 0) {
+        klog_print(KLOG_WARNING, "[spawn] fork failed pid=%d free=%u\n",
+                   (int)pid, (unsigned)physmem_free_pages());
         return -1;
+    }
     p = proc_find_mut(pid);
     if (!p) {
+        klog_print(KLOG_WARNING, "[spawn] slot lost pid=%d\n", pid);
         return -1;
     }
     p->mmap_count = 0;
     p->heap_count = 0;
     vm = (vm_space_t *)kmalloc(sizeof(vm_space_t));
     if (!vm) {
+        klog_print(KLOG_WARNING, "[spawn] kmalloc vm failed free=%u\n",
+                   (unsigned)physmem_free_pages());
         proc_clear_slot(p);
         return -1;
     }
     if (vm_user_space_create(vm) != VM_OK) {
+        klog_print(KLOG_WARNING, "[spawn] vm_space_create failed free=%u\n",
+                   (unsigned)physmem_free_pages());
         kfree(vm);
         proc_clear_slot(p);
         return -1;
     }
     if (elf_load_into_space(path, vm, &entry) != 0) {
+        klog_print(KLOG_WARNING, "[spawn] elf load failed path=%s free=%u\n",
+                   path, (unsigned)physmem_free_pages());
         vm_space_destroy(vm);
         kfree(vm);
         proc_clear_slot(p);
@@ -1130,6 +1158,8 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
     p->arg = 0;
     main_tid = thread_alloc_user(pid, p->name, 1, 1);
     if (main_tid < 0) {
+        klog_print(KLOG_WARNING, "[spawn] thread_alloc_user failed pid=%d free=%u\n",
+                   pid, (unsigned)physmem_free_pages());
         vm_space_destroy(vm);
         kfree(vm);
         proc_clear_slot(p);
@@ -1140,6 +1170,8 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
                                  vm->pd_phys, p->priority);
     if (tid < 0) {
         proc_irq_restore(flags);
+        klog_print(KLOG_WARNING, "[spawn] sched_create_user_task failed pid=%d free=%u\n",
+                   pid, (unsigned)physmem_free_pages());
         thread_free(main_tid);
         vm_space_destroy(vm);
         kfree(vm);
@@ -1481,6 +1513,8 @@ static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
 {
     uint32_t va;
     uint32_t run = 0;
+    uint32_t best = 0;
+    uint32_t best_end = 0;
 
     if (!vm || !base_out || pages == 0)
         return -1;
@@ -1493,12 +1527,21 @@ static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
             run = 0;
         } else {
             run++;
+            if (run > best) {
+                best = run;
+                best_end = va;
+            }
             if (run >= pages) {
                 *base_out = va;
                 return 0;
             }
         }
     }
+    if (best < pages)
+        klog_print(KLOG_WARNING,
+                   "[vm] no free block: need=%u pages best=%u pages end=0x%lx\n",
+                   (unsigned)pages, (unsigned)best,
+                   (unsigned long)(best_end + best * VM_PAGE_SIZE));
     return -1;
 }
 
@@ -1589,6 +1632,50 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
                        phys + (uint64_t)i * VM_PAGE_SIZE,
                        VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PCD |
                        VM_PAGE_PWT | VM_PAGE_NO_REF) != VM_OK) {
+            if (i)
+                (void)vm_unmap_range(vm, base, i);
+            return -1;
+        }
+    }
+    if (proc_record_ext_map(p, base, pages) != 0) {
+        (void)vm_unmap_range(vm, base, pages);
+        return -1;
+    }
+    *addr_out = base;
+    return 0;
+}
+
+int proc_user_map_fb_current(uint64_t phys, uint32_t length,
+                             uint32_t *addr_out)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+    vm_space_t *vm;
+    uint32_t pages, base = 0, i;
+    uint64_t total, span;
+
+    if (!p || !p->is_user || !p->vm || !addr_out || length == 0)
+        return -1;
+    if ((phys & (VM_PAGE_SIZE - 1u)) != 0)
+        return -1;
+    total = (uint64_t)length + VM_PAGE_SIZE - 1u;
+    if (total > 0xFFFFFFFFu)
+        return -1;
+    pages = (uint32_t)(total / VM_PAGE_SIZE);
+    span = (uint64_t)pages * VM_PAGE_SIZE;
+    if (pages == 0 || span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+        return -1;
+    if (phys + span < phys)
+        return -1;
+    vm = (vm_space_t *)p->vm;
+    if (proc_find_free_block(vm, pages, &base) != 0)
+        return -1;
+    for (i = 0; i < pages; i++) {
+        /* WB: фреймбуфер QEMU/VRAM — обычная RAM; на железе MTRR/UC для
+         * PCI BAR при необходимости перекроет атрибут (9.6.4). */
+        if (map_memory(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
+                       phys + (uint64_t)i * VM_PAGE_SIZE,
+                       VM_PAGE_WRITABLE | VM_PAGE_USER |
+                       VM_PAGE_NO_REF) != VM_OK) {
             if (i)
                 (void)vm_unmap_range(vm, base, i);
             return -1;

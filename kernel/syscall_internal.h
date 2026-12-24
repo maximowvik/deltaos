@@ -82,6 +82,10 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
                         uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
                         int drv_id, struct syscall_regs *regs,
                         uint64_t *ret_io);
+int syscall_dmem_dispatch(uint32_t nr, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid,
+                          int drv_id, struct syscall_regs *regs,
+                          uint64_t *ret_io);
 
 typedef struct {
     uintptr_t entries;

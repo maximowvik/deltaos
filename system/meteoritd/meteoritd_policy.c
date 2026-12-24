@@ -7,7 +7,8 @@ int md_policy_generation_allowed(uint16_t op, uint32_t req_gen,
 {
     if (server_gen == 0u)
         return 0;
-    if (op == MD_OP_PING || op == MD_OP_GET_INFO || op == MD_OP_GET_STATS)
+    if (op == MD_OP_PING || op == MD_OP_GET_INFO || op == MD_OP_GET_STATS ||
+        op == MD_OP_ABI_INFO || op == MD_OP_STATS_V2)
         return 1;
     return req_gen != 0u && req_gen == server_gen;
 }
@@ -53,6 +54,8 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_PING:
     case MD_OP_GET_INFO:
     case MD_OP_GET_STATS:
+    case MD_OP_ABI_INFO:
+    case MD_OP_STATS_V2:
     case MD_OP_ACQUIRE_DISPLAY:
     case MD_OP_CREATE_SURFACE:
     case MD_OP_SET_RESOLUTION:
@@ -104,12 +107,18 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     if (req->magic != MD_IPC_MAGIC ||
         req->damage_count > MD_IPC_MAX_DAMAGE)
         return MD_ERR_INVALID;
-    if (req->flags != 0u)
+    /* 9.6.3: one-way COMMIT допускает флаг NO_REPLY; прочие биты flags
+     * по-прежнему запрещены. */
+    if (req->flags & ~MD_FLAG_NO_REPLY)
         return MD_ERR_INVALID;
     switch (req->op) {
     case MD_OP_PING:
     case MD_OP_GET_INFO:
     case MD_OP_GET_STATS:
+    case MD_OP_ABI_INFO:
+        return MD_OK;
+    case MD_OP_STATS_V2:
+        return req->v[0] <= 2u ? MD_OK : MD_ERR_INVALID;
     case MD_OP_ACQUIRE_DISPLAY:
         return MD_OK;
     case MD_OP_CREATE_SURFACE:
@@ -118,7 +127,7 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
         if (req->v[2] & ~(MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN |
                           MD_SURF_DECORATED))
             return MD_ERR_INVALID;
-        if (req->v[3] > MD_FMT_ARGB)
+        if (req->v[3] > DELTA_FMT_ARGB8888_LE)
             return MD_ERR_INVALID;
         return MD_OK;
     case MD_OP_DESTROY_SURFACE:
@@ -144,7 +153,7 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
             (req->v[3] < 4u || (req->v[3] & 3u) != 0u ||
              req->v[3] > MD_MAX_BUFFER_BYTES))
             return MD_ERR_INVALID;
-        if (req->v[4] > MD_FMT_ARGB)
+        if (req->v[4] > DELTA_FMT_ARGB8888_LE)
             return MD_ERR_INVALID;
         return MD_OK;
     case MD_OP_COMMIT:

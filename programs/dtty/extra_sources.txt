@@ -4,3 +4,5 @@ system/meteorit/src/meteorit.c
 system/meteorit/delta_mem.c
 system/meteorit/delta_mem_os.c
 system/meteorit/src/meteorit_client.c
+
+programs/dtty/gfx/shell_gl.c

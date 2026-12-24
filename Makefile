@@ -94,7 +94,7 @@ SYSTEM_METEORIT_BUILD := $(BUILD_DIR)/meteorit
 SYSTEM_METEORIT_LIB := $(SYSTEM_LIB_OUT)/libmeteorit.dlib
 SYSTEM_GRAPHICS_LIB := $(SYSTEM_LIB_OUT)/libGL.dlib
 SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/.meteorit.stamp
-SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o
+SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o $(SYSTEM_METEORIT_BUILD)/backend.o
 SYSTEM_METEORITD_ELF := $(call program_elf_path,meteoritd)
 SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/services/meteoritd
 SYSTEM_METEORITD_STAMP := $(SYSTEM_METEORITD_DIR)/package.stamp
@@ -325,7 +325,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(DRM_LEASE_O) $(DRM_FENCE_O) $(DRIVER_EVENT_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_common.o $(KERNEL_DIR)/syscall_fs.o $(KERNEL_DIR)/syscall_proc.o \
                   $(KERNEL_DIR)/syscall_thread.o $(KERNEL_DIR)/syscall_ipc.o $(KERNEL_DIR)/syscall_mem.o \
-                  $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/elf.o \
+                  $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_dmem.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/meteorit_abi.o $(KERNEL_DIR)/delta_mem.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
@@ -500,6 +500,15 @@ $(DRM_WM_O): $(SRC_DIR)/kernel/drm_wm.c $(SRC_DIR)/kernel/drm_wm.h $(SRC_DIR)/ke
 	@echo "🔨 Compiling drm_wm.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(KERNEL_DIR)/meteorit_abi.o: $(SRC_DIR)/kernel/meteorit_abi.c $(SRC_DIR)/kernel/meteorit_abi.h $(SRC_DIR)/system/meteorit/include/meteorit/abi.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/delta_mem.o: $(SRC_DIR)/kernel/delta_mem.c $(SRC_DIR)/kernel/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/memobj.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/syscall_dmem.o: $(SRC_DIR)/kernel/syscall_dmem.c $(SRC_DIR)/kernel/delta_mem.h $(SRC_DIR)/kernel/syscall_internal.h $(SRC_DIR)/system/meteorit/include/meteorit/memobj.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(PERF_O): $(SRC_DIR)/kernel/meteorit_perf.c $(SRC_DIR)/kernel/meteorit_perf.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling meteorit_perf.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -580,7 +589,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
 	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-process test-threads test-ipc \
 	test-deltaipc test-meteorit-ipc test-wayland test-ringpolicy meteoritd-test test-meteorit-memory \
-	test-meteorit-compute test-gpu-contract test-meteorit-sdk test-meteoritd-qemu
+	test-meteorit-compute test-gpu-contract test-meteorit-sdk test-abi test-meteoritd-qemu
 
 # Aggregate test targets. Host tests need only GCC/Python; QEMU tests use the
 # remaining guest applications and boot/ISO checks.
@@ -594,7 +603,7 @@ test-host: \
 	test-smp test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-meteorit-sdk \
-	test-blitter test-dgl-host
+	test-abi test-blitter test-dgl-host test-client-damage test-meteorit-registry test-delta-fmt
 
 test-qemu: \
 	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
@@ -1321,6 +1330,9 @@ $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o: $(SYSTEM_METEORIT_SRC)/delta_mem_os.c $
 $(SYSTEM_METEORIT_BUILD)/compute.o: $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_SRC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
+$(SYSTEM_METEORIT_BUILD)/backend.o: $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
 $(SYSTEM_METEORIT_BUILD):
 	@mkdir -p $@
 
@@ -1335,11 +1347,12 @@ $(SYSTEM_METEORIT_LIB): $(SYSTEM_METEORIT_OBJS) | $(SYSTEM_LIB_OUT)
 	@echo "📚 Archiving libmeteorit.dlib..."
 	$(AR) rcs $@ $(SYSTEM_METEORIT_OBJS)
 
-$(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/delta_mem.c $(SYSTEM_METEORIT_SRC)/delta_mem_os.c $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/README.md $(wildcard $(SYSTEM_METEORIT_SRC)/mesa/include/GL/*.h $(SYSTEM_METEORIT_SRC)/mesa/include/KHR/*.h $(SYSTEM_METEORIT_SRC)/mesa/*) $(MAKEFILE_DIR)/Makefile | $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib
+$(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h $(SYSTEM_METEORIT_SRC)/include/meteorit/wire.h $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/delta_mem.c $(SYSTEM_METEORIT_SRC)/delta_mem_os.c $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/include/meteorit/memobj.h $(SYSTEM_METEORIT_SRC)/README.md $(wildcard $(SYSTEM_METEORIT_SRC)/mesa/include/GL/*.h $(SYSTEM_METEORIT_SRC)/mesa/include/KHR/*.h $(SYSTEM_METEORIT_SRC)/mesa/*) $(MAKEFILE_DIR)/Makefile | $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib
 	@cp $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_DIR)/include/GL/
-	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_DIR)/include/meteorit/
+	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h $(SYSTEM_METEORIT_SRC)/include/meteorit/wire.h $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_DIR)/include/meteorit/
 	@cp $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_DIR)/include/meteorit/delta_mem.h
-	@cp $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_DIR)/src/meteorit/
+	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/memobj.h $(SYSTEM_METEORIT_DIR)/include/meteorit/memobj.h
+	@cp $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_DIR)/src/meteorit/
 	@cp -R $(SYSTEM_METEORIT_SRC)/mesa/. $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa/
 	@cp $(SYSTEM_METEORIT_SRC)/README.md $(SYSTEM_METEORIT_DIR)/src/meteorit/README.md
 	@cp $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_DIR)/lib/
@@ -1359,14 +1372,22 @@ meteoritd-test: $(BUILD_DIR)/meteoritd-test
 test-meteorit-memory: $(BUILD_DIR)/meteorit-memory-test
 	$<
 $(BUILD_DIR)/meteorit-memory-test: $(SRC_DIR)/tests/test_meteorit_memory.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_meteorit_memory.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_meteorit_memory.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
+test-meteorit-registry: $(BUILD_DIR)/delta-mem-registry-test
+	$<
+$(BUILD_DIR)/delta-mem-registry-test: $(SRC_DIR)/tests/test_delta_mem_registry.c $(SRC_DIR)/kernel/delta_mem.c $(SRC_DIR)/kernel/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/memobj.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_delta_mem_registry.c $(SRC_DIR)/kernel/delta_mem.c -o $@
+test-delta-fmt: $(BUILD_DIR)/delta-fmt-test
+	$<
+$(BUILD_DIR)/delta-fmt-test: $(SRC_DIR)/tests/test_delta_fmt.c $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/memobj.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteoritd $(SRC_DIR)/tests/test_delta_fmt.c -o $@
 test-meteorit-compute: $(BUILD_DIR)/meteorit-compute-test
 	$<
 $(BUILD_DIR)/meteorit-compute-test: $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h $(SRC_DIR)/system/meteorit/include/meteorit/vulkan.h $(SRC_DIR)/system/meteorit/include/meteorit/opencl.h $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 test-gpu-contract: $(BUILD_DIR)/gpu-contract-test
 	$<
-$(BUILD_DIR)/gpu-contract-test: $(SRC_DIR)/tests/test_gpu_contract.c $(SRC_DIR)/drivers/gpu/gpu_driver.h $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/drivers/gpu/drm-kms/vram_alloc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/drm_ring.h | $(BUILD_DIR)
+$(BUILD_DIR)/gpu-contract-test: $(SRC_DIR)/tests/test_gpu_contract.c $(SRC_DIR)/drivers/gpu/gpu_driver.h $(SRC_DIR)/drivers/gpu/gpu_plane.h $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/drivers/gpu/drm-kms/vram_alloc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/drm_ring.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_gpu_contract.c -o $@
 test-meteorit-sdk: $(BUILD_DIR)/meteorit-sdk-test
 	$<
@@ -1375,18 +1396,31 @@ $(BUILD_DIR)/meteorit-sdk-test: $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/
 $(BUILD_DIR)/meteoritd-test: $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DMETEORITD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c -o $@
 
+test-abi: $(BUILD_DIR)/abi-test
+	$<
+$(BUILD_DIR)/abi-test: $(SRC_DIR)/tests/test_abi.c $(SRC_DIR)/kernel/meteorit_abi.c $(SRC_DIR)/kernel/meteorit_abi.h $(SRC_DIR)/system/meteorit/src/backend.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteorit/include/meteorit/abi.h $(SRC_DIR)/system/meteorit/include/meteorit/wire.h $(SRC_DIR)/system/meteorit/include/meteorit/backend.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -DMETEORITD_HOST_TEST -DMETEORIT_ABI_HOST_TEST $(SRC_DIR)/tests/test_abi.c $(SRC_DIR)/kernel/meteorit_abi.c $(SRC_DIR)/system/meteorit/src/backend.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c -o $@
+
 test-blitter: $(BUILD_DIR)/blitter-test
 	$<
 $(BUILD_DIR)/blitter-test: $(SRC_DIR)/tests/test_blitter.c $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_blitter.c -o $@
 
+test-client-damage: $(BUILD_DIR)/client-damage-test
+	$<
+$(BUILD_DIR)/client-damage-test: $(SRC_DIR)/tests/test_client_damage.c $(SRC_DIR)/system/meteorit/include/meteorit/damage.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_client_damage.c -o $@
+
 test-dgl-host: $(BUILD_DIR)/dgl-host-test
 	$<
 $(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h | $(BUILD_DIR)
-	$(CC) -std=c11 -O2 -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c -o $@
+	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c -o $@
 
 test-meteoritd-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteoritd_qemu.py
+
+test-meteorit-baseline:
+	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_baseline.py
 
 .PHONY: graphics meteorit
 graphics meteorit: $(SYSTEM_METEORIT_STAMP)
@@ -1552,19 +1586,22 @@ help:
 	@echo "  test-deltaipc     - Host-тест DeltaIPC: протокол, сериализация, D-Bus адаптер"
 	@echo "  test-meteorit-ipc - Host-тест этапа 2: конверт, сообщения, ACL, generation, очередь/SurfaceLost"
 	@echo "  meteoritd-test - Host-тест этапа 3: scene graph, z-order, damage, buffers, grab, modeset"
-	@echo "  test-meteoritd-qemu - QEMU-тест этапа 3/4: meteoritd, DRM scene, modeset, DeltaMemObject zero-copy"
+	@echo "  test-meteoritd-qemu - QEMU-тест этапа 3/4/9.6.1/9.6.3/9.6.4: meteoritd, DRM scene, modeset, DeltaMemObject zero-copy, perf-гейт, scroll_us, COMMIT p95, glcube FPS, input→present и burst ввода (METEORIT_QEMU_ACCEL=tcg|kvm)"
 	@echo "  test-meteorit-memory - Host-тест этапа 4: DeltaMemObject, pitch, домены, fence/sync, cmd_queue"
+	@echo "  test-meteorit-registry - Host-тест 10.1.2: системный реестр DeltaMemObject (права/генерации/map/exit/BO)"
+	@echo "  test-delta-fmt      - Host-тест 10.1.3: канонические форматы, альфа-правила, конверсии, NV12-задел"
 	@echo "  test-meteorit-compute - Host-тест этапа 7/T2: Vulkan/OpenCL заделы на DeltaMemObject и org.deltaos.Compute"
-	@echo "  test-gpu-contract  - Host-тест этапа 7/7.1.1: общий контракт GPU-драйверов и DRM caps lease/fence"
+	@echo "  test-gpu-contract  - Host-тест этапа 7/7.1.1/9.5.4: контракт GPU-драйверов, 2D/cursor plane, vblank, DRM caps"
 	@echo "  test-meteorit-sdk - Host-тест 5.T2: протокол клиента, ответы, ошибки и события meteoritd"
-	@echo "  test-blitter      - Host-тест 9.3.6: общие CPU-примитивы (fill/copy/swap/blend/scale)"
+	@echo "  test-abi          - Host-тест 10.1.1: ABI-версии, handle/generation, права, wire v2/legacy shim, backend-контексты и единый enum ошибок"
+	@echo "  test-blitter      - Host-тест 9.3.6/9.6.1: общие CPU-примитивы (fill/copy/swap/swap_rb_or/blend/scale)"
 	@echo "  test-dgl-host     - Host-тест 9.3: математика/MVP, растеризатор, 2D и текстуры DGL"
 	@echo "  test-wayland      - Host-тест Wayland-протокола (4.2.1/4.2.2): wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell"
 	@echo "  test-scrollback-qemu - Проверка прокрутки истории консоли (PgUp/PgDn) в QEMU"
-	@echo "  test-shell-gl-qemu - Проверка OpenGL-рендера shell: статус, текст, курсор и прокрутка в QEMU"
+	@echo "  test-shell-gl-qemu - Проверка TUI/GL-рендера окна shell (панель задач WM, текст, курсор, прокрутка) в QEMU"
 	@echo "  test-mouse-cursor - Host-тест генератора SVG-курсора и заголовка mouse_cursor.h"
 	@echo "  test-shell-commands-qemu - Проверка lsblk/lsusb/cp/mv/rename/dmesg и help shell"
-	@echo "  test-dtty-qemu - Проверка цепочки deltaInit -> dtty -> shell без автозапуска графики"
+	@echo "  test-dtty-qemu - Проверка цепочки deltaInit -> meteoritd/WM -> cmd.elf (dtty) -> shell в QEMU"
 	@echo "  test-mc-qemu      - Проверка mc (две панели, мышь, просмотр, выход) в QEMU"
 	@echo "  test-btop-qemu    - Проверка btop (UI, графики, мышь, меню, фильтр, выход) в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"

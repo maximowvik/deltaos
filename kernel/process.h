@@ -191,6 +191,11 @@ int proc_user_munmap_current(uint32_t addr, uint32_t length);
 /* Map a physical MMIO range into the current user process (driver only). */
 int proc_user_map_phys_current(uint64_t phys, uint32_t length,
                                uint32_t *addr_out);
+/* 9.6.4: framebuffer/VRAM mapping for the compositor uses WB (cacheable)
+ * PTE attributes instead of MMIO UC: in KVM UC writes made compose
+ * hundreds of ms; device registers still use proc_user_map_phys_current. */
+int proc_user_map_fb_current(uint64_t phys, uint32_t length,
+                             uint32_t *addr_out);
 /* Allocate a physically contiguous DMA buffer and map it into the current
  * user process (driver only). Returns 0 on success. */
 int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,

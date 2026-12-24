@@ -7,6 +7,7 @@
  * быстрые 2D-операции над тем же буфером. */
 
 #include "GL/gl.h"
+#include "drivers/gpu/delta_fmt.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,7 +20,7 @@ typedef struct dgl_surface {
     int width;
     int height;
     unsigned pitch;        /* байт на строку */
-    unsigned format;       /* 0 = 0x00RRGGBB (DRM BGR), 1 = 0x00BBGGRR (RGB) */
+    unsigned format;       /* DELTA_FMT_XRGB8888_LE (0) или DELTA_FMT_XBGR8888_LE (1) */
 } dgl_surface_t;
 
 typedef struct dgl_stats {
@@ -44,6 +45,8 @@ DGLContext *dglCreateContextSurface(const dgl_surface_t *surface,
                                     int own_pixels, int depth_bits,
                                     int double_buffer);
 void dglDestroyContext(DGLContext *ctx);
+/* Legacy OpenGL-обёртка: один текущий контекст; для многопоточного/
+ * многодисплейного API используйте meteorit_backend_context_t. */
 void dglMakeCurrent(DGLContext *ctx);
 DGLContext *dglGetCurrentContext(void);
 int dglAttachSurface(DGLContext *ctx, const dgl_surface_t *surface,

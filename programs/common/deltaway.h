@@ -292,6 +292,10 @@ typedef struct wl_buffer_res {
     uint32_t shmid;
     uint32_t shm_size;
     uint32_t shm_offset;
+    /* 10.1.2: экспорт системного DeltaMemObject в wl_buffer. */
+    uint32_t mem_id;
+    uint32_t mem_generation;
+    uint64_t mem_handle;
 } wl_buffer_res_t;
 
 typedef struct wl_xdg_surface_res {
@@ -490,6 +494,8 @@ int wl_client_shm_pool_destroy(wl_client_state_t *c, uint32_t pool);
 int wl_client_shm_pool_resize(wl_client_state_t *c, uint32_t pool,
                               int32_t size);
 int wl_client_buffer_destroy(wl_client_state_t *c, uint32_t buffer);
+int wl_buffer_export_mem(wl_buffer_res_t *buf, uint32_t mem_id,
+                         uint32_t mem_generation, uint64_t mem_handle);
 uint32_t wl_client_seat_get_pointer(wl_client_state_t *c, uint32_t seat);
 uint32_t wl_client_seat_get_keyboard(wl_client_state_t *c, uint32_t seat);
 uint32_t wl_client_seat_get_touch(wl_client_state_t *c, uint32_t seat);

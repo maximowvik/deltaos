@@ -1,5 +1,6 @@
 #include "syscall_internal.h"
 #include "meteorit_perf.h"
+#include "meteorit_abi.h"
 
 int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid, int drv_id, struct syscall_regs *regs, uint64_t *ret_io)
 {
@@ -23,27 +24,36 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         ret = 0;
         break;
     case SYS_DRM_INFO: {
-        struct sys_drm_info *out = (struct sys_drm_info *)(uintptr_t)a2;
-        if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
+        struct sys_drm_info info;
+        if (!a2 || !is_user_ptr_writable((void *)(uintptr_t)a2, (uint32_t)sizeof(info))) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)drm_kms_info((uint32_t)a1, out);
+        sys_memzero(&info, (uint32_t)sizeof(info));
+        if (drm_kms_info((uint32_t)a1, &info) != 1) {
+            ret = 0u;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a2, &info, (uint32_t)sizeof(info)) == 0 ? 1u : 0u;
         break;
     }
     case SYS_DRM_MODE_GET: {
-        struct sys_drm_mode *out = (struct sys_drm_mode *)(uintptr_t)a3;
-        if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
+        struct sys_drm_mode mode;
+        if (!a3 || !is_user_ptr_writable((void *)(uintptr_t)a3, (uint32_t)sizeof(mode))) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)drm_kms_mode_get((uint32_t)a1, (uint32_t)a2, out);
+        sys_memzero(&mode, (uint32_t)sizeof(mode));
+        if (drm_kms_mode_get((uint32_t)a1, (uint32_t)a2, &mode) != 1) {
+            ret = 0u;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a3, &mode, (uint32_t)sizeof(mode)) == 0 ? 1u : 0u;
         break;
     }
     case SYS_DRM_SET_MODE: {
-        const struct sys_drm_mode_req *req =
-            (const struct sys_drm_mode_req *)(uintptr_t)a2;
-        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+        struct sys_drm_mode_req req;
+        if (!a2 || copy_from_user(&req, (uintptr_t)a2, (uint32_t)sizeof(req)) != 0) {
             ret = (uint32_t)-1;
             break;
         }
@@ -52,7 +62,7 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             ret = (uint32_t)-1;
             break;
         }
-        ret = drm_kms_set_mode((uint32_t)a1, req) == 0
+        ret = drm_kms_set_mode((uint32_t)a1, &req) == 0
                   ? 0u : (uint32_t)-1;
         break;
     }
@@ -68,18 +78,17 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         break;
     case SYS_DRM_FB_CREATE: {
         uint32_t id = 0;
-        const struct sys_drm_fb_req *req =
-            (const struct sys_drm_fb_req *)(uintptr_t)a2;
+        struct sys_drm_fb_req req;
         if (!drm_lease_check(cur_pid)) {
             drm_lease_trace("deny_fb_create", cur_pid, 0);
             ret = (uint32_t)-1;
             break;
         }
-        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+        if (!a2 || copy_from_user(&req, (uintptr_t)a2, (uint32_t)sizeof(req)) != 0) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = drm_kms_fb_create((uint32_t)a1, req, &id) == 0
+        ret = drm_kms_fb_create((uint32_t)a1, &req, &id) == 0
                   ? id : (uint32_t)-1;
         break;
     }
@@ -93,18 +102,22 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                   ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_FB_INFO: {
-        struct sys_drm_fb_info *out =
-            (struct sys_drm_fb_info *)(uintptr_t)a3;
+        struct sys_drm_fb_info info;
         if (!drm_lease_check(cur_pid)) {
             drm_lease_trace("deny_fb_info", cur_pid, 0);
             ret = 0u;
             break;
         }
-        if (!out || !is_user_ptr_writable(out, sizeof(*out))) {
+        if (!a3 || !is_user_ptr_writable((void *)(uintptr_t)a3, (uint32_t)sizeof(info))) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)drm_kms_fb_info((uint32_t)a1, (uint32_t)a2, out);
+        sys_memzero(&info, (uint32_t)sizeof(info));
+        if (drm_kms_fb_info((uint32_t)a1, (uint32_t)a2, &info) != 1) {
+            ret = 0u;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a3, &info, (uint32_t)sizeof(info)) == 0 ? 1u : 0u;
         break;
     }
     case SYS_DRM_FB_MAP: {
@@ -221,6 +234,44 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                   ? 1u : 0u;
         break;
     }
+    case SYS_DRM_PLANE_SET: {
+        struct sys_drm_plane_req req;
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_plane_set", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (!a2 || copy_from_user(&req, (uintptr_t)a2, (uint32_t)sizeof(req)) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = drm_kms_plane_set((uint32_t)a1, &req) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRM_PLANE_GET: {
+        struct sys_drm_plane_info info;
+        if (!a3 || !is_user_ptr_writable((void *)(uintptr_t)a3, (uint32_t)sizeof(info))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        sys_memzero(&info, (uint32_t)sizeof(info));
+        if (drm_kms_plane_get((uint32_t)a1, (uint32_t)a2, &info) != 1) {
+            ret = 0u;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a3, &info, (uint32_t)sizeof(info)) == 0 ? 1u : 0u;
+        break;
+    }
+    case SYS_DRM_VBLANK_WAIT:
+        if (!drm_lease_check(cur_pid)) {
+            drm_lease_trace("deny_vblank", cur_pid, 0);
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = drm_kms_vblank_wait((uint32_t)a1, (uint32_t)a2) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
     case SYS_DRV_EVENT_POLL: {
         struct sys_driver_event ev;
         if (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1,
@@ -233,19 +284,18 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         break;
     }
     case SYS_DRM_WIN_CREATE: {
-        const struct sys_drm_win_req *req =
-            (const struct sys_drm_win_req *)(uintptr_t)a2;
+        struct sys_drm_win_req req;
         int id;
         if (!drm_lease_check(cur_pid)) {
             drm_lease_trace("deny_drm_win", cur_pid, 0);
             ret = (uint32_t)-1;
             break;
         }
-        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+        if (!a2 || copy_from_user(&req, (uintptr_t)a2, (uint32_t)sizeof(req)) != 0) {
             ret = (uint32_t)-1;
             break;
         }
-        id = drm_wm_create((uint32_t)a1, req);
+        id = drm_wm_create((uint32_t)a1, &req);
         ret = id > 0 ? (uint32_t)id : (uint32_t)-1;
         break;
     }
@@ -258,18 +308,17 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         ret = drm_wm_destroy((uint32_t)a1) == 0 ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_WIN_SET_ATTR: {
-        const struct sys_drm_win_req *req =
-            (const struct sys_drm_win_req *)(uintptr_t)a2;
+        struct sys_drm_win_req req;
         if (!drm_lease_check(cur_pid)) {
             drm_lease_trace("deny_drm_win", cur_pid, 0);
             ret = (uint32_t)-1;
             break;
         }
-        if (!req || !is_user_ptr_valid(req, sizeof(*req))) {
+        if (!a2 || copy_from_user(&req, (uintptr_t)a2, (uint32_t)sizeof(req)) != 0) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = drm_wm_set_attr((uint32_t)a1, req) == 0
+        ret = drm_wm_set_attr((uint32_t)a1, &req) == 0
                   ? 0u : (uint32_t)-1;
         break;
     }
@@ -292,25 +341,23 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                   ? 0u : (uint32_t)-1;
         break;
     case SYS_DRM_WIN_COMPOSE_RECT: {
-        const struct sys_drm_rect *rect =
-            (const struct sys_drm_rect *)(uintptr_t)a3;
+        struct sys_drm_rect rect;
         if (!drm_lease_check(cur_pid)) {
             drm_lease_trace("deny_drm_win", cur_pid, 0);
             ret = (uint32_t)-1;
             break;
         }
-        if (!rect || !is_user_ptr_valid(rect, sizeof(*rect))) {
+        if (!a3 || copy_from_user(&rect, (uintptr_t)a3, (uint32_t)sizeof(rect)) != 0) {
             ret = (uint32_t)-1;
             break;
         }
         ret = drm_wm_compose_rect((uint32_t)a1, (uint32_t)a2,
-                                  rect->x, rect->y, rect->w, rect->h) == 0
+                                  rect.x, rect.y, rect.w, rect.h) == 0
                   ? 0u : (uint32_t)-1;
         break;
     }
     case SYS_DRM_WIN_LIST: {
-        struct sys_drm_win_info *out =
-            (struct sys_drm_win_info *)(uintptr_t)a2;
+        struct sys_drm_win_info tmp[DRM_WIN_MAX];
         uint32_t max = (uint32_t)a3;
         int n;
         if (!drm_lease_check(cur_pid)) {
@@ -318,13 +365,66 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             ret = (uint32_t)-1;
             break;
         }
-        if (!out || max == 0 || max > DRM_WIN_MAX ||
-            !is_user_ptr_writable(out, max * sizeof(*out))) {
+        if (!a2 || max == 0 || max > DRM_WIN_MAX ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                  max * (uint32_t)sizeof(tmp[0]))) {
             ret = (uint32_t)-1;
             break;
         }
-        n = drm_wm_list((uint32_t)a1, out, max);
-        ret = n >= 0 ? (uint32_t)n : (uint32_t)-1;
+        sys_memzero(tmp, (uint32_t)sizeof(tmp));
+        n = drm_wm_list((uint32_t)a1, tmp, max);
+        if (n < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (n > 0 &&
+            copy_to_user((uintptr_t)a2, tmp,
+                         (uint32_t)n * (uint32_t)sizeof(tmp[0])) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = (uint32_t)n;
+        break;
+    }
+    case SYS_METEORIT_ABI: {
+        struct meteorit_abi_call call;
+        uint32_t ver = 0, sz = 0;
+        int st;
+        if (!a1 ||
+            copy_from_user(&ver, (uintptr_t)a1, 4u) != 0 ||
+            copy_from_user(&sz, (uintptr_t)a1 + 4u, 4u) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (sz < 8u || sz > (uint32_t)sizeof(call)) {
+            ret = (uint32_t)METEORIT_STATUS_INVALID;
+            break;
+        }
+        if (!is_user_ptr_writable((void *)(uintptr_t)a1, sz)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        sys_memzero(&call, (uint32_t)sizeof(call));
+        if (copy_from_user(&call, (uintptr_t)a1, sz) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        call.version = ver;
+        call.size = sz;
+        if (ver != METEORIT_ABI_VERSION) {
+            call.status = METEORIT_STATUS_VERSION_MISMATCH;
+            st = METEORIT_STATUS_VERSION_MISMATCH;
+        } else if (sz < METEORIT_ABI_CALL_MIN_SIZE) {
+            call.status = METEORIT_STATUS_INVALID;
+            st = METEORIT_STATUS_INVALID;
+        } else {
+            st = meteorit_abi_dispatch(cur_pid, &call);
+        }
+        if (sz >= METEORIT_ABI_CALL_MIN_SIZE) {
+            uint32_t back = sz > (uint32_t)sizeof(call) ? (uint32_t)sizeof(call) : sz;
+            (void)copy_to_user((uintptr_t)a1, &call, back);
+        }
+        ret = (uint32_t)st;
         break;
     }
     default:

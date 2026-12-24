@@ -107,7 +107,7 @@ load_kernel:
 ; INT13h как CD-сектора по 2048 байт.
 ISO_BOUNCE_SEG equ 0x0900          ; 0x9000: буфер 16 КиБ (не задевает ядро 0x10000)
 ISO_CHUNK_SECTORS equ 8            ; 8 CD-секторов = 16 КиБ за вызов INT13
-RAMDISK_ADDR   equ 0x02000000      ; 32 МиБ (выше ELF_FILE_BUF 16 МиБ)
+RAMDISK_ADDR   equ 0x04000000      ; 64 МиБ (выше user VA окна 0x4000000)
 load_iso_to_ram:
   pushad
   in al, 0x92                  ; A20: копирование в RAM выше 1 МиБ

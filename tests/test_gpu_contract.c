@@ -177,7 +177,8 @@ static int test_formats(void)
     delta_fmt_unpack(DELTA_FMT_ARGB8888_LE, 0xAB123456u, &r, &g, &b, &a);
     CHECK(r == 0x12 && g == 0x34 && b == 0x56 && a == 0xAB, "argb unpack");
     delta_fmt_unpack(DELTA_FMT_RGB565_LE, 0xF800u, &r, &g, &b, &a);
-    CHECK(r == 0xF8 && g == 0 && b == 0 && a == 0xFF, "rgb565 unpack");
+    /* 5-bit max реплицируется в старшие биты: 0x1F -> 0xFF. */
+    CHECK(r == 0xFF && g == 0 && b == 0 && a == 0xFF, "rgb565 unpack");
     return 0;
 }
 

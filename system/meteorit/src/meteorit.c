@@ -10,9 +10,11 @@
 #include "meteorit_client.h"
 #include "kernel/meteorit_perf.h"
 #include "system/meteorit/delta_mem.h"
+#include "drivers/gpu/delta_fmt.h"
 
 #define MT_MAX_BUFFERS 3u
-#define MT_EVENT_QUEUE 16u
+/* 9.6.4: всплеск KEY+TEXT+release не должен теряться в очереди событий. */
+#define MT_EVENT_QUEUE 128u
 
 typedef struct mt_window_buffer {
     uint32_t shm_id;
@@ -34,6 +36,8 @@ struct meteorit_display {
     int ipc_pid;
     uint32_t ipc_generation;
     uint32_t next_seq;
+    uint32_t wire_version; /* 2 = v2 attrs, 3 = legacy v[6] */
+    uint32_t abi_version;  /* kernel Meteorit ABI, 0 if unavailable */
     delta_mem_manager_t dmem;
     MeteoritWindow *windows;
     struct meteorit_display *next;
@@ -135,7 +139,7 @@ static void mt_fill_surface(MeteoritSurface *s, uint32_t argb)
             unsigned r = (argb >> 16) & 0xFFu;
             unsigned g = (argb >> 8) & 0xFFu;
             unsigned b = argb & 0xFFu;
-            if (s->format == 1u)
+            if (s->format == DELTA_FMT_XBGR8888_LE)
                 row[x] = (b << 16) | (g << 8) | r;
             else
                 row[x] = (r << 16) | (g << 8) | b;
@@ -143,6 +147,8 @@ static void mt_fill_surface(MeteoritSurface *s, uint32_t argb)
     }
 }
 
+/* Список дисплеев для deprecated meteorit_poll_event; новый API
+ * (meteorit_display_* / meteorit_window_*) работает с явным указателем. */
 static MeteoritDisplay *g_displays;
 
 static int mt_from_mcl(int st)
@@ -927,20 +933,40 @@ static int mt_ipc_send_damage(MeteoritDisplay *d, uint16_t op,
     return MCL_OK;
 }
 
-static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
-                                   int dx, int dy, unsigned dw, unsigned dh)
+static int mt_ipc_present_damage_list(MeteoritWindow *w, unsigned frame,
+                                      const int32_t (*dmg_in)[4],
+                                      uint32_t dc_in)
 {
     uint32_t args[6], rep[6];
     int st = MCL_ERR_BUS;
-    int32_t dmg[1][4];
+    int32_t dmg[MCL_IPC_MAX_DAMAGE][4];
     uint32_t dc = 0;
     uint32_t packed_wh = 0u, packed_xy = 0u;
-    unsigned tries, bi;
+    unsigned tries, bi, i;
     mt_window_buffer_t *b;
     int swapchain;
 
-    if (!w || !w->display || !w->display->ipc || w->buffer_count == 0u)
+    if (!w || !w->display || !w->display->ipc || w->buffer_count == 0u ||
+        dc_in > MCL_IPC_MAX_DAMAGE)
         return -1;
+    for (i = 0u; i < dc_in; i++) {
+        if (!dmg_in || dmg_in[i][2] <= 0 || dmg_in[i][3] <= 0)
+            continue;
+        dmg[dc][0] = dmg_in[i][0];
+        dmg[dc][1] = dmg_in[i][1];
+        dmg[dc][2] = dmg_in[i][2];
+        dmg[dc][3] = dmg_in[i][3];
+        dc++;
+    }
+    if (dc == 1u) {
+        uint32_t dx = (uint32_t)dmg[0][0];
+        uint32_t dy = (uint32_t)dmg[0][1];
+        uint32_t dw = (uint32_t)dmg[0][2];
+        uint32_t dh = (uint32_t)dmg[0][3];
+        packed_wh = ((dw & 0xFFFFu) << 16) | (dh & 0xFFFFu);
+        packed_xy = ((uint32_t)(uint16_t)(int16_t)dy << 16) |
+                    (uint32_t)(uint16_t)(int16_t)dx;
+    }
     swapchain = (frame != 0u);
     if (swapchain) {
         if (w->have_frame && frame <= w->last_frame)
@@ -954,16 +980,6 @@ static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
         /* 9.4.5: COMMIT сам инициирует FRAME_DONE; отдельный
          * REQUEST_FRAME в горячем пути больше не нужен. */
     }
-    if (dw && dh) {
-        dmg[0][0] = dx;
-        dmg[0][1] = dy;
-        dmg[0][2] = (int32_t)dw;
-        dmg[0][3] = (int32_t)dh;
-        dc = 1u;
-        packed_wh = ((dw & 0xFFFFu) << 16) | (dh & 0xFFFFu);
-        packed_xy = ((uint32_t)(uint16_t)(int16_t)dy << 16) |
-                    (uint32_t)(uint16_t)(int16_t)dx;
-    }
     bi = swapchain ? w->back_buffer : 0u;
     if (swapchain) {
         /* 9.6.3: горячий COMMIT не ждёт ответа сервера; FRAME_DONE
@@ -975,7 +991,8 @@ static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
         args[4] = packed_wh;
         args[5] = packed_xy;
         for (tries = 0u; tries < 4u; tries++) {
-            st = mt_ipc_send_damage(w->display, MCL_OP_COMMIT, args, dmg, dc);
+            st = mt_ipc_send_damage(w->display, MCL_OP_COMMIT, args,
+                                    dmg, dc);
             if (st == MCL_OK)
                 break;
             if (st == MCL_ERR_BUS) {
@@ -1021,7 +1038,6 @@ static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
     b->pending_seq = w->ipc_seq;
     b->age = 1u;
     {
-        unsigned i;
         for (i = 0u; i < w->buffer_count; i++) {
             if (i != bi && w->buffers[i].age > 0u &&
                 w->buffers[i].age < 0xFFFFFFFFu)
@@ -1032,6 +1048,20 @@ static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
     if (mt_wait_free_buffer(w, 1000u) != MCL_OK)
         return METEORIT_ERR_TIMEOUT;
     return 0;
+}
+
+static int mt_ipc_present_damage(MeteoritWindow *w, unsigned frame,
+                                   int dx, int dy, unsigned dw, unsigned dh)
+{
+    int32_t dmg[1][4];
+    if (dw != 0u && dh != 0u) {
+        dmg[0][0] = dx;
+        dmg[0][1] = dy;
+        dmg[0][2] = (int32_t)dw;
+        dmg[0][3] = (int32_t)dh;
+        return mt_ipc_present_damage_list(w, frame, dmg, 1u);
+    }
+    return mt_ipc_present_damage_list(w, frame, 0, 0u);
 }
 
 static int mt_fence_poll(void *ctx)
@@ -1107,10 +1137,31 @@ int meteorit_init(MeteoritDisplay **out)
             d->ipc_pid = pid;
             d->ipc = 1;
             d->next_seq = 1u;
-            dmem_manager_init(&d->dmem);
+            (void)dmem_manager_init_service(&d->dmem);
             if (mt_ipc_call_timeout(d, MCL_OP_PING, args, rep, 200u) == MCL_OK &&
                 rep[0] == MCL_IPC_MAGIC && mt_ipc_refresh_info(d) == 0 &&
                 d->info.width > 0 && d->info.height > 0) {
+                /* 10.1.1: kernel ABI info (SYS_METEORIT_ABI). */
+                d->abi_version = 0;
+                {
+                    meteorit_abi_call_t ac;
+                    mt_zero(&ac, (unsigned)sizeof(ac));
+                    ac.version = METEORIT_ABI_VERSION;
+                    ac.size = (uint32_t)sizeof(ac);
+                    ac.op = METEORIT_ABI_OP_INFO;
+                    if (delta_meteorit_abi(&ac) == 0 &&
+                        ac.status == METEORIT_STATUS_OK)
+                        d->abi_version = ac.abi_version;
+                }
+                /* 10.1.1: согласование wire v2; старый сервер/ошибка не
+                 * ломают запуск — остаёмся на legacy v[6]. */
+                d->wire_version = MCL_IPC_VERSION;
+                {
+                    meteorit_abi_info_t abi;
+                    if (meteorit_display_abi_info(d, &abi) == 0 &&
+                        abi.wire_version >= MCL_WIRE_VERSION)
+                        d->wire_version = abi.wire_version;
+                }
                 d->refresh_hz = delta_get_refresh_hz();
                 if (!d->refresh_hz)
                     d->refresh_hz = 60u;
@@ -1168,6 +1219,70 @@ int meteorit_get_display_info(MeteoritDisplay *display,
     mt_copy(out->driver, sizeof(out->driver), display->info.driver);
     mt_copy(out->name, sizeof(out->name), display->info.name);
     return 0;
+}
+
+int meteorit_display_abi_info(MeteoritDisplay *display,
+                              meteorit_abi_info_t *out)
+{
+    meteorit_wire_msg_t req, resp;
+    uint8_t buf[256];
+    uint32_t seq, start;
+    unsigned len;
+    int n, wp;
+
+    if (!display || !out || !display->ipc || display->ipc_pid <= 0)
+        return METEORIT_ERR_INVALID;
+    seq = display->next_seq++;
+    if (!seq)
+        seq = display->next_seq++;
+    if (mcl_v2_make_request(&req, MCL_OP_ABI_INFO, delta_getpid(), seq,
+                            display->ipc_generation) != 0)
+        return METEORIT_ERR_INVALID;
+    len = mcl_v2_encode(&req, buf, (unsigned)sizeof(buf));
+    if (!len || delta_ipc_send(display->ipc_pid, MCL_IPC_REQ_TYPE, buf, len) != 0)
+        return METEORIT_ERR_BUS;
+    start = delta_uptime_ms();
+    while ((uint32_t)(delta_uptime_ms() - start) < 200u) {
+        uint32_t elapsed = (uint32_t)(delta_uptime_ms() - start);
+        uint32_t remain = 200u - elapsed;
+        wp = delta_ipc_wait(MCL_IPC_RESP_TYPE, remain ? remain : 1u);
+        if (wp <= 0)
+            break;
+        n = delta_ipc_recv(MCL_IPC_RESP_TYPE, buf, (unsigned)sizeof(buf));
+        if (n <= 0)
+            continue;
+        if (!mcl_v2_decode(buf, (unsigned)n, &resp))
+            continue;
+        if (resp.kind != METEORIT_WIRE_KIND_RESP || resp.seq != seq ||
+            resp.op != MCL_OP_ABI_INFO)
+            continue;
+        if (resp.status != 0)
+            return METEORIT_ERR_SERVER;
+        {
+            const meteorit_wire_attr_t *a;
+            a = meteorit_wire_attr_find(&resp, METEORIT_ATTR_ABI_VERSION);
+            if (!a) return METEORIT_ERR_INVALID;
+            out->abi_version = a->value;
+            a = meteorit_wire_attr_find(&resp, METEORIT_ATTR_WIRE_VERSION);
+            if (!a) return METEORIT_ERR_INVALID;
+            out->wire_version = a->value;
+            a = meteorit_wire_attr_find(&resp, METEORIT_ATTR_BACKEND_VERSION);
+            if (!a) return METEORIT_ERR_INVALID;
+            out->backend_version = a->value;
+            a = meteorit_wire_attr_find(&resp, METEORIT_ATTR_FEATURES);
+            if (!a) return METEORIT_ERR_INVALID;
+            out->features = a->value;
+        }
+        out->size = (uint32_t)sizeof(*out);
+        out->min_abi_version = METEORIT_ABI_MIN_VERSION;
+        return 0;
+    }
+    return METEORIT_ERR_TIMEOUT;
+}
+
+uint32_t meteorit_display_wire_version(MeteoritDisplay *display)
+{
+    return display ? display->wire_version : 0u;
 }
 
 int meteorit_set_mode(MeteoritDisplay *display, unsigned width,
@@ -1551,6 +1666,39 @@ int meteorit_window_present_rect(MeteoritWindow *window, unsigned frame,
     return st;
 }
 
+int meteorit_window_present_damage(MeteoritWindow *window, unsigned frame,
+                                   const MeteoritRect *rects, unsigned count)
+{
+    uint32_t perf_t0;
+    int32_t dmg[METEORIT_MAX_DAMAGE][4];
+    unsigned i, n = 0u;
+    int st;
+
+    if (!window || !window->display || !window->display->ipc)
+        return -1;
+    if (count > METEORIT_MAX_DAMAGE)
+        return -1;
+    for (i = 0u; i < count; i++) {
+        if (!rects || rects[i].width == 0u || rects[i].height == 0u)
+            continue;
+        dmg[n][0] = rects[i].x;
+        dmg[n][1] = rects[i].y;
+        dmg[n][2] = (int32_t)rects[i].width;
+        dmg[n][3] = (int32_t)rects[i].height;
+        n++;
+    }
+    mt_perf_flush_draw();
+    perf_t0 = delta_perf_now_us();
+    if (n)
+        st = mt_ipc_present_damage_list(window, frame,
+                                        (const int32_t (*)[4])dmg, n);
+    else
+        st = mt_ipc_present_damage(window, frame, 0, 0, 0, 0);
+    delta_perf_record(METEORIT_PERF_CLIENT_PRESENT,
+                      delta_perf_now_us() - perf_t0, 0);
+    return st;
+}
+
 MeteoritContext *meteorit_context_create(MeteoritSurface *surface,
                                          unsigned flags)
 {
@@ -1655,8 +1803,14 @@ int meteorit_window_poll_event(MeteoritWindow *window, MeteoritEvent *event)
     d = window->display;
     if (mt_pop_window_event(window, event))
         return 1;
-    if (d->ipc)
-        (void)mt_pump_events(d, 16u);
+    if (d->ipc) {
+        unsigned free_slots = window->evq_count < MT_EVENT_QUEUE ?
+            MT_EVENT_QUEUE - window->evq_count : 0u;
+        if (free_slots > 16u)
+            free_slots = 16u;
+        if (free_slots)
+            (void)mt_pump_events(d, free_slots);
+    }
     return mt_pop_window_event(window, event);
 }
 
@@ -1669,8 +1823,14 @@ int meteorit_display_poll_event(MeteoritDisplay *display,
     mt_zero(event, (unsigned)sizeof(*event));
     if (mt_pop_display_event(display, event))
         return 1;
-    if (display->ipc)
-        (void)mt_pump_events(display, 16u);
+    if (display->ipc) {
+        unsigned free_slots = display->evq_count < MT_EVENT_QUEUE ?
+            MT_EVENT_QUEUE - display->evq_count : 0u;
+        if (free_slots > 16u)
+            free_slots = 16u;
+        if (free_slots)
+            (void)mt_pump_events(display, free_slots);
+    }
     for (w = display->windows; w; w = w->next) {
         if (mt_pop_window_event(w, event))
             return 1;
@@ -1697,10 +1857,13 @@ int meteorit_window_wait_frame(MeteoritWindow *window, unsigned timeout_ms,
             }
             continue;
         }
-        if ((uint32_t)(delta_uptime_ms() - start) >= timeout_ms)
-            return METEORIT_ERR_TIMEOUT;
-        delta_sleep(1);
-        delta_yield();
+        {
+            uint32_t elapsed = (uint32_t)(delta_uptime_ms() - start);
+            if (elapsed >= timeout_ms)
+                return METEORIT_ERR_TIMEOUT;
+            /* 9.6.3: ждём FRAME_DONE/событие по mailbox, а не sleep-поллинг. */
+            (void)delta_ipc_wait(0u, timeout_ms - elapsed);
+        }
     }
 }
 

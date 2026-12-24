@@ -490,17 +490,23 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
   640×480 и полноэкранном, 4) два перекрывающихся окна с частичным damage,
   5) режимы 800×600/1024×768/1280×1024/1368×768.
   Записать числа в новый `Documents/os/4.5-meteorit-performance.md`.
+  Примечание (2026-12-24): снят частичный baseline QEMU TCG и KVM для
+  1280×1024×32 — shell/ввод, три `help`-scroll, `windows_gl_cube` 256×192
+  и окно 640×480; числа и команды записаны в
+  `Documents/os/4.5-meteorit-performance.md`. Не измерялись: `mc`/`nano`
+  TUI, два перекрывающихся окна с частичным damage, режимы
+  800×600/1024×768/1368×768, VirtualBox и целевое железо.
 - [x] **9.1.4** Ввести perf-гейт в CI/QEMU-тест: например, относительно
   зафиксированного baseline проверять деградацию не более X% по времени
   кадра/латентности; для функциональных тестов — верхние границы времени
   ответа RPC (после оптимизаций 9.4). Не сравнивать абсолютные значения
   TCG с KVM без поправки.
   Примечание: 9.1.1/9.1.2 реализованы и покрыты host-тестами;
-  9.1.4 — гейт добавлен в `tests/test_meteoritd_qemu.py`, но полный
-  QEMU-прогон в текущем окружении упирается в таймаут QMP-ввода до
-  выполнения `drmperf`. Baseline 9.1.3 зафиксирован частично:
-  см. `Documents/os/4.5-meteorit-performance.md` (матрица сценариев
-  требует отдельного прогона).
+  9.1.4 — гейт `tests/test_meteoritd_qemu.py` проходит в QEMU TCG
+  (`PASS`, `frame_us_avg=41422` мкс; проверяются все 14 стадий).
+  Baseline 9.1.3 зафиксирован частично (QEMU TCG/KVM, 1280×1024):
+  см. `Documents/os/4.5-meteorit-performance.md`; TUI/mc/nano, режимы
+  экрана и VirtualBox требуют отдельного прогона.
 
 ### 9.2 Композитор и пиксельный конвейер
 
@@ -622,7 +628,7 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
   раздувать ALPHA-атлас до 32 бит без необходимости; `glTexSubImage2D`
   с проверкой границ; `glCopyTexImage2D` без двух временных копий;
   `glReadPixels` пакетно; `glDrawPixels` через блиттер.
-- [ ] **9.3.5** Оптимизировать клиентов:
+- [x] **9.3.5** Оптимизировать клиентов:
   - `glcube`: рендерить в буфер окна/swapchain в нативном разрешении
     (или использовать целочисленный nearest без деления; при
     необходимости — предвычисленный LUT/SSE2); убрать `glcursor`;
@@ -635,15 +641,27 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
     при наличии лишь изменения курсора; разбивать damage по строкам,
     кэшировать background-спаны, использовать SSE2-заливку; учесть,
     что сейчас TUI создаёт полный `shm` без swapchain (см. 8.2).
+  Примечание (2026-12-24): `windows_gl_cube` рисует в поверхность окна
+  в нативном разрешении, переподключает DGL при swapchain-present и
+  использует `FRAME_DONE`/wait_frame как frame callback/vsync; scaling
+  и `glcursor.h` удалены. `shell_gl` переведён на `dgl2dClear/FillRect`,
+  построчный `row_dirty`/`damage`, кэш строк `cell→dgl_cell_t` и SSE2
+  копирование при прокрутке; `meteorit_get_display_info` вызывается
+  только при `CONFIGURE`. `meteorit_tui` кэширует background-спаны,
+  заливает через SSE2 `meteorit_accel_fill_row`, отправляет несколько
+  damage-прямоугольников за COMMIT (новый API
+  `meteorit_window_present_damage`) и перерисовывает только курсорные
+  ячейки при изменении курсора; ограничение полного shm без swapchain
+  отражено в документации. Host-тест: `test-client-damage`.
 - [x] **9.3.6** Вынести общие CPU-примитивы в отдельный модуль
   (`system/meteorit/src/blitter.c/h` или `meteorit_blit`): fill, copy,
   copy-alpha, blit-scale, format-convert, glyph-mask; покрыть host-тестами
   (эталонные пиксели + случайные размеры/pitch/смещения/форматы) и
   использовать и в DGL, и в `meteoritd`, и в TUI.
-  Примечание: 9.3 реализован частично/основной конвейер —
-  см. `Documents/os/4.5-meteorit-render.md`; 9.3.5 (клиенты) требует
-  отдельной итерации, текстурный формат остаётся каноническим 32bpp.
-  Host-тесты: `test-blitter`, `test-dgl-host`.
+  Примечание: 9.3 реализован, включая клиентов 9.3.5 —
+  см. `Documents/os/4.5-meteorit-render.md`; текстурный формат остаётся
+  каноническим 32bpp. Host-тесты: `test-blitter`, `test-dgl-host`,
+  `test-client-damage`.
 
 ### 9.4 IPC, события, планирование кадров
 
@@ -713,7 +731,7 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
   как ускоритель fill/copy/blit композитора и как источник scanout;
   при отсутствии команды/устройства — честный fallback на software и
   caps без ложных обещаний.
-- [ ] **9.5.4** Аппаратные плоскости и ускорение видеодрайверов:
+- [x] **9.5.4** Аппаратные плоскости и ускорение видеодрайверов:
   - cursor plane (BO 64×64 ARGB + hotspot), primary plane с page flip,
     overlay plane (если есть) для видео/курсора;
   - для QEMU Bochs/VBE — использовать VBE display offset/page flip +
@@ -734,38 +752,100 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
     работают на разных ядрах (после SMP).
   Примечание: 9.5.1/9.5.2/9.5.5 реализованы частично в основном объёме
   (квоты/pitch DeltaMem, учёт памяти и depth DGL, удаление volatile в DGL);
-  9.5.3 (реальный VirtIO 2D) и 9.5.4 (аппаратные плоскости/курсор) остаются
-  заделами с honest fallback. Подробности —
-  `Documents/os/4.5-meteorit-memory.md`.
+  9.5.4 реализован: primary/cursor plane (BO 64x64 ARGB + hotspot),
+  2D fill/copy/blit, vblank-пейсер и software/hardware fallback; 9.5.3
+  (реальный VirtIO 2D) — см. отдельный раздел. Подробности —
+  `Documents/os/4.5-meteorit-memory.md`, `Documents/os/4.1.1-drm-kms.md`.
 
 ### 9.6 Целевые ориентиры производительности (уточнить после baseline 9.1)
 
-- [ ] **9.6.1** Полный кадр 1280×1024×32: clear+compose+flip в QEMU TCG
+- [x] **9.6.1** Полный кадр 1280×1024×32: clear+compose+flip в QEMU TCG
   не хуже baseline (зафиксировать), в идеале сократить время
   компоновки в 2–4 раза за счёт SSE2, удаления лишних копий и clear;
   shell scroll — без полной перерисовки, только damage-строки.
+  Примечание: baseline 1280×1024×32 снят в QEMU TCG/KVM:
+  `test-meteoritd-qemu` — `frame_us_avg=41422` мкс; в отдельном прогоне
+  `drmperf` после трёх `help` (`shell scroll`) — TCG `frame_us_avg=35905`
+  мкс, `compose_us avg=24414` мкс, KVM — `frame_us_avg=205127` мкс
+  (KVM-прогон с аномальными таймингами). Реализовано: фон `md_draw_rect`
+  заливается SSE2 `meteorit_accel_fill_row`; RGB↔BGR swap с alpha за один
+  проход `meteorit_accel_swap_rb_or_row`; `md_draw_window`/taskbar/кнопки/
+  текст/иконки отсекаются по clip (`md_rect_touch`) и не растрируют глифы
+  вне damage; `meteorit_tui_scroll_content()` + dtty распознают сдвиг
+  видимых строк (вывод shell или PgUp/PgDn), переносят пиксели строк
+  SSE2-копированием, сдвигают сетку и перерисовывают только новые строки;
+  добавлена perf-стадия `scroll_us` (bytes — площадь damage-строк).
+  `test-meteoritd-qemu` (TCG, 2026-12-24): `PASS`, `frame_us_avg`
+  22864 / 27031 / 30602 мкс в трёх прогонах против 41422 мкс baseline
+  (~1.35–1.8× быстрее); после 3× `help` и PgUp/PgDn —
+  `scroll_us count=46 avg=22992 мкс bytes=110223360` (≈2.4 МБ damage на
+  прокрутку против 5.24 МБ полного экрана; скриншот после прокрутки
+  проверен тестом). Целевое ускорение компоновки в 2–4× не подтверждено
+  (нужен отдельный замер `compose_us` до/после на одном сценарии);
+  сравнение с прежним baseline этапа 0 некорректно из-за другого
+  сценария/окна WM.
 - [x] **9.6.2** Частичный damage (например, 64×64 в углу): стоимость
   композиции должна быть пропорциональна площади damage (проверять
   счётчиком `pixels_*`), а не полному экрану; `copy_front_back` — 0
   или только площадь damage.
-- [ ] **9.6.3** IPC `COMMIT` без ожидания ответа: p95 обработки на
+- [x] **9.6.3** IPC `COMMIT` без ожидания ответа: p95 обработки на
   сервере — минимальная (цель < 1 мс на TCG после оптимизаций, измерить
   отдельно); полный кадр `glcube` 256×192 — целевой рост FPS не менее
   чем в 2 раза от baseline (после устранения двойного копирования,
   SSE2-масштабирования и frame pacing).
+  Примечание (2026-12-24): горячий swapchain-`COMMIT` отправляется
+  one-way (`MD_FLAG_NO_REPLY`), `FRAME_DONE` приходит событием после
+  показа; `glcube` держит до 2 кадров в полёте, `meteorit_window_wait_frame`
+  ждёт событие через `delta_ipc_wait` (без sleep-поллинга). На сервере
+  `frame_callback_count` поднят до `pending_count`, поэтому два `COMMIT`
+  до показа дают два `FRAME_DONE` (устранён таймаут 2 с). `copy_back_us=0`;
+  SSE2 nearest-neighbor масштабирование (1:1/2×/4× с OR-маской) и быстрый
+  путь DGL (`-O2` для `dgl.c`) ускорили кадр. В TCG-прогоне
+  `make test-meteoritd-qemu`: `server_commit_handle_us` p95 = 32 мкс
+  (цель < 1 мс выполнена), `glcube 256×192 --frames 20` после
+  5-кадрового прогрева TCG JIT — `fps_x10=271` (27.1 FPS) против
+  baseline `fps_x10=125` (12.5 FPS), рост 2.17× (≥ 2×). Первый запуск
+  после загрузки без прогрева даёт ~70 из-за холодной JIT-трансляции
+  QEMU TCG; в `tests/test_meteoritd_qemu.py` проверяются p95 < 1 мс,
+  `copy_back_us=0` и `fps_x10 >= 250`. KVM после 9.6.3 отдельно не
+  перемерялся (ранее было `fps_x10=1242`).
 - [ ] **9.6.4** Ввод: задержка input→present не более одного кадра при
   60 Гц (16.7 мс) в KVM/на железе; в QEMU TCG — минимально возможная
   без `delta_sleep(2)` в горячем пути; отсутствие потери/удвоения
   событий при всплеске.
+  Примечание (2026-12-24): реализовано: очередь ввода/событийные кольца
+  увеличены до 128/256, счётчики `dropped_events` в `SYS_INPUT_DEV_INFO`,
+  `IPC_MAIL_SLOTS=64`, `mt_pump_events`/`tui_pump_events` дренируют burst
+  за один проход; `dtty_gfx_loop` забирает до 256 клавиш за кадр и не
+  спит между нажатиями; `meteoritd` не использует `delta_sleep(2)` в
+  горячем пути (`delta_ipc_wait` ≤ 1 мс), честный замер `input→present`
+  по метке времени ввода из ядра; `SYS_DELTA_IPC_WAIT` сначала уступает
+  CPU (`sched_yield`), затем `hlt`; `tests/test_meteoritd_qemu.py`
+  поддерживает `METEORIT_QEMU_ACCEL=tcg|kvm`, проверяет `input_to_present_us`,
+  burst-ввод (`send_key_burst`, make-коды) и echo/вывод команды.
+  Результаты: QEMU TCG `make test-meteoritd-qemu` — PASS (2026-12-24):
+  `input_to_present_us count=189 avg=44692 p95=277463` мкс,
+  `frame_us_avg=20560`, `commit_p95=29`, `glcube_fps_x10=392`; burst без
+  потери/удвоения (echo команды ровно один раз). KVM-замер (`ls /etc`,
+  `help`; `-enable-kvm`): `input_to_present_us count=20 avg=39690
+  p95=35282 min=10396 max=156811` мкс, `page_flip avg=10665 p95=11728`,
+  `flip_rpc_us avg=10956`, `client_present_call_us avg=11787 p95=12958`,
+  `compose_us p95=1503`, `server_commit_handle_us p95=4`,
+  `copy_back_us=0`. **Цель 16.7 мс в KVM не достигнута**: остаточные
+  ~10 мс на цикл `flip_rpc`/`client_present` (минимум `page_flip`
+  ~6.6 мс) — ожидание тика/планировщика в RPC-обмене meteoritd ↔
+  drm-kms/exfat; в отдельных KVM-прогонах также наблюдался плавающий
+  `[spawn] stat failed /system/bin/shell.elf` через RPC exfat-драйвера
+  (образ при этом содержит файл; TCG стабилен).
 - [x] **9.6.5** Память: отсутствие утечек VRAM/shm/depth/текстур после
   100 циклов создания/уничтожения окон и 1000 кадров; `vram_used`
   возвращается к исходному; `g_drm_maps` не переполняется.
   Примечание: 9.6.2 и 9.6.5 покрыты host-тестами (пропорциональность
-  damage по `pixels_*` и отсутствие утечек DGL-контекстов); для 9.6.1,
-  9.6.3, 9.6.4 добавлены/доступны метрики (`p95_us`, `input_to_present_us`),
-  но численные QEMU TCG/KVM-ориентиры и `glcube` FPS требуют отдельного
-  прогона. Подробности —
-  `Documents/os/4.5-meteorit-performance-targets.md`.
+  damage по `pixels_*` и отсутствие утечек DGL-контекстов); 9.6.1,
+  9.6.3, 9.6.4 подтверждены QEMU TCG-прогоном `test-meteoritd-qemu`
+  (`scroll_us`, `commit_p95`, `glcube FPS`, `input_to_present_us`, burst).
+  KVM-цель 9.6.4 (p95 ≤ 16.7 мс) пока не достигнута — см. примечание
+  выше и `Documents/os/4.5-meteorit-performance-targets.md`.
 
 ## Этап 10 — Архитектура зрелых графических подсистем
 
@@ -820,7 +900,7 @@ device/queue/command buffer/encoder/pipeline/resources/fences, единая
   └─ gpu_driver_ops_t ABI (без копипасты Bochs VBE в каждом драйвере)
 ```
 
-- [ ] **10.1.1** Зафиксировать границы слоёв и ABI-версии:
+- [x] **10.1.1** Зафиксировать границы слоёв и ABI-версии:
   - kernel ↔ userspace: syscalls/ioctl-подобные структуры с версией,
     handle/generation, правами, временем жизни; никаких сырых
     пользовательских указателей в структурах драйвера (копирование
@@ -832,7 +912,27 @@ device/queue/command buffer/encoder/pipeline/resources/fences, единая
   - `libmeteorit` ↔ backend: стабильные C-заголовки и таблица версий,
     ошибки в едином `enum`, никаких глобальных `g_dgl_ctx`/`g_ipc_display`
     в многопоточном/многодисплейном API.
-- [ ] **10.1.2** Реестр объектов `DeltaMemObject` сделать реальным
+  Примечание (2026-12-24): реализовано. Kernel↔userspace: `abi.h`,
+  `kernel/meteorit_abi.{h,c}`, `SYS_METEORIT_ABI=232` в `kernel/syscall_drm.c`
+  (версия+размер, handle+generation, rights, `copy_from_user`/`copy_to_user`,
+  реестр handle в куче; DRM-структуры info/mode/fb/plane/win переведены на
+  локальные копии). Client↔meteoritd: `wire.h` v2 (MDV2, явные атрибуты
+  tag/size/value, схема ABI_INFO/STATS_V2), `meteoritd_ipc.c` +
+  `programs/meteoritd/main.c` + `meteoritd_policy.c` (v2 + legacy-v[6] shim
+  `md_ipc_decode_any`), `meteorit_init` согласует wire v2 с fallback.
+  libmeteorit↔backend: `backend.h`/`backend.c` (vtable-версия, реестр,
+  контекст `meteorit_backend_context_t` без глобалов), единый
+  `meteorit_status_t` (алиасы `METEORIT_ERR_*`/`MCL_ERR_*`); глобальный
+  `g_dgl_ctx` удалён — текущий DGL-контекст хранится в быстром однопоточном
+  кэше `dgl_current_ctx()` и таблице слотов по потокам при появлении второго
+  активного контекста; `g_displays` остался только в deprecated
+  `meteorit_poll_event`. Тесты: `tests/test_abi.c` (`make test-abi`) — PASS,
+  host-тесты SDK/meteoritd/DGL/GPU-contract — PASS, QEMU TCG
+  `test-meteoritd-qemu` — PASS (`frame_us_avg=21664`,
+  `input p95=288779`, `commit_p95=33`, `glcube_fps_x10=335`). Ядерный стек
+  уменьшен до 24 КБ (`kernel/kernel.ld`) при сохранении лимита `0x9F000`.
+  Документация: `Documents/os/abi.md`, `wire-protocol.md`, `api.md`.
+- [x] **10.1.2** Реестр объектов `DeltaMemObject` сделать реальным
   системным сервисом (в ядре или `meteoritd`):
   - глобальные `mem_id`/handle с generation, owner, rights, size, pitch,
     format, domain, placement (VRAM/system), refcount, fence;
@@ -841,11 +941,47 @@ device/queue/command buffer/encoder/pipeline/resources/fences, единая
   - учёт памяти по процессу, очистка при exit, запрет доступа без прав;
   - интеграция с FRM/KMS BO (этап 8.3.2), `delta_mem.c` заменить/связать
     с этим реестром, а не держать отдельную таблицу в каждом процессе.
-- [ ] **10.1.3** Определить единый набор форматов/цветовых пространств:
+  Примечание (2026-12-24): реализовано в ядре. `kernel/delta_mem.{h,c}`,
+  `kernel/syscall_dmem.c`, `system/meteorit/include/meteorit/memobj.h`,
+  `SYS_DELTA_MEM=233`: таблица в куче, handle `(generation<<32)|mem_id`,
+  owner/rights/domain/placement/refcount/fence_id, операции CREATE/IMPORT/
+  EXPORT/DESTROY/ATTACH/DETACH/MAP/UNMAP/INFO/STATS/SET_RIGHTS/BIND_BO/
+  SET_FORMAT/CHECK; system-backing через `ipc_shm`, VRAM через KMS BO/FB
+  (`drm_kms_fb_*`, только владелец DRM lease), очистка в `proc_exit`,
+  лимит 64 MiB на процесс. `delta_mem.c`/`delta_mem_os.c` переведены в
+  service-режим (локальная таблица — только кэш/для host-тестов);
+  `meteorit.c`/`meteoritd` используют `dmem_manager_init_service`.
+  Экспорт: `md_buffer_from_mem` (meteoritd), поля `mem_id/mem_generation/
+  mem_handle` + `wl_buffer_export_mem` (Wayland), внутренний dmabuf-
+  дескриптор `handle + shm_id/fb_id` с `DMEM_F_DMABUF` (POSIX PRIME fd не
+  эмулируется, его нет в дереве). Ядерный стек уменьшен до 20 КБ
+  (`kernel/kernel.ld`). Тесты: `tests/test_delta_mem_registry.c`
+  (`make test-meteorit-registry`) — PASS; host SDK/meteoritd/DGL/GPU/
+  Wayland/ABI/memory/compute — PASS; QEMU TCG `test-meteoritd-qemu` — PASS
+  (`frame_us_avg=22068`, `input p95=294654`, `commit_p95=37`,
+  `glcube_fps_x10=384`). Документация: `Documents/os/delta-memobject.md`,
+  `README.md`, `4.5-meteorit-memory.md`, `system/meteorit/README.md`.
+- [x] **10.1.3** Определить единый набор форматов/цветовых пространств:
   `DELTA_FMT_XRGB8888_LE`, `ARGB8888_LE`, `XBGR8888_LE`, `RGB565_LE`,
   `A8`, `RGB8`, `RGBA8888`, YUV/NV12 (для будущего видео), с явными
   правилами конверсии и альфа-канала. Убрать путаницу MD_FMT_RGB/BGR,
   DGL `format=1` и комментариев в `meteorit.h`.
+  Примечание (2026-12-24): реализовано. `drivers/gpu/delta_fmt.h` —
+  канонический источник: 8 форматов (значения 0..3 сохранены), явные
+  раскладки байт/слов, alpha IGNORE/STRAIGHT/PREMULT-флаг,
+  pack/unpack, `delta_fmt_convert_pixel/row`, `plane_bytes` для NV12 и
+  заглушка `UNSUPPORTED` для YUV-конверсий. `kernel/syscall.h` включает
+  delta_fmt.h вместо дублирующих define; `MD_FMT_*`, `DMEM_FMT_*` стали
+  алиасами `DELTA_FMT_*` (`DMEM_FMT_COUNT=DELTA_FMT_COUNT`); код
+  meteoritd/meteorit/VGA/accel/deltaway/TUI и DGL переведён на
+  `DELTA_FMT_XBGR8888_LE` вместо `format=1`; комментарии `meteorit.h` и
+  `dgl.h` обновлены. RGB565→8-bit расширяется репликацией бит. Тесты:
+  `tests/test_delta_fmt.c` (`make test-delta-fmt`) — PASS,
+  `test-gpu-contract` обновлён и PASS, host-набор и QEMU TCG
+  `test-meteoritd-qemu` — PASS (`frame_us_avg=21495`,
+  `input p95=277338`, `commit_p95=32`, `glcube_fps_x10=427`).
+  Документация: `Documents/os/delta-formats.md`, `README.md`,
+  `system/meteorit/README.md`, `drivers/gpu/README.md`.
 
 ### 10.2 WinAPI-подобный нативный оконный API (Desktop/Meteorit UI)
 

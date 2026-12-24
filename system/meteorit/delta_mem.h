@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "meteorit/memobj.h"
 
 /* DeltaMemObject и синхронизация (этап 4 Meteorit).
  *
@@ -12,45 +13,10 @@
  *   cmd_queue_t. Ядро не зависит от ОС и тестируется на хосте. */
 
 #define DMEM_MAX_OBJECTS    16u
-#define DMEM_MAX_IMPORTS    8u
+#define DMEM_MAX_IMPORTS     8u
 #define DMEM_MAX_SYNC        16u
 #define DMEM_MAX_CMDS        16u
 #define DMEM_MAX_FENCES      16u
-#define DMEM_MAX_BYTES_PER_PROC (64u * 1024u * 1024u)
-
-/* Домены кэширования (битовая маска). */
-#define DMEM_DOMAIN_CPU      0x0001u
-#define DMEM_DOMAIN_GPU      0x0002u
-#define DMEM_DOMAIN_DISPLAY  0x0004u
-#define DMEM_DOMAIN_ALL      (DMEM_DOMAIN_CPU | DMEM_DOMAIN_GPU | DMEM_DOMAIN_DISPLAY)
-
-/* Форматы пикселей (совместимы с meteoritd MD_FMT_*). */
-#define DMEM_FMT_RGB         0u
-#define DMEM_FMT_BGR         1u
-#define DMEM_FMT_ARGB        2u
-
-/* Флаги объекта. */
-#define DMEM_F_SHARED        0x0001u
-#define DMEM_F_DISPLAY       0x0002u
-#define DMEM_F_COMPUTE       0x0004u
-#define DMEM_F_SHM           0x0008u
-
-/* Права импорта памяти. */
-#define DMEM_RIGHT_READ      1u
-#define DMEM_RIGHT_WRITE     2u
-#define DMEM_RIGHT_DISPLAY   4u
-#define DMEM_RIGHT_COMPUTE   8u
-#define DMEM_RIGHT_ALL       (DMEM_RIGHT_READ | DMEM_RIGHT_WRITE | \
-                              DMEM_RIGHT_DISPLAY | DMEM_RIGHT_COMPUTE)
-
-#define DMEM_OK              0
-#define DMEM_ERR_INVALID    -1
-#define DMEM_ERR_NOT_FOUND  -2
-#define DMEM_ERR_NO_RES      -3
-#define DMEM_ERR_DENIED     -4
-#define DMEM_ERR_STALE_GEN  -5
-#define DMEM_ERR_BUSY       -6
-#define DMEM_ERR_ALIGN      -7
 
 typedef struct delta_mem_import {
     int used;
@@ -79,6 +45,12 @@ typedef struct delta_mem {
     void *pixels;
     delta_mem_import_t imports[DMEM_MAX_IMPORTS];
     uint32_t import_count;
+    /* 10.1.2: поля системного реестра (заполняются service-клиентом). */
+    uint32_t placement;
+    uint32_t fb_id;
+    uint32_t refcount;
+    uint32_t share_rights;
+    uint64_t handle;
 } delta_mem_t;
 
 typedef struct delta_sync {
@@ -129,6 +101,9 @@ typedef struct delta_mem_manager {
     delta_sync_t syncs[DMEM_MAX_SYNC];
     delta_fence_slot_t fences[DMEM_MAX_FENCES];
     cmd_queue_t queue;
+    /* 10.1.2: service_backed=1 — таблица ниже является кэшем метаданных
+     * клиента, а источник правды — системный реестр в ядре. */
+    int service_backed;
 } delta_mem_manager_t;
 
 /* --- Инициализация/генерации ------------------------------------------ */
@@ -207,5 +182,38 @@ int dmem_os_import(delta_mem_manager_t *m, int32_t caller_pid,
 int dmem_os_release(delta_mem_manager_t *m, uint32_t mem_id,
                     int32_t caller_pid, int destroy_shm);
 uint32_t dmem_os_shm_id(const delta_mem_t *o);
+
+/* --- Системный реестр DeltaMemObject (TODO 10.1.2) -------------------- */
+
+/* Включить service-режим: операции dmem_* идут через SYS_DELTA_MEM,
+ * локальная таблица manager используется только как кэш метаданных. */
+int dmem_manager_init_service(delta_mem_manager_t *m);
+/* Создать объект с явным placement (SYSTEM/VRAM). */
+int dmem_create_ex(delta_mem_manager_t *m, int32_t owner_pid,
+                   uint32_t width, uint32_t height, uint32_t format,
+                   uint32_t domain_mask, uint32_t placement,
+                   delta_mem_t **out);
+/* Импорт существующего shm/fb в системный реестр (service-режим). */
+int dmem_import(delta_mem_manager_t *m, int32_t caller_pid, uint32_t shm_id,
+                uint32_t fb_id, uint32_t size, uint32_t width, uint32_t height,
+                uint32_t pitch, uint32_t format, uint32_t domain_mask,
+                delta_mem_t **out);
+/* Замапить/размапить backing объекта в текущем процессе. */
+int dmem_map(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid,
+             uint32_t rights, uint32_t domain_mask, uint32_t *virt_out);
+int dmem_unmap(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid,
+               uint32_t virt);
+/* Экспорт метаданных для md_buffer_t/wl_buffer/dmabuf (SYS_DELTA_MEM). */
+int dmem_svc_export(delta_mem_manager_t *m, uint32_t mem_id,
+                    uint32_t generation, int32_t caller_pid,
+                    delta_mem_call_t *out);
+int dmem_svc_stats(delta_mem_manager_t *m, int32_t caller_pid,
+                   delta_mem_call_t *out);
+/* Привязать KMS BO/FB к VRAM-объекту (владелец DRM lease — meteoritd). */
+int dmem_svc_bind_bo(delta_mem_manager_t *m, uint32_t mem_id,
+                     uint32_t generation, uint32_t fb_flags,
+                     delta_mem_call_t *out);
+/* Прямой syscall SYS_DELTA_MEM (реализуется в delta_mem_os.c). */
+int delta_mem_svc_syscall(delta_mem_call_t *call);
 
 #endif /* DELTA_DELTA_MEM_H */

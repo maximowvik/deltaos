@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "drivers/gpu/delta_fmt.h"
+#include "meteorit/memobj.h"
 
 /* meteoritd — системный композитор DeltaOS (этап 3 Meteorit).
  *
@@ -41,10 +43,11 @@
 #define MD_ERR_BUSY        -7
 #define MD_ERR_DENIED      -8
 
-/* Форматы пикселей буферов/экрана. */
-#define MD_FMT_RGB          0u  /* = DELTA_FMT_XRGB8888_LE: word 0x00RRGGBB, память B,G,R,X */
-#define MD_FMT_BGR          1u  /* = DELTA_FMT_XBGR8888_LE: word 0x00BBGGRR, память R,G,B,X */
-#define MD_FMT_ARGB         2u  /* = DELTA_FMT_ARGB8888_LE: word 0xAARRGGBB, память B,G,R,A */
+/* Legacy-имена форматов meteoritd (10.1.3): канонические значения —
+ * DELTA_FMT_* из drivers/gpu/delta_fmt.h; MC_FMT_* оставлены алиасами. */
+#define MD_FMT_RGB          DELTA_FMT_XRGB8888_LE
+#define MD_FMT_BGR          DELTA_FMT_XBGR8888_LE
+#define MD_FMT_ARGB         DELTA_FMT_ARGB8888_LE
 
 /* Типы ввода совпадают с MBUS_INPUT_*. */
 #define MD_INPUT_KEY        1u
@@ -381,6 +384,10 @@ typedef struct md_compositor {
     uint32_t new_pitch;
     uint32_t new_format;
     void *new_fb;
+    /* 9.5.4: курсор вынесен в DRM cursor plane, serial меняется при
+     * любом обновлении позиции/формы/видимости. */
+    int cursor_plane;
+    uint32_t cursor_serial;
 } md_compositor_t;
 
 void md_zero(void *dst, uint32_t n);
@@ -451,6 +458,9 @@ uint32_t md_surface_z(const md_compositor_t *c, uint32_t id);
 
 /* --- Буферы, коммиты, fence и backpressure ----------------------------- */
 
+/* 10.1.2: экспорт системного DeltaMemObject в внутренний md_buffer_t. */
+int md_buffer_from_mem(md_buffer_t *out, const delta_mem_call_t *info,
+                       void *pixels);
 int md_surface_attach_buffer(md_compositor_t *c, uint32_t id,
                              const md_buffer_t *buf);
 int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
@@ -495,6 +505,8 @@ void md_cursor_set_shape(md_compositor_t *c, uint32_t shape);
 void md_cursor_set_bitmap(md_compositor_t *c, const uint32_t *pixels,
                           uint32_t w, uint32_t h, int32_t hot_x, int32_t hot_y);
 void md_cursor_rect(const md_cursor_t *cur, md_rect_t *out);
+void md_set_cursor_plane(md_compositor_t *c, int enabled);
+void md_set_default_cursor_plane(int enabled);
 
 /* --- Композитинг и атомарный modeset ---------------------------------- */
 

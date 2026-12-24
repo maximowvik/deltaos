@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Headless QEMU test for the OpenGL-rendered interactive shell.
+"""Headless QEMU test for the TUI/GL-rendered interactive shell.
 
-Verifies that /system/bin/shell.elf draws the console through the DRM/OpenGL
-renderer from the kernel text snapshot:
-  * the status bar comes from the GL renderer and still has both labels;
-  * command output is rasterised as GL glyphs into the DRM framebuffer;
-  * the shell input cursor is drawn as the yellow underline;
+Verifies the active dtty/cmd session in the Meteorit WM window:
+  * the Win98 taskbar is present and has left/right content;
+  * command output is rasterised as glyphs inside the dtty window;
+  * the TUI input cursor is rendered as an inverted (bright) cell;
   * PageUp/PageDown scroll through history and return to the live view.
 
 Only the Python standard library is needed. Run: python3 tests/test_shell_gl_qemu.py
@@ -36,8 +35,17 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+# /etc/dtty.conf: 960x624 content, centered at (160,200); cell size 12x24.
+WIN_X = 160
+WIN_Y = 200
+WIN_W = 960
+WIN_H = 624
+CELL_W = 12
+CELL_H = 24
+
+
 def console_region(pixels):
-    return T.region(pixels, 0, 24, T.SCREEN_W, T.SCREEN_H)
+    return T.region(pixels, WIN_X, WIN_Y, WIN_X + WIN_W, WIN_Y + WIN_H)
 
 
 def run(directory):
@@ -74,49 +82,95 @@ def run(directory):
                 out = guest.type_command("help")
             check(b"Available commands" in out,
                   f"help output missing: {out!r}")
-            time.sleep(0.35 * SCALE)
-            base = guest.screenshot()
 
-            # Row 0 is drawn by the OpenGL shell from snapshot status cells.
-            T.verify_bar(base, "GL shell")
+            def settle_frame(previous=None, timeout=15.0):
+                until = time.monotonic() + timeout * SCALE
+                shot = guest.screenshot()
+                cur = console_region(shot)
+                stable = 0
+                while time.monotonic() < until:
+                    time.sleep(0.12 * SCALE)
+                    nshot = guest.screenshot()
+                    nxt = console_region(nshot)
+                    if nxt == cur and (previous is None or nxt != previous):
+                        stable += 1
+                        if stable >= 2:
+                            return nshot
+                    else:
+                        stable = 0
+                    cur = nxt
+                    shot = nshot
+                return shot
 
-            # Console rows must contain actual GL glyph pixels.
+            def wait_until_changed(old, timeout=15.0):
+                until = time.monotonic() + timeout * SCALE
+                cur = console_region(guest.screenshot())
+                while cur == old and time.monotonic() < until:
+                    time.sleep(0.12 * SCALE)
+                    cur = console_region(guest.screenshot())
+                if cur == old:
+                    return cur
+                stable = 0
+                while stable < 2 and time.monotonic() < until:
+                    time.sleep(0.12 * SCALE)
+                    nxt = console_region(guest.screenshot())
+                    if nxt == cur:
+                        stable += 1
+                    else:
+                        stable = 0
+                        cur = nxt
+                return cur
+
+            base = settle_frame()
+            T.verify_bar(base, "TUI shell")
+
+            # Text must be rendered inside the dtty window.
             console = console_region(base)
             ink = sum(1 for i in range(0, len(console), 3)
                       if console[i] + console[i + 1] + console[i + 2] > 250)
-            check(ink > 1500, f"GL shell console has too few glyph pixels: {ink}")
+            check(ink > 1500, f"TUI shell window has too few glyph pixels: {ink}")
 
-            # The shell cursor is the yellow underline drawn by shgl_render.
-            yellow = 0
-            for y in range(24, T.SCREEN_H):
-                for x in range(0, T.SCREEN_W, 2):
-                    off = (y * T.SCREEN_W + x) * 3
-                    r, g, b = base[off], base[off + 1], base[off + 2]
-                    if r > 200 and g > 200 and b < 170:
-                        yellow += 1
-            check(yellow > 8, f"GL shell cursor underline not visible: {yellow}")
+            # The TUI cursor is the inverted (bright) cell on the prompt row.
+            row_y = WIN_Y + (WIN_H // CELL_H - 1) * CELL_H
+            cursor_cells = []
+            for col in range(WIN_W // CELL_W):
+                x0 = WIN_X + col * CELL_W
+                bright = 0
+                for y in range(row_y, row_y + CELL_H):
+                    for x in range(x0, x0 + CELL_W):
+                        off = (y * T.SCREEN_W + x) * 3
+                        r, g, b = base[off], base[off + 1], base[off + 2]
+                        if r > 230 and g > 230 and b > 230:
+                            bright += 1
+                if bright > 180:
+                    cursor_cells.append(col)
+            check(len(cursor_cells) >= 1,
+                  f"TUI input cursor cell not visible: {cursor_cells}")
 
-            # PageUp scrolls the GL-rendered history; PageDown returns to the
-            # live console view exactly. На 1280x1024 полная перерисовка под
-            # TCG занимает заметное время, поэтому ждём завершения анимации.
+            # PageUp scrolls the window history; PageDown returns to the live
+            # view exactly (TCG rendering lags serial, so wait for a settled
+            # frame on both transitions).
             guest.key("pgup")
-            until = time.monotonic() + 10.0 * SCALE
-            up = console_region(guest.screenshot())
-            while up == console and time.monotonic() < until:
-                time.sleep(0.1 * SCALE)
-                up = console_region(guest.screenshot())
-            check(up != console, "PageUp did not scroll the GL shell view")
+            up = wait_until_changed(console)
+            check(up != console, "PageUp did not scroll the TUI shell view")
 
             guest.key("pgdn")
-            until = time.monotonic() + 10.0 * SCALE
+            until = time.monotonic() + 15.0 * SCALE
+            stable = 0
             back = console_region(guest.screenshot())
-            while back != console and time.monotonic() < until:
-                time.sleep(0.1 * SCALE)
+            while time.monotonic() < until:
+                if back == console:
+                    stable += 1
+                    if stable >= 2:
+                        break
+                else:
+                    stable = 0
+                time.sleep(0.12 * SCALE)
                 back = console_region(guest.screenshot())
             check(back == console,
-                  "PageDown did not restore the GL shell live view")
+                  "PageDown did not restore the TUI shell live view")
 
-            print("PASS: OpenGL-rendered shell text, cursor and scrollback")
+            print("PASS: TUI-rendered shell text, cursor and scrollback")
         finally:
             if qmp is not None:
                 qmp.close()

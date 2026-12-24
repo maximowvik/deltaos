@@ -156,8 +156,16 @@ freestanding ОС без libc/POSIX/pthread/dlopen и без LLVM, тогда к
 - События привязаны к окну: `meteorit_window_poll_event(win, &ev)` и
   `meteorit_window_wait_frame(win, timeout_ms, &ev)`; `meteorit_display_poll_event`
   и старый `meteorit_poll_event` оставлены для одного окна/совместимости.
-- Буферы окон создаются через `DeltaMemObject` (`dmem_os_create`), но при
-  передаче в `meteoritd` пока используется переходный `mem_id`/shm-id.
+- Буферы окон создаются через системный реестр `DeltaMemObject`
+  (`SYS_DELTA_MEM`, `dmem_manager_init_service`/`dmem_os_create`);
+  `meteoritd` получает глобальный `mem_id`/handle и маппит backing через
+  реестр (`dmem_svc_export` → `md_buffer_from_mem`).
 - Публичные ошибки: `METEORIT_ERR_STALE_GEN/TIMEOUT/DENIED/INVALID/BUSY/NO_RES/BUS/SERVER`.
 - TUI: `meteorit_tui_put_utf8`, UTF-8/кириллица, per-window события, resize
   без пересоздания окна. `glcube` рисует в поверхность окна напрямую.
+
+### Форматы пикселей (10.1.3)
+
+Канонические форматы и правила конверсии/альфы — в
+`drivers/gpu/delta_fmt.h`; `DMEM_FMT_RGB/BGR/ARGB` и `MD_FMT_RGB/BGR/ARGB`
+оставлены совместимыми алиасами `DELTA_FMT_*`.

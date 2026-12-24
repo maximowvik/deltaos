@@ -1021,6 +1021,17 @@ static int buffer_obj_res(wl_server_t *s, int slot, uint32_t buf_obj,
     return 0;
 }
 
+int wl_buffer_export_mem(wl_buffer_res_t *buf, uint32_t mem_id,
+                         uint32_t mem_generation, uint64_t mem_handle)
+{
+    if (!buf || !buf->used || mem_id == 0u)
+        return -1;
+    buf->mem_id = mem_id;
+    buf->mem_generation = mem_generation;
+    buf->mem_handle = mem_handle;
+    return 0;
+}
+
 static void surface_commit(wl_server_t *s, int slot, wl_surface_res_t *surf)
 {
     int changed = 0;

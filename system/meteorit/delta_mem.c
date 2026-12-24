@@ -2,6 +2,15 @@
 
 #include "delta_mem.h"
 
+#ifdef DELTA_MEM_HOST_TEST
+int delta_mem_svc_syscall(delta_mem_call_t *call)
+{
+    if (call)
+        call->status = (uint32_t)DMEM_ERR_UNSUPPORTED;
+    return DMEM_ERR_UNSUPPORTED;
+}
+#endif
+
 static void dmem_zero(void *dst, uint32_t n)
 {
     uint8_t *p = (uint8_t *)dst;
@@ -32,6 +41,82 @@ uint32_t dmem_size_for(uint32_t width, uint32_t height, uint32_t pitch)
     return pitch * height;
 }
 
+static void dmem_svc_init_call(delta_mem_call_t *c, uint32_t op,
+                               uint32_t mem_id, uint32_t generation)
+{
+    dmem_zero(c, (uint32_t)sizeof(*c));
+    c->version = DMEM_SYSCALL_VERSION;
+    c->size = (uint32_t)sizeof(*c);
+    c->op = op;
+    c->mem_id = mem_id;
+    c->generation = generation;
+}
+
+static int dmem_svc_run(delta_mem_call_t *c)
+{
+    int rc;
+    if (!c)
+        return DMEM_ERR_INVALID;
+    c->version = DMEM_SYSCALL_VERSION;
+    c->size = (uint32_t)sizeof(*c);
+    rc = delta_mem_svc_syscall(c);
+    if (c->status != 0u)
+        return (int)c->status;
+    return rc;
+}
+
+static delta_mem_t *dmem_cache_find(delta_mem_manager_t *m, uint32_t mem_id)
+{
+    uint32_t i;
+    if (!m || !mem_id)
+        return 0;
+    for (i = 0u; i < DMEM_MAX_OBJECTS; i++)
+        if (m->objects[i].used && m->objects[i].mem_id == mem_id)
+            return &m->objects[i];
+    return 0;
+}
+
+static delta_mem_t *dmem_cache_slot(delta_mem_manager_t *m)
+{
+    uint32_t i;
+    if (!m)
+        return 0;
+    for (i = 0u; i < DMEM_MAX_OBJECTS; i++)
+        if (!m->objects[i].used)
+            return &m->objects[i];
+    return 0;
+}
+
+static void dmem_cache_fill(delta_mem_t *o, const delta_mem_call_t *c,
+                            int keep_pixels)
+{
+    void *pix = (o && keep_pixels) ? o->pixels : 0;
+    if (!o || !c)
+        return;
+    dmem_zero(o, (uint32_t)sizeof(*o));
+    o->used = 1;
+    o->mem_id = c->mem_id;
+    o->generation = c->generation;
+    o->handle = c->handle ? c->handle : DMEM_HANDLE(c->generation, c->mem_id);
+    o->owner_pid = (int32_t)c->owner_pid;
+    o->width = c->width;
+    o->height = c->height;
+    o->pitch = c->pitch;
+    o->size = c->size_bytes;
+    o->format = c->format;
+    o->domain_mask = c->domain_mask;
+    o->flags = c->flags;
+    o->map_count = c->map_count;
+    o->fence_id = c->fence_id;
+    o->shm_id = c->shm_id;
+    o->shm_pages = c->pages;
+    o->placement = c->placement;
+    o->fb_id = c->fb_id;
+    o->refcount = c->refcount;
+    o->share_rights = c->share_rights;
+    o->pixels = pix;
+}
+
 void dmem_manager_init(delta_mem_manager_t *m)
 {
     if (!m)
@@ -44,6 +129,16 @@ void dmem_manager_init(delta_mem_manager_t *m)
     cmdq_init(&m->queue);
 }
 
+int dmem_manager_init_service(delta_mem_manager_t *m)
+{
+    if (!m)
+        return DMEM_ERR_INVALID;
+    dmem_zero(m, (uint32_t)sizeof(*m));
+    m->service_backed = 1;
+    m->generation = 1u;
+    return DMEM_OK;
+}
+
 uint32_t dmem_generation(const delta_mem_manager_t *m)
 {
     return m ? m->generation : 0u;
@@ -54,6 +149,14 @@ uint32_t dmem_owner_bytes(const delta_mem_manager_t *m, int32_t pid)
     uint32_t i, total = 0u;
     if (!m || pid <= 0)
         return 0u;
+    if (m->service_backed) {
+        delta_mem_call_t c;
+        dmem_svc_init_call(&c, DMEM_OP_STATS, 0u, 0u);
+        c.owner_pid = (uint32_t)pid;
+        if (dmem_svc_run(&c) == DMEM_OK)
+            return c.owner_bytes;
+        return 0u;
+    }
     for (i = 0; i < DMEM_MAX_OBJECTS; i++) {
         const delta_mem_t *o = &m->objects[i];
         if (o->used && o->owner_pid == pid) {
@@ -109,7 +212,7 @@ static int dmem_stale(const delta_mem_manager_t *m, const delta_mem_t *o)
     return o->generation != m->generation;
 }
 
-int dmem_create(delta_mem_manager_t *m, int32_t owner_pid,
+static int dmem_create_local(delta_mem_manager_t *m, int32_t owner_pid,
                 uint32_t width, uint32_t height, uint32_t format,
                 uint32_t domain_mask, void *pixels, delta_mem_t **out)
 {
@@ -149,19 +252,86 @@ int dmem_create(delta_mem_manager_t *m, int32_t owner_pid,
     o->size = dmem_size_for(width, height, o->pitch);
     o->domain_mask = domain_mask;
     o->generation = m->generation;
-    o->flags = DMEM_F_SHARED | DMEM_F_DISPLAY | DMEM_F_COMPUTE;
+    o->flags = DMEM_F_SHARED | DMEM_F_DISPLAY | DMEM_F_COMPUTE | DMEM_F_SHM;
     o->pixels = pixels;
     o->map_count = 0;
     o->fence_id = 0u;
     o->pending_ops = 0u;
+    o->placement = DMEM_PLACE_SYSTEM;
+    o->fb_id = 0u;
+    o->refcount = 1u;
+    o->share_rights = DMEM_RIGHT_ALL;
     if (out)
         *out = o;
     return DMEM_OK;
 }
 
+int dmem_create_ex(delta_mem_manager_t *m, int32_t owner_pid,
+                   uint32_t width, uint32_t height, uint32_t format,
+                   uint32_t domain_mask, uint32_t placement,
+                   delta_mem_t **out)
+{
+    if (!m || !out || owner_pid <= 0)
+        return DMEM_ERR_INVALID;
+    if (m->service_backed) {
+        delta_mem_call_t c;
+        delta_mem_t *o;
+        int rc;
+        dmem_svc_init_call(&c, DMEM_OP_CREATE, 0u, 0u);
+        c.width = width;
+        c.height = height;
+        c.format = format;
+        c.domain_mask = domain_mask;
+        c.placement = placement;
+        c.share_rights = DMEM_RIGHT_ALL;
+        rc = dmem_svc_run(&c);
+        if (rc != DMEM_OK)
+            return rc;
+        o = dmem_cache_slot(m);
+        if (!o) {
+            delta_mem_call_t d;
+            dmem_svc_init_call(&d, DMEM_OP_DESTROY, c.mem_id, c.generation);
+            (void)dmem_svc_run(&d);
+            return DMEM_ERR_NO_RES;
+        }
+        dmem_cache_fill(o, &c, 0);
+        *out = o;
+        return DMEM_OK;
+    }
+    if (placement == DMEM_PLACE_VRAM)
+        return DMEM_ERR_UNSUPPORTED;
+    return dmem_create_local(m, owner_pid, width, height, format, domain_mask,
+                             0, out);
+}
+
+int dmem_create(delta_mem_manager_t *m, int32_t owner_pid,
+                uint32_t width, uint32_t height, uint32_t format,
+                uint32_t domain_mask, void *pixels, delta_mem_t **out)
+{
+    if (m && m->service_backed)
+        return dmem_create_ex(m, owner_pid, width, height, format, domain_mask,
+                              DMEM_PLACE_SYSTEM, out);
+    return dmem_create_local(m, owner_pid, width, height, format, domain_mask,
+                             pixels, out);
+}
+
 int dmem_destroy(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid)
 {
-    delta_mem_t *o = dmem_find(m, mem_id);
+    delta_mem_t *o;
+    if (m && m->service_backed) {
+        delta_mem_call_t c;
+        int rc;
+        (void)caller_pid;
+        dmem_svc_init_call(&c, DMEM_OP_DESTROY, mem_id, 0u);
+        rc = dmem_svc_run(&c);
+        if (rc == DMEM_OK) {
+            o = dmem_cache_find(m, mem_id);
+            if (o)
+                dmem_zero(o, (uint32_t)sizeof(*o));
+        }
+        return rc;
+    }
+    o = dmem_find(m, mem_id);
     uint32_t i;
     if (!o)
         return DMEM_ERR_NOT_FOUND;
@@ -180,7 +350,23 @@ int dmem_destroy(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid)
 int dmem_attach(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid,
                 uint32_t domain_mask)
 {
-    delta_mem_t *o = dmem_find(m, mem_id);
+    delta_mem_t *o;
+    if (m && m->service_backed) {
+        delta_mem_call_t c;
+        int rc;
+        (void)caller_pid;
+        dmem_svc_init_call(&c, DMEM_OP_ATTACH, mem_id, 0u);
+        c.rights = DMEM_RIGHT_ALL;
+        c.domain_mask = domain_mask;
+        rc = dmem_svc_run(&c);
+        if (rc == DMEM_OK) {
+            o = dmem_cache_find(m, mem_id);
+            if (o)
+                dmem_cache_fill(o, &c, 1);
+        }
+        return rc;
+    }
+    o = dmem_find(m, mem_id);
     uint32_t i;
     if (!o)
         return DMEM_ERR_NOT_FOUND;
@@ -216,7 +402,23 @@ int dmem_attach(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid,
 
 int dmem_detach(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid)
 {
-    delta_mem_t *o = dmem_find(m, mem_id);
+    delta_mem_t *o;
+    if (m && m->service_backed) {
+        delta_mem_call_t c;
+        int rc;
+        (void)caller_pid;
+        dmem_svc_init_call(&c, DMEM_OP_DETACH, mem_id, 0u);
+        rc = dmem_svc_run(&c);
+        if (rc == DMEM_OK) {
+            o = dmem_cache_find(m, mem_id);
+            if (o) {
+                o->pixels = 0;
+                dmem_cache_fill(o, &c, 0);
+            }
+        }
+        return rc;
+    }
+    o = dmem_find(m, mem_id);
     uint32_t i;
     if (!o)
         return DMEM_ERR_NOT_FOUND;
@@ -243,7 +445,15 @@ int dmem_detach(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid)
 int dmem_check(const delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid,
                uint32_t domain)
 {
-    const delta_mem_t *o = dmem_find_const(m, mem_id);
+    const delta_mem_t *o;
+    if (m && m->service_backed) {
+        delta_mem_call_t c;
+        dmem_svc_init_call(&c, DMEM_OP_CHECK, mem_id, 0u);
+        c.owner_pid = (uint32_t)caller_pid;
+        c.domain_mask = domain;
+        return dmem_svc_run(&c);
+    }
+    o = dmem_find_const(m, mem_id);
     uint32_t i;
     if (!o)
         return DMEM_ERR_NOT_FOUND;
@@ -263,7 +473,29 @@ int dmem_check(const delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid
 
 int dmem_get(const delta_mem_manager_t *m, uint32_t mem_id, delta_mem_t *out)
 {
-    const delta_mem_t *o = dmem_find_const(m, mem_id);
+    const delta_mem_t *o;
+    if (m && m->service_backed) {
+        delta_mem_call_t c;
+        delta_mem_t *cache = 0;
+        int rc;
+        dmem_svc_init_call(&c, DMEM_OP_INFO, mem_id, 0u);
+        rc = dmem_svc_run(&c);
+        if (rc != DMEM_OK)
+            return rc;
+        cache = dmem_cache_find((delta_mem_manager_t *)m, mem_id);
+        if (!cache)
+            cache = dmem_cache_slot((delta_mem_manager_t *)m);
+        if (cache) {
+            dmem_cache_fill(cache, &c, cache->used && cache->mem_id == mem_id);
+            if (out)
+                *out = *cache;
+        } else if (out) {
+            dmem_zero(out, (uint32_t)sizeof(*out));
+            dmem_cache_fill(out, &c, 0);
+        }
+        return DMEM_OK;
+    }
+    o = dmem_find_const(m, mem_id);
     if (!o)
         return DMEM_ERR_NOT_FOUND;
     if (dmem_stale(m, o))
@@ -276,7 +508,22 @@ int dmem_get(const delta_mem_manager_t *m, uint32_t mem_id, delta_mem_t *out)
 int dmem_set_format(delta_mem_manager_t *m, uint32_t mem_id, uint32_t format,
                     uint32_t pitch)
 {
-    delta_mem_t *o = dmem_find(m, mem_id);
+    delta_mem_t *o;
+    if (m && m->service_backed) {
+        delta_mem_call_t c;
+        int rc;
+        dmem_svc_init_call(&c, DMEM_OP_SET_FORMAT, mem_id, 0u);
+        c.format = format;
+        c.pitch = pitch;
+        rc = dmem_svc_run(&c);
+        if (rc == DMEM_OK) {
+            o = dmem_cache_find(m, mem_id);
+            if (o)
+                dmem_cache_fill(o, &c, 1);
+        }
+        return rc;
+    }
+    o = dmem_find(m, mem_id);
     if (!o)
         return DMEM_ERR_NOT_FOUND;
     if (dmem_stale(m, o))
@@ -299,6 +546,17 @@ int dmem_process_exit(delta_mem_manager_t *m, int32_t pid)
     int removed = 0;
     if (!m || pid <= 0)
         return 0;
+    if (m->service_backed) {
+        for (i = 0u; i < DMEM_MAX_OBJECTS; i++) {
+            if (!m->objects[i].used)
+                continue;
+            if (m->objects[i].owner_pid == pid) {
+                dmem_zero(&m->objects[i], (uint32_t)sizeof(m->objects[i]));
+                removed++;
+            }
+        }
+        return removed;
+    }
     for (i = 0; i < DMEM_MAX_OBJECTS; i++) {
         delta_mem_t *o = &m->objects[i];
         if (!o->used)
@@ -584,4 +842,162 @@ int cmdq_submit(delta_mem_manager_t *m, uint32_t op, uint32_t mem_id,
     cmd.arg1 = a1;
     cmd.arg2 = a2;
     return cmdq_push(&m->queue, &cmd);
+}
+
+
+/* --- Service-режим (TODO 10.1.2) -------------------------------------- */
+
+int dmem_map(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid,
+             uint32_t rights, uint32_t domain_mask, uint32_t *virt_out)
+{
+    if (!m || !virt_out)
+        return DMEM_ERR_INVALID;
+    if (m->service_backed) {
+        delta_mem_call_t c;
+        delta_mem_t *o;
+        int rc;
+        (void)caller_pid;
+        dmem_svc_init_call(&c, DMEM_OP_MAP, mem_id, 0u);
+        c.rights = rights;
+        c.domain_mask = domain_mask;
+        rc = dmem_svc_run(&c);
+        if (rc != DMEM_OK)
+            return rc;
+        *virt_out = c.map_virt;
+        o = dmem_cache_find(m, mem_id);
+        if (!o)
+            o = dmem_cache_slot(m);
+        if (o) {
+            dmem_cache_fill(o, &c, 1);
+            o->pixels = (void *)(uintptr_t)c.map_virt;
+        }
+        return DMEM_OK;
+    }
+    {
+        delta_mem_t *o = dmem_find(m, mem_id);
+        if (!o)
+            return DMEM_ERR_NOT_FOUND;
+        if (!o->pixels)
+            return DMEM_ERR_UNSUPPORTED;
+        *virt_out = (uint32_t)(uintptr_t)o->pixels;
+        o->map_count++;
+        return DMEM_OK;
+    }
+}
+
+int dmem_unmap(delta_mem_manager_t *m, uint32_t mem_id, int32_t caller_pid,
+               uint32_t virt)
+{
+    if (!m)
+        return DMEM_ERR_INVALID;
+    if (m->service_backed) {
+        delta_mem_call_t c;
+        delta_mem_t *o;
+        int rc;
+        (void)caller_pid;
+        dmem_svc_init_call(&c, DMEM_OP_UNMAP, mem_id, 0u);
+        c.map_virt = virt;
+        rc = dmem_svc_run(&c);
+        if (rc == DMEM_OK) {
+            o = dmem_cache_find(m, mem_id);
+            if (o) {
+                if ((uint32_t)(uintptr_t)o->pixels == virt)
+                    o->pixels = 0;
+                dmem_cache_fill(o, &c, 0);
+            }
+        }
+        return rc;
+    }
+    {
+        delta_mem_t *o = dmem_find(m, mem_id);
+        if (!o)
+            return DMEM_ERR_NOT_FOUND;
+        if (virt && (uint32_t)(uintptr_t)o->pixels == virt)
+            o->pixels = 0;
+        if (o->map_count > 0u)
+            o->map_count--;
+        return DMEM_OK;
+    }
+}
+
+int dmem_import(delta_mem_manager_t *m, int32_t caller_pid, uint32_t shm_id,
+                uint32_t fb_id, uint32_t size, uint32_t width, uint32_t height,
+                uint32_t pitch, uint32_t format, uint32_t domain_mask,
+                delta_mem_t **out)
+{
+    if (!m || !out || caller_pid <= 0)
+        return DMEM_ERR_INVALID;
+    if (!m->service_backed)
+        return DMEM_ERR_UNSUPPORTED;
+    {
+        delta_mem_call_t c;
+        delta_mem_t *o;
+        int rc;
+        dmem_svc_init_call(&c, DMEM_OP_IMPORT, 0u, 0u);
+        c.shm_id = shm_id;
+        c.fb_id = fb_id;
+        c.size_bytes = size;
+        c.width = width;
+        c.height = height;
+        c.pitch = pitch;
+        c.format = format;
+        c.domain_mask = domain_mask;
+        c.rights = DMEM_RIGHT_ALL;
+        c.share_rights = DMEM_RIGHT_ALL;
+        rc = dmem_svc_run(&c);
+        if (rc != DMEM_OK)
+            return rc;
+        o = dmem_cache_slot(m);
+        if (!o)
+            return DMEM_ERR_NO_RES;
+        dmem_cache_fill(o, &c, 0);
+        *out = o;
+        return DMEM_OK;
+    }
+}
+
+int dmem_svc_export(delta_mem_manager_t *m, uint32_t mem_id,
+                    uint32_t generation, int32_t caller_pid,
+                    delta_mem_call_t *out)
+{
+    if (!m || !out)
+        return DMEM_ERR_INVALID;
+    if (!m->service_backed)
+        return DMEM_ERR_UNSUPPORTED;
+    (void)caller_pid;
+    dmem_svc_init_call(out, DMEM_OP_EXPORT, mem_id, generation);
+    return dmem_svc_run(out);
+}
+
+int dmem_svc_stats(delta_mem_manager_t *m, int32_t caller_pid,
+                   delta_mem_call_t *out)
+{
+    if (!m || !out)
+        return DMEM_ERR_INVALID;
+    if (!m->service_backed)
+        return DMEM_ERR_UNSUPPORTED;
+    dmem_svc_init_call(out, DMEM_OP_STATS, 0u, 0u);
+    out->owner_pid = (uint32_t)caller_pid;
+    return dmem_svc_run(out);
+}
+
+int dmem_svc_bind_bo(delta_mem_manager_t *m, uint32_t mem_id,
+                     uint32_t generation, uint32_t fb_flags,
+                     delta_mem_call_t *out)
+{
+    if (!m || !out)
+        return DMEM_ERR_INVALID;
+    if (!m->service_backed)
+        return DMEM_ERR_UNSUPPORTED;
+    dmem_svc_init_call(out, DMEM_OP_BIND_BO, mem_id, generation);
+    out->flags = fb_flags;
+    {
+        int rc = dmem_svc_run(out);
+        if (rc == DMEM_OK) {
+            delta_mem_t *o = dmem_cache_find(m, mem_id);
+            if (o)
+                dmem_cache_fill(o, out, 1);
+        }
+        return rc;
+    }
 }

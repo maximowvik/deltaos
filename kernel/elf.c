@@ -15,6 +15,7 @@
 #include "physmem.h"
 #include "process.h"
 #include "sched.h"
+#include "printk.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -56,9 +57,9 @@ const char *elf_get_prog_args(void)
 
 void elf_reserve_memory(void)
 {
-    /* Keep kernel frames out of the user VA window (0x400000..0x1FFFFFF) so
+    /* Keep kernel frames out of the user VA window (0x400000..ELF_VA_END) so
      * identity accesses to physical frames never alias user virtual pages. */
-    physmem_reserve(0x400000u, 0x2000000u);
+    physmem_reserve((uint64_t)ELF_PROG_BASE, (uint64_t)ELF_VA_END);
     physmem_reserve((uint64_t)(uintptr_t)ELF_FILE_BUF,
                     (uint64_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
     /* Временные загрузочные таблицы, GDT и переходник (boot/longmode.asm,
@@ -106,6 +107,8 @@ static void elf_error(const char *what, const char *path)
     print_string(": ", VGA_LIGHTRED, COLOR_DEFAULT);
     print_string(path, VGA_LIGHTRED, COLOR_DEFAULT);
     print_string("\n", VGA_LIGHTRED, COLOR_DEFAULT);
+    klog_print(KLOG_WARNING, "[elf] %s: %s\n",
+               what ? what : "error", path ? path : "?");
 }
 
 static int elf_ensure_segment_pages(vm_space_t *space, uint64_t start,
@@ -264,6 +267,8 @@ int elf_load_into_space(const char *path, vm_space_t *space,
     if (!path || !*path || !space || !entry_out)
         return -1;
     if (elf_buf_acquire() != 0) {
+        klog_print(KLOG_WARNING, "[elf] scratch buffer busy pid=%d path=%s\n",
+                   proc_current_pid(), path ? path : "?");
         elf_error("scratch buffer busy", path);
         return -1;
     }

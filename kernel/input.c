@@ -26,6 +26,7 @@ typedef struct input_device {
     uint8_t have_last;
     uint8_t mods_state;
     uint8_t reserved2[2];
+    uint32_t dropped;
 } input_device_t;
 
 static input_device_t g_input_devs[INPUT_MAX_DEVICES];
@@ -86,8 +87,12 @@ static void in_push(input_device_t *d, uint32_t type, uint32_t code,
 {
     struct sys_input_event *e;
 
-    if (!d || !d->used || d->count >= INPUT_QUEUE_SIZE)
+    if (!d || !d->used)
         return;
+    if (d->count >= INPUT_QUEUE_SIZE) {
+        d->dropped++;
+        return;
+    }
     e = &d->ring[d->tail];
     e->time_ms = timer_get_ticks();
     e->type = type;
@@ -250,7 +255,7 @@ static void in_poll_keyboard(input_device_t *d)
     int key;
     unsigned guard = 0;
 
-    while (guard++ < 64u && (key = keyboard_poll_key()) != 0) {
+    while (guard++ < 128u && (key = keyboard_poll_key()) != 0) {
         uint32_t code;
 
         in_sync_mods(d, keyboard_key_mods());
@@ -345,6 +350,7 @@ int input_device_info(unsigned index, struct sys_input_dev_info *out)
     out->seat = d->seat;
     out->capabilities = d->caps;
     out->event_count = d->count;
+    out->dropped_events = d->dropped;
     in_copy(out->name, sizeof(out->name), d->name);
     in_copy(out->path, sizeof(out->path), d->path);
     return 1;
@@ -379,8 +385,10 @@ int input_inject(unsigned index, uint32_t type, uint32_t code, int32_t value)
     d = &g_input_devs[index];
     if (d->source != 0u)
         return -1; /* hardware devices are read-only */
-    if (d->count >= INPUT_QUEUE_SIZE)
+    if (d->count >= INPUT_QUEUE_SIZE) {
+        d->dropped++;
         return -1;
+    }
     in_push(d, type, code, value);
     return 0;
 }

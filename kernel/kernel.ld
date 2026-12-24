@@ -49,13 +49,13 @@ SECTIONS
         _stack_guard_start = .;
         . = . + 0x1000; /* 4 KiB guard-страница */
 
-        /* Ядерный стек: 28 KiB. entry.asm ставит ESP = _stack_end
+        /* Ядерный стек: 20 KiB. entry.asm ставит ESP = _stack_end
          * (верх стека; стек растёт вниз от этой точки к _stack_start).
-         * Размер уменьшен с 40 KiB из-за роста .text/.bss (syscall
-         * мониторинга btop и статистика дисков); 28 KiB всё ещё с
-         * большим запасом покрывают вложенность syscall/IRQ. */
+         * Размер уменьшен с 40 -> 24 -> 20 KiB из-за роста .text/.bss
+         * (btop, DRM/ABI 10.1.1, системный реестр DeltaMemObject 10.1.2);
+         * 20 KiB покрывают вложенность syscall/IRQ. */
         _stack_start = .;
-        . = . + 0x7000; /* 28 KiB стека */
+        . = . + 0x5000; /* 20 KiB стека */
         _stack_end = .;
     } :data
 

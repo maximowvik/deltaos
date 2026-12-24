@@ -1,6 +1,7 @@
 #include "driver_entry.h"
 #include "gpu/gpu_driver.h"
 #include "gpu/gpu_vbe.h"
+#include "gpu/gpu_plane.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 
@@ -17,16 +18,47 @@
 #define QEMU_VGA_MIN_HEIGHT        200u
 #define QEMU_VGA_DEFAULT_VRAM      (16u * 1024u * 1024u)
 
-static const gpu_driver_ops_t g_qemu_vga_ops = GPU_VBE_OPS_INITIALIZER;
+static uint8_t *g_fb_map;
+static uint32_t g_fb_width;
+static uint32_t g_fb_height;
+static uint32_t g_fb_pitch;
+static gpu_sw_cursor_t g_sw_cursor;
+static gpu_vblank_pacer_t g_vblank;
 
-static const gpu_driver_desc_t g_qemu_vga_gpu_desc = {
+static int qemu_vga_ops_fill(uint32_t x, uint32_t y, uint32_t w,
+                             uint32_t h, uint32_t argb);
+static int qemu_vga_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
+                             uint32_t dy, uint32_t w, uint32_t h);
+static int qemu_vga_ops_blit_locked(uint32_t dx, uint32_t dy,
+                                    const uint32_t *src, uint32_t w,
+                                    uint32_t h);
+static int qemu_vga_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
+                                   uint32_t h, const uint32_t *argb);
+static int qemu_vga_ops_vblank_wait(uint32_t timeout_ms);
+
+static const gpu_driver_ops_t g_qemu_vga_ops = {
+    GPU_DRIVER_OPS_ABI_VERSION,
+    gpu_vbe_ops_modeset,
+    gpu_vbe_ops_flip,
+    gpu_vbe_ops_fb_create,
+    gpu_vbe_ops_fb_destroy,
+    gpu_vbe_ops_event_poll,
+    qemu_vga_ops_fill,
+    qemu_vga_ops_copy,
+    0,
+    qemu_vga_ops_blit_locked,
+    qemu_vga_ops_cursor_set,
+    qemu_vga_ops_vblank_wait
+};
+
+static gpu_driver_desc_t g_qemu_vga_gpu_desc = {
     GPU_DRIVER_ABI_VERSION, "qemu-vga", "1.0.0", "drm_kms",
     QEMU_VGA_VENDOR, QEMU_VGA_DEVICE,
     QEMU_VGA_MAX_WIDTH, QEMU_VGA_MAX_HEIGHT,
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
     GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
     GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_MMIO |
-    GPU_DRIVER_CAP_VBE,
+    GPU_DRIVER_CAP_VBE | GPU_DRIVER_CAP_VBLANK,
     &g_qemu_vga_ops
 };
 
@@ -94,6 +126,72 @@ static uint32_t qemu_vga_bpp_bytes(uint32_t bpp)
     return bpp == 8u ? 1u : (bpp == 16u ? 2u : (bpp == 24u ? 3u : 4u));
 }
 
+static int qemu_vga_ops_fill(uint32_t x, uint32_t y, uint32_t w,
+                             uint32_t h, uint32_t argb)
+{
+    if (!g_fb_map)
+        return -1;
+    return gpu_plane_fill(g_fb_map, g_fb_width, g_fb_height, g_fb_pitch,
+                          GPU_PLANE_FMT_BGR, (int32_t)x, (int32_t)y,
+                          w, h, argb);
+}
+
+static int qemu_vga_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
+                             uint32_t dy, uint32_t w, uint32_t h)
+{
+    if (!g_fb_map)
+        return -1;
+    return gpu_plane_copy(g_fb_map, g_fb_width, g_fb_height, g_fb_pitch,
+                          GPU_PLANE_FMT_BGR, sx, sy, dx, dy, w, h);
+}
+
+static int qemu_vga_ops_blit_locked(uint32_t dx, uint32_t dy,
+                                    const uint32_t *src, uint32_t w,
+                                    uint32_t h)
+{
+    if (!g_fb_map)
+        return -1;
+    return gpu_plane_blit(g_fb_map, g_fb_width, g_fb_height, g_fb_pitch,
+                          GPU_PLANE_FMT_BGR, dx, dy, src, w, h);
+}
+
+static int qemu_vga_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
+                                   uint32_t h, const uint32_t *argb)
+{
+    if (!g_fb_map)
+        return -1;
+    if (!argb || w == 0u || h == 0u) {
+        (void)gpu_sw_cursor_restore(g_fb_map, g_fb_width, g_fb_height,
+                                    g_fb_pitch, &g_sw_cursor);
+        return 0;
+    }
+    return gpu_sw_cursor_update(g_fb_map, g_fb_width, g_fb_height,
+                                g_fb_pitch, GPU_PLANE_FMT_BGR,
+                                &g_sw_cursor, (int32_t)x, (int32_t)y,
+                                w, h, 0, 0, argb);
+}
+
+static int qemu_vga_ops_vblank_wait(uint32_t timeout_ms)
+{
+    uint32_t now, deadline, start, limit;
+
+    now = delta_uptime_ms();
+    deadline = gpu_vblank_next_ms(&g_vblank, now);
+    if (deadline == now) {
+        gpu_vblank_mark(&g_vblank, now ? now : 1u);
+        return 0;
+    }
+    limit = timeout_ms ? timeout_ms : 1000u;
+    start = now;
+    while ((int32_t)(delta_uptime_ms() - deadline) < 0) {
+        if ((uint32_t)(delta_uptime_ms() - start) >= limit)
+            return -1;
+        delta_sleep(1u);
+    }
+    gpu_vblank_mark(&g_vblank, delta_uptime_ms());
+    return 0;
+}
+
 static int qemu_vga_program_mode(uint32_t width, uint32_t height,
                                  uint32_t vram_bytes, uint32_t *out_w,
                                  uint32_t *out_h, uint32_t *out_bpp,
@@ -140,6 +238,12 @@ static int qemu_vga_init(unsigned arg)
     char *p;
 
     (void)arg;
+    g_fb_map = 0;
+    g_fb_width = 0;
+    g_fb_height = 0;
+    g_fb_pitch = 0;
+    gpu_sw_cursor_reset(&g_sw_cursor);
+    gpu_vblank_init(&g_vblank, GPU_PLANE_REFRESH_DEFAULT_HZ);
     if (!gpu_driver_desc_valid(&g_qemu_vga_gpu_desc) ||
         !gpu_driver_ops_valid(&g_qemu_vga_ops))
         return 1;
@@ -215,6 +319,12 @@ static int qemu_vga_init(unsigned arg)
         void *fb = delta_drv_mmio_map(fb_phys, (unsigned)fb_size);
         if (fb) {
             mapped = 1;
+            g_fb_map = (uint8_t *)fb;
+            g_fb_width = width;
+            g_fb_height = height;
+            g_fb_pitch = pitch;
+            g_qemu_vga_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D |
+                                        GPU_DRIVER_CAP_CURSOR_PLANE;
             if (bpp == 32u) {
                 volatile uint32_t *last =
                     (volatile uint32_t *)((uint8_t *)fb +
@@ -256,6 +366,9 @@ static int qemu_vga_init(unsigned arg)
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);
+    delta_serial_print(mapped ?
+        "QEMU-VGA 2D: fill=1 copy=1 blit=1 cursor=sw vblank=sw\n" :
+        "QEMU-VGA 2D: fill=0 copy=0 blit=0 cursor=0 vblank=sw\n");
     if (mapped && tested) {
         char perf[176];
         char *q = perf;

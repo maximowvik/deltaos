@@ -48,6 +48,24 @@ def scenario(directory):
             guest.wait_for(re.escape(PROMPT), seconds=90)
             print("Booted and reached shell", flush=True)
 
+            def settle_screen(previous=None, timeout=20.0):
+                """Wait until the compositor has painted a stable frame (TCG
+                rendering can lag the serial prompt)."""
+                until = time.monotonic() + timeout * SCALE
+                cur = guest.screenshot()
+                stable = 0
+                while time.monotonic() < until:
+                    time.sleep(0.12 * SCALE)
+                    nxt = guest.screenshot()
+                    if nxt == cur and (previous is None or nxt != previous):
+                        stable += 1
+                        if stable >= 2:
+                            return nxt
+                    else:
+                        stable = 0
+                    cur = nxt
+                return cur
+
             # Launch nano from /programs. type_command waits for the shell
             # prompt after Enter, but nano is a full-screen TUI that only
             # returns to the shell on ^X, so send the command manually.
@@ -92,7 +110,7 @@ def scenario(directory):
 
             out = guest.type_command("cd programs")
             print(f"cd programs -> {out!r}", flush=True)
-            pre_screen = guest.screenshot()
+            pre_screen = settle_screen()
             launch_nano()
             print("launched ./nano.elf", flush=True)
 
@@ -135,9 +153,9 @@ def scenario(directory):
             check(result.startswith(b"\n"),
                   "expected a fresh prompt line after nano ^X exit")
 
-            # The shell screen captured before launch must come back after
-            # nano exits (alternate-screen behaviour), not stay cleared.
-            post_screen = guest.screenshot()
+            # The shell/desktop screen captured before launch must come back
+            # after nano exits (alternate-screen behaviour), not stay black.
+            post_screen = settle_screen(pix)
 
             def row_ink(screen, y):
                 ink = 0
@@ -216,17 +234,19 @@ def scenario(directory):
                                 ink += 1
                     return ink
 
+                # The TUI cursor is an inverted cell (solid fg-colour block
+                # on the edit row), not the legacy yellow underline.
                 cursors = []
                 for x in range(66):
-                    hit = False
-                    for dy in range(20, 24):
+                    bright = 0
+                    for dy in range(24):
                         for dx in range(12):
                             fx, fy = x * 12 + dx, 24 + dy
                             off = (fy * T.SCREEN_W + fx) * 3
                             r, g, b = shot[off], shot[off + 1], shot[off + 2]
-                            if r > 200 and g > 200 and b < 170:
-                                hit = True
-                    if hit:
+                            if r > 150 and g > 150 and b > 150:
+                                bright += 1
+                    if bright > 150:
                         cursors.append(x)
                 check(cursors == [expect_cursor],
                       f"{tag}: cursor at {cursors}, expected [{expect_cursor}]")

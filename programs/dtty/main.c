@@ -449,6 +449,18 @@ typedef struct dtty_cfg {
 
 static int g_gfx;
 static unsigned char *g_snap_buf;
+/* 9.6.1: предыдущий снимок консоли для обнаружения прокрутки
+ * (сдвиг отображаемых строк) и отправки damage только по строкам. */
+static unsigned char *g_prev_snap;
+static int g_prev_valid;
+static uint32_t g_prev_cols;
+static uint32_t g_prev_grid_rows;
+static uint32_t g_prev_hist;
+static uint32_t g_prev_sbv;
+static int g_prev_live;
+static int g_prev_nowrap;
+static int g_prev_top_log;
+static int g_prev_vis_rows;
 static int g_close_requested;
 static char g_title[48];
 
@@ -556,10 +568,13 @@ static void dtty_gfx_sync(void)
     int cols = meteorit_tui_cols();
     int rows = meteorit_tui_rows();
     int term_cols, term_rows, grid_rows, live_rows, r, c;
-    uint32_t hist, snap_cols;
+    uint32_t hist, snap_cols, sb_view, row_base;
+    int scrolled;
     int chunks[64];
     int cx, cy, cursor_chunk = 0, cursor_col = 0, cursor_log = 0;
     int total_log = 0, top_log = 0, out_r = 0, logical_pos = 0;
+    int nowrap = 1;
+    int vis_rows = 0;
     if (!g_snap_buf || cols <= 0 || rows <= 0)
         return;
     need = delta_screen_snapshot(g_snap_buf, 131072u);
@@ -581,6 +596,13 @@ static void dtty_gfx_sync(void)
         live_rows = 64;
     snap_cols = hdr->cols;
     hist = hdr->history_rows;
+    sb_view = hdr->sb_view;
+    if (sb_view > hist)
+        sb_view = hist;
+    /* VGA-прокрутка (PageUp/PgDn, колесо) показывает окно из live_rows
+     * потоковых строк, сдвинутое вверх на sb_view строк истории. */
+    scrolled = (sb_view != 0u);
+    row_base = hist - sb_view;
     cx = (int)hdr->cursor_x;
     cy = (int)hdr->cursor_y - 1; /* CONSOLE_TOP = 1 */
     if (cy < 0) cy = 0;
@@ -592,7 +614,7 @@ static void dtty_gfx_sync(void)
      * Переносим каждую строку снимка по term_cols, чтобы длинные строки
      * shell не обрезались справа. */
     for (int i = 0; i < live_rows; i++) {
-        uint32_t row_idx = hist + (uint32_t)i;
+        uint32_t row_idx = row_base + (uint32_t)i;
         int content_w = 1;
         int nchunks;
         if (row_idx < hdr->cell_count / snap_cols) {
@@ -607,16 +629,19 @@ static void dtty_gfx_sync(void)
         }
         nchunks = (content_w + term_cols - 1) / term_cols;
         if (nchunks < 1) nchunks = 1;
-        if (i == cy) {
+        if (!scrolled && i == cy) {
             cursor_chunk = cx / term_cols;
             if (cursor_chunk + 1 > nchunks) nchunks = cursor_chunk + 1;
             cursor_col = cx - cursor_chunk * term_cols;
             cursor_log = total_log + cursor_chunk;
         }
         chunks[i] = nchunks;
+        if (nchunks != 1)
+            nowrap = 0;
         total_log += nchunks;
     }
     if (live_rows <= 0) {
+        g_prev_valid = 0;
         for (r = 0; r < term_rows; r++)
             for (c = 0; c < term_cols; c++)
                 meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
@@ -626,12 +651,74 @@ static void dtty_gfx_sync(void)
     }
     if (total_log > term_rows) {
         int max_top = total_log - term_rows;
-        top_log = cursor_log - term_rows + 1;
-        if (top_log < 0) top_log = 0;
-        if (top_log > max_top) top_log = max_top;
+        if (scrolled) {
+            /* Показываем нижние term_rows строк сдвинутого окна: прокрутка
+             * поднимает видимую область плавно, а не прыгает к её верху. */
+            top_log = max_top;
+        } else {
+            top_log = cursor_log - term_rows + 1;
+            if (top_log < 0) top_log = 0;
+            if (top_log > max_top) top_log = max_top;
+        }
+    }
+    if (live_rows > top_log)
+        vis_rows = live_rows - top_log;
+    if (vis_rows > term_rows)
+        vis_rows = term_rows;
+    /* 9.6.1: если относительно предыдущего снимка видимые строки просто
+     * сдвинулись на delta строк (живой вывод shell или PageUp/PageDown),
+     * переносим уже отрисованные пиксели TUI и перерисовываем только
+     * новые строки; damage ограничивается диапазоном строк. */
+    if (nowrap && vis_rows > 0 && g_prev_valid && g_prev_nowrap &&
+        g_prev_snap && g_prev_cols == snap_cols &&
+        g_prev_live == live_rows &&
+        g_prev_grid_rows == (uint32_t)grid_rows &&
+        g_prev_top_log == top_log && g_prev_vis_rows == vis_rows) {
+        int32_t old_base = (int32_t)g_prev_hist - (int32_t)g_prev_sbv;
+        int32_t new_base = (int32_t)hist - (int32_t)sb_view;
+        int delta = (int)new_base - (int)old_base;
+        int cmp_lo = 0, cmp_hi = 0;
+        uint32_t lim = hdr->cell_count / snap_cols;
+        if (delta > 0 && delta < vis_rows) {
+            cmp_lo = 0;
+            cmp_hi = vis_rows - delta;
+        } else if (delta < 0 && -delta < vis_rows) {
+            cmp_lo = -delta;
+            cmp_hi = vis_rows;
+        }
+        if (cmp_hi > cmp_lo) {
+            const struct sys_screen_snapshot *ph =
+                (const struct sys_screen_snapshot *)g_prev_snap;
+            const struct sys_screen_cell *pcells =
+                (const struct sys_screen_cell *)(ph + 1);
+            uint32_t plim = ph->cols ? ph->cell_count / ph->cols : 0u;
+            int ok = plim > 0u;
+            for (int i = cmp_lo; ok && i < cmp_hi; i++) {
+                uint32_t nr = row_base + (uint32_t)(top_log + i);
+                int32_t pr = old_base + (top_log + i) + delta;
+                if (pr < 0 || nr >= lim ||
+                    (uint32_t)pr >= plim) {
+                    ok = 0;
+                    break;
+                }
+                for (c = 0; c < (int)snap_cols; c++) {
+                    const struct sys_screen_cell *a =
+                        &cells[nr * snap_cols + (uint32_t)c];
+                    const struct sys_screen_cell *b =
+                        &pcells[(uint32_t)pr * ph->cols + (uint32_t)c];
+                    if (a->ch != b->ch || a->fg != b->fg ||
+                        a->bg != b->bg) {
+                        ok = 0;
+                        break;
+                    }
+                }
+            }
+            if (ok)
+                meteorit_tui_scroll_content(delta, vis_rows);
+        }
     }
     for (int i = 0; i < live_rows && out_r < term_rows; i++) {
-        uint32_t row_idx = hist + (uint32_t)i;
+        uint32_t row_idx = row_base + (uint32_t)i;
         for (int ch = 0; ch < chunks[i]; ch++, logical_pos++) {
             if (logical_pos < top_log)
                 continue;
@@ -660,20 +747,43 @@ static void dtty_gfx_sync(void)
     }
     {
         int cy_view = cursor_log - top_log;
-        if (cursor_col >= 0 && cursor_col < term_cols &&
+        if (!scrolled && cursor_col >= 0 && cursor_col < term_cols &&
             cy_view >= 0 && cy_view < term_rows)
             meteorit_tui_set_cursor(cursor_col, cy_view, 1);
         else
             meteorit_tui_cursor_visibility(0);
     }
     meteorit_tui_present();
+    if (g_prev_snap && need <= 131072u) {
+        for (uint32_t bi = 0; bi < need; bi++)
+            g_prev_snap[bi] = g_snap_buf[bi];
+        g_prev_valid = 1;
+        g_prev_cols = snap_cols;
+        g_prev_grid_rows = (uint32_t)grid_rows;
+        g_prev_hist = hist;
+        g_prev_sbv = sb_view;
+        g_prev_live = live_rows;
+        g_prev_nowrap = nowrap;
+        g_prev_top_log = top_log;
+        g_prev_vis_rows = vis_rows;
+    } else {
+        g_prev_valid = 0;
+    }
 }
 
 static void dtty_gfx_loop(void)
 {
+    uint32_t last_sync_ms = 0;
     while (!g_close_requested && !meteorit_tui_close_requested()) {
-        int key = meteorit_tui_poll_key();
-        if (key) {
+        int handled = 0;
+        int done;
+        /* 9.6.4: забираем весь всплеск клавиш за один кадр и не спим
+         * 8 мс между нажатиями/опросами — иначе ввод ждёт до 8 мс. */
+        while (handled < 256) {
+            int key = meteorit_tui_poll_key();
+            if (!key)
+                break;
+            handled++;
             if (shell_busy) {
                 unsigned mods = meteorit_tui_mods();
                 (void)delta_key_inject(key, mods);
@@ -681,17 +791,27 @@ static void dtty_gfx_loop(void)
                 dtty_handle_key(key);
             }
         }
+        done = dtty_poll_shell_done();
+        if (done == 1)
+            dtty_prompt();
+        else if (done < 0) {
+            dtty_out(DTTY_TAG " shell execution failed\n");
+            dtty_prompt();
+        }
+        /* Ввод рендерим сразу; фоновый вывод shell обновляем не чаще
+         * 8 мс, чтобы не грузить композитор/снимок экрана каждый тик. */
         {
-            int done = dtty_poll_shell_done();
-            if (done == 1)
-                dtty_prompt();
-            else if (done < 0) {
-                dtty_out(DTTY_TAG " shell execution failed\n");
-                dtty_prompt();
+            uint32_t now_ms = delta_uptime_ms();
+            if (handled || done != 0 ||
+                (uint32_t)(now_ms - last_sync_ms) >= 8u) {
+                dtty_gfx_sync();
+                last_sync_ms = now_ms;
             }
         }
-        dtty_gfx_sync();
-        delta_sleep_idle(8);
+        if (handled || done != 0)
+            delta_yield();
+        else
+            delta_sleep_idle(1);
     }
     meteorit_tui_shutdown();
     g_gfx = 0;
@@ -728,6 +848,7 @@ int delta_main(unsigned drive)
                         (unsigned)(meteorit_tui_rows() * meteorit_tui_cell_height()));
             }
             g_snap_buf = (unsigned char *)delta_alloc(131072u);
+            g_prev_snap = (unsigned char *)delta_alloc(131072u);
             if (g_snap_buf) {
                 g_gfx = 1;
                 delta_shell_init();
@@ -735,6 +856,10 @@ int delta_main(unsigned drive)
                 dtty_prompt();
                 dtty_gfx_loop();
                 if (g_snap_buf) { delta_free(g_snap_buf); g_snap_buf = 0; }
+                if (g_prev_snap) {
+                    delta_free(g_prev_snap);
+                    g_prev_snap = 0;
+                }
                 return 0;
             }
             meteorit_tui_shutdown();

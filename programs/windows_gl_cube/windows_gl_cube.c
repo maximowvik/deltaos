@@ -79,6 +79,18 @@ static void parse_size_arg(const char *args, const char *key,
     }
 }
 
+static int arg_has(const char *args, const char *needle)
+{
+    unsigned i, j;
+    for (i = 0; args && args[i]; i++) {
+        for (j = 0; needle[j] && args[i + j] == needle[j]; j++)
+            ;
+        if (!needle[j])
+            return 1;
+    }
+    return 0;
+}
+
 static void draw_background(DGLContext *ctx, int w, int h)
 {
     dgl2dClear(ctx, 0xFF0A1028u);
@@ -161,77 +173,43 @@ static void cube_scene(DGLContext *ctx, int w, int h, float angle)
     draw_cube(angle);
 }
 
-static uint32_t scale_rgb(uint32_t v, unsigned format)
+/* 9.3.5: DGL-контекст создаётся на поверхности окна; при swapchain-present
+ * SDK переключает back-буфер, поэтому перед кадром переподключаем контекст
+ * к актуальному пиксельному буферу окна. */
+static void glcube_sync_surface(MeteoritWindow *win, DGLContext *ctx,
+                                dgl_surface_t *ds)
 {
-    if (format == 1u)
-        return ((v & 255u) << 16) | (v & 0xFF00u) | ((v >> 16) & 255u);
-    return v;
+    MeteoritSurface *s;
+    if (!win || !ctx || !ds)
+        return;
+    s = meteorit_window_surface(win);
+    if (!s || !s->pixels)
+        return;
+    if (ds->pixels == s->pixels && ds->width == s->width &&
+        ds->height == s->height && ds->pitch == s->pitch &&
+        ds->format == s->format)
+        return;
+    ds->pixels = s->pixels;
+    ds->width = s->width;
+    ds->height = s->height;
+    ds->pitch = s->pitch;
+    ds->format = s->format;
+    (void)dglAttachSurface(ctx, ds, 0);
+    dglMakeCurrent(ctx);
 }
 
-static void __attribute__((unused))
-blit_scale(uint32_t *dst, unsigned dw, unsigned dh, unsigned pitch,
-           unsigned format, const uint32_t *src, int sw, int sh)
+static void glcube_present_and_wait(MeteoritWindow *win, unsigned frame)
 {
-    uint32_t dstride = pitch / 4u;
-    uint64_t xstep, xpos;
-    uint64_t ystep, ypos;
-    int sx, sy;
-
-    if (!dst || !src || sw <= 0 || sh <= 0 || dw == 0 || dh == 0) return;
-    sx = (int)dw / sw;
-    sy = (int)dh / sh;
-    if (sx < 1) sx = 1;
-    if (sy < 1) sy = 1;
-    /* 9.3.5: без деления на каждый пиксель — fixed-point DDA-шаги.
-     * Для целочисленного увеличения сохраняется быстрый путь по строкам. */
-    xstep = ((uint64_t)(unsigned)sw << 32) / (uint64_t)dw;
-    ystep = ((uint64_t)(unsigned)sh << 32) / (uint64_t)dh;
-    if ((unsigned)(sw * sx) == dw && (unsigned)(sh * sy) == dh &&
-        sx == 4) {
-        for (int y = 0; y < sh; y++) {
-            const uint32_t *srow = src + (uint64_t)y * (unsigned)sw;
-            for (int yy = 0; yy < sy; yy++) {
-                uint32_t *drow = dst + (uint64_t)(y * sy + yy) * dstride;
-                uint64_t *drow64 = (uint64_t *)drow;
-                for (int x = 0; x < sw; x++) {
-                    uint32_t v = scale_rgb(srow[x], format);
-                    uint64_t pair = ((uint64_t)v << 32) | v;
-                    drow64[x * 2] = pair;
-                    drow64[x * 2 + 1] = pair;
-                }
-            }
-        }
-        return;
-    }
-    for (unsigned y = 0; y < dh; y++) {
-        unsigned syy = (unsigned)(ypos >> 32);
-        const uint32_t *srow;
-        uint32_t *drow = dst + (uint64_t)y * dstride;
-        if (syy >= (unsigned)sh) syy = (unsigned)sh - 1;
-        srow = src + (uint64_t)syy * (unsigned)sw;
-        if ((unsigned)(sw * sx) == dw && sx > 1) {
-            for (int x = 0; x < sw; x++) {
-                uint32_t v = scale_rgb(srow[x], format);
-                for (int k = 0; k < sx && x * sx + k < (int)dw; k++)
-                    drow[x * sx + k] = v;
-            }
-        } else {
-            xpos = 0;
-            for (unsigned x = 0; x < dw; x++) {
-                unsigned sxx = (unsigned)(xpos >> 32);
-                if (sxx >= (unsigned)sw) sxx = (unsigned)sw - 1;
-                drow[x] = scale_rgb(srow[sxx], format);
-                xpos += xstep;
-            }
-        }
-        ypos += ystep;
-    }
+    MeteoritEvent ev;
+    if (meteorit_window_present(win, frame) == 0)
+        (void)meteorit_window_wait_frame(win, 2000u, &ev);
 }
 
 int delta_main(unsigned drive)
 {
     char args[64];
     unsigned frames, win_w = 0, win_h = 0;
+    int fullscreen;
     MeteoritDisplay *dpy = 0;
     MeteoritDisplayInfo di;
     MeteoritWindowDesc wd;
@@ -245,6 +223,7 @@ int delta_main(unsigned drive)
     frames = parse_uint_arg(args, "--frames");
     if (frames > 240) frames = 240;
     parse_size_arg(args, "--size", &win_w, &win_h);
+    fullscreen = arg_has(args, "--fullscreen");
 
     if (meteorit_init(&dpy) != 0 || !dpy ||
         meteorit_get_display_info(dpy, &di) != 0 ||
@@ -254,7 +233,13 @@ int delta_main(unsigned drive)
         return 1;
     }
     for (unsigned i = 0; i < sizeof(wd); i++) ((unsigned char *)&wd)[i] = 0;
-    {
+    if (fullscreen) {
+        wd.width = di.width;
+        wd.height = di.height;
+        wd.x = 0;
+        wd.y = 0;
+        wd.flags = METEORIT_WINDOW_FULLSCREEN;
+    } else {
         unsigned ww = win_w ? win_w : (di.width > 640u ? 640u : di.width);
         unsigned hh = win_h ? win_h : (di.height > 480u ? 480u : di.height);
         if (ww > di.width) ww = di.width;
@@ -336,23 +321,39 @@ int delta_main(unsigned drive)
     dglResetStats(ctx);
 
     if (frames > 0) {
-        for (unsigned f = 0; f < frames; f++)
+        MeteoritEvent ev;
+        int inflight = 0;
+        for (unsigned f = 0; f < frames; f++) {
+            glcube_sync_surface(win, ctx, &ds);
             cube_scene(ctx, OW, OH,
                        (float)f * 360.0f / (float)(frames ? frames : 1));
-        glFinish();
+            glFinish();
+            if (meteorit_window_present(win, f + 1u) == 0) {
+                inflight++;
+                /* 9.6.3: frame pacing — не более 2 кадров в полёте:
+                 * пока сервер собирает предыдущий, рендерим следующий. */
+                if (inflight > 1 &&
+                    meteorit_window_wait_frame(win, 2000u, &ev) == 0)
+                    inflight--;
+            }
+        }
+        while (inflight > 0) {
+            if (meteorit_window_wait_frame(win, 2000u, &ev) != 0)
+                break;
+            inflight--;
+        }
         elapsed = delta_uptime_ms() - t0;
         if (!elapsed) elapsed = 1;
         total_frames = frames;
-        (void)meteorit_window_present(win, 0);
     } else {
         float angle = 0.0f;
         uint32_t last_t = delta_uptime_ms();
+        unsigned frame_no = 0;
         gsay("GLCUBE: frame=");
         guint((unsigned)ws->width);
         gsay("x");
         guint((unsigned)ws->height);
         gsay(" mode=interactive (ESC to exit)\n");
-        (void)meteorit_window_present(win, 0);
         for (;;) {
             int key = 0;
             MeteoritEvent ev;
@@ -375,9 +376,11 @@ int delta_main(unsigned drive)
                 if (angle >= 360.0f) angle -= 360.0f;
                 last_t = now;
             }
+            glcube_sync_surface(win, ctx, &ds);
             cube_scene(ctx, OW, OH, angle);
             glFinish();
-            (void)meteorit_window_present(win, total_frames);
+            frame_no++;
+            glcube_present_and_wait(win, frame_no);
             total_frames++;
             delta_yield();
         }

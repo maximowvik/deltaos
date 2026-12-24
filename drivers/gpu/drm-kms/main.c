@@ -9,6 +9,7 @@
 
 #include "driver_entry.h"
 #include "gpu/gpu_driver.h"
+#include "gpu/gpu_plane.h"
 #include "libdelta.h"
 #include "kernel/drm_rpc.h"
 #include "boot/bootinfo.h"
@@ -29,6 +30,16 @@ static int drm_kms_ops_fb_create(uint32_t width, uint32_t height,
                                  uint32_t *id_out);
 static int drm_kms_ops_fb_destroy(uint32_t id);
 static int drm_kms_ops_event_poll(void *out);
+static int drm_kms_ops_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                            uint32_t argb);
+static int drm_kms_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
+                            uint32_t dy, uint32_t w, uint32_t h);
+static int drm_kms_ops_blit_locked(uint32_t dx, uint32_t dy,
+                                   const uint32_t *src, uint32_t w,
+                                   uint32_t h);
+static int drm_kms_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
+                                  uint32_t h, const uint32_t *argb);
+static int drm_kms_ops_vblank_wait(uint32_t timeout_ms);
 
 static const gpu_driver_ops_t g_drm_kms_ops = {
     GPU_DRIVER_OPS_ABI_VERSION,
@@ -37,10 +48,15 @@ static const gpu_driver_ops_t g_drm_kms_ops = {
     drm_kms_ops_fb_create,
     drm_kms_ops_fb_destroy,
     drm_kms_ops_event_poll,
-    0, 0, 0, 0, 0, 0
+    drm_kms_ops_fill,
+    drm_kms_ops_copy,
+    0,
+    drm_kms_ops_blit_locked,
+    drm_kms_ops_cursor_set,
+    drm_kms_ops_vblank_wait
 };
 
-static const gpu_driver_desc_t g_drm_kms_gpu_desc = {
+static gpu_driver_desc_t g_drm_kms_gpu_desc = {
     GPU_DRIVER_ABI_VERSION, "drm-kms", "1.0.0", "drm_kms",
     0u, 0u, DRM_MAX_WIDTH, DRM_MAX_HEIGHT,
     GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
@@ -117,6 +133,18 @@ typedef struct drm_state {
 } drm_state_t;
 
 static drm_state_t g_drm;
+
+/* 9.5.4: planes/2D/cursor/vblank state. VRAM mapped once for direct 2D
+ * fill/copy/blit, cursor BO and software cursor composition. */
+static unsigned char *g_drm_vram;
+static gpu_sw_cursor_t g_cursor_sw;
+static uint32_t g_cursor_pixels[GPU_PLANE_CURSOR_PIXELS];
+static uint32_t g_cursor_fb_id;
+static struct sys_drm_plane_info g_planes[DRM_PLANE_COUNT];
+static gpu_vblank_pacer_t g_vblank;
+static uint32_t g_vblank_waits;
+static uint32_t g_2d_ops;
+static uint32_t g_cursor_updates;
 
 static void drm_zero(void *ptr, unsigned len)
 {
@@ -244,6 +272,102 @@ static drm_fb_slot_t *drm_fb_find(uint32_t id)
     return slot->used ? slot : 0;
 }
 
+static int drm_cursor_available(void)
+{
+    return g_drm.ready && g_drm.has_fb && g_drm.bga && g_drm.bpp == 32u &&
+           g_drm_vram && gpu_plane_format_valid(g_drm.format);
+}
+
+static int drm_map_vram(void)
+{
+    void *p;
+
+    if (g_drm_vram)
+        return 0;
+    if (!g_drm.has_fb || !g_drm.bga || !g_drm.fb_base ||
+        g_drm.vram_size < DRM_PAGE_SIZE)
+        return -1;
+    p = delta_drv_mmio_map(g_drm.fb_base, g_drm.vram_size);
+    if (!p)
+        return -1;
+    g_drm_vram = (unsigned char *)p;
+    return 0;
+}
+
+static uint8_t *drm_primary_ptr(void)
+{
+    drm_fb_slot_t *slot = drm_fb_find(g_drm.current_fb);
+
+    if (!slot || !g_drm_vram)
+        return 0;
+    return g_drm_vram + slot->offset;
+}
+
+static int drm_primary_2d_ok(void)
+{
+    return drm_primary_ptr() != 0 && g_drm.bpp == 32u &&
+           gpu_plane_format_valid(g_drm.format);
+}
+
+static void drm_planes_init(void)
+{
+    unsigned i;
+
+    drm_zero(g_planes, sizeof(g_planes));
+    for (i = 0; i < DRM_PLANE_COUNT; i++)
+        g_planes[i].plane = i;
+    g_planes[DRM_PLANE_PRIMARY].supported = g_drm.has_fb ? 1u : 0u;
+    g_planes[DRM_PLANE_PRIMARY].fb_id = g_drm.current_fb;
+    g_planes[DRM_PLANE_PRIMARY].width = g_drm.width;
+    g_planes[DRM_PLANE_PRIMARY].height = g_drm.height;
+    g_planes[DRM_PLANE_PRIMARY].flags =
+        g_drm.has_fb ? DRM_PLANE_F_ENABLE : 0u;
+    g_planes[DRM_PLANE_CURSOR].supported =
+        drm_cursor_available() ? 1u : 0u;
+    g_planes[DRM_PLANE_OVERLAY].supported = 0u;
+    gpu_sw_cursor_reset(&g_cursor_sw);
+    g_cursor_fb_id = 0u;
+    drm_zero(g_cursor_pixels, sizeof(g_cursor_pixels));
+    gpu_vblank_init(&g_vblank, GPU_PLANE_REFRESH_DEFAULT_HZ);
+}
+
+static int drm_cursor_restore(void)
+{
+    drm_fb_slot_t *slot;
+
+    if (!g_cursor_sw.saved && !g_cursor_sw.visible)
+        return 0;
+    slot = drm_fb_find(g_cursor_fb_id);
+    if (slot && g_drm_vram) {
+        (void)gpu_sw_cursor_restore(g_drm_vram + slot->offset,
+                                    g_drm.width, g_drm.height, g_drm.pitch,
+                                    &g_cursor_sw);
+    } else {
+        gpu_sw_cursor_reset(&g_cursor_sw);
+    }
+    g_cursor_sw.visible = 0;
+    return 0;
+}
+
+static int drm_cursor_draw(void)
+{
+    drm_fb_slot_t *slot = drm_fb_find(g_drm.current_fb);
+
+    if (!slot || !g_drm_vram || !gpu_plane_format_valid(g_drm.format))
+        return -1;
+    g_cursor_fb_id = g_drm.current_fb;
+    return gpu_sw_cursor_update(g_drm_vram + slot->offset,
+                                g_drm.width, g_drm.height, g_drm.pitch,
+                                g_drm.format, &g_cursor_sw,
+                                g_planes[DRM_PLANE_CURSOR].x,
+                                g_planes[DRM_PLANE_CURSOR].y,
+                                GPU_PLANE_CURSOR_MAX,
+                                GPU_PLANE_CURSOR_MAX,
+                                g_planes[DRM_PLANE_CURSOR].hot_x,
+                                g_planes[DRM_PLANE_CURSOR].hot_y,
+                                g_cursor_pixels);
+}
+
 static void drm_setup_console_fb(void)
 {
     drm_fb_slot_t *slot = &g_drm.fbs[0];
@@ -361,6 +485,7 @@ static int32_t drm_apply_mode(uint32_t width, uint32_t height, uint32_t bpp)
 
     old_w = g_drm.width;
     old_h = g_drm.height;
+    (void)drm_cursor_restore();
     drm_vbe_program(width, height);
     if (!drm_vbe_readback(width, height)) {
         drm_vbe_program(old_w, old_h);
@@ -380,6 +505,7 @@ static int32_t drm_apply_mode(uint32_t width, uint32_t height, uint32_t bpp)
     g_drm.current_fb = DRM_CONSOLE_FB_ID;
     drm_zero(g_drm.fbs, sizeof(g_drm.fbs));
     drm_setup_console_fb();
+    drm_planes_init();
 
     out.addr_lo = (uint32_t)(g_drm.fb_base & 0xFFFFFFFFu);
     out.addr_hi = (uint32_t)(g_drm.fb_base >> 32);
@@ -400,6 +526,8 @@ static int32_t drm_op_init(void)
 {
     unsigned i, best = 0;
 
+    g_drm_vram = 0;
+    gpu_sw_cursor_reset(&g_cursor_sw);
     if (!drm_attach_fb())
         return 0;
     /* Драйвер экрана (vboxvideo/qemu-vga/прошивка) уже выбрал доступное
@@ -417,6 +545,19 @@ static int32_t drm_op_init(void)
                               g_drm_modes[best].height,
                               g_drm_modes[best].bpp);
     }
+    (void)drm_map_vram();
+    drm_planes_init();
+    g_drm_kms_gpu_desc.caps =
+        GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
+        GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
+        GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_FB_POOL |
+        GPU_DRIVER_CAP_VBLANK;
+    if (drm_cursor_available())
+        g_drm_kms_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D |
+                                   GPU_DRIVER_CAP_CURSOR_PLANE;
+    delta_serial_print(drm_cursor_available() ?
+        "DRM-KMS: planes primary=1 cursor=1 overlay=0 accel2d=1 vblank=sw\n" :
+        "DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=0 vblank=sw\n");
     return 1;
 }
 
@@ -441,7 +582,9 @@ static int32_t drm_op_info(struct sys_drm_info *out)
     out->mode_sets = g_drm.mode_sets;
     out->page_flips = g_drm.page_flips;
     out->caps = DRM_CAP_MAP_FB | DRM_CAP_LEASE | DRM_CAP_FENCE |
-                (g_drm.bga ? (DRM_CAP_MODESET | DRM_CAP_PAGE_FLIP) : 0u);
+                DRM_CAP_VBLANK |
+                (g_drm.bga ? (DRM_CAP_MODESET | DRM_CAP_PAGE_FLIP) : 0u) |
+                (drm_cursor_available() ? DRM_CAP_CURSOR_PLANE : 0u);
     drm_copy_text(out->name, sizeof(out->name), DRM_CARD_NAME);
     drm_copy_text(out->driver, sizeof(out->driver), g_drm.driver);
     return 1;
@@ -493,7 +636,61 @@ static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
     unsigned i;
     drm_fb_slot_t *slot = 0;
 
-    if (!g_drm.ready || !g_drm.has_fb || !g_drm.bga || g_drm.bpp != 32u)
+    if (!g_drm.ready || !g_drm.has_fb)
+        return -1;
+    if (flags & DRM_FB_CURSOR) {
+        if ((flags & ~DRM_FB_CURSOR) != 0u || !g_drm.bga ||
+            !g_drm_vram || g_drm.bpp != 32u ||
+            width != GPU_PLANE_CURSOR_MAX || height != GPU_PLANE_CURSOR_MAX ||
+            bpp != 32u || format != DELTA_FMT_ARGB8888_LE)
+            return -1;
+        pitch = GPU_PLANE_CURSOR_MAX * 4u;
+        size = GPU_PLANE_CURSOR_BYTES;
+        for (i = 1; i < DRM_MAX_FBS; i++) {
+            if (!g_drm.fbs[i].used) {
+                slot = &g_drm.fbs[i];
+                break;
+            }
+        }
+        if (!slot)
+            return -1;
+        while ((uint64_t)offset + size <= g_drm.vram_size) {
+            uint32_t next = 0;
+            int conflict = 0;
+            for (i = 0; i < DRM_MAX_FBS; i++) {
+                drm_fb_slot_t *used = &g_drm.fbs[i];
+                uint32_t end;
+                if (!used->used)
+                    continue;
+                end = used->offset + used->size;
+                if (offset < end && (uint64_t)offset + size > used->offset) {
+                    conflict = 1;
+                    if (end > next)
+                        next = end;
+                }
+            }
+            if (!conflict)
+                break;
+            if (next <= offset)
+                return -1;
+            offset = drm_align_up(next, DRM_PAGE_SIZE);
+        }
+        if ((uint64_t)offset + size > g_drm.vram_size)
+            return -1;
+        drm_zero(slot, sizeof(*slot));
+        slot->used = 1;
+        slot->width = width;
+        slot->height = height;
+        slot->bpp = bpp;
+        slot->pitch = pitch;
+        slot->format = format;
+        slot->offset = offset;
+        slot->size = size;
+        slot->owner = owner;
+        slot->flags = DRM_FB_CURSOR;
+        return (int32_t)((uint32_t)(slot - g_drm.fbs) + 1u);
+    }
+    if (!g_drm.bga || g_drm.bpp != 32u)
         return -1;
     width = width ? width : g_drm.width;
     height = height ? height : g_drm.height;
@@ -566,6 +763,9 @@ static int32_t drm_op_fb_destroy(uint32_t id)
     if (!g_drm.ready || !g_drm.has_fb ||
         id == DRM_CONSOLE_FB_ID || id == g_drm.current_fb)
         return -1;
+    if (g_planes[DRM_PLANE_CURSOR].fb_id == id &&
+        (g_planes[DRM_PLANE_CURSOR].flags & DRM_PLANE_F_ENABLE))
+        return -1;
     slot = drm_fb_find(id);
     if (!slot)
         return -1;
@@ -604,26 +804,167 @@ static int32_t drm_op_fb_info(uint32_t id, struct sys_drm_fb_info *out)
 static int32_t drm_op_flip(uint32_t id, uint32_t flags)
 {
     drm_fb_slot_t *slot;
-    uint32_t y_offset, old_offset;
+    uint32_t y_offset, old_offset, old_fb;
+    int cursor_on;
 
     if (!g_drm.ready || !g_drm.has_fb || !g_drm.bga || flags != 0)
         return -1;
     slot = drm_fb_find(id);
-    if (!slot || slot->width != g_drm.width ||
+    if (!slot || (slot->flags & DRM_FB_CURSOR) ||
+        slot->width != g_drm.width ||
         slot->height != g_drm.height || slot->pitch != g_drm.pitch ||
         slot->bpp != g_drm.bpp || slot->format != g_drm.format ||
         slot->offset % g_drm.pitch != 0)
         return -1;
+    old_fb = g_drm.current_fb;
+    cursor_on = drm_cursor_available() &&
+                (g_planes[DRM_PLANE_CURSOR].flags & DRM_PLANE_F_ENABLE) &&
+                g_planes[DRM_PLANE_CURSOR].fb_id != 0u;
+    if (cursor_on)
+        (void)drm_cursor_restore();
     y_offset = slot->offset / g_drm.pitch;
     old_offset = drm_vbe_read(DRM_VBE_Y_OFFSET);
     drm_vbe_write(DRM_VBE_X_OFFSET, 0);
     drm_vbe_write(DRM_VBE_Y_OFFSET, (uint16_t)y_offset);
     if (drm_vbe_read(DRM_VBE_Y_OFFSET) != (uint16_t)y_offset) {
         drm_vbe_write(DRM_VBE_Y_OFFSET, (uint16_t)old_offset);
+        if (cursor_on)
+            (void)drm_cursor_draw();
         return -1;
     }
     g_drm.current_fb = id;
+    g_planes[DRM_PLANE_PRIMARY].fb_id = id;
+    g_planes[DRM_PLANE_PRIMARY].width = g_drm.width;
+    g_planes[DRM_PLANE_PRIMARY].height = g_drm.height;
+    g_planes[DRM_PLANE_PRIMARY].flags = DRM_PLANE_F_ENABLE;
+    g_planes[DRM_PLANE_PRIMARY].supported = 1u;
+    (void)old_fb;
     g_drm.page_flips++;
+    if (cursor_on)
+        (void)drm_cursor_draw();
+    return 0;
+}
+
+static int32_t drm_op_plane_set(uint32_t plane, uint32_t fb_id,
+                                int32_t x, int32_t y,
+                                uint32_t w, uint32_t h,
+                                int32_t hot_x, int32_t hot_y,
+                                uint32_t flags)
+{
+    if (!g_drm.ready || !g_drm.has_fb || plane >= DRM_PLANE_COUNT)
+        return -1;
+    if (plane == DRM_PLANE_PRIMARY) {
+        if ((flags & DRM_PLANE_F_ENABLE) == 0u || fb_id == 0u)
+            return -1;
+        if (drm_op_flip(fb_id, 0) != 0)
+            return -1;
+        g_planes[DRM_PLANE_PRIMARY].fb_id = fb_id;
+        g_planes[DRM_PLANE_PRIMARY].x = 0;
+        g_planes[DRM_PLANE_PRIMARY].y = 0;
+        g_planes[DRM_PLANE_PRIMARY].width = g_drm.width;
+        g_planes[DRM_PLANE_PRIMARY].height = g_drm.height;
+        g_planes[DRM_PLANE_PRIMARY].flags = DRM_PLANE_F_ENABLE;
+        g_planes[DRM_PLANE_PRIMARY].supported = 1u;
+        return 0;
+    }
+    if (plane == DRM_PLANE_CURSOR) {
+        drm_fb_slot_t *slot;
+        unsigned i;
+        if (!drm_cursor_available())
+            return -1;
+        (void)drm_cursor_restore();
+        g_cursor_sw.visible = 0;
+        drm_zero(&g_planes[DRM_PLANE_CURSOR],
+                 sizeof(g_planes[DRM_PLANE_CURSOR]));
+        g_planes[DRM_PLANE_CURSOR].plane = DRM_PLANE_CURSOR;
+        g_planes[DRM_PLANE_CURSOR].supported = 1u;
+        if ((flags & DRM_PLANE_F_ENABLE) == 0u || fb_id == 0u) {
+            g_cursor_updates++;
+            return 0;
+        }
+        slot = drm_fb_find(fb_id);
+        if (!slot || !(slot->flags & DRM_FB_CURSOR) ||
+            slot->width != GPU_PLANE_CURSOR_MAX ||
+            slot->height != GPU_PLANE_CURSOR_MAX ||
+            slot->format != DELTA_FMT_ARGB8888_LE)
+            return -1;
+        if (w == 0u) w = slot->width;
+        if (h == 0u) h = slot->height;
+        if (w > GPU_PLANE_CURSOR_MAX || h > GPU_PLANE_CURSOR_MAX ||
+            hot_x < 0 || hot_y < 0 ||
+            hot_x > (int32_t)GPU_PLANE_CURSOR_MAX ||
+            hot_y > (int32_t)GPU_PLANE_CURSOR_MAX)
+            return -1;
+        for (i = 0; i < GPU_PLANE_CURSOR_PIXELS; i++) {
+            g_cursor_pixels[i] =
+                ((const uint32_t *)(g_drm_vram + slot->offset))[i];
+        }
+        g_planes[DRM_PLANE_CURSOR].fb_id = fb_id;
+        g_planes[DRM_PLANE_CURSOR].x = x;
+        g_planes[DRM_PLANE_CURSOR].y = y;
+        g_planes[DRM_PLANE_CURSOR].width = w;
+        g_planes[DRM_PLANE_CURSOR].height = h;
+        g_planes[DRM_PLANE_CURSOR].hot_x = hot_x;
+        g_planes[DRM_PLANE_CURSOR].hot_y = hot_y;
+        g_planes[DRM_PLANE_CURSOR].flags = DRM_PLANE_F_ENABLE;
+        if (drm_cursor_draw() != 0) {
+            gpu_sw_cursor_reset(&g_cursor_sw);
+            g_planes[DRM_PLANE_CURSOR].flags = 0u;
+            return -1;
+        }
+        g_cursor_updates++;
+        return 0;
+    }
+    /* overlay plane: аппаратный overlay в текущих VBE-драйверах отсутствует */
+    return -1;
+}
+
+static int32_t drm_op_plane_get(uint32_t plane, struct sys_drm_plane_info *out)
+{
+    if (!out || !g_drm.ready || !g_drm.has_fb ||
+        plane >= DRM_PLANE_COUNT)
+        return 0;
+    *out = g_planes[plane];
+    out->plane = plane;
+    if (plane == DRM_PLANE_PRIMARY) {
+        out->supported = 1u;
+        out->fb_id = g_drm.current_fb;
+        out->x = 0;
+        out->y = 0;
+        out->width = g_drm.width;
+        out->height = g_drm.height;
+        out->flags = DRM_PLANE_F_ENABLE;
+    } else if (plane == DRM_PLANE_CURSOR) {
+        out->supported = drm_cursor_available() ? 1u : 0u;
+        out->hw_cursor = 0u;
+    } else {
+        out->supported = 0u;
+    }
+    return 1;
+}
+
+static int32_t drm_op_vblank_wait(uint32_t timeout_ms)
+{
+    uint32_t now, deadline, start, limit;
+
+    if (!g_drm.ready || !g_drm.has_fb)
+        return -1;
+    now = delta_uptime_ms();
+    deadline = gpu_vblank_next_ms(&g_vblank, now);
+    if (deadline == now) {
+        gpu_vblank_mark(&g_vblank, now);
+        g_vblank_waits++;
+        return 0;
+    }
+    limit = timeout_ms ? timeout_ms : 1000u;
+    start = now;
+    while ((int32_t)(delta_uptime_ms() - deadline) < 0) {
+        if ((uint32_t)(delta_uptime_ms() - start) >= limit)
+            return -1;
+        delta_sleep(1u);
+    }
+    gpu_vblank_mark(&g_vblank, delta_uptime_ms());
+    g_vblank_waits++;
     return 0;
 }
 
@@ -662,6 +1003,97 @@ static int drm_kms_ops_event_poll(void *out)
 {
     (void)out;
     return 0;
+}
+
+static int drm_kms_ops_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                            uint32_t argb)
+{
+    uint8_t *fb;
+
+    if (!drm_primary_2d_ok())
+        return -1;
+    fb = drm_primary_ptr();
+    if (gpu_plane_fill(fb, g_drm.width, g_drm.height, g_drm.pitch,
+                       g_drm.format, (int32_t)x, (int32_t)y, w, h,
+                       argb) != 0)
+        return -1;
+    g_2d_ops++;
+    return 0;
+}
+
+static int drm_kms_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
+                            uint32_t dy, uint32_t w, uint32_t h)
+{
+    uint8_t *fb;
+
+    if (!drm_primary_2d_ok())
+        return -1;
+    fb = drm_primary_ptr();
+    if (gpu_plane_copy(fb, g_drm.width, g_drm.height, g_drm.pitch,
+                       g_drm.format, sx, sy, dx, dy, w, h) != 0)
+        return -1;
+    g_2d_ops++;
+    return 0;
+}
+
+static int drm_kms_ops_blit_locked(uint32_t dx, uint32_t dy,
+                                   const uint32_t *src, uint32_t w,
+                                   uint32_t h)
+{
+    uint8_t *fb;
+
+    if (!drm_primary_2d_ok())
+        return -1;
+    fb = drm_primary_ptr();
+    if (gpu_plane_blit(fb, g_drm.width, g_drm.height, g_drm.pitch,
+                       g_drm.format, dx, dy, src, w, h) != 0)
+        return -1;
+    g_2d_ops++;
+    return 0;
+}
+
+static int drm_kms_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
+                                  uint32_t h, const uint32_t *argb)
+{
+    uint32_t yy, xx;
+
+    if (!drm_cursor_available() || !drm_primary_2d_ok())
+        return -1;
+    (void)drm_cursor_restore();
+    drm_zero(g_cursor_pixels, sizeof(g_cursor_pixels));
+    drm_zero(&g_planes[DRM_PLANE_CURSOR],
+             sizeof(g_planes[DRM_PLANE_CURSOR]));
+    g_planes[DRM_PLANE_CURSOR].plane = DRM_PLANE_CURSOR;
+    g_planes[DRM_PLANE_CURSOR].supported = 1u;
+    if (!argb || w == 0u || h == 0u) {
+        g_cursor_updates++;
+        return 0;
+    }
+    if (w > GPU_PLANE_CURSOR_MAX || h > GPU_PLANE_CURSOR_MAX)
+        return -1;
+    for (yy = 0u; yy < h; yy++)
+        for (xx = 0u; xx < w; xx++)
+            g_cursor_pixels[yy * GPU_PLANE_CURSOR_MAX + xx] =
+                argb[yy * w + xx];
+    g_planes[DRM_PLANE_CURSOR].x = (int32_t)x;
+    g_planes[DRM_PLANE_CURSOR].y = (int32_t)y;
+    g_planes[DRM_PLANE_CURSOR].width = w;
+    g_planes[DRM_PLANE_CURSOR].height = h;
+    g_planes[DRM_PLANE_CURSOR].hot_x = 0;
+    g_planes[DRM_PLANE_CURSOR].hot_y = 0;
+    g_planes[DRM_PLANE_CURSOR].flags = DRM_PLANE_F_ENABLE;
+    if (drm_cursor_draw() != 0) {
+        gpu_sw_cursor_reset(&g_cursor_sw);
+        g_planes[DRM_PLANE_CURSOR].flags = 0u;
+        return -1;
+    }
+    g_cursor_updates++;
+    return 0;
+}
+
+static int drm_kms_ops_vblank_wait(uint32_t timeout_ms)
+{
+    return (int)drm_op_vblank_wait(timeout_ms);
 }
 
 static void drm_send_reply(uint32_t pid, uint32_t seq, int32_t status,
@@ -745,6 +1177,27 @@ static void drm_handle_request(const drm_rpc_request_t *req)
         break;
     case DRM_RPC_OP_SYNC:
         status = 0;
+        break;
+    case DRM_RPC_OP_PLANE_SET: {
+        int32_t x = (int16_t)(req->args[3] & 0xFFFFu);
+        int32_t y = (int16_t)((req->args[3] >> 16) & 0xFFFFu);
+        uint32_t w = req->args[4] & 0xFFFFu;
+        uint32_t h = (req->args[4] >> 16) & 0xFFFFu;
+        int32_t hx = (int32_t)(req->args[5] & 0xFFu);
+        int32_t hy = (int32_t)((req->args[5] >> 8) & 0xFFu);
+        uint32_t flags = req->args[5] >> 16;
+        status = drm_op_plane_set(req->args[1], req->args[2],
+                                  x, y, w, h, hx, hy, flags);
+        break;
+    }
+    case DRM_RPC_OP_PLANE_GET:
+        status = drm_op_plane_get(req->args[1],
+                                  (struct sys_drm_plane_info *)payload);
+        if (status == 1)
+            plen = sizeof(struct sys_drm_plane_info);
+        break;
+    case DRM_RPC_OP_VBLANK_WAIT:
+        status = drm_op_vblank_wait(req->args[1]);
         break;
     default:
         status = -1;

@@ -7,7 +7,7 @@
 static unsigned g_event_mods;
 static volatile int g_num_lock = 0;
 
-#define KBD_EXT_QUEUE_SIZE 64
+#define KBD_EXT_QUEUE_SIZE 128
 static struct {
     int key;
     unsigned mods;

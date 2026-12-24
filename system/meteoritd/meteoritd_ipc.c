@@ -3,6 +3,7 @@
 #include "meteoritd_ipc.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #ifndef METEORITD_HOST_TEST
 #include "libdelta.h"
@@ -94,6 +95,93 @@ int md_ipc_decode(const void *buf, unsigned len, md_ipc_msg_t *out)
         out->damage[i][2] = (uint32_t)d[4] | ((uint32_t)d[5] << 8);
         out->damage[i][3] = (uint32_t)d[6] | ((uint32_t)d[7] << 8);
     }
+    out->wire_version = MD_IPC_VERSION;
+    return 0;
+}
+
+unsigned md_ipc_encode_v2(const md_ipc_msg_t *m, void *buf, unsigned cap)
+{
+    meteorit_wire_msg_t w;
+    unsigned i;
+    if (!m || !buf)
+        return 0u;
+    meteorit_wire_init(&w, (uint16_t)m->kind, m->op, m->pid, m->seq);
+    w.generation = m->generation;
+    w.status = m->status;
+    w.flags = (uint16_t)(m->flags & 0xFFFFu);
+    if (m->op == MD_OP_ABI_INFO && m->kind == MD_IPC_KIND_RESP) {
+        if (!meteorit_wire_attr_add(&w, METEORIT_ATTR_ABI_VERSION, 4u, m->v[0], 0u) ||
+            !meteorit_wire_attr_add(&w, METEORIT_ATTR_WIRE_VERSION, 4u, m->v[1], 0u) ||
+            !meteorit_wire_attr_add(&w, METEORIT_ATTR_BACKEND_VERSION, 4u, m->v[2], 0u) ||
+            !meteorit_wire_attr_add(&w, METEORIT_ATTR_FEATURES, 4u, m->v[3], 0u))
+            return 0u;
+    } else if (m->op == MD_OP_STATS_V2) {
+        if (m->kind == MD_IPC_KIND_REQ) {
+            if (!meteorit_wire_attr_add(&w, METEORIT_ATTR_STATS_PAGE, 4u, m->v[0], 0u))
+                return 0u;
+        } else if (m->kind == MD_IPC_KIND_RESP) {
+            for (i = 0u; i < 6u; i++)
+                if (!meteorit_wire_attr_add(&w, (uint16_t)(METEORIT_ATTR_STAT0 + i),
+                                            4u, m->v[i], 0u))
+                    return 0u;
+        } else return 0u;
+    } else {
+        return 0u;
+    }
+    return meteorit_wire_encode(&w, buf, cap);
+}
+
+int md_ipc_decode_v2(const void *buf, unsigned len, md_ipc_msg_t *out)
+{
+    meteorit_wire_msg_t w;
+    md_ipc_msg_t m;
+    unsigned i;
+    if (!out || !meteorit_wire_decode(buf, len, &w))
+        return -1;
+    memset(&m, 0, sizeof(m));
+    m.magic = MD_IPC_MAGIC;
+    m.kind = w.kind;
+    m.op = w.op;
+    m.pid = w.pid;
+    m.seq = w.seq;
+    m.status = w.status;
+    m.generation = w.generation;
+    m.flags = w.flags;
+    m.wire_version = METEORIT_WIRE_VERSION;
+    if (w.op == MD_OP_ABI_INFO) {
+        if (w.kind == MD_IPC_KIND_RESP) {
+            const meteorit_wire_attr_t *a;
+            a = meteorit_wire_attr_find(&w, METEORIT_ATTR_ABI_VERSION); if (!a) return -1; m.v[0] = a->value;
+            a = meteorit_wire_attr_find(&w, METEORIT_ATTR_WIRE_VERSION); if (!a) return -1; m.v[1] = a->value;
+            a = meteorit_wire_attr_find(&w, METEORIT_ATTR_BACKEND_VERSION); if (!a) return -1; m.v[2] = a->value;
+            a = meteorit_wire_attr_find(&w, METEORIT_ATTR_FEATURES); if (!a) return -1; m.v[3] = a->value;
+        }
+    } else if (w.op == MD_OP_STATS_V2) {
+        if (w.kind == MD_IPC_KIND_REQ) {
+            const meteorit_wire_attr_t *a = meteorit_wire_attr_find(&w, METEORIT_ATTR_STATS_PAGE);
+            if (!a) return -1;
+            m.v[0] = a->value;
+        } else if (w.kind == MD_IPC_KIND_RESP) {
+            for (i = 0u; i < 6u; i++) {
+                const meteorit_wire_attr_t *a = meteorit_wire_attr_find(&w, (uint16_t)(METEORIT_ATTR_STAT0 + i));
+                if (!a) return -1;
+                m.v[i] = a->value;
+            }
+        } else return -1;
+    } else return -1;
+    *out = m;
+    return 0;
+}
+
+int md_ipc_decode_any(const void *buf, unsigned len, md_ipc_msg_t *out)
+{
+    if (!buf || !out || len < 4u)
+        return -1;
+    if (meteorit_wire_get32((const uint8_t *)buf) == METEORIT_WIRE_MAGIC)
+        return md_ipc_decode_v2(buf, len, out);
+    if (md_ipc_decode(buf, len, out) != 0)
+        return -1;
+    out->wire_version = MD_IPC_VERSION;
     return 0;
 }
 
@@ -104,11 +192,14 @@ int md_ipc_init(void)
 
 int md_ipc_send_msg(int dst_pid, uint32_t type, const md_ipc_msg_t *m)
 {
-    uint8_t buf[MD_IPC_MAX_WIRE];
+    uint8_t buf[256];
     unsigned len;
     if (dst_pid <= 0 || !m)
         return -1;
-    len = md_ipc_encode(m, buf, (unsigned)sizeof(buf));
+    if (m->wire_version == METEORIT_WIRE_VERSION)
+        len = md_ipc_encode_v2(m, buf, (unsigned)sizeof(buf));
+    else
+        len = md_ipc_encode(m, buf, (unsigned)sizeof(buf));
     if (len == 0u)
         return -1;
 #ifndef METEORITD_HOST_TEST
@@ -128,16 +219,16 @@ int md_ipc_recv_msg(uint32_t type, md_ipc_msg_t *m)
 
 int md_ipc_recv_msg_from(uint32_t type, md_ipc_msg_t *m, int32_t *sender_out)
 {
-    uint8_t buf[MD_IPC_MAX_WIRE];
+    uint8_t buf[256];
     if (!m)
         return -1;
 #ifndef METEORITD_HOST_TEST
     {
         int sender = 0;
         int n = delta_ipc_recv_from(type, buf, (unsigned)sizeof(buf), &sender);
-        if (n < (int)MD_IPC_WIRE_SIZE)
+        if (n < 4)
             return -1;
-        if (md_ipc_decode(buf, (unsigned)n, m) != 0)
+        if (md_ipc_decode_any(buf, (unsigned)n, m) != 0)
             return -1;
         if (sender_out)
             *sender_out = sender;

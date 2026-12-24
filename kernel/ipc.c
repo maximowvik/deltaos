@@ -78,6 +78,15 @@ static ipc_msg_t *ipc_msg_array_alloc(void)
 #endif
 }
 
+static ipc_msg_t *ipc_mail_array_alloc(void)
+{
+#ifdef IPC_HOST_TEST
+    return (ipc_msg_t *)calloc(IPC_MAIL_SLOTS, sizeof(ipc_msg_t));
+#else
+    return (ipc_msg_t *)kzalloc(IPC_MAIL_SLOTS * (uint32_t)sizeof(ipc_msg_t));
+#endif
+}
+
 static void ipc_msg_array_free(ipc_msg_t *arr)
 {
 #ifdef IPC_HOST_TEST
@@ -762,7 +771,7 @@ static ipc_mail_t *mail_find(int pid, int create)
     }
     if (!create || free_idx < 0)
         return 0;
-    ipc_msg_t *msgs = ipc_msg_array_alloc();
+    ipc_msg_t *msgs = ipc_mail_array_alloc();
     if (!msgs)
         return 0;
     g_mails[free_idx].msgs = msgs;
@@ -783,7 +792,7 @@ int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
     if (dst_pid <= 0 || len > IPC_MSG_MAX || (len && !data))
         return -1;
     m = mail_find(dst_pid, 1);
-    if (!m || !m->msgs || m->count >= IPC_MQ_SLOTS)
+    if (!m || !m->msgs || m->count >= IPC_MAIL_SLOTS)
         return -1;
     slot = &m->msgs[m->count];
     slot->type = type;

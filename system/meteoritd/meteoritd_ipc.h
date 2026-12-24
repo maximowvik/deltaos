@@ -2,6 +2,7 @@
 #define DELTA_METEORITD_IPC_H
 
 #include <stdint.h>
+#include "../meteorit/include/meteorit/wire.h"
 
 /* Компактный управляющий протокол клиент <-> meteoritd поверх
  * per-process mailbox DeltaIPC (лимит одного сообщения — 64 байта).
@@ -48,6 +49,9 @@
 #define MD_OP_SET_ICON        21u
 #define MD_OP_SET_BUTTONS     22u
 #define MD_OP_GET_STATS_EXT   23u /* v[0]=page -> 6 полей расширенной статистики */
+/* 10.1.1: wire v2 ops (атрибуты вместо v[6]). */
+#define MD_OP_ABI_INFO        METEORIT_WIRE_OP_ABI_INFO
+#define MD_OP_STATS_V2        METEORIT_WIRE_OP_STATS
 #define MD_EVENT_SURFACE_LOST 0x0101u
 #define MD_EVENT_FRAME_DONE   0x0102u
 
@@ -63,11 +67,16 @@ typedef struct md_ipc_msg {
     uint32_t damage_count;
     uint32_t v[6];
     int32_t damage[MD_IPC_MAX_DAMAGE][4]; /* x, y, w, h (local coords) */
+    uint32_t wire_version; /* 3 = legacy v[6], 2 = wire v2 attrs; не кодируется в legacy */
 } md_ipc_msg_t;
 
 int md_ipc_init(void);
 unsigned md_ipc_encode(const md_ipc_msg_t *m, void *buf, unsigned cap);
 int md_ipc_decode(const void *buf, unsigned len, md_ipc_msg_t *out);
+/* 10.1.1: wire v2 и приёмник с legacy-shim. */
+unsigned md_ipc_encode_v2(const md_ipc_msg_t *m, void *buf, unsigned cap);
+int md_ipc_decode_v2(const void *buf, unsigned len, md_ipc_msg_t *out);
+int md_ipc_decode_any(const void *buf, unsigned len, md_ipc_msg_t *out);
 int md_ipc_send_msg(int dst_pid, uint32_t type, const md_ipc_msg_t *m);
 int md_ipc_recv_msg(uint32_t type, md_ipc_msg_t *m);
 int md_ipc_recv_msg_from(uint32_t type, md_ipc_msg_t *m, int32_t *sender_out);

@@ -6,18 +6,19 @@
 
 /* User program virtual layout (private window 0x400000..ELF_VA_END):
  * code/data/BSS at 0x400000..ELF_LOAD_LIMIT, stack below ELF_STACK_TOP
- * and a dedicated fork-resume context page at ELF_CTX_PAGE. Окно 28 МиБ
- * оставляет место для маппинга двух DRM-framebuffer'ов 1280x1024x32
- * (double buffering композитора) и client surface через shm (5 МиБ). */
+ * and a dedicated fork-resume context page at ELF_CTX_PAGE. Окно 60 МиБ
+ * вмещает ELF/BSS, два DRM-framebuffer'а 1280x1024x32 (double buffering
+ * композитора), буферы TUI-окон клиентов (включая shell и полноэкранные
+ * mc/nano) и поверхность через shm. */
 #define ELF_PROG_BASE        0x400000u
-#define ELF_LOAD_LIMIT       0x1FEE000u
-#define ELF_STACK_TOP        0x1FFE000u
+#define ELF_LOAD_LIMIT       0x3FEE000u
+#define ELF_STACK_TOP        0x3FFE000u
 #define ELF_STACK_PAGES      16u
 /* Самая нижняя страница стека не маппится (guard page): переполнение
  * стека даёт #PF по ELF_STACK_GUARD вместо тихой порчи памяти. */
 #define ELF_STACK_GUARD      (ELF_STACK_TOP - ELF_STACK_PAGES * VM_PAGE_SIZE)
-#define ELF_CTX_PAGE         0x1FFE000u
-#define ELF_VA_END           0x2000000u
+#define ELF_CTX_PAGE         0x3FFE000u
+#define ELF_VA_END           0x4000000u
 /* Scratch-буфер ELF-загрузчика лежит внутри пользовательского окна и
  * маппится ядром отдельными 4 KiB страницами (см. vmem_init). */
 #define ELF_SCRATCH_BASE     0x1000000u

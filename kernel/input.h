@@ -15,7 +15,10 @@
  * (key mapping, маршрутизация, IME) находится в programs/common/dinput.c. */
 
 #define INPUT_MAX_DEVICES 6u
-#define INPUT_QUEUE_SIZE  16u
+/* 9.6.4: кольцо вмещает всплеск до 32 клавиш (PS/2 synth: 4 evdev
+ * записи на клавишу) без потерь при опросе раз в 1 мс; 128×16×6
+ * устройств укладывается в лимит BSS ядра 0x9F000. */
+#define INPUT_QUEUE_SIZE  128u
 
 void input_init(void);
 

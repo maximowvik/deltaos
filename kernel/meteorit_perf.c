@@ -120,7 +120,8 @@ static const char *g_op_names[METEORIT_PERF_OPS] = {
     "client_draw_us", "client_present_call_us", "ipc_queue_wait_us",
     "server_commit_handle_us", "apply_pending_us", "clear_us",
     "draw_surfaces_us", "cursor_us", "copy_back_us", "flip_rpc_us",
-    "vblank_wait_us", "fence_wait_us", "input_to_present_us"
+    "vblank_wait_us", "fence_wait_us", "input_to_present_us",
+    "scroll_us"
 };
 
 const char *meteorit_perf_op_name(int op)

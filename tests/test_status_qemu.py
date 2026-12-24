@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless status-bar and shell integration test; only Python stdlib is needed.
+"""Headless WM taskbar and shell integration test; only Python stdlib is needed.
 
 Run from any directory: python3 tests/test_status_qemu.py
 Requires make, nasm, a x86_64 GCC/binutils, and qemu-system-x86_64.
@@ -142,7 +142,7 @@ class Guest:
         special = {" ": ("spc", False), "+": ("equal", True),
                    "%": ("5", True), ".": ("dot", False), "/": ("slash", False),
                    ":": ("semicolon", True), "-": ("minus", False),
-                   "'": ("apostrophe", False)}
+                   "_": ("minus", True), "'": ("apostrophe", False)}
         for ch in text:
             if ch in special:
                 name, shifted = special[ch]
@@ -203,44 +203,22 @@ def region(pixels, x1, y1, x2, y2):
                     for y in range(y1, y2))
 
 
-def has_deltaos_label(pixels, bg):
-    # Compare the unambiguous (transparent/opaque) portions of the project's
-    # actual framebuffer font. This avoids an OCR dependency and prevents a
-    # random non-uniform first row from masquerading as the left label.
-    font = (ROOT / "drivers/video/fbfont.h").read_text(encoding="utf-8")
-    glyphs = {}
-    pattern = r"\{\s*((?:\{[0-9, \t]+\},\s*){24})\},\s*/\* 0x([0-9a-fA-F]{2})"
-    for rows, code in re.findall(pattern, font):
-        glyphs[chr(int(code, 16))] = [int(n) for n in re.findall(r"\d+", rows)]
-    check(all(ch in glyphs for ch in "DeltaOS"), "cannot read framebuffer font")
-    for start_cell in range(0, 19):
-        errors = 0
-        for cell, ch in enumerate("DeltaOS"):
-            for i, alpha in enumerate(glyphs[ch]):
-                if alpha != 0 and alpha < 200:
-                    continue
-                x = (start_cell + cell) * 12 + i % 12
-                y = i // 12
-                pos = (y * SCREEN_W + x) * 3
-                is_bg = pixels[pos:pos + 3] == bg
-                errors += (alpha == 0 and not is_bg) or (alpha >= 200 and is_bg)
-        if errors <= 7:
-            return True
-    return False
+TASKBAR_H = 40
 
 
 def verify_bar(pixels, label):
-    # Use the top-left pixel as the bar background. Check for actual glyphs
-    # independently on both sides, and for a contrasting console background.
-    bg = pixels[:3]
-    left = region(pixels, 0, 0, 340, CELL_HEIGHT)
-    right = region(pixels, SCREEN_W - 340, 0, SCREEN_W - 8, CELL_HEIGHT)
+    # WM taskbar (Win98 theme, --taskbar-h in /etc/wm.css): bottom strip with
+    # Start + window button on the left and tray/clock on the right.
+    bar_top = SCREEN_H - TASKBAR_H
+    bg_off = ((SCREEN_H - 4) * SCREEN_W + SCREEN_W // 2) * 3
+    bg = pixels[bg_off:bg_off + 3]
+    left = region(pixels, 0, bar_top, 360, SCREEN_H)
+    right = region(pixels, SCREEN_W - 360, bar_top, SCREEN_W, SCREEN_H)
     for side, part in (("left", left), ("right", right)):
         non_bg = sum(part[i:i + 3] != bg for i in range(0, len(part), 3))
-        check(non_bg >= 40, f"{label}: no visible {side} status text ({non_bg} pixels)")
-    console_bg = pixels[(100 * SCREEN_W + SCREEN_W - 1) * 3:(100 * SCREEN_W + SCREEN_W - 1) * 3 + 3]
-    check(bg != console_bg, f"{label}: status background is indistinguishable from console")
-    check(has_deltaos_label(pixels, bg), f"{label}: DeltaOS label not visible")
+        check(non_bg >= 40, f"{label}: no visible {side} taskbar content ({non_bg} pixels)")
+    desktop_bg = pixels[(10 * SCREEN_W + 10) * 3:(10 * SCREEN_W + 10) * 3 + 3]
+    check(bg != desktop_bg, f"{label}: taskbar background is indistinguishable from desktop")
     return left, right
 
 
@@ -268,40 +246,55 @@ def run(directory):
             guest.wait_for(re.escape(PROMPT), seconds=90)
             print("Booted and reached shell", flush=True)
 
-            initial = guest.screenshot()
-            left, right = verify_bar(initial, "initial")
-            until = deadline(15)
-            while True:
-                current = guest.screenshot()
-                current_left, current_right = verify_bar(current, "clock")
-                check(current_left == left, "left status text changed while idle")
-                if current_right != right:
-                    break
-                if time.monotonic() >= until:
-                    raise AssertionError("right status clock did not change while idle")
-                time.sleep(0.35 * SCALE)
-            print("Status clock ticks; left side is stable", flush=True)
+            def desktop_region(pix):
+                return region(pix, 0, 0, SCREEN_W, SCREEN_H - TASKBAR_H)
 
+            def settle_frame(previous, timeout=15.0):
+                """Wait until the new frame is drawn and two screenshots agree."""
+                until = deadline(timeout)
+                cur = guest.screenshot()
+                stable = 0
+                while time.monotonic() < until:
+                    time.sleep(0.12 * SCALE)
+                    nxt = guest.screenshot()
+                    if nxt == cur and (previous is None or desktop_region(nxt) != previous):
+                        stable += 1
+                        if stable >= 2:
+                            return nxt
+                    else:
+                        stable = 0
+                    cur = nxt
+                return cur
+
+            time.sleep(0.4 * SCALE)
+            initial = settle_frame(None)
+            left, right = verify_bar(initial, "initial")
+            time.sleep(0.4 * SCALE)
+            idle = guest.screenshot()
+            idle_left, _ = verify_bar(idle, "idle")
+            check(idle_left == left, "left taskbar text changed while idle")
+            print("Taskbar present; left side is stable", flush=True)
+
+            old_console = desktop_region(initial)
             output = guest.type_command("clear")
             check(output == b"", f"clear: unexpected serial output {output!r}")
-            cleared = guest.screenshot()
+            cleared = settle_frame(old_console)
             cleared_left, _ = verify_bar(cleared, "after clear")
-            check(cleared_left == left, "clear damaged left status text")
-            check(region(cleared, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H) !=
-                  region(initial, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H), "clear did not change console")
+            check(cleared_left == left, "clear damaged left taskbar text")
+            check(desktop_region(cleared) != old_console, "clear did not change desktop")
 
             # Each help prints well over six console rows. Four calls overflow
-            # the 31-row console even immediately after clear.
+            # the visible terminal window even immediately after clear.
             for i in range(4):
                 output = guest.type_command("help")
                 check(b"Available commands:\n" in output,
                       f"help {i + 1}: unexpected serial output {output!r}")
-            scrolled = guest.screenshot()
+            cleared_console = desktop_region(cleared)
+            scrolled = settle_frame(cleared_console)
             scrolled_left, _ = verify_bar(scrolled, "after scroll")
-            check(scrolled_left == left, "scroll damaged left status text")
-            check(region(scrolled, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H) !=
-                  region(cleared, 0, CELL_HEIGHT, SCREEN_W - 8, SCREEN_H), "help did not alter console")
-            print("Status survived clear and repeated help/scroll", flush=True)
+            check(scrolled_left == left, "scroll damaged left taskbar text")
+            check(desktop_region(scrolled) != cleared_console, "help did not alter console")
+            print("Taskbar survived clear and repeated help/scroll", flush=True)
 
             # Fixed leap day is far from midnight, so elapsed wall time cannot
             # change the expected date. Echo checks include physical Shift+5.

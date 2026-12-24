@@ -20,7 +20,11 @@
 #define METEORIT_PERF_VBLANK_WAIT 14
 #define METEORIT_PERF_FENCE_WAIT 15
 #define METEORIT_PERF_INPUT_TO_PRESENT 16
-#define METEORIT_PERF_OPS         17
+/* 9.6.1: прокрутка TUI shell: count — число прокруток, bytes — площадь
+ * damage-строк в байтах (подтверждает, что прокрутка не требует
+ * полной перерисовки экрана). */
+#define METEORIT_PERF_SCROLL      17
+#define METEORIT_PERF_OPS         18
 
 typedef struct meteorit_perf_op {
     uint64_t count;

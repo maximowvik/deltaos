@@ -2,6 +2,10 @@
 #define METEORIT_ACCEL_H
 
 #include <stdint.h>
+#include "drivers/gpu/delta_fmt.h"
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 /* 2D-ускорение Meteorit: SSE2-заливка/копирование строк 32bpp.
  * Заголовок header-only, чтобы одинаково использоваться DGL, композитором
@@ -23,7 +27,7 @@ static inline unsigned meteorit_accel_caps(void)
 
 static inline uint32_t meteorit_accel_pack(uint32_t rgb, unsigned format)
 {
-    if (format == 1u)
+    if (format == DELTA_FMT_XBGR8888_LE)
         return 0xFF000000u | ((rgb & 0xFFu) << 16) |
                (rgb & 0xFF00u) | ((rgb >> 16) & 0xFFu);
     return 0xFF000000u | (rgb & 0x00FFFFFFu);
@@ -147,6 +151,43 @@ static inline void meteorit_accel_swap_rb_row(uint32_t *dst, unsigned dx,
     }
 }
 
+/* Swap R/B за один проход с OR-маской (например, RGB/BGR->ARGB с
+ * alpha=0xFF); заменяет пару swap_rb_row + copy_row_or без лишнего
+ * чтения/записи назначения. */
+static inline void meteorit_accel_swap_rb_or_row(uint32_t *dst, unsigned dx,
+                                                 const uint32_t *src,
+                                                 unsigned sx, unsigned count,
+                                                 uint32_t or_mask)
+{
+    unsigned i = 0;
+    if (!dst || !src || count == 0u)
+        return;
+    while (i < count && ((((uintptr_t)(dst + dx + i)) & 15u) != 0u ||
+                         (((uintptr_t)(src + sx + i)) & 15u) != 0u)) {
+        dst[dx + i] = meteorit_accel_swap_rb_scalar(src[sx + i]) | or_mask;
+        i++;
+    }
+    {
+        meteorit_v4u keep = { 0xFF00FF00u, 0xFF00FF00u,
+                              0xFF00FF00u, 0xFF00FF00u };
+        meteorit_v4u low = { 0x000000FFu, 0x000000FFu,
+                             0x000000FFu, 0x000000FFu };
+        meteorit_v4u m = { or_mask, or_mask, or_mask, or_mask };
+        while (i + 4u <= count) {
+            meteorit_v4u v =
+                *(const meteorit_v4u *)(const void *)(src + sx + i);
+            v = (v & keep) | ((v >> 16) & low) | ((v & low) << 16);
+            v = v | m;
+            *(meteorit_v4u *)(void *)(dst + dx + i) = v;
+            i += 4u;
+        }
+    }
+    while (i < count) {
+        dst[dx + i] = meteorit_accel_swap_rb_scalar(src[sx + i]) | or_mask;
+        i++;
+    }
+}
+
 /* Быстрое деление на 255 для [0,65025]. */
 static inline uint32_t meteorit_accel_div255(uint32_t v)
 {
@@ -186,23 +227,101 @@ static inline unsigned meteorit_accel_blend_argb_row(uint32_t *dst,
 }
 
 /* Масштабирование nearest-neighbor одной строки с фиксированной точкой
- * 16.16; dst_x_count пикселей, sx_acc начальное значение 16.16; step_x_q16 — шаг 16.16. */
+ * 16.16; dst_x_count пикселей, sx_acc начальное значение 16.16; step_x_q16 — шаг 16.16.
+ * 9.6.3: SSE2-быстрые пути для 1:1, 2x и 4x увеличения (с выравниванием
+ * аккумулятора), остальное — скалярный fallback. or_mask применяется к
+ * результату (например, 0xFF000000 для RGB/BGR->ARGB). */
+static inline void meteorit_accel_scale_nn_row_mask(uint32_t *dst, unsigned dx,
+                                                    const uint32_t *src,
+                                                    unsigned count,
+                                                    uint32_t step_x_q16,
+                                                    uint32_t *sx_acc,
+                                                    uint32_t or_mask)
+{
+    unsigned i = 0;
+    uint32_t acc = sx_acc ? *sx_acc : 0u;
+    if (!dst || !src || count == 0u)
+        return;
+    if (step_x_q16 == 0x10000u) {
+        unsigned sx = acc >> 16;
+        if (or_mask)
+            meteorit_accel_copy_row_or(dst, dx, src, sx, count, or_mask);
+        else
+            meteorit_accel_copy_row(dst, dx, src, sx, count);
+        acc += count * 0x10000u;
+        if (sx_acc)
+            *sx_acc = acc;
+        return;
+    }
+#if defined(__SSE2__)
+    if ((step_x_q16 == 0x8000u || step_x_q16 == 0x4000u)) {
+        unsigned factor = (step_x_q16 == 0x8000u) ? 2u : 4u;
+        uint32_t mask_bits = or_mask;
+        /* Головная часть до выравнивания acc по целому пикселю. */
+        while (i < count && (acc & 0xFFFFu) != 0u) {
+            uint32_t v = src[acc >> 16];
+            dst[dx + i] = mask_bits ? (v | mask_bits) : v;
+            acc += step_x_q16;
+            i++;
+        }
+        if (factor == 2u) {
+            while (i + 8u <= count) {
+                const uint32_t *sp = src + (acc >> 16);
+                __m128i v = _mm_loadu_si128((const __m128i *)(const void *)sp);
+                __m128i lo = _mm_unpacklo_epi32(v, v);
+                __m128i hi = _mm_unpackhi_epi32(v, v);
+                if (mask_bits) {
+                    __m128i m = _mm_set1_epi32((int)mask_bits);
+                    lo = _mm_or_si128(lo, m);
+                    hi = _mm_or_si128(hi, m);
+                }
+                _mm_storeu_si128((__m128i *)(void *)(dst + dx + i), lo);
+                _mm_storeu_si128((__m128i *)(void *)(dst + dx + i + 4u), hi);
+                i += 8u;
+                acc += 8u * 0x8000u;
+            }
+        } else {
+            while (i + 16u <= count) {
+                const uint32_t *sp = src + (acc >> 16);
+                __m128i v = _mm_loadu_si128((const __m128i *)(const void *)sp);
+                __m128i v0 = _mm_shuffle_epi32(v, 0x00);
+                __m128i v1 = _mm_shuffle_epi32(v, 0x55);
+                __m128i v2 = _mm_shuffle_epi32(v, 0xAA);
+                __m128i v3 = _mm_shuffle_epi32(v, 0xFF);
+                if (mask_bits) {
+                    __m128i m = _mm_set1_epi32((int)mask_bits);
+                    v0 = _mm_or_si128(v0, m);
+                    v1 = _mm_or_si128(v1, m);
+                    v2 = _mm_or_si128(v2, m);
+                    v3 = _mm_or_si128(v3, m);
+                }
+                _mm_storeu_si128((__m128i *)(void *)(dst + dx + i), v0);
+                _mm_storeu_si128((__m128i *)(void *)(dst + dx + i + 4u), v1);
+                _mm_storeu_si128((__m128i *)(void *)(dst + dx + i + 8u), v2);
+                _mm_storeu_si128((__m128i *)(void *)(dst + dx + i + 12u), v3);
+                i += 16u;
+                acc += 16u * 0x4000u;
+            }
+        }
+    }
+#endif
+    for (; i < count; i++) {
+        uint32_t v = src[acc >> 16];
+        dst[dx + i] = or_mask ? (v | or_mask) : v;
+        acc += step_x_q16;
+    }
+    if (sx_acc)
+        *sx_acc = acc;
+}
+
 static inline void meteorit_accel_scale_nn_row(uint32_t *dst, unsigned dx,
                                                const uint32_t *src,
                                                unsigned count,
                                                uint32_t step_x_q16,
                                                uint32_t *sx_acc)
 {
-    unsigned i;
-    uint32_t acc = sx_acc ? *sx_acc : 0u;
-    if (!dst || !src)
-        return;
-    for (i = 0; i < count; i++) {
-        dst[dx + i] = src[acc >> 16];
-        acc += step_x_q16;
-    }
-    if (sx_acc)
-        *sx_acc = acc;
+    meteorit_accel_scale_nn_row_mask(dst, dx, src, count, step_x_q16,
+                                     sx_acc, 0u);
 }
 
 #endif

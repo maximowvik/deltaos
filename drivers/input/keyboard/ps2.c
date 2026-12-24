@@ -64,7 +64,7 @@ unsigned ps2_key_mods(void)
 /* Shared event queue: one syscall or shell poll drains all pending bytes
  * from the 8042, so keys typed between two polls (or by a fast TUI) are
  * not lost. Each event carries the modifiers captured at its make code. */
-#define PS2_KEYQ_SIZE 64
+#define PS2_KEYQ_SIZE 128
 typedef struct {
     int key;
     unsigned mods;

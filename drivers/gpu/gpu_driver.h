@@ -26,6 +26,10 @@
 #define GPU_DRIVER_CAP_VIRTIO        512u
 #define GPU_DRIVER_CAP_ACCEL2D       1024u
 #define GPU_DRIVER_CAP_ACCEL3D       2048u
+#define GPU_DRIVER_CAP_CURSOR_PLANE  4096u
+#define GPU_DRIVER_CAP_OVERLAY_PLANE 8192u
+#define GPU_DRIVER_CAP_HW_CURSOR     16384u
+#define GPU_DRIVER_CAP_VBLANK        32768u
 #define GPU_DRIVER_CAP_ALL           (GPU_DRIVER_CAP_MODESET | \
                                       GPU_DRIVER_CAP_PAGE_FLIP | \
                                       GPU_DRIVER_CAP_MAP_FB | \
@@ -37,7 +41,11 @@
                                       GPU_DRIVER_CAP_VBE | \
                                       GPU_DRIVER_CAP_VIRTIO | \
                                       GPU_DRIVER_CAP_ACCEL2D | \
-                                      GPU_DRIVER_CAP_ACCEL3D)
+                                      GPU_DRIVER_CAP_ACCEL3D | \
+                                      GPU_DRIVER_CAP_CURSOR_PLANE | \
+                                      GPU_DRIVER_CAP_OVERLAY_PLANE | \
+                                      GPU_DRIVER_CAP_HW_CURSOR | \
+                                      GPU_DRIVER_CAP_VBLANK)
 
 #define GPU_DRIVER_MIN_WIDTH         320u
 #define GPU_DRIVER_MIN_HEIGHT        200u

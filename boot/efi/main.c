@@ -194,13 +194,13 @@ static int load_iso_ramdisk(efi_boot_services_t *bs,
     if (total_size == 0 || total_size > 0xFFFFFFFFULL)
         return 0;
     pages = (total_size + 0xFFFu) / 0x1000u;
-    /* Ядро использует фиксированные области 0x400000..0x1000000 (окно
-     * пользователя) и 0x1000000..0x1200000 (scratch ELF_FILE_BUF); RAM-диск
-     * должен быть выше и не пересекать их. */
+    /* Ядро использует окно пользователя 0x400000..0x4000000 (включая
+     * scratch ELF_FILE_BUF 0x1000000..0x1200000); RAM-диск должен быть
+     * выше окна и не пересекать его. */
     {
         static const efi_u64 candidates[] = {
-            0x02000000ULL, 0x04000000ULL, 0x06000000ULL,
-            0x08000000ULL, 0x0C000000ULL, 0x10000000ULL
+            0x04000000ULL, 0x06000000ULL, 0x08000000ULL,
+            0x0C000000ULL, 0x10000000ULL
         };
         unsigned ci;
         int placed = 0;
@@ -219,7 +219,7 @@ static int load_iso_ramdisk(efi_boot_services_t *bs,
                                     pages, &addr);
             if (EFI_ERROR(st))
                 return 0;
-            if (addr >= 0x2000000ULL &&
+            if (addr >= 0x4000000ULL &&
                 addr + pages * 0x1000u <= 0x100000000ULL)
                 placed = 1;
         }

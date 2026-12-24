@@ -221,10 +221,23 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                 if (timeout != 0u &&
                     (uint32_t)(timer_get_ticks() - start) >= timeout)
                     break;
+                /* 9.6.4: сначала кооперативно уступить CPU и повторить
+                 * проверку почты — во время RPC-обмена отправитель уже
+                 * готов и ответ приходит без ожидания тика. Раньше hlt
+                 * стоял до sched_yield, поэтому каждая ожидающая задача
+                 * впереди адресата тратила полный тик (1 мс). hlt —
+                 * только когда других готовых задач нет. */
+                sched_yield();
+                if (ipc_mail_has(pid, type)) {
+                    found = 1;
+                    break;
+                }
+                if (timeout != 0u &&
+                    (uint32_t)(timer_get_ticks() - start) >= timeout)
+                    break;
 #ifndef DELTA_HOST_TEST
                 __asm__ volatile("sti\n\thlt" ::: "memory");
 #endif
-                sched_yield();
             }
             sched_set_waiting(0);
         }

@@ -36,6 +36,11 @@ void meteorit_tui_put_utf8(int x, int y, const char *s,
                            unsigned short fg, unsigned short bg);
 void meteorit_tui_set_cursor(int x, int y, int visible);
 void meteorit_tui_cursor_visibility(int visible);
+/* 9.6.1: прокрутка содержимого первых row_count строк на delta_rows
+ * (delta_rows > 0 — вверх/новый вывод снизу, < 0 — вниз/PageUp).
+ * Сдвигает пиксели и сетку ячеек; damage ограничивается диапазоном
+ * сдвинутых строк. */
+void meteorit_tui_scroll_content(int delta_rows, int row_count);
 void meteorit_tui_present(void);
 int meteorit_tui_poll_key(void);
 unsigned meteorit_tui_mods(void);

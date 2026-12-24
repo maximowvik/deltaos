@@ -424,7 +424,7 @@ int drm_kms_fb_map(uint32_t card, uint32_t id, uint32_t *virt_out)
     if (!drm_kms_fb_info(card, id, &fi) || fi.size == 0)
         return -1;
     phys = (uint64_t)fi.phys_lo | ((uint64_t)fi.phys_hi << 32);
-    if (proc_user_map_phys_current(phys, fi.size, &virt) != 0)
+    if (proc_user_map_fb_current(phys, fi.size, &virt) != 0)
         return -1;
     drm_map_track(proc_current_pid(), virt, (fi.size + 4095u) / 4096u);
     *virt_out = virt;
@@ -473,6 +473,73 @@ int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
             return -1;
     }
     drm_wm_invalidate_card();
+    return 0;
+}
+
+int drm_kms_plane_set(uint32_t card, const struct sys_drm_plane_req *req)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+    uint16_t px, py, pw, ph;
+
+    if (!req || card != 0 || !drm_kms_ready() ||
+        req->plane >= DRM_PLANE_COUNT)
+        return -1;
+    if (req->x < -32768 || req->x > 32767 ||
+        req->y < -32768 || req->y > 32767 ||
+        req->width > 65535u || req->height > 65535u ||
+        req->hot_x < 0 || req->hot_x > 63 ||
+        req->hot_y < 0 || req->hot_y > 63)
+        return -1;
+    px = (uint16_t)(int16_t)req->x;
+    py = (uint16_t)(int16_t)req->y;
+    pw = (uint16_t)req->width;
+    ph = (uint16_t)req->height;
+    args[0] = card;
+    args[1] = req->plane;
+    args[2] = req->fb_id;
+    args[3] = (uint32_t)px | ((uint32_t)py << 16);
+    args[4] = (uint32_t)pw | ((uint32_t)ph << 16);
+    args[5] = ((uint32_t)req->hot_x & 0xFFu) |
+              (((uint32_t)req->hot_y & 0xFFu) << 8) |
+              ((req->flags & 0xFFFFu) << 16);
+    if (drm_call_once(DRM_RPC_OP_PLANE_SET, args, &status, 0, 0, 0) != 0 ||
+        status != 0)
+        return -1;
+    if (req->plane == DRM_PLANE_PRIMARY)
+        drm_wm_invalidate_card();
+    return 0;
+}
+
+int drm_kms_plane_get(uint32_t card, uint32_t plane,
+                      struct sys_drm_plane_info *out)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+    uint32_t got = 0;
+
+    if (!out || card != 0 || plane >= DRM_PLANE_COUNT || !drm_kms_ready())
+        return 0;
+    args[0] = card;
+    args[1] = plane;
+    if (drm_call_once(DRM_RPC_OP_PLANE_GET, args, &status, out, sizeof(*out),
+                      &got) != 0 || status != 1 || got < sizeof(*out))
+        return 0;
+    return 1;
+}
+
+int drm_kms_vblank_wait(uint32_t card, uint32_t timeout_ms)
+{
+    uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
+    int32_t status = -1;
+
+    if (card != 0 || !drm_kms_ready())
+        return -1;
+    args[0] = card;
+    args[1] = timeout_ms;
+    if (drm_call_once(DRM_RPC_OP_VBLANK_WAIT, args, &status, 0, 0, 0) != 0 ||
+        status != 0)
+        return -1;
     return 0;
 }
 

@@ -211,7 +211,7 @@ static void fb_set_raw(u32 x, u32 y, u32 value)
 static u32 fb_pack_rgb(u8 r, u8 g, u8 b)
 {
     /* Та же раскладка, что и в fb_pixel(): она зависит от fb_format. */
-    if (g_fb_format == 1u)
+    if (g_fb_format == DELTA_FMT_XBGR8888_LE)
         return (u32)r | ((u32)g << 8) | ((u32)b << 16);
     return (u32)b | ((u32)g << 8) | ((u32)r << 16);
 }
@@ -225,7 +225,7 @@ static u32 fb_pixel(u8 idx)
         u32 b = fb_palette_rgb[idx][2];
         /* FB_FORMAT_RGB=1: память R,G,B -> dword 0x00BBGGRR;
            FB_FORMAT_BGR=0: память B,G,R -> dword 0x00RRGGBB. */
-        return g_fb_format == 1u ? (b << 16) | (g << 8) | r
+        return g_fb_format == DELTA_FMT_XBGR8888_LE ? (b << 16) | (g << 8) | r
                                   : (r << 16) | (g << 8) | b;
     }
     return idx;
@@ -259,7 +259,7 @@ static void fb_mouse_paint_pixel(u32 x, u32 y, u32 raw_bg, u8 alpha, u8 color)
     if (g_fb_bpp == 32) {
         u8 br, bg, bb, fr, fg, fb;
         u32 raw_fg = fb_pixel(color);
-        if (g_fb_format == 1u) {
+        if (g_fb_format == DELTA_FMT_XBGR8888_LE) {
             br = (u8)(raw_bg & 0xFF);
             bg = (u8)((raw_bg >> 8) & 0xFF);
             bb = (u8)((raw_bg >> 16) & 0xFF);

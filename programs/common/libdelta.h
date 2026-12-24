@@ -284,6 +284,7 @@ void delta_screen_restore(void);
 int delta_pipe(int fds[2]);
 int delta_signal(int sig, void (*handler)(int));
 int delta_kill(int pid, int sig);
+int delta_dmem_call(void *call); /* SYS_DELTA_MEM: struct delta_mem_call * */
 int delta_shm_create(unsigned key, unsigned size);
 void *delta_shm_attach(int id);
 int delta_shm_detach(void *addr);
@@ -390,6 +391,13 @@ void *delta_drm_fb_map(unsigned card, unsigned id);
 int delta_drm_fb_unmap(unsigned card, unsigned id, void *addr);
 int delta_drm_flip(unsigned card, unsigned id, unsigned flags);
 int delta_drm_flip_fence(struct sys_drm_flip_req *req);
+int delta_drm_plane_set(const struct sys_drm_plane_req *req);
+int delta_drm_plane_get(unsigned card, unsigned plane,
+                        struct sys_drm_plane_info *out);
+int delta_drm_vblank_wait(unsigned card, unsigned timeout_ms);
+int delta_drm_fb_create_flags(unsigned card, unsigned width, unsigned height,
+                              unsigned bpp, unsigned format, unsigned flags,
+                              unsigned *id_out);
 int delta_drm_lease_acquire(const char *owner, unsigned flags);
 int delta_drm_lease_release(void);
 int delta_drm_lease_info(struct sys_drm_lease_info *out);
@@ -425,5 +433,8 @@ int delta_lxmod_register(const struct sys_lxmod_desc *desc);
 int delta_lxmod_load(const char *name);
 int delta_lxmod_unload(const char *name);
 int delta_lxmod_info(const char *name, struct sys_lxmod_info *out);
+
+/* 10.1.1: версионированный Meteorit ABI (struct meteorit_abi_call). */
+int delta_meteorit_abi(void *call);
 
 #endif /* DELTA_LIBDELTA_H */

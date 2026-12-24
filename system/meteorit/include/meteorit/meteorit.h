@@ -12,6 +12,9 @@
  * заголовки GL/gl.h, GL/glu.h. */
 
 #include <stdint.h>
+#include "drivers/gpu/delta_fmt.h"
+#include "damage.h"
+#include "abi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,14 +23,20 @@ extern "C" {
 #define METEORIT_VERSION_MAJOR 1u
 #define METEORIT_VERSION_MINOR 0u
 #define METEORIT_VERSION_STRING "Meteorit 1.0"
-#define METEORIT_ERR_STALE_GEN (-2)
-#define METEORIT_ERR_TIMEOUT   (-3)
-#define METEORIT_ERR_DENIED    (-4)
-#define METEORIT_ERR_INVALID   (-5)
-#define METEORIT_ERR_BUSY      (-6)
-#define METEORIT_ERR_NO_RES    (-7)
-#define METEORIT_ERR_BUS       (-8)
-#define METEORIT_ERR_SERVER    (-9)
+/* Единый enum ошибок — meteorit_status_t из abi.h; старые имена сохранены
+ * как алиасы для совместимости (10.1.1). */
+#define METEORIT_ERR_STALE_GEN       METEORIT_STATUS_STALE_GEN
+#define METEORIT_ERR_TIMEOUT         METEORIT_STATUS_TIMEOUT
+#define METEORIT_ERR_DENIED          METEORIT_STATUS_DENIED
+#define METEORIT_ERR_INVALID         METEORIT_STATUS_INVALID
+#define METEORIT_ERR_BUSY            METEORIT_STATUS_BUSY
+#define METEORIT_ERR_NO_RES          METEORIT_STATUS_NO_RES
+#define METEORIT_ERR_BUS             METEORIT_STATUS_BUS
+#define METEORIT_ERR_SERVER          METEORIT_STATUS_SERVER
+#define METEORIT_ERR_VERSION_MISMATCH METEORIT_STATUS_VERSION_MISMATCH
+#define METEORIT_ERR_STALE_HANDLE    METEORIT_STATUS_STALE_HANDLE
+#define METEORIT_ERR_UNSUPPORTED     METEORIT_STATUS_UNSUPPORTED
+#define METEORIT_ERR_NOT_FOUND       METEORIT_STATUS_NOT_FOUND
 
 /* Разрешение по умолчанию, если графический драйвер не инициализирован.
  * При инициализированном драйвере Meteorit автоматически берёт доступное
@@ -77,11 +86,13 @@ typedef struct meteorit_context MeteoritContext;
 
 /* Публичное описание поверхности 32-битного пиксельного буфера. */
 typedef struct meteorit_surface {
-    void *pixels;          /* указатель на 32bpp буфер (DRM map/память) */
+    void *pixels;          /* указатель на буфер (DRM map/память) */
     int width;
     int height;
     unsigned pitch;        /* байт на строку */
-    unsigned format;       /* 0 = 0x00RRGGBB, 1 = DRM BGR */
+    unsigned format;       /* канонический DELTA_FMT_* (drivers/gpu/delta_fmt.h):
+                            * 0=XRGB8888_LE, 1=XBGR8888_LE, 2=ARGB8888_LE;
+                            * остальные форматы см. таблицу delta_fmt.h */
 } MeteoritSurface;
 
 typedef struct meteorit_display_info {
@@ -176,6 +187,10 @@ int meteorit_set_mode(MeteoritDisplay *display, unsigned width,
                       unsigned height, unsigned bpp);
 int meteorit_get_compositor_stats(MeteoritDisplay *display,
                                   MeteoritCompositorStats *out);
+/* 10.1.1: версия ABI/wire/backend и согласованный wire-протокол дисплея. */
+int meteorit_display_abi_info(MeteoritDisplay *display,
+                              meteorit_abi_info_t *out);
+uint32_t meteorit_display_wire_version(MeteoritDisplay *display);
 
 /* Окно: полноэкранный DRM-FB + окно композитора DRM/WM. */
 int meteorit_window_create(MeteoritDisplay *display,
@@ -192,6 +207,9 @@ int meteorit_window_present(MeteoritWindow *window, unsigned frame);
 /* Present only a damaged rectangle (local window coordinates). */
 int meteorit_window_present_rect(MeteoritWindow *window, unsigned frame,
                                  int x, int y, unsigned width, unsigned height);
+/* Present с несколькими damage-прямоугольниками за один COMMIT (до 4). */
+int meteorit_window_present_damage(MeteoritWindow *window, unsigned frame,
+                                   const MeteoritRect *rects, unsigned count);
 /* Запросить frame callback и узнать возраст текущего back-буфера. */
 int meteorit_window_request_frame(MeteoritWindow *window);
 /* Дождаться FRAME_DONE именно этого окна; событие копируется в out (если
