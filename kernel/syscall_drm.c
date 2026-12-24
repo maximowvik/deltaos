@@ -41,10 +41,21 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             (uint32_t)(snap.frame_us_total / snap.frames) : 0u;
         {
             const meteorit_perf_op_t *op = &snap.ops[METEORIT_PERF_COMPOSE];
-            if (op->count) {
-                out.compose_us_avg = (uint32_t)(op->total_us / op->count);
-                out.compose_us_p95 = (uint32_t)op->p95_us;
+            uint32_t recent_avg = 0;
+            /* Среднее по последним 32 замерам, а не за всю загрузку:
+             * стартовые кадры не должны навсегда портить «GPU load». */
+            if (op->sample_count > 0u) {
+                uint32_t n = op->sample_count > 32u ? 32u : op->sample_count;
+                uint64_t sum = 0;
+                uint32_t i;
+                for (i = 0u; i < n; i++)
+                    sum += op->samples[i];
+                recent_avg = (uint32_t)(sum / n);
+            } else if (op->count) {
+                recent_avg = (uint32_t)(op->total_us / op->count);
             }
+            out.compose_us_avg = recent_avg;
+            out.compose_us_p95 = (uint32_t)op->p95_us;
             op = &snap.ops[METEORIT_PERF_COPY_BACK];
             if (op->count)
                 out.copy_back_us_avg = (uint32_t)(op->total_us / op->count);
@@ -56,7 +67,9 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                 out.cursor_us_avg = (uint32_t)(op->total_us / op->count);
         }
         {
-            uint32_t load = out.frame_us_avg / 17u; /* 16.7 мс -> ~1000 */
+            /* Загрузка = время композитинга / бюджет 60 Гц (16.7 мс),
+             * в промилле. Ожидание vblank в frame_us сюда не входит. */
+            uint32_t load = out.compose_us_avg / 17u;
             if (load > 1000u) load = 1000u;
             out.load_pm = load;
         }

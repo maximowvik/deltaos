@@ -47,7 +47,7 @@ void md_theme_init(md_theme_t *t)
     t->button_border = 0x00000000u;
     t->button_hover_bg = 0x00D6D6D6u;
     t->button_hover_fg = 0x00000000u;
-    t->button_hover_border = 0x00008080u;
+    t->button_hover_border = 0x00000080u;
     t->button_active_bg = 0x00808080u;
     t->button_active_fg = 0x00FFFFFFu;
     t->button_active_border = 0x00000000u;
@@ -57,32 +57,32 @@ void md_theme_init(md_theme_t *t)
     t->taskbar_button_fg = 0x00000000u;
     t->taskbar_active_bg = 0x00000080u;
     t->taskbar_active_fg = 0x00FFFFFFu;
-    t->titlebar_h = 28u;
+    t->titlebar_h = 22u;
     t->title_gap = 2u;
     t->border_w = 3u;
-    t->taskbar_h = 28u;
-    t->button_w = 22u;
-    t->button_h = 20u;
+    t->taskbar_h = 30u;
+    t->button_w = 16u;
+    t->button_h = 14u;
     t->title_font_px = 12u;
     t->button_font_px = 11u;
-    t->taskbar_font_px = 11u;
+    t->taskbar_font_px = 12u;
     t->title_pad = 4u;
-    t->button_pad = 4u;
+    t->button_pad = 2u;
     t->button_gap = 2u;
-    t->taskbar_pad = 8u;
-    t->taskbar_gap = 4u;
-    t->taskbar_start_w = 76u;
+    t->taskbar_pad = 6u;
+    t->taskbar_gap = 3u;
+    t->taskbar_start_w = 58u;
     t->start_bg = 0x00C0C0C0u;
     t->start_fg = 0x00000000u;
     t->start_hover_bg = 0x00000080u;
     t->start_hover_fg = 0x00FFFFFFu;
     t->start_border = 0x00000000u;
-    t->start_item_h = 28u;
-    t->start_w = 220u;
+    t->start_item_h = 22u;
+    t->start_w = 232u;
     t->clock_bg = 0x00C0C0C0u;
     t->clock_fg = 0x00000000u;
-    t->clock_font_px = 12u;
-    t->clock_w = 132u;
+    t->clock_font_px = 11u;
+    t->clock_w = 76u;
     md_copy_str(t->font_family, (uint32_t)sizeof(t->font_family),
                 "OpenSans-Regular.ttf");
 }
@@ -185,7 +185,7 @@ int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out)
         !c->theme.taskbar_h || !c->width || !c->height)
         return 0;
     item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
-    w = c->theme.start_w ? c->theme.start_w : 220u;
+    w = c->theme.start_w ? c->theme.start_w : 232u;
     if (w > c->width)
         w = c->width;
     h = c->start_menu_count * item_h + 8u;
@@ -380,6 +380,20 @@ static void md_surface_clip_rect(const md_surface_t *s, md_rect_t *r)
     md_rect_t sr = md_surface_rect(s);
     if (!md_rect_intersect(r, &sr, r))
         r->w = r->h = 0;
+}
+
+/* Полностью непрозрачный буфер, совпадающий с геометрией поверхности:
+ * при отрисовке внутреннюю область окна можно не заливать фоном. */
+static int md_surface_buffer_opaque(const md_surface_t *s)
+{
+    const md_buffer_t *b;
+    if (!s || s->current_buffer >= s->buffer_count)
+        return 0;
+    b = &s->buffers[s->current_buffer];
+    if (!b->pixels || b->width != s->width || b->height != s->height)
+        return 0;
+    return b->format == DELTA_FMT_XRGB8888_LE ||
+           b->format == DELTA_FMT_XBGR8888_LE;
 }
 
 void md_surface_outer_rect(const md_compositor_t *c, const md_surface_t *s,
@@ -1345,21 +1359,62 @@ uint32_t md_surface_at(const md_compositor_t *c, int32_t x, int32_t y)
     return 0u;
 }
 
+static void md_title_button_set(md_rect_t *r, int32_t x, int32_t y,
+                                int32_t bw, int32_t bh,
+                                const md_rect_t *title)
+{
+    if (!r || !title)
+        return;
+    if (x < title->x) {
+        bw -= title->x - x;
+        x = title->x;
+    }
+    if (x + bw > title->x + (int32_t)title->w)
+        bw = title->x + (int32_t)title->w - x;
+    if (bw <= 0 || bh <= 0) {
+        *r = (md_rect_t){0, 0, 0, 0};
+        return;
+    }
+    r->x = x;
+    r->y = y;
+    r->w = (uint32_t)bw;
+    r->h = (uint32_t)bh;
+}
+
 static void md_title_button_rects(const md_compositor_t *c,
                                   const md_surface_t *s,
                                   md_rect_t *min_r, md_rect_t *max_r,
                                   md_rect_t *close_r)
 {
-    int32_t tx = s->x - (int32_t)c->theme.border_w;
-    int32_t ty = s->y - (int32_t)(c->theme.titlebar_h + c->theme.title_gap) + (int32_t)c->theme.border_w;
-    int32_t bw = (int32_t)c->theme.button_w;
-    int32_t bh = (int32_t)c->theme.button_h;
-    int32_t gap = (int32_t)(c->theme.button_gap ? c->theme.button_gap : 2u);
-    int32_t by = ty + ((int32_t)c->theme.titlebar_h - (int32_t)c->theme.border_w - bh) / 2;
-    int32_t right = tx + (int32_t)s->width - 2 + (int32_t)c->theme.border_w;
-    close_r->x = right - bw; close_r->y = by; close_r->w = (uint32_t)bw; close_r->h = (uint32_t)bh;
-    max_r->x = close_r->x - gap - bw; max_r->y = by; max_r->w = (uint32_t)bw; max_r->h = (uint32_t)bh;
-    min_r->x = max_r->x - gap - bw; min_r->y = by; min_r->w = (uint32_t)bw; min_r->h = (uint32_t)bh;
+    md_rect_t outer, title;
+    int32_t bw, bh, gap, by, right;
+    if (!c || !s || !min_r || !max_r || !close_r)
+        return;
+    *min_r = *max_r = *close_r = (md_rect_t){0, 0, 0, 0};
+    md_surface_outer_rect(c, s, &outer);
+    title.x = outer.x + (int32_t)c->theme.border_w;
+    title.y = outer.y + (int32_t)c->theme.border_w;
+    title.w = outer.w > c->theme.border_w * 2u ?
+              outer.w - c->theme.border_w * 2u : 1u;
+    title.h = c->theme.titlebar_h > c->theme.border_w ?
+              c->theme.titlebar_h - c->theme.border_w : 1u;
+    bw = (int32_t)(c->theme.button_w ? c->theme.button_w : 16u);
+    bh = (int32_t)(c->theme.button_h ? c->theme.button_h : 14u);
+    gap = (int32_t)(c->theme.button_gap ? c->theme.button_gap : 2u);
+    by = title.y + ((int32_t)title.h > bh ? ((int32_t)title.h - bh) / 2 : 0);
+    /* Классический отступ кнопок от правой границы заголовка. */
+    right = title.x + (int32_t)title.w - 2;
+    if (s->buttons & MD_BUTTON_CLOSE) {
+        md_title_button_set(close_r, right - bw, by, bw, bh, &title);
+        right = close_r->x - gap;
+    }
+    if (s->buttons & MD_BUTTON_MAX) {
+        md_title_button_set(max_r, right - bw, by, bw, bh, &title);
+        right = max_r->x - gap;
+    }
+    if (s->buttons & MD_BUTTON_MIN) {
+        md_title_button_set(min_r, right - bw, by, bw, bh, &title);
+    }
 }
 
 static int md_rect_contains(const md_rect_t *r, int32_t x, int32_t y)
@@ -2097,7 +2152,10 @@ static int32_t md_font_h_px(const md_compositor_t *c, uint32_t fpx)
         if (a > 0 && a + d > 0)
             return a + d;
     }
-    return (int32_t)fpx + 2;
+    /* Без TrueType-бэкенда используется встроенный битмап 5x12. */
+    if (!c || (!c->font.glyph && !c->font.metrics))
+        return 12;
+    return (int32_t)fpx;
 }
 
 static int32_t md_text_width_px(md_compositor_t *c, const char *str,
@@ -2106,6 +2164,21 @@ static int32_t md_text_width_px(md_compositor_t *c, const char *str,
     int32_t total = 0;
     const char *p = str;
     if (!str) return 0;
+    if (c && c->font.metrics && c->font_ctx) {
+        int px = (int)(fpx ? fpx : 12u);
+        while (*p) {
+            uint32_t cp = md_utf8_next(&p);
+            int w = 0, h = 0, adv = 0, bx = 0, by = 0;
+            if (cp == ' ') { total += px / 3 + 1; continue; }
+            if (c->font.metrics(c->font_ctx, cp, px, &w, &h, &adv,
+                                &bx, &by)) {
+                total += adv > 0 ? adv : px / 2;
+            } else {
+                total += px / 2;
+            }
+        }
+        return total ? total - 1 : 0;
+    }
     if (c && c->font.glyph && c->font_ctx) {
         int px = (int)(fpx ? fpx : 12u);
         while (*p) {
@@ -2148,45 +2221,68 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
     }
     if (c->font.glyph && c->font_ctx) {
         int px = (int)(fpx ? fpx : 12u);
-        int fr = (int)((fg >> 16) & 255u);
-        int fgg = (int)((fg >> 8) & 255u);
-        int fb = (int)(fg & 255u);
+        uint32_t fr = (fg >> 16) & 255u;
+        uint32_t fgg = (fg >> 8) & 255u;
+        uint32_t fb = fg & 255u;
+        int xbgr = (c->format == DELTA_FMT_XBGR8888_LE);
+        int32_t x_limit = max_w > 0 ? x + max_w : (int32_t)c->width;
         const char *p = str;
-        while (*p && (max_w <= 0 || cx < x + max_w)) {
+        if (clip.w == 0u || clip.h == 0u)
+            return;
+        while (*p && (max_w <= 0 || cx < x_limit)) {
             uint32_t cp = md_utf8_next(&p);
             int w = 0, h = 0, adv = 0, bx = 0, by = 0;
+            int gx, gy, gx1, gy1, x0, y0, x1, y1, yy;
             if (cp == ' ') { cx += px / 3 + 1; continue; }
             if (!c->font.glyph(c->font_ctx, cp, px, md_glyph_rgb,
                                &w, &h, &adv, &bx, &by) || w <= 0 || h <= 0) {
                 cx += adv > 0 ? adv : px / 2;
                 continue;
             }
-            {
-                int gx = cx + bx, gy = y + by;
-                int yy, xx;
-                for (yy = 0; yy < h; yy++) {
-                    for (xx = 0; xx < w; xx++) {
-                        const unsigned char *s3 = md_glyph_rgb + (yy * w + xx) * 3;
-                        int32_t dx = gx + xx, dy = gy + yy;
-                        uint32_t dst, out;
-                        int dr, dg, db, r, g, b;
-                        if (!s3[0] && !s3[1] && !s3[2]) continue;
-                        if (dx < clip.x || dy < clip.y ||
-                            dx >= clip.x + (int32_t)clip.w ||
-                            dy >= clip.y + (int32_t)clip.h ||
-                            dx < 0 || dy < 0 ||
-                            (uint32_t)dx >= c->width || (uint32_t)dy >= c->height)
+            gx = cx + bx;
+            gy = y + by;
+            gx1 = gx + w;
+            gy1 = gy + h;
+            x0 = gx < clip.x ? clip.x : gx;
+            y0 = gy < clip.y ? clip.y : gy;
+            x1 = gx1 > clip.x + (int32_t)clip.w ?
+                 clip.x + (int32_t)clip.w : gx1;
+            y1 = gy1 > clip.y + (int32_t)clip.h ?
+                 clip.y + (int32_t)clip.h : gy1;
+            if (x1 > x_limit) x1 = x_limit;
+            if (x1 > c->width) x1 = (int32_t)c->width;
+            if (y1 > (int32_t)c->height) y1 = (int32_t)c->height;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > x0 && y1 > y0) {
+                for (yy = y0; yy < y1; yy++) {
+                    const unsigned char *s3 =
+                        md_glyph_rgb + ((yy - gy) * w + (x0 - gx)) * 3;
+                    uint32_t *drow = (uint32_t *)((uint8_t *)c->fb +
+                        (uint64_t)(uint32_t)yy * c->pitch);
+                    int xx;
+                    for (xx = x0; xx < x1; xx++, s3 += 3) {
+                        uint32_t a0 = s3[0], a1 = s3[1], a2 = s3[2];
+                        uint32_t d, dr, dg, db, r, g, b, out;
+                        if (!(a0 | a1 | a2))
                             continue;
-                        dst = md_fb_read_out(c->fb, c->pitch, c->format, dx, dy);
-                        dr = (int)((dst >> 16) & 255u);
-                        dg = (int)((dst >> 8) & 255u);
-                        db = (int)(dst & 255u);
-                        r = dr + (fr - dr) * (int)s3[0] / 255;
-                        g = dg + (fgg - dg) * (int)s3[1] / 255;
-                        b = db + (fb - db) * (int)s3[2] / 255;
-                        out = 0xFF000000u | ((uint32_t)r << 16) |
-                              ((uint32_t)g << 8) | (uint32_t)b;
-                        md_fb_write(c->fb, c->pitch, c->format, dx, dy, out);
+                        d = drow[xx];
+                        if (xbgr) {
+                            dr = d & 255u;
+                            dg = (d >> 8) & 255u;
+                            db = (d >> 16) & 255u;
+                        } else {
+                            dr = (d >> 16) & 255u;
+                            dg = (d >> 8) & 255u;
+                            db = d & 255u;
+                        }
+                        r = meteorit_accel_div255(dr * (255u - a0) + fr * a0);
+                        g = meteorit_accel_div255(dg * (255u - a1) + fgg * a1);
+                        b = meteorit_accel_div255(db * (255u - a2) + fb * a2);
+                        out = 0xFF000000u | (r << 16) | (g << 8) | b;
+                        if (xbgr)
+                            out = 0xFF000000u | (b << 16) | (g << 8) | r;
+                        drow[xx] = out;
                     }
                 }
             }
@@ -2332,6 +2428,29 @@ static void md_draw_button(md_compositor_t *c, md_rect_t r, uint32_t face,
                       centered, clip, 0, 0u, -1);
 }
 
+static void md_draw_max_restore_glyph(md_compositor_t *c, md_rect_t r,
+                                      int restore, uint32_t fg,
+                                      md_rect_t clip)
+{
+    int32_t cx = r.x + (int32_t)r.w / 2;
+    int32_t cy = r.y + (int32_t)r.h / 2;
+    if (!restore) {
+        md_fill_clip(c, (md_rect_t){cx - 4, cy - 4, 9, 1}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx - 4, cy + 4, 9, 1}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx - 4, cy - 4, 1, 9}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx + 4, cy - 4, 1, 9}, fg, clip);
+    } else {
+        /* Restore: два перекрывающихся квадрата. */
+        md_fill_clip(c, (md_rect_t){cx - 5, cy - 4, 7, 1}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx - 5, cy - 4, 1, 6}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx - 5, cy + 1, 3, 1}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx - 2, cy - 1, 7, 1}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx - 2, cy - 1, 1, 7}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx + 4, cy - 1, 1, 7}, fg, clip);
+        md_fill_clip(c, (md_rect_t){cx - 2, cy + 5, 7, 1}, fg, clip);
+    }
+}
+
 static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
                            md_rect_t clip)
 {
@@ -2346,9 +2465,47 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
     md_surface_outer_rect(c, s, &outer);
     if (!md_rect_touch(&outer, &clip))
         return;
-    /* Внешняя рамка окна Win98: светлая сверху/слева, тёмная снизу/справа. */
-    md_bevel_clip(c, outer, c->theme.window_bg, c->theme.window_light,
-                  c->theme.window_shadow, c->theme.window_dark, 0, clip);
+    /* Рисуем рамку/заголовок отдельно от внутренней области: если буфер
+     * содержимого непрозрачен, фон под ним не заливается (меньше записи
+     * в VRAM примерно в 2 раза). */
+    {
+        int32_t top_h = s->y - outer.y;
+        int32_t left_w = s->x - outer.x;
+        int32_t right_x = s->x + (int32_t)s->width;
+        int32_t right_w = outer.x + (int32_t)outer.w - right_x;
+        int32_t bottom_y = s->y + (int32_t)s->height;
+        int32_t bottom_h = outer.y + (int32_t)outer.h - bottom_y;
+        if (top_h > 0)
+            md_fill_clip(c, (md_rect_t){outer.x, outer.y, outer.w,
+                                        (uint32_t)top_h},
+                         c->theme.window_bg, clip);
+        if (bottom_h > 0)
+            md_fill_clip(c, (md_rect_t){outer.x, bottom_y, outer.w,
+                                        (uint32_t)bottom_h},
+                         c->theme.window_bg, clip);
+        if (left_w > 0)
+            md_fill_clip(c, (md_rect_t){outer.x, outer.y,
+                                        (uint32_t)left_w, outer.h},
+                         c->theme.window_bg, clip);
+        if (right_w > 0)
+            md_fill_clip(c, (md_rect_t){right_x, outer.y,
+                                        (uint32_t)right_w, outer.h},
+                         c->theme.window_bg, clip);
+        /* Объёмная рамка Win98: светлая сверху/слева, тёмная снизу/справа. */
+        md_fill_clip(c, (md_rect_t){outer.x, outer.y, outer.w, 1},
+                     c->theme.window_light, clip);
+        md_fill_clip(c, (md_rect_t){outer.x, outer.y, 1, outer.h},
+                     c->theme.window_light, clip);
+        md_fill_clip(c, (md_rect_t){outer.x, outer.y + (int32_t)outer.h - 2,
+                                    outer.w, 2},
+                     c->theme.window_shadow, clip);
+        md_fill_clip(c, (md_rect_t){outer.x + (int32_t)outer.w - 2, outer.y,
+                                    2, outer.h},
+                     c->theme.window_dark, clip);
+        if (!md_surface_buffer_opaque(s))
+            md_fill_clip(c, (md_rect_t){s->x, s->y, s->width, s->height},
+                         c->theme.window_bg, clip);
+    }
     title.x = outer.x + (int32_t)c->theme.border_w;
     title.y = outer.y + (int32_t)c->theme.border_w;
     title.w = outer.w > c->theme.border_w * 2u ?
@@ -2360,20 +2517,40 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
     title_fg = active ? c->theme.title_active_fg : c->theme.title_inactive_fg;
     md_fill_clip(c, title, title_bg, clip);
     md_title_button_rects(c, s, &min_r, &max_r, &close_r);
-    md_draw_icon_clip(c, s->icon, title.x + 3,
-                      title.y + ((int32_t)title.h - 16) / 2, 16, clip);
-    if (s->buttons & MD_BUTTON_MIN)
-        md_draw_button(c, min_r, c->theme.button_bg, c->theme.button_fg,
-                       c->theme.button_light, c->theme.button_shadow,
-                       c->theme.button_dark, "_", 0, 1, clip);
-    if (s->buttons & MD_BUTTON_MAX)
-        md_draw_button(c, max_r, c->theme.button_bg, c->theme.button_fg,
-                       c->theme.button_light, c->theme.button_shadow,
-                       c->theme.button_dark, "[]", 0, 1, clip);
-    if (s->buttons & MD_BUTTON_CLOSE)
-        md_draw_button(c, close_r, c->theme.button_bg, c->theme.button_fg,
-                       c->theme.button_light, c->theme.button_shadow,
-                       c->theme.button_dark, "X", 0, 1, clip);
+    {
+        const uint32_t *ipx = 0;
+        int iw = 0, ih = 0;
+        int has_icon = 0;
+        if (s->icon[0] && c->icon_ops.resolve &&
+            c->icon_ops.resolve(c->icon_ctx, s->icon, &ipx, &iw, &ih) &&
+            ipx && iw > 0 && ih > 0)
+            has_icon = 1;
+        if (has_icon) {
+            int32_t isz = 16;
+            md_draw_icon_clip(c, s->icon, title.x + 3,
+                              title.y + ((int32_t)title.h - isz) / 2,
+                              isz, clip);
+        }
+        if (s->buttons & MD_BUTTON_MIN)
+            md_draw_button(c, min_r, c->theme.button_bg,
+                           c->theme.button_fg, c->theme.button_light,
+                           c->theme.button_shadow, c->theme.button_dark,
+                           "_", 0, 1, clip);
+        if (s->buttons & MD_BUTTON_MAX) {
+            md_draw_button(c, max_r, c->theme.button_bg,
+                           c->theme.button_fg, c->theme.button_light,
+                           c->theme.button_shadow, c->theme.button_dark,
+                           "", 0, 1, clip);
+            md_draw_max_restore_glyph(c, max_r,
+                                      (s->flags & MD_SURF_MAXIMIZED) != 0,
+                                      c->theme.button_fg, clip);
+        }
+        if (s->buttons & MD_BUTTON_CLOSE)
+            md_draw_button(c, close_r, c->theme.button_bg,
+                           c->theme.button_fg, c->theme.button_light,
+                           c->theme.button_shadow, c->theme.button_dark,
+                           "X", 0, 1, clip);
+    }
     label = s->title;
     if (!label || !label[0]) {
         md_copy_str(fallback, sizeof(fallback), "window ");
@@ -2403,13 +2580,38 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
         int32_t pad = (int32_t)(c->theme.title_pad ? c->theme.title_pad : 4u);
         int32_t gap = (int32_t)(c->theme.button_gap ? c->theme.button_gap : 2u);
         int32_t text_x = title.x + pad;
-        int32_t max_w = (int32_t)title.w -
-                        3 * ((int32_t)c->theme.button_w + gap) - pad;
-            if (s->icon[0]) text_x += 19;
-        max_w -= (text_x - title.x - pad);
-        if (max_w < 8)
-            max_w = 8;
-        if (md_rect_touch(&title, &clip)) {
+        int32_t right_limit = title.x + (int32_t)title.w - pad;
+        int32_t max_w;
+        int has_icon = 0;
+        {
+            const uint32_t *ipx = 0;
+            int iw = 0, ih = 0;
+            if (s->icon[0] && c->icon_ops.resolve &&
+                c->icon_ops.resolve(c->icon_ctx, s->icon, &ipx, &iw, &ih) &&
+                ipx && iw > 0 && ih > 0)
+                has_icon = 1;
+        }
+        if (has_icon) {
+            int32_t icon_size = 16;
+            text_x = title.x + 3 + icon_size + 4;
+        }
+        if (s->buttons & MD_BUTTON_MIN) {
+            int32_t lx = min_r.x > 0 ? min_r.x : title.x;
+            if (lx - gap < right_limit)
+                right_limit = lx - gap;
+        }
+        if (s->buttons & MD_BUTTON_MAX) {
+            int32_t lx = max_r.x > 0 ? max_r.x : title.x;
+            if (lx - gap < right_limit)
+                right_limit = lx - gap;
+        }
+        if (s->buttons & MD_BUTTON_CLOSE) {
+            int32_t lx = close_r.x > 0 ? close_r.x : title.x;
+            if (lx - gap < right_limit)
+                right_limit = lx - gap;
+        }
+        max_w = right_limit - text_x;
+        if (max_w > 0 && md_rect_touch(&title, &clip)) {
             md_rect_t tclip;
             if (md_rect_intersect(&title, &clip, &tclip))
                 md_draw_text_clip_px(c, text_x,
@@ -2774,9 +2976,9 @@ static int md_surface_opaque_covers(const md_compositor_t *c,
         return 0;
     if (b->format != DELTA_FMT_XRGB8888_LE && b->format != DELTA_FMT_XBGR8888_LE)
         return 0;
-    if (c->shell_ui && (s->flags & MD_SURF_DECORATED) &&
-        !(s->flags & MD_SURF_FULLSCREEN))
-        return 0;
+    /* Декорированное окно тоже полностью непрозрачно: рамка/заголовок
+     * заливаются window_bg, содержимое рисуется поверх. Это позволяет
+     * пропускать нижние окна под damage-областью верхнего. */
     md_surface_outer_rect(c, s, &outer);
     return outer.x <= r.x && outer.y <= r.y &&
            outer.x + (int32_t)outer.w >= r.x + (int32_t)r.w &&
@@ -2890,7 +3092,13 @@ static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
         int32_t step = md_font_h_px(c, (uint32_t)fpx_v);
         int32_t by;
         uint32_t k;
+        int32_t avail = (int32_t)sb.h - 4;
         if (step < 6) step = 6;
+        if (avail > 0) {
+            int32_t fit = avail / 10; /* «Windows 98» — 10 символов */
+            if (fit < 6) fit = 6;
+            if (step > fit) step = fit;
+        }
         by = sb.y + (int32_t)sb.h - step - 2;
         for (k = 0; brand[k] && by + step > sb.y + 2; k++) {
             char ch[2];

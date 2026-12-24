@@ -149,6 +149,16 @@ static int font_advance_units(res_font_t *f, int gid)
 }
 int res_font_ascent(res_font_t *f, int px) { return f ? (int)((long)f->ascender * px / (int)f->upem) : 0; }
 int res_font_descent(res_font_t *f, int px) { return f ? (int)((long)f->descender * px / (int)f->upem) : 0; }
+/* Только advance без трассировки/растеризации контуров: используется
+ * измерением ширины текста в WM. */
+int res_font_advance(res_font_t *f, uint32_t cp, int px)
+{
+    int gid;
+    if (!f || px < 6) return 0;
+    gid = font_gid(f, cp);
+    if (!gid) return 0;
+    return (int)((long)font_advance_units(f, gid) * px / (int)f->upem);
+}
 
 /* ---------------------------- TrueType glyf --------------------------- */
 static void tt_simple(const res_font_t *f, const unsigned char *g, unsigned len, path_t *p, const mat_t *m, int depth);

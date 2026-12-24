@@ -35,9 +35,9 @@
     --taskbar-active-bg: #000080;
     --taskbar-active-fg: #ffffff;
 
-    --titlebar-h: 20px;
+    --titlebar-h: 22px;
     --border-w: 3px;
-    --taskbar-h: 28px;
+    --taskbar-h: 30px;
     --button-w: 16px;
     --button-h: 14px;
 
@@ -60,7 +60,7 @@
     --start-hover-fg: #ffffff;
     --start-border: #000000;
     --start-item-h: 22px;
-    --start-w: 200px;
+    --start-w: 232px;
     --clock-bg: #c0c0c0;
     --clock-fg: #000000;
     --clock-font-size: 11px;

@@ -156,6 +156,9 @@ typedef struct md_surface {
 typedef struct md_font_ops {
     int (*glyph)(void *ctx, uint32_t cp, int px, unsigned char *rgb,
                  int *w, int *h, int *adv, int *bx, int *by);
+    /* Опционально: только метрики/advance без копирования растра. */
+    int (*metrics)(void *ctx, uint32_t cp, int px,
+                   int *w, int *h, int *adv, int *bx, int *by);
     int (*ascent)(void *ctx, int px);
     int (*descent)(void *ctx, int px);
 } md_font_ops_t;

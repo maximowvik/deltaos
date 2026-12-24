@@ -30,6 +30,8 @@
 #define MD_EVENT_POINTER_ENTER 0x0107u
 #define MD_EVENT_POINTER_LEAVE 0x0108u
 
+static void md_log(const char *s);
+
 static md_compositor_t g_comp;
 static delta_mem_manager_t g_dmem;
 static mbus_bus_t g_bus;
@@ -112,10 +114,11 @@ static res_image_t g_wm_icon_cache[16];
 static char g_wm_icon_names[16][32];
 static int g_wm_icon_count;
 
-/* Кэш ClearType-глифов: 12px-глифы OpenSans обычно <=32x32, поэтому
- * каждый глиф растеризуется один раз, а compose только копирует маску. */
-#define WM_GLYPH_CACHE 128
-#define WM_GLYPH_MAX 32
+/* Кэш ClearType-глифов с хеш-таблицей: заголовки/панель задач рисуются
+ * часто, поэтому глиф растеризуется один раз, а lookup — O(1). */
+#define WM_GLYPH_CACHE 256
+#define WM_GLYPH_MAX 48
+#define WM_GLYPH_HASH 512
 typedef struct wm_glyph_entry {
     uint32_t cp;
     int px, w, h, adv, bx, by;
@@ -123,16 +126,84 @@ typedef struct wm_glyph_entry {
 } wm_glyph_entry_t;
 static wm_glyph_entry_t g_wm_glyphs[WM_GLYPH_CACHE];
 static int g_wm_glyph_count;
+static int g_wm_glyph_hash[WM_GLYPH_HASH]; /* индекс+1, 0 = пусто */
 
 static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
                             int *w, int *h, int *adv, int *bx, int *by);
+static int wm_font_metrics_cb(void *ctx, uint32_t cp, int px,
+                              int *w, int *h, int *adv, int *bx, int *by);
 static int wm_font_ascent_cb(void *ctx, int px);
 static int wm_font_descent_cb(void *ctx, int px);
 static int wm_icon_resolve_cb(void *ctx, const char *name,
                               const uint32_t **pixels, int *w, int *h);
 static const md_font_ops_t g_wm_fops = {
-    wm_font_glyph_cb, wm_font_ascent_cb, wm_font_descent_cb
+    wm_font_glyph_cb, wm_font_metrics_cb, wm_font_ascent_cb,
+    wm_font_descent_cb
 };
+
+static unsigned wm_glyph_slot(uint32_t cp, int px)
+{
+    return (unsigned)((cp * 2654435761u) ^ ((uint32_t)px * 40503u)) &
+           (WM_GLYPH_HASH - 1u);
+}
+
+static wm_glyph_entry_t *wm_glyph_find(uint32_t cp, int px)
+{
+    unsigned s = wm_glyph_slot(cp, px);
+    unsigned probes = 0u;
+    while (probes < WM_GLYPH_HASH) {
+        int slot = g_wm_glyph_hash[s];
+        wm_glyph_entry_t *e;
+        if (!slot)
+            return 0;
+        e = &g_wm_glyphs[slot - 1];
+        if (e->cp == cp && e->px == px)
+            return e;
+        s = (s + 1u) & (WM_GLYPH_HASH - 1u);
+        probes++;
+    }
+    return 0;
+}
+
+static wm_glyph_entry_t *wm_glyph_insert(uint32_t cp, int px,
+                                         int w, int h, int adv, int bx, int by,
+                                         const unsigned char *rgb)
+{
+    unsigned s, probes = 0u, k;
+    int slot = 0;
+    wm_glyph_entry_t *e;
+    if (g_wm_glyph_count >= WM_GLYPH_CACHE || w <= 0 || h <= 0 ||
+        w > WM_GLYPH_MAX || h > WM_GLYPH_MAX)
+        return 0;
+    s = wm_glyph_slot(cp, px);
+    while (probes < WM_GLYPH_HASH && g_wm_glyph_hash[s] != 0) {
+        e = &g_wm_glyphs[g_wm_glyph_hash[s] - 1];
+        if (e->cp == cp && e->px == px)
+            return e;
+        s = (s + 1u) & (WM_GLYPH_HASH - 1u);
+        probes++;
+    }
+    if (probes >= WM_GLYPH_HASH)
+        return 0;
+    slot = g_wm_glyph_count++;
+    e = &g_wm_glyphs[slot];
+    e->cp = cp;
+    e->px = px;
+    e->w = w;
+    e->h = h;
+    e->adv = adv;
+    e->bx = bx;
+    e->by = by;
+    k = (unsigned)(w * h * 3);
+    {
+        unsigned char *dst = e->rgb;
+        const unsigned char *src = rgb;
+        while (k--)
+            *dst++ = *src++;
+    }
+    g_wm_glyph_hash[s] = slot + 1;
+    return e;
+}
 static const md_icon_ops_t g_wm_iops = { wm_icon_resolve_cb };
 
 static int wm_ncmp(const char *a, const char *b, unsigned n);
@@ -172,12 +243,12 @@ static int wm_ends_with(const char *s, const char *suf)
 static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
                             int *w, int *h, int *adv, int *bx, int *by)
 {
-    int i, k, n;
+    int k, n;
     res_font_t *f = (res_font_t *)ctx;
+    wm_glyph_entry_t *e;
     if (!f) return 0;
-    for (i = 0; i < g_wm_glyph_count; i++) {
-        wm_glyph_entry_t *e = &g_wm_glyphs[i];
-        if (e->cp != cp || e->px != px) continue;
+    e = wm_glyph_find(cp, px);
+    if (e) {
         if (w) *w = e->w;
         if (h) *h = e->h;
         if (adv) *adv = e->adv;
@@ -189,17 +260,34 @@ static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
     }
     if (!res_font_glyph_lcd(f, cp, px, rgb, w, h, adv, bx, by))
         return 0;
-    if (w && h && *w > 0 && *h > 0 && *w <= WM_GLYPH_MAX &&
-        *h <= WM_GLYPH_MAX && g_wm_glyph_count < WM_GLYPH_CACHE) {
-        wm_glyph_entry_t *e = &g_wm_glyphs[g_wm_glyph_count++];
-        e->cp = cp; e->px = px;
-        e->w = *w; e->h = *h;
-        e->adv = adv ? *adv : 0;
-        e->bx = bx ? *bx : 0;
-        e->by = by ? *by : 0;
-        n = e->w * e->h * 3;
-        for (k = 0; k < n; k++) e->rgb[k] = rgb[k];
+    if (w && h && *w > 0 && *h > 0)
+        (void)wm_glyph_insert(cp, px, *w, *h, adv ? *adv : 0,
+                              bx ? *bx : 0, by ? *by : 0, rgb);
+    return 1;
+}
+static int wm_font_metrics_cb(void *ctx, uint32_t cp, int px,
+                              int *w, int *h, int *adv, int *bx, int *by)
+{
+    res_font_t *f = (res_font_t *)ctx;
+    wm_glyph_entry_t *e;
+    int a;
+    if (!f) return 0;
+    e = wm_glyph_find(cp, px);
+    if (e) {
+        if (w) *w = e->w;
+        if (h) *h = e->h;
+        if (adv) *adv = e->adv;
+        if (bx) *bx = e->bx;
+        if (by) *by = e->by;
+        return 1;
     }
+    a = res_font_advance(f, cp, px);
+    if (!a) return 0;
+    if (w) *w = 0;
+    if (h) *h = 0;
+    if (adv) *adv = a;
+    if (bx) *bx = 0;
+    if (by) *by = 0;
     return 1;
 }
 static int wm_font_ascent_cb(void *ctx, int px)
@@ -394,6 +482,11 @@ static void md_wm_load_resources_step(void)
                 g_wm_font = res_font_load("/system/resources/fonts/OpenSans-Regular.ttf");
             if (!g_wm_font)
                 g_wm_font = res_font_load("/system/resources/fonts/OpenSans-SemiBold.ttf");
+            if (g_wm_font) {
+                md_log("METEORIT_WM: font ");
+                md_log(fpath);
+                md_log("\n");
+            }
         }
         delta_serial_print(g_wm_font ? "METEORIT_WM: ClearType font loaded\n"
                                      : "METEORIT_WM: font fallback\n");
@@ -1969,15 +2062,10 @@ static void md_wm_update_clock(void)
     if (delta_datetime(&dt) != 1)
         return;
     md_zero(text, (uint32_t)sizeof(text));
+    /* Часы Win98 показывают время; дата остаётся в системной сводке. */
     md_wm_put2(text, &p, sizeof(text), dt.hour);
     md_put_str(text, &p, sizeof(text), ":");
     md_wm_put2(text, &p, sizeof(text), dt.minute);
-    md_put_str(text, &p, sizeof(text), " ");
-    md_wm_put2(text, &p, sizeof(text), dt.day);
-    md_put_str(text, &p, sizeof(text), ".");
-    md_wm_put2(text, &p, sizeof(text), dt.month);
-    md_put_str(text, &p, sizeof(text), ".");
-    md_put_uint(text, &p, sizeof(text), dt.year);
     for (i = 0u; i < sizeof(g_clock_last); i++) {
         if (text[i] != g_clock_last[i])
             break;
@@ -2090,14 +2178,18 @@ static void md_wm_load_theme(void)
 {
     static char css[4096];
     unsigned len = 0;
+    int css_loaded = 0;
     md_theme_t t;
     md_theme_init(&t);
     if (fs_file_read("/etc/wm.css", css, (unsigned)sizeof(css) - 1u, &len) &&
         len) {
+        int applied;
         if (len >= sizeof(css))
             len = (unsigned)sizeof(css) - 1u;
         css[len] = '\0';
-        (void)md_theme_parse_css(&t, css, len);
+        applied = md_theme_parse_css(&t, css, len);
+        if (applied > 0)
+            css_loaded = 1;
     }
     md_set_theme(&g_comp, &t);
     md_set_background(&g_comp, t.desktop_bg);
@@ -2106,6 +2198,8 @@ static void md_wm_load_theme(void)
     md_set_taskbar_text(&g_comp, "");
     md_wm_load_programs();
     md_set_start_menu_open(&g_comp, 0);
+    md_log(css_loaded ? "METEORIT_WM: theme /etc/wm.css\n"
+                      : "METEORIT_WM: theme win98 default\n");
     md_log("METEORIT_ACCEL: 2D SSE2 fill/blit enabled\n");
     md_wm_apply_resources();
 }

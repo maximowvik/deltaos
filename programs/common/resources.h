@@ -51,6 +51,7 @@ res_font_t *res_font_load(const char *path);
 res_font_t *res_font_load_mem(const unsigned char *data, unsigned size);
 void res_font_free(res_font_t *font);
 int res_font_has_glyph(res_font_t *font, uint32_t cp);
+int res_font_advance(res_font_t *font, uint32_t cp, int pixel_size);
 int res_font_glyph(res_font_t *font, uint32_t cp, int pixel_size,
                    unsigned char *alpha, int *out_w, int *out_h,
                    int *advance, int *bear_x, int *bear_y);

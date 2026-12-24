@@ -476,6 +476,9 @@ typedef struct {
     uint32_t draw_us_avg;
     uint32_t cursor_us_avg;
     uint32_t load_pm;
+    uint32_t prev_frames;
+    uint32_t prev_ms;
+    int have_prev;
     uint32_t hist[HIST_LEN];
     int hist_len, hist_pos;
 } gpu_state_t;
@@ -642,24 +645,56 @@ static void sample_mem(void)
 static void sample_gpu(void)
 {
     struct sys_gpu_stats g;
+    uint32_t now_ms = delta_uptime_ms();
     if (!delta_gpu_stats(&g)) {
         g_gpud.ok = 0;
         g_gpud.load_pm = 0;
+        g_gpud.fps_x100 = 0;
+        g_gpud.have_prev = 0;
         hist_push(g_gpud.hist, &g_gpud.hist_len, &g_gpud.hist_pos, 0u);
         return;
     }
     g_gpud.ok = 1;
     g_gpud.active = g.active;
     g_gpud.frames = g.frames;
-    g_gpud.fps_x100 = g.fps_x100;
-    g_gpud.frame_us_last = g.frame_us_last;
-    g_gpud.frame_us_avg = g.frame_us_avg;
-    g_gpud.compose_us_avg = g.compose_us_avg;
-    g_gpud.compose_us_p95 = g.compose_us_p95;
-    g_gpud.copy_back_us_avg = g.copy_back_us_avg;
-    g_gpud.draw_us_avg = g.draw_us_avg;
-    g_gpud.cursor_us_avg = g.cursor_us_avg;
-    g_gpud.load_pm = g.load_pm > 1000u ? 1000u : g.load_pm;
+    {
+        uint32_t df = 0u, dt = 0u;
+        if (g_gpud.have_prev && now_ms > g_gpud.prev_ms &&
+            g.frames >= g_gpud.prev_frames) {
+            df = g.frames - g_gpud.prev_frames;
+            dt = now_ms - g_gpud.prev_ms;
+            g_gpud.fps_x100 = (uint32_t)(((uint64_t)df * 100000ull) / dt);
+        } else if (!g_gpud.have_prev) {
+            g_gpud.fps_x100 = 0;
+        }
+        g_gpud.prev_frames = g.frames;
+        g_gpud.prev_ms = now_ms;
+        g_gpud.have_prev = 1;
+        if (df > 0u && dt > 0u) {
+            uint64_t busy = (uint64_t)df * (uint64_t)g.compose_us_avg;
+            /* busy — мкс композитинга за интервал dt мс; доля в промилле
+             * = busy / dt (мс) (т.к. busy_us / (dt_ms*1000) * 1000). */
+            busy /= dt;
+            if (busy > 1000u) busy = 1000u;
+            g_gpud.load_pm = (uint32_t)busy;
+            g_gpud.frame_us_last = g.frame_us_last;
+            g_gpud.frame_us_avg = g.frame_us_avg;
+            g_gpud.compose_us_avg = g.compose_us_avg;
+            g_gpud.compose_us_p95 = g.compose_us_p95;
+            g_gpud.copy_back_us_avg = g.copy_back_us_avg;
+            g_gpud.draw_us_avg = g.draw_us_avg;
+            g_gpud.cursor_us_avg = g.cursor_us_avg;
+        } else {
+            /* За интервал не было кадров — графика простаивает. */
+            g_gpud.load_pm = 0u;
+            g_gpud.frame_us_last = 0u;
+            g_gpud.compose_us_avg = 0u;
+            g_gpud.compose_us_p95 = 0u;
+            g_gpud.copy_back_us_avg = 0u;
+            g_gpud.draw_us_avg = 0u;
+            g_gpud.cursor_us_avg = 0u;
+        }
+    }
     hist_push(g_gpud.hist, &g_gpud.hist_len, &g_gpud.hist_pos,
               g_gpud.load_pm);
 }
@@ -1458,10 +1493,10 @@ static void draw_gpu_box(void)
             sapp_u64(s, sizeof(s), &len, g_gpud.fps_x100 / 100u);
             sapp_ch(s, sizeof(s), &len, '.');
             sapp_u64(s, sizeof(s), &len, (g_gpud.fps_x100 / 10u) % 10u);
-            sapp(s, sizeof(s), &len, "  Frame ");
-            sapp_u64(s, sizeof(s), &len, g_gpud.frame_us_avg / 1000u);
+            sapp(s, sizeof(s), &len, "  Compose ");
+            sapp_u64(s, sizeof(s), &len, g_gpud.compose_us_avg / 1000u);
             sapp_ch(s, sizeof(s), &len, '.');
-            sapp_u64(s, sizeof(s), &len, (g_gpud.frame_us_avg / 100u) % 10u);
+            sapp_u64(s, sizeof(s), &len, (g_gpud.compose_us_avg / 100u) % 10u);
             sapp(s, sizeof(s), &len, "ms");
         }
         draw_str(ix, iy + 1, s, iw, fg, bg);
@@ -1469,16 +1504,16 @@ static void draw_gpu_box(void)
     if (ih >= 3) {
         len = 0; s[0] = '\0';
         if (g_gpud.ok) {
-            sapp(s, sizeof(s), &len, "Compose ");
-            sapp_u64(s, sizeof(s), &len, g_gpud.compose_us_avg / 1000u);
-            sapp_ch(s, sizeof(s), &len, '.');
-            sapp_u64(s, sizeof(s), &len,
-                     (g_gpud.compose_us_avg / 100u) % 10u);
-            sapp(s, sizeof(s), &len, "ms p95 ");
+            sapp(s, sizeof(s), &len, "p95 ");
             sapp_u64(s, sizeof(s), &len, g_gpud.compose_us_p95 / 1000u);
             sapp_ch(s, sizeof(s), &len, '.');
             sapp_u64(s, sizeof(s), &len,
                      (g_gpud.compose_us_p95 / 100u) % 10u);
+            sapp(s, sizeof(s), &len, "ms  Present ");
+            sapp_u64(s, sizeof(s), &len, g_gpud.frame_us_last / 1000u);
+            sapp_ch(s, sizeof(s), &len, '.');
+            sapp_u64(s, sizeof(s), &len,
+                     (g_gpud.frame_us_last / 100u) % 10u);
             sapp(s, sizeof(s), &len, "ms");
         }
         draw_str(ix, iy + 2, s, iw, tc[TC_GRAY], bg);
