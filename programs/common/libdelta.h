@@ -230,6 +230,7 @@ int delta_sysinfo(struct sys_system_info *out);
 /* Системный монитор (btop): CPU, load avg, процессы, память, диски, сеть. */
 int delta_cpu_stats(unsigned index, struct sys_cpu_stat *out);
 int delta_gpu_stats(struct sys_gpu_stats *out);
+int delta_power(int action);
 int delta_loadavg(struct sys_load_avg *out);
 int delta_proc_info(unsigned slot, struct sys_proc_info *out);
 int delta_mem_stats(struct sys_mem_stats *out);

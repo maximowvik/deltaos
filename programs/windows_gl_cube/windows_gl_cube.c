@@ -364,6 +364,17 @@ int delta_main(unsigned drive)
                 } else if (ev.type == METEORIT_EVENT_TEXT &&
                            ev.codepoint == 27u) {
                     key = 27;
+                } else if (ev.type == METEORIT_EVENT_CONFIGURE &&
+                           ev.width > 0u && ev.height > 0u) {
+                    if (meteorit_window_set_rect(win, ev.x, ev.y,
+                                                 ev.width, ev.height) == 0) {
+                        ws = meteorit_window_surface(win);
+                        if (ws && ws->pixels) {
+                            OW = ws->width;
+                            OH = ws->height;
+                            glcube_sync_surface(win, ctx, &ds);
+                        }
+                    }
                 }
             }
             if (key == 27)

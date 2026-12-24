@@ -1219,6 +1219,11 @@ int delta_gpu_stats(struct sys_gpu_stats *out)
     return sys_call1(SYS_GPU_STATS, (uint32_t)(uintptr_t)out) == 1;
 }
 
+int delta_power(int action)
+{
+    return sys_call1(SYS_POWER, (uint32_t)action) == 0;
+}
+
 int delta_cpu_stats(unsigned index, struct sys_cpu_stat *out)
 {
     return sys_call2(SYS_CPU_STATS, index, (uint32_t)(uintptr_t)out);

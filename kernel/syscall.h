@@ -276,6 +276,7 @@
 #define SYS_METEORIT_ABI             232 /* (const struct meteorit_abi_call *) -> status (10.1.1) */
 #define SYS_DELTA_MEM                233 /* (const struct delta_mem_call *) -> status (10.1.2) */
 #define SYS_GPU_STATS                234 /* (struct sys_gpu_stats *) -> 1/0 */
+#define SYS_POWER                    235 /* (action: 0=poweroff, 1=reboot) -> 0 */
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */

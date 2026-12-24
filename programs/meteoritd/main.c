@@ -95,9 +95,31 @@ static char g_start_paths[MD_START_MENU_MAX][80];
 static char g_start_labels[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
 static const char *g_start_ptr[MD_START_MENU_MAX];
 static uint32_t g_start_count;
+static char g_prog_paths[MD_START_MENU_MAX - 1][80];
+static char g_prog_labels[MD_START_MENU_MAX - 1][MD_START_MENU_ITEM_MAX];
+static const char *g_prog_ptr[MD_START_MENU_MAX - 1];
+static uint32_t g_prog_count;
+static int g_start_view;
 
-/* --- Ресурсы WM: ClearType-шрифт, курсорная тема и иконки окон --- */
-static res_font_t *g_wm_font;
+/* --- Ресурсы WM: растеризованный DFNT-шрифт, курсорная тема и иконки --- */
+static void *g_wm_font;
+#define WM_DFNT_FONTS 4
+#define WM_DFNT_FILE_MAX 65536
+#define WM_DFNT_MAP 1024
+typedef struct wm_dfnt_font {
+    unsigned char *data;
+    uint32_t count;
+    int cw, ch;
+} wm_dfnt_font_t;
+typedef struct wm_dfnt_slot {
+    uint32_t cp;
+    uint16_t font;
+    uint16_t index;
+} wm_dfnt_slot_t;
+static wm_dfnt_font_t g_dfnt[WM_DFNT_FONTS];
+static int g_dfnt_font_count;
+static wm_dfnt_slot_t g_dfnt_map[WM_DFNT_MAP];
+static int g_wm_raster_ready;
 static int g_wm_res_started;
 static int g_wm_res_font_tried;
 static int g_wm_res_cursor_i;
@@ -240,13 +262,145 @@ static int wm_ends_with(const char *s, const char *suf)
     if (b > a) return 0;
     return wm_ncmp(s + a - b, suf, b) == 0;
 }
+#define WM_RASTER_W 8
+#define WM_RASTER_H 16
+static wm_dfnt_slot_t *wm_dfnt_find(uint32_t cp)
+{
+    unsigned s = (unsigned)(cp * 2654435761u) & (WM_DFNT_MAP - 1u);
+    unsigned n = 0u;
+    while (n < WM_DFNT_MAP) {
+        wm_dfnt_slot_t *e = &g_dfnt_map[s];
+        if (!e->cp && !e->font)
+            return 0;
+        if (e->cp == cp)
+            return e;
+        s = (s + 1u) & (WM_DFNT_MAP - 1u);
+        n++;
+    }
+    return 0;
+}
+static void wm_dfnt_insert(uint32_t cp, int font, unsigned index)
+{
+    unsigned s = (unsigned)(cp * 2654435761u) & (WM_DFNT_MAP - 1u);
+    unsigned n = 0u;
+    while (n < WM_DFNT_MAP) {
+        wm_dfnt_slot_t *e = &g_dfnt_map[s];
+        if (!e->cp && !e->font) {
+            e->cp = cp;
+            e->font = (uint16_t)(font + 1);
+            e->index = (uint16_t)index;
+            return;
+        }
+        if (e->cp == cp)
+            return;
+        s = (s + 1u) & (WM_DFNT_MAP - 1u);
+        n++;
+    }
+}
+static uint32_t wm_rd32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static int wm_dfnt_load_one(const char *path)
+{
+    unsigned char *buf;
+    unsigned len = 0u, stride, i;
+    uint32_t count;
+    int cw, ch;
+    if (g_dfnt_font_count >= WM_DFNT_FONTS)
+        return 0;
+    buf = (unsigned char *)delta_alloc(WM_DFNT_FILE_MAX);
+    if (!buf)
+        return 0;
+    if (!fs_file_read(path, (char *)buf, WM_DFNT_FILE_MAX - 1u, &len) ||
+        len < 16u || buf[0] != 'D' || buf[1] != 'F' || buf[2] != 'N' ||
+        buf[3] != 'T' || buf[4] != 1u) {
+        delta_free(buf);
+        return 0;
+    }
+    cw = buf[5];
+    ch = buf[6];
+    count = wm_rd32(buf + 8);
+    stride = (unsigned)(4 + cw * ch);
+    if (cw <= 0 || ch <= 0 || cw > 32 || ch > 64 || !count ||
+        (uint64_t)16u + (uint64_t)count * stride > len) {
+        delta_free(buf);
+        return 0;
+    }
+    {
+        int fi = g_dfnt_font_count++;
+        g_dfnt[fi].data = buf;
+        g_dfnt[fi].count = count;
+        g_dfnt[fi].cw = cw;
+        g_dfnt[fi].ch = ch;
+        for (i = 0u; i < count; i++) {
+            const unsigned char *e = buf + 16u + i * stride;
+            uint32_t cp = wm_rd32(e);
+            if (cp)
+                wm_dfnt_insert(cp, fi, i);
+        }
+    }
+    return 1;
+}
+static void wm_dfnt_load_all(void)
+{
+    static const char *names[3] = {
+        "latin.dfnt", "cyrillic.dfnt", "symbols.dfnt"
+    };
+    unsigned i, d;
+    g_dfnt_font_count = 0;
+    memset(g_dfnt_map, 0, sizeof(g_dfnt_map));
+    for (i = 0u; i < 3u; i++) {
+        char path[160];
+        int ok = 0;
+        for (d = 0u; d < 2u && !ok; d++) {
+            wm_copy(path, sizeof(path), d == 0u ?
+                    "/system/resources/fonts/" : "/system/fonts/");
+            wm_append(path, sizeof(path), names[i]);
+            ok = wm_dfnt_load_one(path);
+        }
+    }
+    g_wm_raster_ready = g_dfnt_font_count > 0;
+}
+static const unsigned char *wm_dfnt_bitmap(wm_dfnt_slot_t *e, int *cw, int *ch)
+{
+    int fi;
+    wm_dfnt_font_t *f;
+    unsigned stride;
+    if (!e || !e->font)
+        return 0;
+    fi = (int)e->font - 1;
+    if (fi < 0 || fi >= g_dfnt_font_count)
+        return 0;
+    f = &g_dfnt[fi];
+    if ((uint32_t)e->index >= f->count)
+        return 0;
+    stride = (unsigned)(4 + f->cw * f->ch);
+    if (cw) *cw = f->cw;
+    if (ch) *ch = f->ch;
+    return f->data + 16u + (unsigned)e->index * stride + 4u;
+}
+static int wm_raster_sample(const unsigned char *bmp, int cw, int ch,
+                            int x, int y)
+{
+    int sx = (x * cw) / WM_RASTER_W;
+    int sy = (y * ch) / WM_RASTER_H;
+    if (sx < 0) sx = 0;
+    if (sx >= cw) sx = cw - 1;
+    if (sy < 0) sy = 0;
+    if (sy >= ch) sy = ch - 1;
+    return bmp[sy * cw + sx];
+}
 static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
                             int *w, int *h, int *adv, int *bx, int *by)
 {
-    int k, n;
-    res_font_t *f = (res_font_t *)ctx;
+    int k, n, x, y;
     wm_glyph_entry_t *e;
-    if (!f) return 0;
+    wm_dfnt_slot_t *slot;
+    const unsigned char *bmp;
+    int cw = 0, ch = 0;
+    if (!ctx || !g_wm_raster_ready) return 0;
     e = wm_glyph_find(cp, px);
     if (e) {
         if (w) *w = e->w;
@@ -258,20 +412,38 @@ static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
         for (k = 0; k < n; k++) rgb[k] = e->rgb[k];
         return 1;
     }
-    if (!res_font_glyph_lcd(f, cp, px, rgb, w, h, adv, bx, by))
+    slot = wm_dfnt_find(cp);
+    if (!slot)
+        slot = wm_dfnt_find('?');
+    if (!slot)
         return 0;
-    if (w && h && *w > 0 && *h > 0)
-        (void)wm_glyph_insert(cp, px, *w, *h, adv ? *adv : 0,
-                              bx ? *bx : 0, by ? *by : 0, rgb);
+    bmp = wm_dfnt_bitmap(slot, &cw, &ch);
+    if (!bmp)
+        return 0;
+    for (y = 0; y < WM_RASTER_H; y++) {
+        for (x = 0; x < WM_RASTER_W; x++) {
+            int a = wm_raster_sample(bmp, cw, ch, x, y);
+            k = (y * WM_RASTER_W + x) * 3;
+            rgb[k] = (unsigned char)a;
+            rgb[k + 1] = (unsigned char)a;
+            rgb[k + 2] = (unsigned char)a;
+        }
+    }
+    if (w) *w = WM_RASTER_W;
+    if (h) *h = WM_RASTER_H;
+    if (adv) *adv = WM_RASTER_W;
+    if (bx) *bx = 0;
+    if (by) *by = 0;
+    (void)wm_glyph_insert(cp, px, WM_RASTER_W, WM_RASTER_H,
+                          WM_RASTER_W, 0, 0, rgb);
     return 1;
 }
 static int wm_font_metrics_cb(void *ctx, uint32_t cp, int px,
                               int *w, int *h, int *adv, int *bx, int *by)
 {
-    res_font_t *f = (res_font_t *)ctx;
     wm_glyph_entry_t *e;
-    int a;
-    if (!f) return 0;
+    wm_dfnt_slot_t *slot;
+    if (!ctx || !g_wm_raster_ready) return 0;
     e = wm_glyph_find(cp, px);
     if (e) {
         if (w) *w = e->w;
@@ -281,22 +453,25 @@ static int wm_font_metrics_cb(void *ctx, uint32_t cp, int px,
         if (by) *by = e->by;
         return 1;
     }
-    a = res_font_advance(f, cp, px);
-    if (!a) return 0;
-    if (w) *w = 0;
-    if (h) *h = 0;
-    if (adv) *adv = a;
+    slot = wm_dfnt_find(cp);
+    if (!slot)
+        return 0;
+    if (w) *w = WM_RASTER_W;
+    if (h) *h = WM_RASTER_H;
+    if (adv) *adv = WM_RASTER_W;
     if (bx) *bx = 0;
     if (by) *by = 0;
     return 1;
 }
 static int wm_font_ascent_cb(void *ctx, int px)
 {
-    return res_font_ascent((res_font_t *)ctx, px);
+    (void)ctx; (void)px;
+    return WM_RASTER_H;
 }
 static int wm_font_descent_cb(void *ctx, int px)
 {
-    return res_font_descent((res_font_t *)ctx, px);
+    (void)ctx; (void)px;
+    return 0;
 }
 static int wm_icon_resolve_cb(void *ctx, const char *name,
                               const uint32_t **pixels, int *w, int *h)
@@ -470,26 +645,13 @@ static void md_wm_load_resources_step(void)
     }
     if (!g_wm_res_font_tried) {
         g_wm_res_font_tried = 1;
-        {
-            char fpath[192];
-            const char *fam = g_comp.theme.font_family[0] ?
-                              g_comp.theme.font_family :
-                              "OpenSans-Regular.ttf";
-            wm_copy(fpath, sizeof(fpath), "/system/resources/fonts/");
-            wm_append(fpath, sizeof(fpath), fam);
-            g_wm_font = res_font_load(fpath);
-            if (!g_wm_font)
-                g_wm_font = res_font_load("/system/resources/fonts/OpenSans-Regular.ttf");
-            if (!g_wm_font)
-                g_wm_font = res_font_load("/system/resources/fonts/OpenSans-SemiBold.ttf");
-            if (g_wm_font) {
-                md_log("METEORIT_WM: font ");
-                md_log(fpath);
-                md_log("\n");
-            }
+        wm_dfnt_load_all();
+        g_wm_font = g_wm_raster_ready ? (void *)&g_wm_raster_ready : 0;
+        if (g_wm_font) {
+            md_log("METEORIT_WM: raster dfnt font loaded\n");
         }
-        delta_serial_print(g_wm_font ? "METEORIT_WM: ClearType font loaded\n"
-                                     : "METEORIT_WM: font fallback\n");
+        delta_serial_print(g_wm_font ? "METEORIT_WM: raster DFNT font loaded\n"
+                                     : "METEORIT_WM: raster font fallback\n");
         {
             uint32_t fpx = g_comp.theme.title_font_px ?
                            g_comp.theme.title_font_px : 12u;
@@ -2089,24 +2251,72 @@ static int wm_menu_program_allowed(const char *name)
            wm_ends_with(name, "btop.elf");
 }
 
+static void wm_start_apply_view(int view)
+{
+    uint32_t count = 0u, i;
+    g_start_view = view;
+    if (view == 1) {
+        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]), "Back");
+        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]), "@back");
+        g_start_ptr[count] = g_start_labels[count];
+        count++;
+        for (i = 0u; i < g_prog_count &&
+                     count < MD_START_MENU_MAX; i++) {
+            wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
+                    g_prog_labels[i]);
+            wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
+                    g_prog_paths[i]);
+            g_start_ptr[count] = g_start_labels[count];
+            count++;
+        }
+    } else if (view == 2) {
+        static const char *plab[3] = { "Back", "Shut down", "Reboot" };
+        static const char *ppath[3] = { "@back", "@poweroff", "@reboot" };
+        for (i = 0u; i < 3u; i++) {
+            wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
+                    plab[i]);
+            wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
+                    ppath[i]);
+            g_start_ptr[count] = g_start_labels[count];
+            count++;
+        }
+    } else {
+        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
+                "Programs");
+        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
+                "@programs");
+        g_start_ptr[count] = g_start_labels[count];
+        count++;
+        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
+                "Power");
+        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
+                "@power");
+        g_start_ptr[count] = g_start_labels[count];
+        count++;
+    }
+    g_start_count = count;
+    g_comp.start_menu_hover = -1;
+    md_set_start_menu_items(&g_comp, g_start_ptr, count);
+}
+
 static void md_wm_load_programs(void)
 {
     struct sys_dirent ents[64];
     int n, i;
     uint32_t count = 0u;
-    /* Терминал не автозапускается: открывается из меню «Пуск». */
-    if (count < MD_START_MENU_MAX) {
-        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
+    /* Терминал не автозапускается: открывается из папки Programs. */
+    if (count < MD_START_MENU_MAX - 1u) {
+        wm_copy(g_prog_labels[count], sizeof(g_prog_labels[count]),
                 "Terminal");
-        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
+        wm_copy(g_prog_paths[count], sizeof(g_prog_paths[count]),
                 "/system/bin/cmd.elf");
-        g_start_ptr[count] = g_start_labels[count];
+        g_prog_ptr[count] = g_prog_labels[count];
         count++;
     }
     n = delta_read_dir("/programs", ents, 64);
     if (n < 0)
         n = 0;
-    for (i = 0; i < n && count < MD_START_MENU_MAX; i++) {
+    for (i = 0; i < n && count < MD_START_MENU_MAX - 1u; i++) {
         const char *name = ents[i].name;
         unsigned len = 0u, lab, k;
         char *dst;
@@ -2121,18 +2331,18 @@ static void md_wm_load_programs(void)
         lab = len - 4u;
         if (lab >= MD_START_MENU_ITEM_MAX)
             lab = MD_START_MENU_ITEM_MAX - 1u;
-        dst = g_start_labels[count];
+        dst = g_prog_labels[count];
         for (k = 0u; k < lab; k++)
             dst[k] = name[k];
         dst[lab] = '\0';
-        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
+        wm_copy(g_prog_paths[count], sizeof(g_prog_paths[count]),
                 "/programs/");
-        wm_append(g_start_paths[count], sizeof(g_start_paths[count]), name);
-        g_start_ptr[count] = g_start_labels[count];
+        wm_append(g_prog_paths[count], sizeof(g_prog_paths[count]), name);
+        g_prog_ptr[count] = g_prog_labels[count];
         count++;
     }
-    g_start_count = count;
-    md_set_start_menu_items(&g_comp, g_start_ptr, count);
+    g_prog_count = count;
+    wm_start_apply_view(0);
 }
 
 static int wm_path_is_gui_or_tui(const char *path)
@@ -2953,8 +3163,17 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
             int32_t nx = x - g_drag_dx;
             int32_t ny = y - g_drag_dy;
             if (ny < 0) ny = 0;
-            if (nx != s->x || ny != s->y)
-                (void)md_surface_move(&g_comp, g_drag_id, nx, ny);
+            if (nx < 0) nx = 0;
+            if (nx > (int32_t)g_comp.width - (int32_t)s->width)
+                nx = (int32_t)g_comp.width - (int32_t)s->width;
+            if (ny > (int32_t)g_comp.height - (int32_t)s->height -
+                     (int32_t)g_comp.theme.taskbar_h)
+                ny = (int32_t)g_comp.height - (int32_t)s->height -
+                     (int32_t)g_comp.theme.taskbar_h;
+            if (ny < 0) ny = 0;
+            if (g_comp.preview_active &&
+                (g_comp.preview_x != nx || g_comp.preview_y != ny))
+                md_set_move_preview(&g_comp, 1, nx, ny, s->width, s->height);
         }
         dispatch = 0;
     } else if (g_resize_id && (g_comp.buttons & 1u)) {
@@ -2975,21 +3194,14 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
             if (ny + nh > (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h) nh = (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h - ny;
             if (nw < 120) nw = 120;
             if (nh < 80) nh = 80;
-            {
-                int32_t old_x = s->x, old_y = s->y;
-                uint32_t old_w = s->width, old_h = s->height;
-                if (nx != old_x || ny != old_y)
-                    (void)md_surface_move(&g_comp, g_resize_id, nx, ny);
-                if ((uint32_t)nw != old_w || (uint32_t)nh != old_h)
-                    (void)md_surface_resize_keep_buffers(&g_comp,
-                                                         g_resize_id,
-                                                         (uint32_t)nw,
-                                                         (uint32_t)nh);
-                /* CONFIGURE отправляется один раз при отпускании кнопки:
-                 * иначе каждый пиксель drag вызывал перевыделение буферов
-                 * у клиента и гонку RESIZE/CONFIGURE. */
-                (void)old_x; (void)old_y;
-            }
+            /* Ресайз тоже идёт рамкой предпросмотра: геометрия и буферы
+             * меняются один раз при отпускании кнопки. */
+            if (g_comp.preview_active &&
+                (g_comp.preview_x != nx || g_comp.preview_y != ny ||
+                 g_comp.preview_w != (uint32_t)nw ||
+                 g_comp.preview_h != (uint32_t)nh))
+                md_set_move_preview(&g_comp, 1, nx, ny,
+                                    (uint32_t)nw, (uint32_t)nh);
         }
         dispatch = 0;
     } else if (md_window_hit(&g_comp, x, y, &sid, &part)) {
@@ -3041,6 +3253,27 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
     (void)md_button_damage_at(&g_comp, g_comp.pointer_x, g_comp.pointer_y);
     if (!pressed) {
         uint32_t moved = g_drag_id ? g_drag_id : g_resize_id;
+        int32_t px = g_comp.preview_x, py = g_comp.preview_y;
+        uint32_t pw = g_comp.preview_w, ph = g_comp.preview_h;
+        int had_preview = g_comp.preview_active;
+        if (g_drag_id) {
+            md_surface_t *ms = md_surface_get(&g_comp, g_drag_id);
+            if (ms && had_preview)
+                (void)md_surface_move(&g_comp, g_drag_id, px, py);
+        }
+        if (g_resize_id) {
+            md_surface_t *ms = md_surface_get(&g_comp, g_resize_id);
+            if (ms && had_preview) {
+                if (px != ms->x || py != ms->y)
+                    (void)md_surface_move(&g_comp, g_resize_id, px, py);
+                if (pw != ms->width || ph != ms->height)
+                    (void)md_surface_resize_keep_buffers(&g_comp,
+                                                         g_resize_id,
+                                                         pw, ph);
+            }
+        }
+        if (had_preview)
+            md_set_move_preview(&g_comp, 0, 0, 0, 0, 0);
         g_drag_id = 0;
         g_resize_id = 0;
         if (moved) {
@@ -3062,8 +3295,12 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
     if (btn == 1u) {
         if (md_taskbar_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
                            &sid, &kind) && kind == MD_TASKBAR_START) {
-            md_wm_load_programs();
-            md_set_start_menu_open(&g_comp, !g_comp.start_menu_open);
+            if (!g_comp.start_menu_open) {
+                md_wm_load_programs();
+                md_set_start_menu_open(&g_comp, 1);
+            } else {
+                md_set_start_menu_open(&g_comp, 0);
+            }
             g_comp.buttons |= bit;
             return;
         }
@@ -3074,8 +3311,26 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                 idx < g_start_count) {
                 char path[80];
                 wm_copy(path, sizeof(path), g_start_paths[idx]);
-                md_set_start_menu_open(&g_comp, 0);
-                if (path[0]) {
+                if (wm_ncmp(path, "@programs", 10) == 0 && !path[9]) {
+                    wm_start_apply_view(1);
+                    g_comp.damage_full = 1;
+                    g_comp.damage_serial++;
+                } else if (wm_ncmp(path, "@power", 7) == 0 && !path[6]) {
+                    wm_start_apply_view(2);
+                    g_comp.damage_full = 1;
+                    g_comp.damage_serial++;
+                } else if (wm_ncmp(path, "@back", 6) == 0 && !path[5]) {
+                    wm_start_apply_view(0);
+                    g_comp.damage_full = 1;
+                    g_comp.damage_serial++;
+                } else if (wm_ncmp(path, "@poweroff", 10) == 0 && !path[9]) {
+                    md_set_start_menu_open(&g_comp, 0);
+                    delta_power(0);
+                } else if (wm_ncmp(path, "@reboot", 8) == 0 && !path[7]) {
+                    md_set_start_menu_open(&g_comp, 0);
+                    delta_power(1);
+                } else if (path[0]) {
+                    md_set_start_menu_open(&g_comp, 0);
                     md_wm_launch_path(path);
                     md_log("METEORIT_WM: start ");
                     md_log(path);
@@ -3122,6 +3377,8 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                     g_resize_y = s->y;
                     g_resize_w = s->width;
                     g_resize_h = s->height;
+                    md_set_move_preview(&g_comp, 1, s->x, s->y,
+                                        s->width, s->height);
                 }
                 g_comp.buttons |= bit;
                 return;
@@ -3131,6 +3388,8 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                     g_drag_id = sid;
                     g_drag_dx = g_comp.pointer_x - s->x;
                     g_drag_dy = g_comp.pointer_y - s->y;
+                    md_set_move_preview(&g_comp, 1, s->x, s->y,
+                                        s->width, s->height);
                 }
                 g_comp.buttons |= bit;
                 return;
@@ -3141,8 +3400,6 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                 return;
             }
             if (part == MD_HIT_MAX) {
-                if (s)
-                    md_detach_surface_buffers(s);
                 if (md_surface_toggle_maximize(&g_comp, sid) == MD_OK && s)
                     md_wm_send_event(sid, MD_EVENT_CONFIGURE,
                                      (uint32_t)s->x, s->y,

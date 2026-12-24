@@ -379,6 +379,11 @@ typedef struct md_compositor {
     int start_menu_hover;
     uint32_t start_menu_count;
     char start_menu_items[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
+    /* Рамка предпросмотра перемещения/ресайза (outline drag): окно не
+     * перекомпоновывается на каждый пиксель движения мыши. */
+    int preview_active;
+    int32_t preview_x, preview_y;
+    uint32_t preview_w, preview_h;
 
     /* Подготовленный, но ещё не применённый режим (атомарный modeset). */
     int modeset_pending;
@@ -409,6 +414,8 @@ int md_start_menu_open(const md_compositor_t *c);
 int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out);
 int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
                       uint32_t *index_out);
+void md_set_move_preview(md_compositor_t *c, int active,
+                         int32_t x, int32_t y, uint32_t w, uint32_t h);
 void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,
                  void *ctx, uint32_t px);
 void md_set_icon_ops(md_compositor_t *c, const md_icon_ops_t *ops, void *ctx);

@@ -1,4 +1,5 @@
 #include "syscall_internal.h"
+#include "shutdown.h"
 
 int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid, int drv_id, struct syscall_regs *regs, uint64_t *ret_io)
 {
@@ -648,6 +649,13 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                   ? 0u : (uint32_t)-1;
         break;
     }
+    case SYS_POWER:
+        if (a1 == 0u)
+            kernel_poweroff();
+        else if (a1 == 1u)
+            kernel_reboot();
+        ret = (a1 == 0u || a1 == 1u) ? 0u : (uint32_t)-1;
+        break;
     case SYS_DRV_DISPLAY_EVENT: {
         uint32_t w = (uint32_t)a1;
         uint32_t h = (uint32_t)a2;

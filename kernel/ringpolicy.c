@@ -166,6 +166,7 @@ static int rp_is_admin_syscall(uint32_t nr)
     case SYS_LXMOD_INFO:
     case SYS_DRM_SET_MODE:
     case SYS_DRM_SET_MODE_AUTO:
+    case SYS_POWER:
         return 1;
     default:
         return 0;

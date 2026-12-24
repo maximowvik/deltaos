@@ -221,6 +221,34 @@ int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
     return 1;
 }
 
+static void md_preview_border_damage(md_compositor_t *c, int32_t x, int32_t y,
+                                     uint32_t w, uint32_t h)
+{
+    if (!c || !w || !h)
+        return;
+    md_damage_add(c, (md_rect_t){x, y, w, 2});
+    md_damage_add(c, (md_rect_t){x, y + (int32_t)h - 2, w, 2});
+    md_damage_add(c, (md_rect_t){x, y, 2, h});
+    md_damage_add(c, (md_rect_t){x + (int32_t)w - 2, y, 2, h});
+}
+
+void md_set_move_preview(md_compositor_t *c, int active,
+                         int32_t x, int32_t y, uint32_t w, uint32_t h)
+{
+    if (!c)
+        return;
+    if (c->preview_active)
+        md_preview_border_damage(c, c->preview_x, c->preview_y,
+                                 c->preview_w, c->preview_h);
+    c->preview_active = active ? 1 : 0;
+    c->preview_x = x;
+    c->preview_y = y;
+    c->preview_w = w;
+    c->preview_h = h;
+    if (c->preview_active)
+        md_preview_border_damage(c, x, y, w, h);
+}
+
 void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,
                  void *ctx, uint32_t px)
 {
@@ -1660,7 +1688,7 @@ int md_surface_toggle_maximize(md_compositor_t *c, uint32_t id)
     }
     (void)md_surface_move(c, id, nx, ny);
     if (nw != s->width || nh != s->height)
-        (void)md_surface_resize(c, id, nw, nh);
+        (void)md_surface_resize_keep_buffers(c, id, nw, nh);
     md_taskbar_damage(c);
     return MD_OK;
 }
@@ -3197,6 +3225,29 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
             md_draw_window(c, s, r);
         else
             md_draw_surface(c, s, r);
+    }
+    if (c->preview_active && c->preview_w && c->preview_h) {
+        md_rect_t pr = { c->preview_x, c->preview_y,
+                         c->preview_w, c->preview_h };
+        md_fill_clip(c, (md_rect_t){pr.x, pr.y, pr.w, 2}, 0xFFFFFFu, r);
+        md_fill_clip(c, (md_rect_t){pr.x, pr.y + (int32_t)pr.h - 2,
+                                    pr.w, 2}, 0xFFFFFFu, r);
+        md_fill_clip(c, (md_rect_t){pr.x, pr.y, 2, pr.h}, 0xFFFFFFu, r);
+        md_fill_clip(c, (md_rect_t){pr.x + (int32_t)pr.w - 2, pr.y,
+                                    2, pr.h}, 0xFFFFFFu, r);
+        md_fill_clip(c, (md_rect_t){pr.x + 2, pr.y + 2,
+                                    pr.w > 4u ? pr.w - 4u : 1u, 1},
+                     0x000000u, r);
+        md_fill_clip(c, (md_rect_t){pr.x + 2,
+                                    pr.y + (int32_t)pr.h - 3,
+                                    pr.w > 4u ? pr.w - 4u : 1u, 1},
+                     0x000000u, r);
+        md_fill_clip(c, (md_rect_t){pr.x + 2, pr.y + 2, 1,
+                                    pr.h > 4u ? pr.h - 4u : 1u},
+                     0x000000u, r);
+        md_fill_clip(c, (md_rect_t){pr.x + (int32_t)pr.w - 3, pr.y + 2, 1,
+                                    pr.h > 4u ? pr.h - 4u : 1u},
+                     0x000000u, r);
     }
     if (c->shell_ui) {
         md_draw_taskbar(c, r);
