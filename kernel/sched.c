@@ -30,9 +30,8 @@
 #include "vmem.h"
 #include "kstack.h"
 #include "tss.h"
-extern char _stack_start;
-extern char _stack_end;
-extern char _stack_guard_start;
+#include "runtime_stack.h"
+extern char _bootstrap_stack_end;
 #endif
 
 #ifdef SCHED_HOST_TEST
@@ -639,10 +638,15 @@ void sched_init(void)
     g_tasks[0].cpu = 0;
     g_tasks[0].affinity_mask = 1u;
 #ifndef SCHED_HOST_TEST
-    g_tasks[0].stack_base = (uintptr_t)&_stack_start;
-    g_tasks[0].stack_size = (uint32_t)((uintptr_t)&_stack_end -
-                                       (uintptr_t)&_stack_start);
-    g_tasks[0].stack_guard = (uintptr_t)&_stack_guard_start;
+    if (rt_stack_ready()) {
+        g_tasks[0].stack_base = (uintptr_t)rt_stack_top() - (uintptr_t)rt_stack_size();
+        g_tasks[0].stack_size = (uintptr_t)rt_stack_size();
+        g_tasks[0].stack_guard = (uintptr_t)rt_stack_top() - (uintptr_t)rt_stack_size();
+    } else {
+        g_tasks[0].stack_base = (uintptr_t)&_bootstrap_stack_end - 0x2000u;
+        g_tasks[0].stack_size = 0x2000u;
+        g_tasks[0].stack_guard = (uintptr_t)&_bootstrap_stack_end - 0x2000u;
+    }
 #endif
     g_cpus[0].current = 0;
     g_initialized = 1;

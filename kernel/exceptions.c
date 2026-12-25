@@ -12,6 +12,7 @@
  * regs[10]=eip, regs[11]=cs, regs[12]=eflags. */
 
 #include "exceptions.h"
+#include "runtime_stack.h"
 #include "printk.h"
 #include "vmem.h"
 
@@ -390,9 +391,7 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
 
 #if defined(__x86_64__) && !defined(EXC_HOST_TEST)
 
-extern char _stack_start;
-extern char _stack_end;
-extern char _stack_guard_start;
+extern char _bootstrap_stack_end;
 
 uint64_t exc_current_esp(void)
 {
@@ -404,9 +403,12 @@ uint64_t exc_current_esp(void)
 
 void exc_init_kernel_stack(void)
 {
-    uint64_t low = (uint64_t)(uintptr_t)&_stack_start;
-    uint64_t high = (uint64_t)(uintptr_t)&_stack_end;
-    uint64_t guard_low = (uint64_t)(uintptr_t)&_stack_guard_start;
+    uint64_t high = rt_stack_ready() ? rt_stack_top()
+                                      : (uint64_t)(uintptr_t)&_bootstrap_stack_end;
+    uint64_t size = rt_stack_ready() ? rt_stack_size()
+                                     : 0x2000ULL; /* 8 KiB bootstrap-стек */
+    uint64_t low = high - size;
+    uint64_t guard_low = low;
     vm_space_t *space;
     uint64_t addr;
     bool guard_off = true;
@@ -417,17 +419,7 @@ void exc_init_kernel_stack(void)
      * который exc_dispatch распознает как stack-overflow по CR2.
      * Без paging снимать нечего — останется только canary/ESP-проверки. */
     space = vmem_current_space();
-    if (space && vmem_paging_enabled()) {
-        for (addr = guard_low; addr < low; addr += EXC_PAGE_SIZE) {
-            if (unmap_memory(space, addr) != VM_OK) {
-                guard_off = false;
-                break;
-            }
-        }
-        g_guard_active = guard_off;
-    } else {
-        guard_off = false;
-    }
+    g_guard_active = false; /* guard-страница больше не держится в .bss */
 
     klog_print(KLOG_INFO,
                "[exc] stack 0x%llx-0x%llx guard=0x%llx(%s) canary=ok\n",

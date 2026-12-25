@@ -15,7 +15,7 @@ fi
 WORK=$(mktemp -d "$TEMP_BASE/deltaos-devfs.XXXXXXXX")
 trap 'rm -rf -- "$WORK"' EXIT HUP INT TERM
 # shellcheck disable=SC2086
-"${CC:-cc}" -std=c11 -Wall -Wextra -Werror ${CFLAGS:--O2 -g} \
+"${CC:-cc}" -std=c11 -DDELTA_HOST_TEST -Wall -Wextra -Werror ${CFLAGS:--O2 -g} \
     -I"$ROOT" -I"$ROOT/drivers" \
     "$ROOT/tests/devfs_host_test.c" \
     "$ROOT/drivers/filesystem/devfs.c" \

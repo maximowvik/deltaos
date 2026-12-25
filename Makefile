@@ -208,6 +208,8 @@ CPU_C          := $(SRC_DIR)/kernel/cpu.c
 STATUS_C       := $(SRC_DIR)/kernel/status.c
 SCHED_C        := $(SRC_DIR)/kernel/sched.c
 SCHED_ASM      := $(SRC_DIR)/kernel/sched_asm.S
+RUNTIME_STACK_SRC := $(SRC_DIR)/kernel/runtime_stack.c
+RUNTIME_STACK_ASM := $(SRC_DIR)/kernel/runtime_stack_asm.S
 SMP_C          := $(SRC_DIR)/kernel/smp.c
 PROCESS_C      := $(SRC_DIR)/kernel/process.c
 THREAD_C       := $(SRC_DIR)/kernel/thread.c
@@ -248,6 +250,8 @@ KSTACK_O       := $(KERNEL_DIR)/kstack.o
 STATUS_O       := $(KERNEL_DIR)/status.o
 SCHED_O        := $(KERNEL_DIR)/sched.o
 SCHED_ASM_O    := $(KERNEL_DIR)/sched_asm.o
+RUNTIME_STACK_O := $(KERNEL_DIR)/runtime_stack.o
+RUNTIME_STACK_ASM_O := $(KERNEL_DIR)/runtime_stack_asm.o
 RINGPOLICY_O   := $(KERNEL_DIR)/ringpolicy.o
 SMP_O          := $(KERNEL_DIR)/smp.o
 PROCESS_O      := $(KERNEL_DIR)/process.o
@@ -328,7 +332,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FON
                   $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_dmem.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/meteorit_abi.o $(KERNEL_DIR)/delta_mem.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
+                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RUNTIME_STACK_O) $(RUNTIME_STACK_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o $(KERNEL_DIR)/rescue.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -452,6 +456,12 @@ $(SCHED_O): $(SCHED_C) $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/heap.h $(SRC_
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(SCHED_ASM_O): $(SCHED_ASM) | $(KERNEL_DIR)
+	$(CC) -m64 -c $< -o $@
+
+$(RUNTIME_STACK_O): $(RUNTIME_STACK_SRC) $(SRC_DIR)/kernel/runtime_stack.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(RUNTIME_STACK_ASM_O): $(RUNTIME_STACK_ASM) | $(KERNEL_DIR)
 	$(CC) -m64 -c $< -o $@
 
 $(RINGPOLICY_O): $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)

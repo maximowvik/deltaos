@@ -10,6 +10,7 @@
 #include "fs_ext.h"
 #include "kernel/fs_rpc.h"
 #include "iso9660.h"
+#include "kernel/heap.h"
 #ifdef DELTAFS_KERNEL
 #include "deltafs.h"
 #endif
@@ -30,7 +31,11 @@
 #define MAX_DEPTH 16
 #define FS_MAX_VOLUMES 16
 
+#if defined(DELTA_HOST_TEST)
 static FATFS fat_volumes[FF_VOLUMES];
+#else
+static FATFS *fat_volumes;
+#endif
 int delta_fatmap_physical[FF_VOLUMES] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 uint32_t delta_fatmap_offset[FF_VOLUMES];
 uint32_t delta_fatmap_size[FF_VOLUMES];
@@ -58,20 +63,51 @@ typedef struct {
     char label[32];
 } fs_volume_t;
 
+#if defined(DELTA_HOST_TEST)
 static fs_volume_t volume_tab[FS_MAX_VOLUMES];
+#else
+static fs_volume_t *volume_tab;
+#endif
 static int auto_volume[BLOCK_DRIVE_COUNT] = {
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
 };
+#if defined(DELTA_HOST_TEST)
 static part_table_t part_tables[BLOCK_DRIVE_COUNT];
+#else
+static part_table_t *part_tables;
+#endif
 static int part_table_valid[BLOCK_DRIVE_COUNT];
+#if defined(DELTA_HOST_TEST)
 static DIR dirs[MAX_DEPTH];
 static FILINFO infos[MAX_DEPTH];
+#else
+static DIR *dirs;
+static FILINFO *infos;
+#endif
 static char cur_dir[PATH_LIMIT] = "/"; /* bare path, no drive prefix */
 static unsigned cur_drive;             /* physical drive of cur volume */
 static unsigned cur_slot;              /* display slot: 0 auto, >=1 partition */
 static int cur_vol_idx = -1;
 static void (*output_writer)(const char *, unsigned short);
+
+
+#if !defined(DELTA_HOST_TEST)
+/* Lazy heap-backed storage in kernel builds: keeps .bss small so the
+ * bootstrap stack can grow. Host builds use the static arrays instead. */
+static void fs_storage_init(void)
+{
+    if (volume_tab)
+        return;
+    fat_volumes = kzalloc(sizeof(fat_volumes[0]) * FF_VOLUMES);
+    volume_tab = kzalloc(sizeof(volume_tab[0]) * FS_MAX_VOLUMES);
+    part_tables = kzalloc(sizeof(part_tables[0]) * BLOCK_DRIVE_COUNT);
+    dirs = kzalloc(sizeof(dirs[0]) * MAX_DEPTH);
+    infos = kzalloc(sizeof(infos[0]) * MAX_DEPTH);
+}
+#else
+static void fs_storage_init(void) { }
+#endif
 
 static void output(const char *text, unsigned short color)
 {
@@ -487,6 +523,7 @@ static FRESULT ensure_mounted(int vol_idx)
 
 int fs_drive_usage(unsigned drive, uint64_t *used_bytes, uint64_t *total_bytes)
 {
+    fs_storage_init();
     FRESULT err = FR_OK;
     int idx;
     fs_volume_t *vol;
@@ -526,6 +563,7 @@ int fs_drive_usage(unsigned drive, uint64_t *used_bytes, uint64_t *total_bytes)
 
 int fs_usage(unsigned *drive, uint64_t *used_bytes, uint64_t *total_bytes)
 {
+    fs_storage_init();
     unsigned d;
 
     for (d = 0; d < BLOCK_DRIVE_COUNT; ++d) {
@@ -1631,6 +1669,7 @@ void fs_command(const char *command, const char *argument)
 
 int fs_change_dir(const char *path)
 {
+    fs_storage_init();
     resolved_t res;
     FRESULT r = resolve_path(path && *path ? path : "/", &res, 1);
     if (r == FR_OK) r = check_bare_directory(res.vol_idx, res.bare);
@@ -1654,11 +1693,13 @@ int fs_change_dir(const char *path)
 
 const char *fs_get_cur_dir(void)
 {
+    fs_storage_init();
     return cur_dir; /* bare path, no drive prefix */
 }
 
 unsigned fs_get_cur_drive(void)
 {
+    fs_storage_init();
     /* Before the first successful cd the current volume is the boot
      * disk (see resolve_path), which may be an AHCI slot, not drive 0. */
     if (cur_vol_idx >= 0 && volume_tab[cur_vol_idx].used) return cur_drive;
@@ -1667,11 +1708,13 @@ unsigned fs_get_cur_drive(void)
 
 unsigned fs_get_cur_slot(void)
 {
+    fs_storage_init();
     return cur_slot;
 }
 
 void fs_invalidate_drive(unsigned drive)
 {
+    fs_storage_init();
     unsigned i;
     int was_current = 0;
     if (drive >= BLOCK_DRIVE_COUNT) return;
@@ -1715,6 +1758,7 @@ void fs_invalidate_drive(unsigned drive)
 int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
                       unsigned *out_len)
 {
+    fs_storage_init();
     resolved_t res;
     fs_volume_t *vol;
     FRESULT r;
@@ -1852,6 +1896,7 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
 
 int fs_stat_path(const char *path, uint32_t *size, int *is_dir)
 {
+    fs_storage_init();
     resolved_t res;
     fs_volume_t *vol;
     FRESULT r;
@@ -1969,6 +2014,7 @@ static uint32_t fs_fat_attrib_to_flags(BYTE fattrib)
 
 int fs_stat_detailed(const char *path, fs_stat_info_t *out)
 {
+    fs_storage_init();
     resolved_t res;
     fs_volume_t *vol;
     FRESULT r;
@@ -2049,6 +2095,7 @@ int fs_stat_detailed(const char *path, fs_stat_info_t *out)
 
 int fs_volume_stat(unsigned drive, unsigned slot, fs_volume_stat_t *out)
 {
+    fs_storage_init();
     FRESULT err = FR_OK;
     int idx;
     fs_volume_t *vol;
@@ -2078,6 +2125,7 @@ int fs_volume_stat(unsigned drive, unsigned slot, fs_volume_stat_t *out)
 
 int fs_unlink_path(const char *path)
 {
+    fs_storage_init();
     resolved_t res;
     fs_volume_t *vol;
     FRESULT r;
@@ -2118,6 +2166,7 @@ int fs_unlink_path(const char *path)
 
 int fs_mkdir_path(const char *path)
 {
+    fs_storage_init();
     resolved_t res;
     fs_volume_t *vol;
     FRESULT r;
@@ -2151,6 +2200,7 @@ int fs_mkdir_path(const char *path)
 
 int fs_rename_path(const char *old_path, const char *new_path)
 {
+    fs_storage_init();
     resolved_t src;
     resolved_t dst;
     fs_volume_t *vol;
@@ -2178,6 +2228,7 @@ int fs_rename_path(const char *old_path, const char *new_path)
 
 int fs_write_file_full(const char *path, const void *buffer, unsigned length)
 {
+    fs_storage_init();
     resolved_t res;
     fs_volume_t *vol;
     FRESULT r;
@@ -2245,6 +2296,7 @@ int fs_write_file_full(const char *path, const void *buffer, unsigned length)
 
 void fs_format_cur_locator(char *buffer, unsigned capacity)
 {
+    fs_storage_init();
     unsigned len = 0;
     char name[24];
     if (!buffer || !capacity) return;
@@ -2286,6 +2338,7 @@ static int iso_list_adapter(const char *name, int is_dir, void *ctx)
 
 int fs_list_dir(const char *path, fs_list_cb cb, void *ctx)
 {
+    fs_storage_init();
     resolved_t res;
     fs_volume_t *vol;
     FRESULT r;

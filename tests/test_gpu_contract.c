@@ -84,11 +84,15 @@ static int test_contract(void)
     CHECK(DRM_CAP_CURSOR_PLANE != 0u && DRM_CAP_OVERLAY_PLANE != 0u &&
           DRM_CAP_HW_CURSOR != 0u && DRM_CAP_VBLANK != 0u,
           "DRM plane/cursor/vblank caps defined");
-    CHECK(DRM_PLANE_COUNT == 3u && DRM_PLANE_PRIMARY == 0u &&
-          DRM_PLANE_CURSOR == 1u && DRM_PLANE_OVERLAY == 2u,
+    CHECK(DRM_PLANE_COUNT ==
+          (DRM_PLANE_OVERLAY + DRM_PLANE_OVERLAY_MAX) &&
+          DRM_PLANE_PRIMARY == 0u &&
+          DRM_PLANE_CURSOR == 1u && DRM_PLANE_OVERLAY == 2u &&
+          DRM_PLANE_OVERLAY_MAX >= 1u,
           "DRM plane ids");
-    CHECK(DRM_FB_CURSOR != 0u && DRM_FB_CURSOR != DRM_FB_SCANOUT,
-          "DRM cursor BO flag");
+    CHECK(DRM_FB_CURSOR != 0u && DRM_FB_CURSOR != DRM_FB_SCANOUT &&
+          DRM_FB_OVERLAY != 0u && DRM_FB_OVERLAY != DRM_FB_CURSOR,
+          "DRM cursor/overlay BO flags");
     CHECK(gpu_driver_has_cap(&good, GPU_DRIVER_CAP_ACCEL2D) &&
           gpu_driver_has_cap(&good, GPU_DRIVER_CAP_CURSOR_PLANE) &&
           gpu_driver_has_cap(&good, GPU_DRIVER_CAP_VBLANK),

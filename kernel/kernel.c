@@ -52,8 +52,9 @@
 #include "drivers/acpi/acpi.h"
 #include "drivers/rtc/rtc.h"
 #include "vbe.h"
+#include "runtime_stack.h"
 
-extern char _stack_end;
+extern char _bootstrap_stack_end;
 
 /* Мост кучи к физическому аллокатору: paging identity-картит память,
  * поэтому виртуальный адрес страницы совпадает с физическим. */
@@ -671,6 +672,8 @@ static void boot_selftest_run(void)
 }
 
 /* Точка входа из kernel/entry.asm (после настройки сегментов и стека) */
+static void boot_runtime(boot_info_t *info);
+
 int main(void)
 {
     boot_info_t *info = (boot_info_t *)BOOT_INFO_ADDR;
@@ -681,7 +684,7 @@ int main(void)
      * на верх boot-стека. Загружаем до IDT: все гейты используют селектор
      * ring0 code 0x08, который сохраняется в новой GDT. */
     gdt_init();
-    tss_init((uint64_t)(uintptr_t)&_stack_end);
+    tss_init((uint64_t)(uintptr_t)&_bootstrap_stack_end);
 
     /* Полная IDT (исключения + int 0x80) — до любого кода, который
      * может сгенерировать исключение. Прерывания при этом не включаем (sti): poll-ядро обходится без IRQ. */
@@ -898,7 +901,23 @@ int main(void)
         if (klog_buf)
             klog_set_storage(klog_buf, 32768u);
     }
+    /* Runtime-стек: после paging/кучи переключаемся на heap-backed
+     * стек boot/idle-нити asm-trampoline'ом. Если аллокация или
+     * переключение не удалось — остаёмся на bootstrap-стеке (legacy). */
+    if (rt_stack_init() == 0) {
+        /* exc-bounds и TSS RSP0 — под runtime-стек. */
+        exc_init_kernel_stack();
+        (void)tss_set_rsp0(0, rt_stack_top());
+        rt_stack_switch(rt_stack_top(), (void (*)(void *))boot_runtime, info);
+        /* unreachable на успехе */
+    }
+    /* legacy-путь: bootstrap-стек */
+    boot_runtime(info);
+    return 0;
+}
 
+static void boot_runtime(boot_info_t *info)
+{
     vga_scrollback_init();
 
     /* SMP-топология (пункт 1.4.3): CPU из ACPI MADT/CPUID; per-CPU
@@ -1057,5 +1076,6 @@ int main(void)
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));
     /* Media without system band: stay usable via the built-in shell. */
     shell_main(); /* does not return */
-    return 0;
+    return;
 }
+

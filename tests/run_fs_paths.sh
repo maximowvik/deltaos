@@ -19,7 +19,7 @@ WORK=$(mktemp -d "$TEMP_BASE/deltaos-fs-paths.XXXXXXXX")
 trap 'rm -rf -- "$WORK"' EXIT HUP INT TERM
 # CFLAGS may be set to e.g. '-O1 -g -fsanitize=address,undefined'.
 # shellcheck disable=SC2086
-"${CC:-cc}" -std=c11 -DDELTA_NTFS_HOST -Wall -Wextra ${CFLAGS:--O2 -g} -I"$ROOT" -I"$ROOT/drivers" -I"$ROOT/drivers/filesystem/ntfs/shim" \
+"${CC:-cc}" -std=c11 -DDELTA_NTFS_HOST -DDELTA_HOST_TEST -Wall -Wextra ${CFLAGS:--O2 -g} -I"$ROOT" -I"$ROOT/drivers" -I"$ROOT/drivers/filesystem/ntfs/shim" \
     "$ROOT/tests/fs_paths_test.c" "$ROOT/tests/fs_host_disk.c" "$ROOT/tests/fs_ext_host_stub.c" \
     "$ROOT/drivers/filesystem/fs.c" "$ROOT/drivers/filesystem/part.c" "$ROOT/drivers/filesystem/iso9660.c" "$ROOT/drivers/filesystem/fatfs/ff.c" "$ROOT/drivers/filesystem/fatfs/ffunicode.c" \
     "$ROOT/drivers/filesystem/ntfs/ntfs.c" "$ROOT/drivers/filesystem/ntfs/fshelp.c" "$ROOT/drivers/filesystem/ntfs/shim/grub_shim.c" \

@@ -35,17 +35,17 @@
     --taskbar-active-bg: #000080;
     --taskbar-active-fg: #ffffff;
 
-    --titlebar-h: 22px;
+    --titlebar-h: 26px;
     --border-w: 3px;
-    --taskbar-h: 30px;
-    --button-w: 16px;
-    --button-h: 14px;
+    --taskbar-h: 36px;
+    --button-w: 22px;
+    --button-h: 22px;
 
     /* Шрифты и элементы окна */
     --font-family: "OpenSans-Regular.ttf";
-    --title-font-size: 12px;
-    --button-font-size: 11px;
-    --taskbar-font-size: 12px;
+    --title-font-size: 15px;
+    --button-font-size: 16px;
+    --taskbar-font-size: 16px;
     --title-pad: 4px;
     --button-pad: 2px;
     --button-gap: 2px;

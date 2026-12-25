@@ -17,7 +17,7 @@ static uint8_t bitmap_buf[8192];
 
 /* Символ линкера ядра, используемый physmem_init(); host-тест вызывает
  * только physmem_init_regions(), но объект physmem.c ссылается на него. */
-char _stack_end;
+char _bootstrap_stack_end;
 
 static void test_basic_alloc_free(void);
 static void test_holes_and_reserved(void);

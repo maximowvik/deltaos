@@ -40,29 +40,21 @@ SECTIONS
         . = ALIGN(4);
         _bss_end = .;
 
-        /* Guard-страница стека (TODO 1.3.2): одна страница непосредственно
-         * под стеком. exc_init_kernel_stack() снимает её с карты после
-         * включения paging, поэтому рост стека в неё даёт #PF, а не тихую
-         * порчу нижних BSS-данных. Выравнивание на страницу обязательно:
-         * guard должен лежать в собственной странице. */
+        /* Bootstrap-стек для entry -> main's early path (до включения
+         * paging/кучи). Статический стек необходим физически: entry.asm
+         * не может запустить main() без стека. После рефактора .bss
+         * (fs.c/devfs.c -> heap) размер увеличен до 16 KiB;
+         * рантайм-стек для остальной работы позднее выделяется в
+         * рантайме (per-task стеки в kstack.c). */
         . = ALIGN(4096);
-        _stack_guard_start = .;
-        . = . + 0x1000; /* 4 KiB guard-страница */
-
-        /* Ядерный стек: 20 KiB. entry.asm ставит ESP = _stack_end
-         * (верх стека; стек растёт вниз от этой точки к _stack_start).
-         * Размер уменьшен с 40 -> 24 -> 20 KiB из-за роста .text/.bss
-         * (btop, DRM/ABI 10.1.1, системный реестр DeltaMemObject 10.1.2);
-         * 20 KiB покрывают вложенность syscall/IRQ. */
-        _stack_start = .;
-        . = . + 0x5000; /* 20 KiB стека */
-        _stack_end = .;
+        _bootstrap_stack_end = . + 0x4000; /* 16 KiB bootstrap (после рефактора .bss) */
+        . = _bootstrap_stack_end;
     } :data
 
     /* Ниже EBDA/VGA (0x9F000): стек ядра должен заканчиваться до 0x9F000.
      * Временные таблицы загрузчика живут отдельно на 0x100000..0x107FFF.
      * ASSERT — после стека, иначе _stack_start уедет выше _bss_end. */
-    ASSERT(_stack_end <= 0x9F000, "Kernel stack exceeds 0x9F000")
+    ASSERT(_bootstrap_stack_end <= 0x9F000, "Bootstrap stack exceeds 0x9F000")
 
     /* Отбрасываем ненужные секции */
     /DISCARD/ :

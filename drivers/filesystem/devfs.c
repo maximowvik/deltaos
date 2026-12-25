@@ -14,6 +14,7 @@
 #include "block.h"
 #include "vfs.h"
 #include "kernel/input.h"
+#include "kernel/heap.h"
 
 #include <stddef.h>
 
@@ -60,9 +61,29 @@ typedef struct devfs_ram {
 } devfs_ram_t;
 
 static devfs_fd_t devfs_fds[DEVFS_FD_MAX];
+#if defined(DELTA_HOST_TEST)
 static devfs_node_t devfs_nodes[DEVFS_NODE_MAX];
 static devfs_ram_t devfs_rams[DEVFS_RAM_MAX];
+#else
+static devfs_node_t *devfs_nodes;
+static devfs_ram_t *devfs_rams;
+#endif
 static uint8_t devfs_sector[BLOCK_SECTOR_SIZE];
+
+#if !defined(DELTA_HOST_TEST)
+/* Медленная heap-аллокация в ядре: удерживает .bss маленьким и
+ * даёт место для безопасного bootstrap-стека. Host-сборка использует
+ * статические массивы. */
+static void devfs_storage_init(void)
+{
+    if (devfs_nodes)
+        return;
+    devfs_nodes = kzalloc(sizeof(devfs_nodes[0]) * DEVFS_NODE_MAX);
+    devfs_rams  = kzalloc(sizeof(devfs_rams[0]) * DEVFS_RAM_MAX);
+}
+#else
+static void devfs_storage_init(void) { }
+#endif
 
 static void devfs_zero(void *dst, uint32_t n)
 {
@@ -711,6 +732,7 @@ static uint64_t devfs_backend_total(const devfs_fd_t *h)
 int devfs_create_device(const char *path, uint32_t dev, uint32_t mode,
                         int driver_id)
 {
+    devfs_storage_init();
     const char *child;
     char name[VFS_NAME_MAX];
     int idx;
@@ -743,6 +765,7 @@ int devfs_create_device(const char *path, uint32_t dev, uint32_t mode,
 int devfs_create_blockdev(const char *path, uint32_t dev, uint32_t mode,
                           int driver_id)
 {
+    devfs_storage_init();
     const char *child;
     char name[VFS_NAME_MAX];
     uint32_t sectors;
@@ -781,6 +804,7 @@ int devfs_create_blockdev(const char *path, uint32_t dev, uint32_t mode,
 
 int devfs_driver_busy(int driver_id)
 {
+    devfs_storage_init();
     uint32_t i;
     if (driver_id <= 0)
         return 0;
@@ -794,6 +818,7 @@ int devfs_driver_busy(int driver_id)
 
 int devfs_remove_driver_nodes(int driver_id)
 {
+    devfs_storage_init();
     uint32_t i;
     int removed = 0;
     if (driver_id <= 0 || devfs_driver_busy(driver_id))
@@ -814,6 +839,7 @@ int devfs_remove_driver_nodes(int driver_id)
 
 int devfs_device_open(const char *path, int flags)
 {
+    devfs_storage_init();
     const char *child;
     char name[VFS_NAME_MAX];
     int drive, access, node;
@@ -927,6 +953,7 @@ int devfs_device_open(const char *path, int flags)
 
 int devfs_device_read(int fd, void *buf, uint32_t count)
 {
+    devfs_storage_init();
     devfs_fd_t *h = devfs_get_fd(fd);
     uint8_t *dst = (uint8_t *)buf;
     uint32_t done = 0;
@@ -981,6 +1008,7 @@ int devfs_device_read(int fd, void *buf, uint32_t count)
 
 int devfs_device_write(int fd, const void *buf, uint32_t count)
 {
+    devfs_storage_init();
     devfs_fd_t *h = devfs_get_fd(fd);
     const uint8_t *src = (const uint8_t *)buf;
     uint32_t done = 0;
@@ -1028,6 +1056,7 @@ int devfs_device_write(int fd, const void *buf, uint32_t count)
 
 int devfs_device_ioctl(int fd, int request, void *arg)
 {
+    devfs_storage_init();
     devfs_fd_t *h = devfs_get_fd(fd);
 
     if (!h)
@@ -1047,11 +1076,13 @@ int devfs_device_ioctl(int fd, int request, void *arg)
 
 int devfs_device_close(int fd)
 {
+    devfs_storage_init();
     return devfs_release(fd);
 }
 
 int devfs_blockdev_open(const char *path)
 {
+    devfs_storage_init();
     const char *child;
     char name[VFS_NAME_MAX];
     int drive, node;
@@ -1097,6 +1128,7 @@ int devfs_blockdev_open(const char *path)
 
 int devfs_blockdev_read(int fd, void *buf, uint32_t blocks, uint64_t offset)
 {
+    devfs_storage_init();
     devfs_fd_t *h = devfs_get_fd(fd);
     uint8_t *dst = (uint8_t *)buf;
     uint64_t total;
@@ -1132,6 +1164,7 @@ int devfs_blockdev_read(int fd, void *buf, uint32_t blocks, uint64_t offset)
 int devfs_blockdev_write(int fd, const void *buf, uint32_t blocks,
                          uint64_t offset)
 {
+    devfs_storage_init();
     devfs_fd_t *h = devfs_get_fd(fd);
     const uint8_t *src = (const uint8_t *)buf;
     uint64_t total;
@@ -1166,6 +1199,7 @@ int devfs_blockdev_write(int fd, const void *buf, uint32_t blocks,
 
 int devfs_blockdev_flush(int fd)
 {
+    devfs_storage_init();
     devfs_fd_t *h = devfs_get_fd(fd);
     if (!h || h->kind != DEVFS_KIND_BLOCK)
         return -1;
@@ -1174,11 +1208,13 @@ int devfs_blockdev_flush(int fd)
 
 int devfs_blockdev_close(int fd)
 {
+    devfs_storage_init();
     return devfs_release(fd);
 }
 
 int devfs_blockdev_info(int fd, blockdev_info_t *out)
 {
+    devfs_storage_init();
     devfs_fd_t *h = devfs_get_fd(fd);
     return devfs_info_from_handle(h, out);
 }
@@ -1203,6 +1239,7 @@ static const vfs_ops_t devfs_input_ops = {
 
 void devfs_init(void)
 {
+    devfs_storage_init();
     uint32_t i;
     for (i = 0; i < DEVFS_FD_MAX; i++)
         devfs_zero(&devfs_fds[i], sizeof(devfs_fds[i]));

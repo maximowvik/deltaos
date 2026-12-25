@@ -11,7 +11,7 @@
 
 #include "physmem.h"
 
-extern char _stack_end;
+extern char _bootstrap_stack_end;
 
 static uint8_t *g_bitmap;
 static uint32_t g_bitmap_bytes;
@@ -199,7 +199,7 @@ bool physmem_init(void)
     kernel_start = info->kernel_mem_start;
     kernel_end = info->kernel_mem_end;
     {
-        uint64_t link_end = (uint64_t)(uintptr_t)&_stack_end;
+        uint64_t link_end = (uint64_t)(uintptr_t)&_bootstrap_stack_end;
         if (link_end > kernel_end)
             kernel_end = link_end;
     }

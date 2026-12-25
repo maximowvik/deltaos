@@ -483,13 +483,15 @@ struct sys_screen_snapshot {
 #define DRM_FB_ACTIVE                2u
 #define DRM_FB_CURSOR                4u
 #define DRM_FB_OFFSCREEN             8u
+#define DRM_FB_OVERLAY               16u
 
 /* 9.5.4: DRM-плоскости. Primary — scanout FB (page flip), cursor — BO
  * 64x64 ARGB8888 + hotspot, overlay — опциональная видеоплоскость. */
 #define DRM_PLANE_PRIMARY            0u
 #define DRM_PLANE_CURSOR             1u
 #define DRM_PLANE_OVERLAY            2u
-#define DRM_PLANE_COUNT              3u
+#define DRM_PLANE_OVERLAY_MAX        8u
+#define DRM_PLANE_COUNT              (DRM_PLANE_OVERLAY + DRM_PLANE_OVERLAY_MAX)
 #define DRM_PLANE_F_ENABLE           1u
 
 #define DRM_LEASE_OWNER_MAX          32u

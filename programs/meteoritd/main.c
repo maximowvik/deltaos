@@ -31,6 +31,9 @@
 #define MD_EVENT_POINTER_LEAVE 0x0108u
 
 static void md_log(const char *s);
+static void wm_overlay_cleanup_all(void);
+static void wm_overlay_cleanup_slot(int idx);
+static void wm_sync_overlay_planes(void);
 
 static md_compositor_t g_comp;
 static delta_mem_manager_t g_dmem;
@@ -59,6 +62,22 @@ static int g_fb_double;
 static int g_fb_front;
 static int g_cursor_plane;
 static int g_vblank_sync;
+static int g_overlay_enabled;
+static int g_overlay_logged;
+typedef struct wm_overlay_slot {
+    uint32_t surface_id;
+    uint32_t fb_id;
+    uint32_t *map;
+    uint32_t map_pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t format;
+    uint32_t uploaded_seq;
+    uint32_t uploaded_buf;
+    int valid;
+} wm_overlay_slot_t;
+static wm_overlay_slot_t g_ov[MD_MAX_SURFACES];
+static struct sys_drm_plane_req g_plane_req[DRM_PLANE_COUNT];
 static uint32_t g_cursor_bo_id;
 static uint32_t *g_cursor_bo_map;
 static uint32_t g_cursor_synced_serial;
@@ -1063,6 +1082,10 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
     *out_pitch = g_card_pitch;
     *out_format = g_card_format;
     g_vblank_sync = (info.caps & DRM_CAP_VBLANK) ? 1 : 0;
+    g_overlay_enabled = ((info.caps & DRM_CAP_OVERLAY_PLANE) &&
+                         (info.caps & DRM_CAP_PAGE_FLIP)) ? 1 : 0;
+    g_overlay_logged = 0;
+    memset(g_plane_req, 0, sizeof(g_plane_req));
     (void)md_cursor_plane_open(info.caps);
     g_drm_active = 1;
     return 0;
@@ -1091,6 +1114,9 @@ static void md_drm_close(void)
 {
     uint32_t active_fb = g_fb_front ? g_fb_id_b : g_fb_id;
 
+    wm_overlay_cleanup_all();
+    g_overlay_enabled = 0;
+    g_overlay_logged = 0;
     md_cursor_plane_close();
     if (g_drm_active && active_fb && g_prev_fb && g_prev_fb != active_fb) {
         /* Вернуть scanout на предыдущий FB, иначе активный FB нельзя
@@ -1161,6 +1187,305 @@ static int md_drm_flip(void)
     return md_drm_flip_to(g_fb_front ? g_fb_id_b : g_fb_id);
 }
 
+/* --- Overlay-плоскости DRM: окна как отдельные сканируемые FB --- */
+#define WM_OVERLAY_MAX (DRM_PLANE_COUNT - DRM_PLANE_OVERLAY)
+static int wm_rects_intersect(const md_rect_t *a, const md_rect_t *b)
+{
+    if (!a || !b || !a->w || !a->h || !b->w || !b->h)
+        return 0;
+    return !(a->x + (int32_t)a->w <= b->x ||
+             b->x + (int32_t)b->w <= a->x ||
+             a->y + (int32_t)a->h <= b->y ||
+             b->y + (int32_t)b->h <= a->y);
+}
+static int wm_plane_req_same(const struct sys_drm_plane_req *a,
+                             const struct sys_drm_plane_req *b)
+{
+    return a->card == b->card && a->plane == b->plane &&
+           a->fb_id == b->fb_id && a->x == b->x && a->y == b->y &&
+           a->width == b->width && a->height == b->height &&
+           a->hot_x == b->hot_x && a->hot_y == b->hot_y &&
+           a->flags == b->flags;
+}
+static void wm_overlay_damage_surface(md_surface_t *s)
+{
+    md_rect_t r;
+    if (!s || !s->used)
+        return;
+    md_surface_outer_rect(&g_comp, s, &r);
+    md_damage_add(&g_comp, r);
+}
+static void wm_overlay_plane_disable(int p)
+{
+    struct sys_drm_plane_req req;
+    if (p < (int)DRM_PLANE_OVERLAY || p >= (int)DRM_PLANE_COUNT)
+        return;
+    memset(&req, 0, sizeof(req));
+    req.card = 0u;
+    req.plane = (uint32_t)p;
+    req.fb_id = 0u;
+    req.flags = 0u;
+    if (g_drm_active)
+        (void)delta_drm_plane_set(&req);
+    memset(&g_plane_req[p], 0, sizeof(g_plane_req[p]));
+}
+static void wm_overlay_cleanup_slot(int idx)
+{
+    md_surface_t *s;
+    wm_overlay_slot_t *o;
+    int p, had;
+    if (idx < 0 || idx >= (int)MD_MAX_SURFACES)
+        return;
+    s = &g_comp.surfaces[idx];
+    o = &g_ov[idx];
+    if (o->fb_id && g_drm_active) {
+        for (p = (int)DRM_PLANE_OVERLAY;
+             p < (int)DRM_PLANE_COUNT; p++) {
+            if (g_plane_req[p].fb_id == o->fb_id &&
+                (g_plane_req[p].flags & DRM_PLANE_F_ENABLE))
+                wm_overlay_plane_disable(p);
+        }
+    }
+    if (o->map && o->fb_id)
+        (void)delta_drm_fb_unmap(0u, o->fb_id, o->map);
+    if (o->fb_id && g_drm_active)
+        (void)delta_drm_fb_destroy(0u, o->fb_id);
+    had = s->used && s->overlay;
+    memset(o, 0, sizeof(*o));
+    if (had) {
+        s->overlay = 0;
+        wm_overlay_damage_surface(s);
+    } else if (s->used) {
+        s->overlay = 0;
+    }
+}
+static void wm_overlay_cleanup_all(void)
+{
+    uint32_t i;
+    int p;
+    for (i = 0u; i < MD_MAX_SURFACES; i++)
+        wm_overlay_cleanup_slot((int)i);
+    for (p = (int)DRM_PLANE_OVERLAY; p < (int)DRM_PLANE_COUNT; p++) {
+        if (g_plane_req[p].flags || g_plane_req[p].fb_id)
+            wm_overlay_plane_disable(p);
+    }
+}
+static void wm_sync_overlay_planes(void)
+{
+    int assign[MD_MAX_SURFACES];
+    int list[MD_MAX_SURFACES];
+    int owner_of_plane[DRM_PLANE_COUNT];
+    uint32_t i, oi;
+    int count = 0, k, p;
+
+    if (!g_drm_active || !g_overlay_enabled) {
+        wm_overlay_cleanup_all();
+        return;
+    }
+    for (i = 0u; i < MD_MAX_SURFACES; i++) {
+        md_surface_t *s = &g_comp.surfaces[i];
+        assign[i] = -1;
+        if ((g_ov[i].valid || g_ov[i].fb_id) &&
+            (!s->used || g_ov[i].surface_id != s->id))
+            wm_overlay_cleanup_slot((int)i);
+    }
+    for (oi = 0u; oi < g_comp.order_count; oi++) {
+        md_surface_t *s = md_surface_get(&g_comp, g_comp.order[oi]);
+        md_buffer_t *b;
+        md_rect_t cr;
+        int blocked = 0;
+        uint32_t oj;
+        if (!s || !s->used || !s->visible || s->minimized)
+            continue;
+        /* Пока рисуется preview-рамка перемещения/ресайза, не закрываем
+         * её overlay-плоскостями: рамка рисуется в основном FB. */
+        if (g_comp.preview_active)
+            continue;
+        if (s->flags & (MD_SURF_FULLSCREEN | MD_SURF_POPUP |
+                        MD_SURF_MENU | MD_SURF_OVERRIDE_REDIRECT))
+            continue;
+        if (s->current_buffer >= s->buffer_count)
+            continue;
+        b = &s->buffers[s->current_buffer];
+        if (!b->pixels || b->width == 0u || b->height == 0u ||
+            b->width != s->width || b->height != s->height ||
+            b->format > DELTA_FMT_ARGB8888_LE)
+            continue;
+        cr = (md_rect_t){ s->x, s->y, s->width, s->height };
+        if (g_comp.shell_ui && g_comp.theme.taskbar_h) {
+            md_rect_t tb = { 0, (int32_t)(g_comp.height -
+                                          g_comp.theme.taskbar_h),
+                             g_comp.width, g_comp.theme.taskbar_h };
+            if (wm_rects_intersect(&cr, &tb))
+                continue;
+        }
+        if (g_comp.shell_ui && g_comp.start_menu_open) {
+            md_rect_t sm;
+            if (md_start_menu_rect(&g_comp, &sm) &&
+                wm_rects_intersect(&cr, &sm))
+                continue;
+        }
+        for (oj = oi + 1u; oj < g_comp.order_count; oj++) {
+            md_surface_t *h = md_surface_get(&g_comp, g_comp.order[oj]);
+            md_rect_t hr;
+            if (!h || !h->used || !h->visible || h->minimized)
+                continue;
+            md_surface_outer_rect(&g_comp, h, &hr);
+            if (wm_rects_intersect(&cr, &hr)) {
+                blocked = 1;
+                break;
+            }
+        }
+        if (blocked)
+            continue;
+        {
+            int idx = (int)(s - &g_comp.surfaces[0]);
+            if (idx >= 0 && idx < (int)MD_MAX_SURFACES)
+                list[count++] = idx;
+        }
+    }
+    if (count > (int)WM_OVERLAY_MAX) {
+        int drop = count - (int)WM_OVERLAY_MAX;
+        for (k = 0; k < (int)WM_OVERLAY_MAX; k++)
+            list[k] = list[k + drop];
+        count = (int)WM_OVERLAY_MAX;
+    }
+    for (k = 0; k < count; k++)
+        assign[list[k]] = (int)DRM_PLANE_OVERLAY + k;
+
+    for (i = 0u; i < MD_MAX_SURFACES; i++) {
+        if (assign[i] < 0 &&
+            (g_ov[i].valid || g_ov[i].fb_id ||
+             (g_comp.surfaces[i].used && g_comp.surfaces[i].overlay)))
+            wm_overlay_cleanup_slot((int)i);
+    }
+    for (k = 0; k < count; k++) {
+        int idx = list[k];
+        md_surface_t *s = &g_comp.surfaces[idx];
+        wm_overlay_slot_t *o = &g_ov[idx];
+        md_buffer_t *b;
+        uint32_t fmt;
+        if (assign[idx] < (int)DRM_PLANE_OVERLAY || !s->used)
+            continue;
+        if (s->current_buffer >= s->buffer_count) {
+            assign[idx] = -1;
+            continue;
+        }
+        b = &s->buffers[s->current_buffer];
+        fmt = b->format;
+        if (!o->valid || o->surface_id != s->id ||
+            o->width != s->width || o->height != s->height ||
+            o->format != fmt) {
+            uint32_t id = 0u;
+            struct sys_drm_fb_info fi;
+            uint32_t *map;
+            if (o->valid || o->fb_id)
+                wm_overlay_cleanup_slot(idx);
+            if (delta_drm_fb_create_flags(0u, s->width, s->height,
+                                          32u, fmt, DRM_FB_OVERLAY,
+                                          &id) != 0 || !id) {
+                assign[idx] = -1;
+                continue;
+            }
+            if (delta_drm_fb_info(0u, id, &fi) != 1) {
+                (void)delta_drm_fb_destroy(0u, id);
+                assign[idx] = -1;
+                continue;
+            }
+            map = (uint32_t *)delta_drm_fb_map(0u, id);
+            if (!map) {
+                (void)delta_drm_fb_destroy(0u, id);
+                assign[idx] = -1;
+                continue;
+            }
+            memset(o, 0, sizeof(*o));
+            o->surface_id = s->id;
+            o->fb_id = id;
+            o->map = map;
+            o->map_pitch = fi.pitch ? fi.pitch : s->width * 4u;
+            o->width = s->width;
+            o->height = s->height;
+            o->format = fmt;
+            o->valid = 1;
+        }
+        if (!o->valid) {
+            assign[idx] = -1;
+            continue;
+        }
+        if (o->uploaded_seq != s->display_seq ||
+            o->uploaded_buf != s->current_buffer ||
+            o->uploaded_seq == 0u) {
+            uint32_t y, x;
+            for (y = 0u; y < s->height; y++) {
+                const uint32_t *src = (const uint32_t *)(
+                    (const uint8_t *)b->pixels +
+                    (uint64_t)y * b->pitch);
+                uint32_t *dst = (uint32_t *)(
+                    (uint8_t *)o->map + (uint64_t)y * o->map_pitch);
+                for (x = 0u; x < s->width; x++)
+                    dst[x] = src[x];
+            }
+            o->uploaded_seq = s->display_seq;
+            o->uploaded_buf = s->current_buffer;
+        }
+        if (!s->overlay) {
+            s->overlay = 1;
+            wm_overlay_damage_surface(s);
+        }
+    }
+    for (i = 0u; i < MD_MAX_SURFACES; i++) {
+        if (assign[i] < 0 &&
+            (g_ov[i].valid || g_ov[i].fb_id ||
+             (g_comp.surfaces[i].used && g_comp.surfaces[i].overlay)))
+            wm_overlay_cleanup_slot((int)i);
+    }
+    for (p = 0; p < (int)DRM_PLANE_COUNT; p++)
+        owner_of_plane[p] = -1;
+    for (k = 0; k < count; k++) {
+        int idx = list[k];
+        if (assign[idx] >= (int)DRM_PLANE_OVERLAY)
+            owner_of_plane[assign[idx]] = idx;
+    }
+    for (p = (int)DRM_PLANE_OVERLAY; p < (int)DRM_PLANE_COUNT; p++) {
+        int owner = owner_of_plane[p];
+        struct sys_drm_plane_req req;
+        md_surface_t *s;
+        wm_overlay_slot_t *o;
+        if (owner < 0) {
+            if ((g_plane_req[p].flags & DRM_PLANE_F_ENABLE) ||
+                g_plane_req[p].fb_id)
+                wm_overlay_plane_disable(p);
+            continue;
+        }
+        s = &g_comp.surfaces[owner];
+        o = &g_ov[owner];
+        if (!o->valid)
+            continue;
+        memset(&req, 0, sizeof(req));
+        req.card = 0u;
+        req.plane = (uint32_t)p;
+        req.fb_id = o->fb_id;
+        req.x = s->x;
+        req.y = s->y;
+        req.width = s->width;
+        req.height = s->height;
+        req.flags = DRM_PLANE_F_ENABLE;
+        if (!wm_plane_req_same(&req, &g_plane_req[p])) {
+            if (delta_drm_plane_set(&req) != 0) {
+                wm_overlay_plane_disable(p);
+                wm_overlay_cleanup_slot(owner);
+                assign[owner] = -1;
+            } else {
+                g_plane_req[p] = req;
+                if (!g_overlay_logged) {
+                    g_overlay_logged = 1;
+                    md_log("METEORITD OVERLAY: planes enabled\n");
+                }
+            }
+        }
+    }
+}
+
 /* Кадр композитора в режиме double buffering (retained damage): не
  * копируем пиксели front→back, а храним для каждого FB накопленный
  * damage с прошлого показа и перерисовываем только его области из
@@ -1183,6 +1508,7 @@ static int md_server_present(void)
         delta_perf_record(METEORIT_PERF_APPLY_PENDING,
                           delta_perf_now_us() - apply_t0, 0);
     }
+    wm_sync_overlay_planes();
     full = md_damage_full(&g_comp);
     dcount = md_damage_count(&g_comp);
     if (!full && dcount == 0u)

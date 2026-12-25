@@ -180,7 +180,7 @@ def run(directory):
                        b"[cmd] shell.elf started pid=",
                        b"METEORIT_PERF op=page_flip",
                        b"QEMU-VGA 2D: fill=1 copy=1 blit=1 cursor=sw vblank=sw",
-                       b"DRM-KMS: planes primary=1 cursor=1 overlay=0 accel2d=1 vblank=sw",
+                       b"DRM-KMS: planes primary=1 cursor=1 overlay=1 accel2d=1 vblank=sw",
                        b"METEORITD CURSOR: plane=1 hw=0 sw=1",
                        b"METEORITD VBLANK: ok"):
             check(needle in boot,

@@ -1554,6 +1554,48 @@ static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
     return -1;
 }
 
+/* Отдельный аллокатор для больших MMIO-маппингов (VRAM/FB/PCI BAR).
+ * Ищет непрерывный блок в [ELF_MMIO_BASE, ELF_MMIO_LIMIT) — regular-область
+ * не тратится на VRAM и остаётся для ELF/heap/stack. */
+static int proc_find_free_mmio_block(vm_space_t *vm, uint32_t pages,
+                                     uint32_t *base_out)
+{
+    uint32_t va;
+    uint32_t run = 0;
+    uint32_t best = 0;
+    uint32_t best_end = 0;
+
+    if (!vm || !base_out || pages == 0)
+        return -1;
+    if (pages > (ELF_MMIO_LIMIT - ELF_MMIO_BASE) / VM_PAGE_SIZE)
+        return -1;
+    va = ELF_MMIO_LIMIT;
+    while (va > ELF_MMIO_BASE) {
+        va -= VM_PAGE_SIZE;
+        if (vm_translate(vm, va, 0, 0)) {
+            run = 0;
+        } else {
+            run++;
+            if (run > best) {
+                best = run;
+                best_end = va;
+            }
+            if (run >= pages) {
+                *base_out = va;
+                return 0;
+            }
+        }
+    }
+    if (best < pages) {
+        klog_print(KLOG_WARNING,
+                   "[vm] no free MMIO block: need=%u pages best=%u pages end=0x%lx\n",
+                   (unsigned)pages, (unsigned)best,
+                   (unsigned long)(best_end + best * VM_PAGE_SIZE));
+        return -1;
+    }
+    return -1;
+}
+
 static int proc_map_user_stack(vm_space_t *vm, uint32_t *base_out)
 {
     uint32_t stack_size = THREAD_STACK_PAGES * VM_PAGE_SIZE;
@@ -1629,12 +1671,12 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
         return -1;
     pages = (uint32_t)(total / VM_PAGE_SIZE);
     span = (uint64_t)pages * VM_PAGE_SIZE;
-    if (pages == 0 || span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+    if (pages == 0 || span > ELF_MMIO_MAP_MAX)
         return -1;
     if (phys + span < phys)
         return -1;
     vm = (vm_space_t *)p->vm;
-    if (proc_find_free_block(vm, pages, &base) != 0)
+    if (proc_find_free_mmio_block(vm, pages, &base) != 0)
         return -1;
     for (i = 0; i < pages; i++) {
         if (map_memory(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
@@ -1671,12 +1713,12 @@ int proc_user_map_fb_current(uint64_t phys, uint32_t length,
         return -1;
     pages = (uint32_t)(total / VM_PAGE_SIZE);
     span = (uint64_t)pages * VM_PAGE_SIZE;
-    if (pages == 0 || span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+    if (pages == 0 || span > ELF_MMIO_MAP_MAX)
         return -1;
     if (phys + span < phys)
         return -1;
     vm = (vm_space_t *)p->vm;
-    if (proc_find_free_block(vm, pages, &base) != 0)
+    if (proc_find_free_mmio_block(vm, pages, &base) != 0)
         return -1;
     for (i = 0; i < pages; i++) {
         /* WB: фреймбуфер QEMU/VRAM — обычная RAM; на железе MTRR/UC для

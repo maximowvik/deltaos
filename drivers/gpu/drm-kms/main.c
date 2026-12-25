@@ -17,6 +17,10 @@
 #define DRM_CARD_NAME       "card0"
 #define DRM_MAX_WIDTH       1920u
 #define DRM_MAX_HEIGHT      1200u
+/* Пул VRAM, который драйвер фактически мапит: не весь адаптер (там бывает
+ * 2 GiB / 512 MiB / 56 MiB), а только нужный объём под кадры + overlay/cursor
+ * (маппинг > 32 MiB не нужен и может не влезть в адресное окно). */
+#define DRM_VRAM_MAP_CAP     (32u * 1024u * 1024u)
 #define DRM_VRAM_BYTES      (16u * 1024u * 1024u)
 #define DRM_PAGE_SIZE       4096u
 #define DRM_CONSOLE_FB_ID   1u
@@ -278,6 +282,23 @@ static int drm_cursor_available(void)
            g_drm_vram && gpu_plane_format_valid(g_drm.format);
 }
 
+static int drm_overlay_available(void)
+{
+    return drm_cursor_available();
+}
+
+static uint32_t drm_overlay_pixel_argb(uint32_t format, uint32_t raw)
+{
+    if (format == DELTA_FMT_ARGB8888_LE)
+        return raw;
+    if (format == DELTA_FMT_XBGR8888_LE)
+        return 0xFF000000u |
+               ((raw & 0x000000FFu) << 16) |
+               (raw & 0x0000FF00u) |
+               ((raw & 0x00FF0000u) >> 16);
+    return 0xFF000000u | (raw & 0x00FFFFFFu);
+}
+
 static int drm_map_vram(void)
 {
     void *p;
@@ -324,7 +345,8 @@ static void drm_planes_init(void)
         g_drm.has_fb ? DRM_PLANE_F_ENABLE : 0u;
     g_planes[DRM_PLANE_CURSOR].supported =
         drm_cursor_available() ? 1u : 0u;
-    g_planes[DRM_PLANE_OVERLAY].supported = 0u;
+    for (i = DRM_PLANE_OVERLAY; i < DRM_PLANE_COUNT; i++)
+        g_planes[i].supported = drm_overlay_available() ? 1u : 0u;
     gpu_sw_cursor_reset(&g_cursor_sw);
     g_cursor_fb_id = 0u;
     drm_zero(g_cursor_pixels, sizeof(g_cursor_pixels));
@@ -366,6 +388,96 @@ static int drm_cursor_draw(void)
                                 g_planes[DRM_PLANE_CURSOR].hot_x,
                                 g_planes[DRM_PLANE_CURSOR].hot_y,
                                 g_cursor_pixels);
+}
+
+/* Программная эмуляция overlay-плоскостей: перед flip накладываем
+ * включённые overlay FB на целевой scanout FB (снизу вверх по индексу
+ * плоскости). В будущем этот шаг заменяется командами GPU 2D/3D. */
+static void drm_planes_composite(uint32_t target_id)
+{
+    drm_fb_slot_t *dst_slot;
+    uint8_t *dst;
+    uint32_t p;
+
+    if (!drm_overlay_available())
+        return;
+    dst_slot = drm_fb_find(target_id);
+    if (!dst_slot || !g_drm_vram || !gpu_plane_format_valid(g_drm.format))
+        return;
+    dst = g_drm_vram + dst_slot->offset;
+    for (p = DRM_PLANE_OVERLAY; p < DRM_PLANE_COUNT; p++) {
+        struct sys_drm_plane_info *pl = &g_planes[p];
+        drm_fb_slot_t *src_slot;
+        uint8_t *src;
+        uint32_t sw, sh;
+        int32_t x0, y0, x1, y1;
+
+        if (!(pl->flags & DRM_PLANE_F_ENABLE) || !pl->fb_id)
+            continue;
+        src_slot = drm_fb_find(pl->fb_id);
+        if (!src_slot || !(src_slot->flags & DRM_FB_OVERLAY) ||
+            !src_slot->width || !src_slot->height ||
+            src_slot->format > DELTA_FMT_ARGB8888_LE ||
+            pl->width == 0u || pl->height == 0u)
+            continue;
+        src = g_drm_vram + src_slot->offset;
+        sw = src_slot->width;
+        sh = src_slot->height;
+        x0 = pl->x;
+        y0 = pl->y;
+        x1 = pl->x + (int32_t)pl->width;
+        y1 = pl->y + (int32_t)pl->height;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > (int32_t)g_drm.width) x1 = (int32_t)g_drm.width;
+        if (y1 > (int32_t)g_drm.height) y1 = (int32_t)g_drm.height;
+        if (x0 >= x1 || y0 >= y1)
+            continue;
+        /* Быстрый путь 1:1 без масштабирования и без альфа-канала. */
+        if (pl->width == sw && pl->height == sh &&
+            x0 == pl->x && y0 == pl->y &&
+            x1 == pl->x + (int32_t)pl->width &&
+            y1 == pl->y + (int32_t)pl->height &&
+            src_slot->format == g_drm.format &&
+            src_slot->format != DELTA_FMT_ARGB8888_LE) {
+            uint32_t yy;
+            for (yy = 0u; yy < sh; yy++) {
+                uint32_t *drow = (uint32_t *)(dst +
+                                    (uint64_t)((uint32_t)y0 + yy) *
+                                    dst_slot->pitch);
+                const uint32_t *srow = (const uint32_t *)(src +
+                                    (uint64_t)yy * src_slot->pitch);
+                uint32_t xx;
+                for (xx = 0u; xx < sw; xx++)
+                    drow[(uint32_t)x0 + xx] = srow[xx];
+            }
+            continue;
+        }
+        {
+            int32_t y;
+            for (y = y0; y < y1; y++) {
+                uint32_t sy = (uint32_t)(((int64_t)(y - pl->y) * sh) /
+                                         pl->height);
+                uint32_t *drow = (uint32_t *)(dst +
+                                    (uint64_t)(uint32_t)y *
+                                    dst_slot->pitch);
+                int32_t x;
+                if (sy >= sh) sy = sh - 1u;
+                for (x = x0; x < x1; x++) {
+                    uint32_t sx = (uint32_t)(((int64_t)(x - pl->x) * sw) /
+                                             pl->width);
+                    uint32_t raw;
+                    uint32_t argb;
+                    if (sx >= sw) sx = sw - 1u;
+                    raw = ((const uint32_t *)(src +
+                           (uint64_t)sy * src_slot->pitch))[sx];
+                    argb = drm_overlay_pixel_argb(src_slot->format, raw);
+                    drow[(uint32_t)x] = gpu_plane_blend_pixel(
+                        drow[(uint32_t)x], argb, g_drm.format);
+                }
+            }
+        }
+    }
 }
 
 static void drm_setup_console_fb(void)
@@ -468,10 +580,14 @@ static int drm_attach_fb(void)
                   (id >= 0xBE00u && id <= 0xBE03u) ? "vbox-vbe" :
                   (g_drm.bga ? "bochs-vbe" : "firmware-fb"));
     g_drm.vram_size = g_drm.bga ? drm_query_vram_size(id) : 0u;
+    if (g_drm.vram_size > DRM_VRAM_MAP_CAP)
+        g_drm.vram_size = DRM_VRAM_MAP_CAP;
     g_drm.current_fb = DRM_CONSOLE_FB_ID;
     drm_setup_console_fb();
     if (!g_drm.bga || g_drm.fbs[0].size > g_drm.vram_size)
         g_drm.vram_size = g_drm.fbs[0].size;
+    if (g_drm.vram_size > DRM_VRAM_MAP_CAP)
+        g_drm.vram_size = DRM_VRAM_MAP_CAP;
     return 1;
 }
 
@@ -555,9 +671,16 @@ static int32_t drm_op_init(void)
     if (drm_cursor_available())
         g_drm_kms_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D |
                                    GPU_DRIVER_CAP_CURSOR_PLANE;
-    delta_serial_print(drm_cursor_available() ?
-        "DRM-KMS: planes primary=1 cursor=1 overlay=0 accel2d=1 vblank=sw\n" :
-        "DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=0 vblank=sw\n");
+    if (drm_overlay_available())
+        g_drm_kms_gpu_desc.caps |= GPU_DRIVER_CAP_OVERLAY_PLANE;
+    if (drm_overlay_available())
+        delta_serial_print(drm_cursor_available() ?
+            "DRM-KMS: planes primary=1 cursor=1 overlay=1 accel2d=1 vblank=sw\n" :
+            "DRM-KMS: planes primary=1 cursor=0 overlay=1 accel2d=0 vblank=sw\n");
+    else
+        delta_serial_print(drm_cursor_available() ?
+            "DRM-KMS: planes primary=1 cursor=1 overlay=0 accel2d=1 vblank=sw\n" :
+            "DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=0 vblank=sw\n");
     return 1;
 }
 
@@ -584,7 +707,8 @@ static int32_t drm_op_info(struct sys_drm_info *out)
     out->caps = DRM_CAP_MAP_FB | DRM_CAP_LEASE | DRM_CAP_FENCE |
                 DRM_CAP_VBLANK |
                 (g_drm.bga ? (DRM_CAP_MODESET | DRM_CAP_PAGE_FLIP) : 0u) |
-                (drm_cursor_available() ? DRM_CAP_CURSOR_PLANE : 0u);
+                (drm_cursor_available() ? DRM_CAP_CURSOR_PLANE : 0u) |
+                (drm_overlay_available() ? DRM_CAP_OVERLAY_PLANE : 0u);
     drm_copy_text(out->name, sizeof(out->name), DRM_CARD_NAME);
     drm_copy_text(out->driver, sizeof(out->driver), g_drm.driver);
     return 1;
@@ -638,6 +762,63 @@ static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
 
     if (!g_drm.ready || !g_drm.has_fb)
         return -1;
+    if (flags & DRM_FB_OVERLAY) {
+        if ((flags & ~(DRM_FB_OVERLAY | DRM_FB_OFFSCREEN)) != 0u ||
+            !drm_overlay_available() || g_drm.bpp != 32u || bpp != 32u ||
+            width == 0u || height == 0u ||
+            width > g_drm.width || height > g_drm.height ||
+            format > DELTA_FMT_ARGB8888_LE)
+            return -1;
+        if (drm_fb_size(width, height, bpp, &pitch, &size) != 0)
+            return -1;
+        bytes_step = (DRM_PAGE_SIZE / drm_gcd(pitch, DRM_PAGE_SIZE)) * pitch;
+        if (bytes_step == 0 || size > g_drm.vram_size)
+            return -1;
+        for (i = 1; i < DRM_MAX_FBS; i++) {
+            if (!g_drm.fbs[i].used) {
+                slot = &g_drm.fbs[i];
+                break;
+            }
+        }
+        if (!slot)
+            return -1;
+        while ((uint64_t)offset + size <= g_drm.vram_size) {
+            uint32_t next = 0;
+            int conflict = 0;
+            for (i = 0; i < DRM_MAX_FBS; i++) {
+                drm_fb_slot_t *used = &g_drm.fbs[i];
+                uint32_t end;
+                if (!used->used)
+                    continue;
+                end = used->offset + used->size;
+                if (offset < end &&
+                    (uint64_t)offset + size > used->offset) {
+                    conflict = 1;
+                    if (end > next)
+                        next = end;
+                }
+            }
+            if (!conflict)
+                break;
+            if (next <= offset)
+                return -1;
+            offset = drm_align_up(next, bytes_step);
+        }
+        if ((uint64_t)offset + size > g_drm.vram_size)
+            return -1;
+        drm_zero(slot, sizeof(*slot));
+        slot->used = 1;
+        slot->width = width;
+        slot->height = height;
+        slot->bpp = bpp;
+        slot->pitch = pitch;
+        slot->format = format;
+        slot->offset = offset;
+        slot->size = size;
+        slot->owner = owner;
+        slot->flags = DRM_FB_OVERLAY | (flags & DRM_FB_OFFSCREEN);
+        return (int32_t)((uint32_t)(slot - g_drm.fbs) + 1u);
+    }
     if (flags & DRM_FB_CURSOR) {
         if ((flags & ~DRM_FB_CURSOR) != 0u || !g_drm.bga ||
             !g_drm_vram || g_drm.bpp != 32u ||
@@ -766,6 +947,14 @@ static int32_t drm_op_fb_destroy(uint32_t id)
     if (g_planes[DRM_PLANE_CURSOR].fb_id == id &&
         (g_planes[DRM_PLANE_CURSOR].flags & DRM_PLANE_F_ENABLE))
         return -1;
+    {
+        uint32_t p;
+        for (p = DRM_PLANE_OVERLAY; p < DRM_PLANE_COUNT; p++) {
+            if (g_planes[p].fb_id == id &&
+                (g_planes[p].flags & DRM_PLANE_F_ENABLE))
+                return -1;
+        }
+    }
     slot = drm_fb_find(id);
     if (!slot)
         return -1;
@@ -838,6 +1027,7 @@ static int32_t drm_op_flip(uint32_t id, uint32_t flags)
     g_planes[DRM_PLANE_PRIMARY].height = g_drm.height;
     g_planes[DRM_PLANE_PRIMARY].flags = DRM_PLANE_F_ENABLE;
     g_planes[DRM_PLANE_PRIMARY].supported = 1u;
+    drm_planes_composite(id);
     (void)old_fb;
     g_drm.page_flips++;
     if (cursor_on)
@@ -915,7 +1105,31 @@ static int32_t drm_op_plane_set(uint32_t plane, uint32_t fb_id,
         g_cursor_updates++;
         return 0;
     }
-    /* overlay plane: аппаратный overlay в текущих VBE-драйверах отсутствует */
+    if (plane >= DRM_PLANE_OVERLAY && plane < DRM_PLANE_COUNT) {
+        drm_fb_slot_t *slot;
+        if (!drm_overlay_available())
+            return -1;
+        drm_zero(&g_planes[plane], sizeof(g_planes[plane]));
+        g_planes[plane].plane = plane;
+        g_planes[plane].supported = 1u;
+        if ((flags & DRM_PLANE_F_ENABLE) == 0u || fb_id == 0u)
+            return 0;
+        slot = drm_fb_find(fb_id);
+        if (!slot || !(slot->flags & DRM_FB_OVERLAY) ||
+            slot->format > DELTA_FMT_ARGB8888_LE)
+            return -1;
+        if (w == 0u) w = slot->width;
+        if (h == 0u) h = slot->height;
+        if (w == 0u || h == 0u || w > 4096u || h > 4096u)
+            return -1;
+        g_planes[plane].fb_id = fb_id;
+        g_planes[plane].x = x;
+        g_planes[plane].y = y;
+        g_planes[plane].width = w;
+        g_planes[plane].height = h;
+        g_planes[plane].flags = DRM_PLANE_F_ENABLE;
+        return 0;
+    }
     return -1;
 }
 
@@ -937,6 +1151,9 @@ static int32_t drm_op_plane_get(uint32_t plane, struct sys_drm_plane_info *out)
     } else if (plane == DRM_PLANE_CURSOR) {
         out->supported = drm_cursor_available() ? 1u : 0u;
         out->hw_cursor = 0u;
+    } else if (plane >= DRM_PLANE_OVERLAY && plane < DRM_PLANE_COUNT) {
+        out->supported = drm_overlay_available() ? 1u : 0u;
+        out->plane = plane;
     } else {
         out->supported = 0u;
     }

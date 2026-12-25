@@ -2,7 +2,7 @@ BITS 64
 EXTERN main
 EXTERN _bss_start
 EXTERN _bss_end
-EXTERN _stack_end
+EXTERN _bootstrap_stack_end
 
 global _start
 section .text
@@ -25,7 +25,7 @@ _start:
     mov fs, ax
     mov gs, ax
 
-    mov rsp, strict qword _stack_end
+    mov rsp, strict qword _bootstrap_stack_end
     mov rbp, rsp
 
     ; Обнуляем BSS (в плоском бинарнике он отсутствует)

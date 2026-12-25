@@ -122,6 +122,7 @@ typedef struct md_surface {
     int minimized;
     int focus;
     int maximized;
+    int overlay;           /* содержимое выведено через DRM overlay plane */
     int32_t saved_x, saved_y;
     uint32_t saved_w, saved_h;
     char title[32];

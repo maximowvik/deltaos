@@ -370,6 +370,19 @@ static int md_rect_touch(const md_rect_t *a, const md_rect_t *b)
              b->y + (int32_t)b->h < a->y);
 }
 
+/* Реальное перекрытие с ненулевой площадью (не просто соприкосновение
+ * краями). Используется при слиянии damage-rect, чтобы два соседних
+ * прямоугольника курсора не объединялись в большой блок. */
+static int md_rect_overlap(const md_rect_t *a, const md_rect_t *b)
+{
+    if (!a || !b || md_rect_empty(a) || md_rect_empty(b))
+        return 0;
+    return !(a->x + (int32_t)a->w <= b->x ||
+             b->x + (int32_t)b->w <= a->x ||
+             a->y + (int32_t)a->h <= b->y ||
+             b->y + (int32_t)b->h <= a->y);
+}
+
 static void md_rect_union(const md_rect_t *a, const md_rect_t *b,
                           md_rect_t *out)
 {
@@ -651,13 +664,13 @@ int md_damage_add(md_compositor_t *c, md_rect_t r)
     if (c->damage_full)
         return MD_OK;
     for (i = 0; i < c->damage_count; i++) {
-        if (md_rect_touch(&c->damage[i], &r)) {
+        if (md_rect_overlap(&c->damage[i], &r)) {
             md_rect_union(&c->damage[i], &r, &c->damage[i]);
             /* Повторное объединение с остальными прямоугольниками. */
             {
                 uint32_t j = 0;
                 while (j < c->damage_count) {
-                    if (j != i && md_rect_touch(&c->damage[i], &c->damage[j])) {
+                    if (j != i && md_rect_overlap(&c->damage[i], &c->damage[j])) {
                         md_rect_t merged;
                         md_rect_union(&c->damage[i], &c->damage[j], &merged);
                         c->damage[i] = merged;
@@ -2332,7 +2345,7 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
             y1 = gy1 > clip.y + (int32_t)clip.h ?
                  clip.y + (int32_t)clip.h : gy1;
             if (x1 > x_limit) x1 = x_limit;
-            if (x1 > c->width) x1 = (int32_t)c->width;
+            if ((int32_t)x1 > (int32_t)c->width) x1 = (int32_t)c->width;
             if (y1 > (int32_t)c->height) y1 = (int32_t)c->height;
             if (x0 < 0) x0 = 0;
             if (y0 < 0) y0 = 0;
@@ -2588,7 +2601,7 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
         md_fill_clip(c, (md_rect_t){outer.x + (int32_t)outer.w - 2, outer.y,
                                     2, outer.h},
                      c->theme.window_dark, clip);
-        if (!md_surface_buffer_opaque(s))
+        if (s->overlay || !md_surface_buffer_opaque(s))
             md_fill_clip(c, (md_rect_t){s->x, s->y, s->width, s->height},
                          c->theme.window_bg, clip);
     }
@@ -2706,7 +2719,8 @@ static void md_draw_window(md_compositor_t *c, const md_surface_t *s,
                                      label, title_fg, tclip, max_w, fpx);
         }
     }
-    md_draw_surface(c, s, clip);
+    if (!s->overlay)
+        md_draw_surface(c, s, clip);
     (void)btn;
 }
 
@@ -3004,6 +3018,10 @@ static void md_draw_cursor(md_compositor_t *c, md_rect_t clip)
                     src = c->cursor.pixels[ly * c->cursor.width + lx];
                     if (((src >> 24) & 255u) == 0u)
                         continue;
+                    if (((src >> 24) & 255u) == 255u) {
+                        drow[(uint32_t)x] = src;
+                        continue;
+                    }
                     dst = drow[(uint32_t)x] | 0xFF000000u;
                     out = md_blend(dst, src);
                     drow[(uint32_t)x] = out;
@@ -3021,6 +3039,12 @@ static void md_draw_cursor(md_compositor_t *c, md_rect_t clip)
                 src = c->cursor.pixels[ly * c->cursor.width + lx];
                 if (((src >> 24) & 255u) == 0u)
                     continue;
+                if (((src >> 24) & 255u) == 255u) {
+                    /* Полностью непрозрачный пиксель курсора:
+                     * пишем его напрямую, без read-modify-write. */
+                    md_fb_write(c->fb, c->pitch, c->format, x, y, src);
+                    continue;
+                }
                 dst = md_fb_read_out(c->fb, c->pitch, c->format, x, y);
                 out = md_blend(dst, src);
                 md_fb_write(c->fb, c->pitch, c->format, x, y, out);
@@ -3116,6 +3140,8 @@ int md_can_direct_scanout(const md_compositor_t *c, uint32_t *surface_id_out)
     if (!s || visible != 1u)
         return 0;
     if ((s->flags & MD_SURF_DECORATED) && !(s->flags & MD_SURF_FULLSCREEN))
+        return 0;
+    if (s->overlay)
         return 0;
     if (s->x != 0 || s->y != 0 || s->width != c->width ||
         s->height != c->height)
@@ -3303,6 +3329,9 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
         if (c->shell_ui && (s->flags & MD_SURF_DECORATED) &&
             !(s->flags & MD_SURF_FULLSCREEN))
             md_draw_window(c, s, r);
+        else if (s->overlay)
+            md_fill_clip(c, (md_rect_t){s->x, s->y, s->width, s->height},
+                         c->theme.window_bg, r);
         else
             md_draw_surface(c, s, r);
     }
