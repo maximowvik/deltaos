@@ -3220,7 +3220,7 @@ static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
     sb.h = r.h > 4u ? r.h - 4u : 1u;
     md_fill_clip(c, sb, 0x000080u, clip);
     {
-        static const char *brand = "Windows 98";
+        static const char *brand = "DeltaOS";
         int32_t fpx_v = c->theme.taskbar_font_px ?
                         (int32_t)c->theme.taskbar_font_px : 12;
         int32_t step = md_font_h_px(c, (uint32_t)fpx_v);
@@ -3229,7 +3229,7 @@ static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
         int32_t avail = (int32_t)sb.h - 4;
         if (step < 6) step = 6;
         if (avail > 0) {
-            int32_t fit = avail / 10; /* «Windows 98» — 10 символов */
+            int32_t fit = avail / 7; /* «DeltaOS» — 7 символов */
             if (fit < 6) fit = 6;
             if (step > fit) step = fit;
         }

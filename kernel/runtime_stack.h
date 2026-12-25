@@ -22,7 +22,7 @@
 
 /* Отдельное 4-МиБ VA-окно для runtime-стека (рядом с kstack-окном,
  * не пересекается с identity-картой и другими VA-окнами). */
-#define RT_STACK_VA_BASE    0xFFFF80000400000ULL
+#define RT_STACK_VA_BASE    0xFFFF800000400000ULL
 #define RT_STACK_WINDOW     0x00100000ULL  /* 1-МиБ окно */
 #define RT_STACK_GUARD_PAGES 1u
 /* 64 КиБ = 16 страниц. Guard-страница ниже стека остаётся unmapped. */
