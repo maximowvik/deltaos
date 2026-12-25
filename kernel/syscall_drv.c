@@ -258,6 +258,21 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                   ? virt : 0u;
         break;
     }
+    case SYS_DRV_MAP_WB: {
+        uint64_t phys;
+        uint32_t virt = 0;
+        if (drv_id <= 0) {
+            ret = 0;
+            break;
+        }
+        phys = (uint64_t)(uint32_t)a1 | ((uint64_t)(uint32_t)a2 << 32);
+        /* VRAM/FB в эмуляторе — обычная RAM: WB-маппинг (кэшируемый)
+         * ускоряет попиксельные и строчные операции драйвера. MMIO-регистры
+         * остаются на SYS_DRV_MMIO_MAP с PCD|PWT. */
+        ret = proc_user_map_fb_current(phys, (uint32_t)a3, &virt) == 0
+                  ? virt : 0u;
+        break;
+    }
     case SYS_DRV_DMA_ALLOC: {
         uint32_t virt = 0;
         uint64_t phys = 0;

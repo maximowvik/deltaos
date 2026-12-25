@@ -65,11 +65,13 @@ typedef struct process {
     int priority;                /* MLFQ priority for proc_start() */
     char name[PROC_NAME_MAX];
     unsigned char system_prog; /* образ из /system (одиночный запуск) */
+    unsigned char protected_proc; /* наследуемая защита от kill */
     unsigned char init_prog;   /* 1=shell.elf, 2=deltainit.elf (pid 1) */
     proc_entry_t entry;          /* kernel entry (NULL for ELF/init) */
     void *arg;
     int is_user;                 /* isolated ELF process */
     int driver_id;               /* 1-based usrdrv id, 0 for ordinary process */
+    int vt_id;                   /* virtual terminal (0 = global VGA console) */
     int ring;                    /* logical ring class 0..3 (see ringpolicy.h) */
     void *vm;                    /* vm_space_t* of current user image */
     void *vm_old;                /* previous image after exec, freed safely */
@@ -91,6 +93,10 @@ void proc_init(void);
 /* Current process of the running scheduler task (pid=1 fallback). */
 int proc_current_pid(void);
 int proc_last_exit_status(void);
+/* Виртуальный терминал процесса (vt_id; 0 — глобальная VGA-консоль). */
+int proc_set_vt(int pid, int vt_id);
+int proc_current_vt(void);
+void proc_clear_vt(int vt_id);
 /* Аргументы текущего/заданного процесса (SYS_GET_ARGS/SYS_SET_PROG_ARGS). */
 int proc_set_prog_args(int pid, const char *s);
 const char *proc_get_prog_args(int pid);
@@ -133,6 +139,7 @@ void proc_exit_current(int status);
 
 /* Process groups. */
 int proc_getppid(int pid);
+int proc_set_ppid(int pid, int ppid);
 int proc_is_descendant(int pid, int ancestor);
 int proc_setpgid(int caller_pid, int pid, int pgid);
 int proc_getpgid(int pid);
@@ -154,6 +161,8 @@ int proc_reap_pid(int pid, int *status_out);
 int proc_shutdown_all(int keep_pid);
 /* 1-based usrdrv id of the process, or 0 for an ordinary process. */
 int proc_driver_id(int pid);
+/* L0/GUI: переименовать текущий процесс (отображается в ps/дереве/заголовке). */
+int proc_set_current_name(const char *name);
 /* 1 для системного процесса (init, образ из /system, драйвер), который
  * нельзя убить сигналом извне; 0 для пользовательского процесса. */
 int proc_is_protected(int pid);

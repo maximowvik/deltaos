@@ -1,0 +1,7 @@
+# Примеры описания программ меню «Пуск» DeltaOS.
+# Формат: group=, exec=, icon=, tips= (tips в кавычках).
+group=
+exec=/system/bin/cmd.elf
+icon=/system/resources/icons/terminal.svg
+tips="Terminal DeltaOS"
+​

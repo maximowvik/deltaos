@@ -46,6 +46,7 @@ typedef struct usrdrv_entry {
 
 static usrdrv_entry_t g_usrdrv[USRDRV_MAX];
 static int g_usrdrv_ready;
+static int usrdrv_parent_pid(void);
 
 static unsigned usrdrv_strlen(const char *s)
 {
@@ -300,7 +301,7 @@ int usrdrv_load(const char *name, unsigned arg)
     e->arg = arg;
     /* ELF-загрузка и I/O могут быть длительными — не держим прерывания
      * отключёнными вокруг proc_spawn; atomic-обновление записи короткое. */
-    pid = proc_spawn_elf_driver_ring(PROC_PID_INIT, e->path, arg,
+    pid = proc_spawn_elf_driver_ring(usrdrv_parent_pid(), e->path, arg,
                                      idx + 1, (int)e->ring);
     {
         uint64_t flags = usrdrv_irq_save();
@@ -386,6 +387,44 @@ static int usrdrv_name_is(const char *a, const char *b)
     return *a == '\0' && *b == '\0';
 }
 
+/* Родитель драйверов — процесс delta-driver(s).elf: драйверы должны быть
+ * видны его дочерьми и наследовать защиту. */
+static int usrdrv_parent_pid(void)
+{
+    int pid = proc_current_pid();
+    const process_t *cur = proc_find(pid);
+    int dpid;
+
+    if (cur && cur->is_user &&
+        (usrdrv_name_is(cur->name, "delta-driver.elf") ||
+         usrdrv_name_is(cur->name, "delta-drivers.elf") ||
+         usrdrv_name_is(cur->name, "delta-driver") ||
+         usrdrv_name_is(cur->name, "delta-drivers")))
+        return pid;
+    dpid = proc_find_by_name("delta-driver.elf");
+    if (dpid <= 0)
+        dpid = proc_find_by_name("delta-drivers.elf");
+    if (dpid <= 0)
+        dpid = proc_find_by_name("delta-driver");
+    if (dpid <= 0)
+        dpid = proc_find_by_name("delta-drivers");
+    return dpid > 0 ? dpid : PROC_PID_INIT;
+}
+
+void usrdrv_reparent_all(int parent_pid)
+{
+    unsigned i;
+
+    if (parent_pid <= 0)
+        return;
+    for (i = 0; i < USRDRV_MAX; i++) {
+        usrdrv_entry_t *e = &g_usrdrv[i];
+        if (!e->used || e->pid <= 0 || e->state != USRDRV_STATE_RUNNING)
+            continue;
+        (void)proc_set_ppid(e->pid, parent_pid);
+    }
+}
+
 int usrdrv_is_display_pid(int pid)
 {
     unsigned i;
@@ -429,6 +468,7 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_IO_READ:
     case SYS_DRV_IO_WRITE:
     case SYS_DRV_MMIO_MAP:
+    case SYS_DRV_MAP_WB:
     case SYS_DRV_DMA_ALLOC:
     case SYS_DRV_FB_GET:
     case SYS_DRV_FB_SET:
@@ -593,7 +633,7 @@ void usrdrv_poll(void)
         e->restart_at_ticks = 0;
         if (e->restarts < e->max_restarts) {
             e->restarts++;
-            newpid = proc_spawn_elf_driver_ring(PROC_PID_INIT, e->path,
+            newpid = proc_spawn_elf_driver_ring(usrdrv_parent_pid(), e->path,
                                                 e->arg, (int)i + 1,
                                                 (int)e->ring);
             if (newpid > 0) {

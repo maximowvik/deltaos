@@ -45,6 +45,27 @@ int syscall_proc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     case SYS_GETPID:
         ret = (uint32_t)proc_current_pid();
         break;
+    case SYS_SHELL_INTERRUPT: {
+        int caller = proc_current_pid();
+        int pid = (int)a1;
+        int children = a2 ? 1 : 0;
+        if (pid <= 0)
+            pid = caller;
+        if (pid != caller && proc_getppid(pid) != caller)
+            ret = (uint32_t)-1;
+        else
+            ret = (uint32_t)shell_interrupt(pid, children);
+        break;
+    }
+    case SYS_SET_PROC_NAME: {
+        char name[PROC_NAME_MAX];
+        if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0 ||
+            !name[0])
+            ret = (uint32_t)-1;
+        else
+            ret = proc_set_current_name(name) == 0 ? 0u : (uint32_t)-1;
+        break;
+    }
     case SYS_FIND_PROCESS: {
         char name[PROC_NAME_MAX * 2];
         if (copy_user_string(name, sizeof(name), (uintptr_t)a1) < 0) {

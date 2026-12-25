@@ -953,7 +953,7 @@ int delta_main(unsigned drive)
     int running = 1;
     (void)drive;
 
-    (void)meteorit_tui_init_terminal("DeltaOS Terminal - mc", 0u, 0u);
+    (void)meteorit_tui_init_terminal("DeltaTerminal-mc", 0u, 0u);
     update_geometry();
     if (panel_bottom <= panel_top + 2) {
         if (meteorit_tui_active()) meteorit_tui_shutdown();

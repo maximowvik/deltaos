@@ -34,6 +34,9 @@ static int shell_pid;
 static int shell_busy;
 static int g_app_pid;
 static char g_app_name[32];
+static int g_vt_id;
+static int g_vt_cols;
+static int g_vt_rows;
 
 static void say_serial(const char *s)
 {
@@ -509,14 +512,17 @@ static int dtty_launch_elf_line(const char *line, int track,
 static void dtty_handle_key(int key)
 {
     if (key == KEY_PGUP) {
-        (void)delta_scroll(3);
+        if (g_vt_id > 0) (void)delta_vt_scroll(3);
+        else (void)delta_scroll(3);
         return;
     }
     if (key == KEY_PGDN) {
-        (void)delta_scroll(-3);
+        if (g_vt_id > 0) (void)delta_vt_scroll(-3);
+        else (void)delta_scroll(-3);
         return;
     }
-    (void)delta_scroll(0);
+    if (g_vt_id > 0) (void)delta_vt_scroll(0);
+    else (void)delta_scroll(0);
 
     if (key == '\n' || key == '\r') {
         cmd_line[cmd_len] = '\0';
@@ -627,7 +633,7 @@ static void dtty_cfg_defaults(dtty_cfg_t *cfg)
     cfg->y = 0;
     cfg->has_x = 0;
     cfg->has_y = 0;
-    dtty_strncpy(cfg->title, "DeltaOS Terminal", sizeof(cfg->title));
+    dtty_strncpy(cfg->title, "DeltaTerminal", sizeof(cfg->title));
 }
 
 static int dtty_parse_int(const char *s, int *out)
@@ -725,7 +731,20 @@ static void dtty_gfx_sync(void)
     int vis_rows = 0;
     if (!g_snap_buf || cols <= 0 || rows <= 0)
         return;
-    need = delta_screen_snapshot(g_snap_buf, 131072u);
+    if (g_vt_id > 0) {
+        unsigned vc = (unsigned)cols;
+        unsigned vr = (unsigned)rows + 1u;
+        if ((int)vc != g_vt_cols || (int)vr != g_vt_rows) {
+            if (delta_vt_resize(vc, vr) == 0) {
+                g_vt_cols = (int)vc;
+                g_vt_rows = (int)vr;
+                g_prev_valid = 0;
+            }
+        }
+        need = delta_vt_snapshot(g_snap_buf, 131072u);
+    } else {
+        need = delta_screen_snapshot(g_snap_buf, 131072u);
+    }
     if (!need || need > 131072u)
         return;
     hdr = (struct sys_screen_snapshot *)g_snap_buf;
@@ -757,6 +776,32 @@ static void dtty_gfx_sync(void)
     if (cy >= live_rows) cy = live_rows - 1;
     if (cx < 0) cx = 0;
     if ((uint32_t)cx >= snap_cols) cx = (int)snap_cols - 1;
+
+    /* TUI-приложение внутри DeltaTerminal: рендерим 1:1 в viewport без
+     * переноса длинных строк (иначе 2D-раскладка TUI «съезжает»), размер
+     * viewport следует за размерами окна. */
+    if (g_app_pid > 0) {
+        int rows_show = live_rows < term_rows ? live_rows : term_rows;
+        int cols_show = (int)snap_cols < term_cols ? (int)snap_cols : term_cols;
+        uint32_t lim = snap_cols ? hdr->cell_count / snap_cols : 0u;
+        for (r = 0; r < term_rows; r++) {
+            uint32_t row_idx = row_base + (uint32_t)r;
+            for (c = 0; c < term_cols; c++) {
+                if (r < rows_show && c < cols_show &&
+                    row_idx < lim) {
+                    struct sys_screen_cell *sc =
+                        &cells[row_idx * snap_cols + (uint32_t)c];
+                    meteorit_tui_put_cell_cp(c, r, sc->ch, sc->fg, sc->bg);
+                } else {
+                    meteorit_tui_put_cell(c, r, ' ', VGA_LIGHTGRAY, 18u);
+                }
+            }
+        }
+        meteorit_tui_cursor_visibility(0);
+        meteorit_tui_present();
+        g_prev_valid = 0;
+        return;
+    }
 
     /* Ширина VGA-сетки (до 96 колонок) может превышать окно TUI (80).
      * Переносим каждую строку снимка по term_cols, чтобы длинные строки
@@ -919,6 +964,17 @@ static void dtty_gfx_sync(void)
     }
 }
 
+/* Ctrl+C: прервать запущенное приложение или дочерний процесс shell. */
+static void dtty_interrupt_current(void)
+{
+    if (g_app_pid > 0) {
+        (void)delta_interrupt_process(g_app_pid, 0);
+        return;
+    }
+    if (shell_busy && shell_pid > 0)
+        (void)delta_interrupt_process(shell_pid, 1);
+}
+
 static void dtty_gfx_loop(void)
 {
     uint32_t last_sync_ms = 0;
@@ -934,7 +990,11 @@ static void dtty_gfx_loop(void)
             handled++;
             if (shell_busy || g_app_pid > 0) {
                 unsigned mods = meteorit_tui_mods();
-                (void)delta_key_inject(key, mods);
+                if (key == 3 ||
+                    ((key == 'c' || key == 'C') && (mods & 1u)))
+                    dtty_interrupt_current();
+                else
+                    (void)delta_key_inject(key, mods);
             } else {
                 dtty_handle_key(key);
             }
@@ -993,16 +1053,62 @@ static void dtty_parse_exec_args(void)
     p = args;
     while (*p == ' ' || *p == '\t')
         p++;
-    if (p[0] == '-' && p[1] == '-' && p[2] == 'e' && p[3] == 'x' &&
-        p[4] == 'e' && p[5] == 'c' && (p[6] == ' ' || p[6] == '\t')) {
-        p += 7;
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (*p) {
-            dtty_strncpy(g_exec_cmd, p, sizeof(g_exec_cmd));
-            g_exec_mode = 1;
+    {
+        int matched = 0;
+        if (p[0] == '-' && p[1] == '-' && p[2] == 'e' && p[3] == 'x' &&
+            p[4] == 'e' && p[5] == 'c') {
+            p += 6;
+            matched = 1;
+        } else if (p[0] == '-' && p[1] == '-' && p[2] == 'o' &&
+                   p[3] == 'p' && p[4] == 'e' && p[5] == 'n') {
+            p += 6;
+            matched = 1;
+        }
+        if (matched) {
+            if (*p == '=')
+                p++;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (*p) {
+                dtty_strncpy(g_exec_cmd, p, sizeof(g_exec_cmd));
+                g_exec_mode = 1;
+            }
         }
     }
+}
+
+/* Заголовок и имя процесса терминала: DeltaTerminal или
+ * DeltaTerminal-<программа> для --exec. */
+static void dtty_set_exec_identity(void)
+{
+    char app[24];
+    unsigned n = 0u;
+    const char *p = g_exec_cmd;
+    const char *base;
+    if (!g_exec_mode || !g_exec_cmd[0]) {
+        dtty_strncpy(g_title, "DeltaTerminal", sizeof(g_title));
+        (void)delta_set_process_name(g_title);
+        return;
+    }
+    while (*p == ' ' || *p == '\t') p++;
+    base = p;
+    while (*p && *p != ' ' && *p != '\t') p++;
+    {
+        const char *q = base;
+        const char *last = base;
+        while (q < p) {
+            if (*q == '/') last = q + 1;
+            q++;
+        }
+        while (last < p && n + 1u < sizeof(app)) app[n++] = *last++;
+    }
+    app[n] = '\0';
+    if (n > 4u && app[n - 4u] == '.' && app[n - 3u] == 'e' &&
+        app[n - 2u] == 'l' && app[n - 1u] == 'f')
+        app[n - 4u] = '\0';
+    dtty_strncpy(g_title, "DeltaTerminal-", sizeof(g_title));
+    dtty_append_text(g_title, sizeof(g_title), app);
+    (void)delta_set_process_name(g_title);
 }
 
 int delta_main(unsigned drive)
@@ -1015,6 +1121,10 @@ int delta_main(unsigned drive)
     dtty_load_config(&cfg);
     dtty_strncpy(g_title, cfg.title, sizeof(g_title));
     dtty_parse_exec_args();
+    if (g_exec_mode)
+        dtty_set_exec_identity();
+    else
+        (void)delta_set_process_name(g_title);
     g_gfx = 0;
     if (delta_find_process("meteorit-wm.elf") > 0 ||
         delta_find_process("meteoritd.elf") > 0) {
@@ -1024,6 +1134,7 @@ int delta_main(unsigned drive)
         gx = cfg.has_x ? cfg.x : -1;
         gy = cfg.has_y ? cfg.y : -1;
         if (meteorit_tui_init_window(g_title, gx, gy, ww, hh)) {
+            (void)meteorit_tui_set_title(g_title);
             meteorit_tui_display_size(&dw, &dh);
             if ((!cfg.has_x || !cfg.has_y) && dw && dh) {
                 int cx = cfg.has_x ? cfg.x : ((int)dw - meteorit_tui_cols() *
@@ -1039,6 +1150,17 @@ int delta_main(unsigned drive)
             g_snap_buf = (unsigned char *)delta_alloc(131072u);
             g_prev_snap = (unsigned char *)delta_alloc(131072u);
             if (g_snap_buf) {
+                g_vt_id = delta_vt_create((unsigned)meteorit_tui_cols(),
+                                          (unsigned)meteorit_tui_rows() + 1u);
+                if (g_vt_id > 0) {
+                    if (delta_vt_attach(g_vt_id) == 0) {
+                        g_vt_cols = meteorit_tui_cols();
+                        g_vt_rows = meteorit_tui_rows() + 1;
+                    } else {
+                        delta_vt_destroy(g_vt_id);
+                        g_vt_id = 0;
+                    }
+                }
                 g_gfx = 1;
                 delta_shell_init();
                 if (g_exec_mode) {
@@ -1051,6 +1173,13 @@ int delta_main(unsigned drive)
                     dtty_prompt();
                 }
                 dtty_gfx_loop();
+                if (g_vt_id > 0) {
+                    (void)delta_vt_attach(0);
+                    delta_vt_destroy(g_vt_id);
+                    g_vt_id = 0;
+                    g_vt_cols = 0;
+                    g_vt_rows = 0;
+                }
                 if (g_snap_buf) { delta_free(g_snap_buf); g_snap_buf = 0; }
                 if (g_prev_snap) {
                     delta_free(g_prev_snap);
@@ -1058,7 +1187,9 @@ int delta_main(unsigned drive)
                 }
                 return 0;
             }
+            say_serial(DTTY_TAG " window create failed; aborting\n");
             meteorit_tui_shutdown();
+            return 1;
         }
     }
     delta_shell_init();
@@ -1103,8 +1234,10 @@ int delta_main(unsigned drive)
             }
         }
         wheel = delta_ui_poll();
-        if (wheel)
-            (void)delta_scroll(wheel);
+        if (wheel) {
+            if (g_vt_id > 0) (void)delta_vt_scroll(wheel);
+            else (void)delta_scroll(wheel);
+        }
         delta_sleep_idle(10);
     }
     return 0;

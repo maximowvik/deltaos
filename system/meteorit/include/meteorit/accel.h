@@ -324,4 +324,72 @@ static inline void meteorit_accel_scale_nn_row(uint32_t *dst, unsigned dx,
                                      sx_acc, 0u);
 }
 
+/* L1.3: глиф-маска A8 поверх 32bpp (каналы уже в порядке кадра, alpha-байт
+ * принудительно 0xFF). Быстрый путь — SSE2, аппроксимация
+ * (fg*a + dst*(255-a)) >> 8; края a=0 (dst без изменений) и a=255 (чистый fg)
+ * точны. Возвращает число частично смешанных пикселей (скалярный путь). */
+static inline unsigned meteorit_accel_blend_mask_row(uint32_t *dst,
+                                                     const uint8_t *mask,
+                                                     unsigned count,
+                                                     uint32_t fg)
+{
+    unsigned i = 0, blended = 0;
+    if (!dst || !mask || count == 0u)
+        return 0;
+#if defined(__SSE2__)
+    {
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i c255 = _mm_set1_epi16(255);
+        const __m128i one = _mm_set1_epi16(1);
+        const __m128i amask = _mm_set1_epi32((int)0xFF000000u);
+        __m128i fgv = _mm_set1_epi32((int)fg);
+        __m128i fgw = _mm_unpacklo_epi8(fgv, zero);
+        while (i + 2u <= count) {
+            uint32_t m16 = (uint32_t)mask[i] |
+                           ((uint32_t)mask[i + 1u] << 8);
+            __m128i mv = _mm_cvtsi32_si128((int)m16);
+            __m128i a2 = _mm_unpacklo_epi8(mv, zero);
+            __m128i a4 = _mm_unpacklo_epi16(a2, a2);
+            __m128i aw = _mm_unpacklo_epi16(a4, a4);
+            __m128i ia = _mm_sub_epi16(c255, aw);
+            __m128i dv = _mm_loadl_epi64(
+                (const __m128i *)(const void *)(dst + i));
+            __m128i dw = _mm_unpacklo_epi8(dv, zero);
+            __m128i p1 = _mm_srli_epi16(_mm_mullo_epi16(aw, fgw), 8);
+            __m128i p2 = _mm_srli_epi16(_mm_mullo_epi16(ia, dw), 8);
+            __m128i res = _mm_add_epi16(p1, p2);
+            __m128i full = _mm_cmpeq_epi16(aw, c255);
+            __m128i none = _mm_cmpeq_epi16(aw, zero);
+            res = _mm_add_epi16(res, _mm_and_si128(full, one));
+            res = _mm_or_si128(_mm_and_si128(none, dw),
+                               _mm_andnot_si128(none, res));
+            res = _mm_packus_epi16(res, res);
+            res = _mm_or_si128(res, amask);
+            _mm_storel_epi64((__m128i *)(void *)(dst + i), res);
+            i += 2u;
+        }
+    }
+#endif
+    for (; i < count; i++) {
+        uint32_t a = mask[i];
+        uint32_t d, c0, c1, c2, ia;
+        if (a == 0u)
+            continue;
+        if (a == 255u) {
+            dst[i] = fg | 0xFF000000u;
+            continue;
+        }
+        d = dst[i];
+        ia = 255u - a;
+        c0 = (((d & 0xFFu) * ia) >> 8) + (((fg & 0xFFu) * a) >> 8);
+        c1 = ((((d >> 8) & 0xFFu) * ia) >> 8) +
+             ((((fg >> 8) & 0xFFu) * a) >> 8);
+        c2 = ((((d >> 16) & 0xFFu) * ia) >> 8) +
+             ((((fg >> 16) & 0xFFu) * a) >> 8);
+        dst[i] = 0xFF000000u | (c2 << 16) | (c1 << 8) | c0;
+        blended++;
+    }
+    return blended;
+}
+
 #endif

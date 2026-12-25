@@ -1,0 +1,4 @@
+group=utils
+exec=/system/bin/cmd.elf --open=/programs/nano.elf
+icon=/programs/nano.elf
+tips="Текстовый редактор nano"

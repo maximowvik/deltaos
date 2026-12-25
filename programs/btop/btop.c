@@ -2594,7 +2594,7 @@ int delta_main(unsigned drive)
     int tui;
     (void)drive;
 
-    (void)meteorit_tui_init_terminal("DeltaOS Terminal - btop", 960u, 624u);
+    (void)meteorit_tui_init_terminal("DeltaTerminal-btop", 960u, 624u);
     tui = meteorit_tui_active();
     g_sys_ok = delta_sysinfo(&g_sys);
     update_geometry();

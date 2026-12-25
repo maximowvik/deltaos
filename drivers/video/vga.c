@@ -5,11 +5,19 @@
 #include "mouse_cursor.h"
 #include "kernel/heap.h"
 #include "kernel/syscall.h"
+#include "kernel/vt.h"
+#include "kernel/process.h"
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
 typedef unsigned int   u32;
 typedef unsigned long long u64;
+
+static int vga_vt_id(void)
+{
+    int id = proc_current_vt();
+    return (id > 0 && vt_exists(id)) ? id : 0;
+}
 
 /* Row 0 belongs to the status bar in both backends. */
 #define CONSOLE_TOP 1
@@ -597,7 +605,10 @@ static void fb_redraw_view(void)
 int vga_scrollback(int lines)
 {
     int nv;
+    int vt = vga_vt_id();
 
+    if (vt)
+        return vt_scrollback(vt, lines);
     if (!g_gfx)
         return 0;
     if (lines == 0) {
@@ -1129,6 +1140,11 @@ void print_char(
     unsigned short bg_color
 )
 {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_put_codepoint(vt, (unsigned char)symbol, fg_color, bg_color);
+        return;
+    }
     if (g_gfx) {
         /* Цветовой режим: fg/bg как в палитре 256 цветов */
         fb_put_codepoint((unsigned char)symbol, fg_color, bg_color);
@@ -1282,6 +1298,20 @@ void print_string(
 {
     if (!str)
         return;
+    {
+        int vt = vga_vt_id();
+        if (vt) {
+            while (*str) {
+                unsigned adv = 0;
+                unsigned cp = font_utf8_decode(str, &adv);
+                if (!adv)
+                    break;
+                vt_put_codepoint(vt, cp, fg_color, bg_color);
+                str += adv;
+            }
+            return;
+        }
+    }
     if (g_gfx) {
         while (*str) {
             unsigned adv = 0;
@@ -1308,6 +1338,11 @@ void print_string(
 
 // Очищает консоль под системной панелью
 void clear_screen(void) {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_clear(vt);
+        return;
+    }
     if (g_gfx) {
         fb_clear(FB_DEFAULT_BG, CONSOLE_TOP);
         cursor_x = 0;
@@ -1329,6 +1364,11 @@ void clear_screen(void) {
 
 // проматывает экран на строку вниз при переполнении его символами
 void scroll_screen() {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_scroll(vt);
+        return;
+    }
     if (g_gfx) {
         fb_scroll();
         return;
@@ -1350,6 +1390,11 @@ void scroll_screen() {
 void vga_put_cell_cp(int x, int y, unsigned int cp,
                      unsigned short fg_color, unsigned short bg_color)
 {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_put_cell_cp(vt, x, y, cp, fg_color, bg_color);
+        return;
+    }
     if (fb_fallback_com1) return;
     if (x < 0 || y < 0) return;
     if (g_gfx) {
@@ -1380,11 +1425,17 @@ void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short 
 
 unsigned vga_screen_cols(void)
 {
+    int vt = vga_vt_id();
+    if (vt)
+        return vt_cols(vt);
     return g_gfx ? g_cols : VGA_WIDTH;
 }
 
 unsigned vga_screen_rows(void)
 {
+    int vt = vga_vt_id();
+    if (vt)
+        return vt_rows(vt);
     return g_gfx ? g_rows : VGA_HEIGHT;
 }
 
@@ -1452,6 +1503,11 @@ void vga_mouse_overlay_show(void)
 
 // Установка курсора в заданные координаты (для корректного вывода)
 void vga_update_cursor(int x, int y) {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_set_cursor(vt, x, y);
+        return;
+    }
     int max_x = g_gfx ? (int)g_cols : VGA_WIDTH;
     int max_y = g_gfx ? (int)g_rows : VGA_HEIGHT;
 
@@ -1466,12 +1522,22 @@ void vga_update_cursor(int x, int y) {
 
 // Получение координат курсора
 void vga_get_cursor(int *x, int *y) {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_get_cursor(vt, x, y);
+        return;
+    }
     if (x) *x = cursor_x;
     if (y) *y = cursor_y;
 }
 
 // Удаление предыдущего символа на экране (бэкспейс)
 void vga_backspace(void) {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_backspace(vt);
+        return;
+    }
     if (g_gfx) {
         if (cursor_x > 0) {
             u32 idx = (u32)cursor_y * g_cols + (u32)(cursor_x - 1);
@@ -1608,7 +1674,12 @@ static vga_snapshot_t *g_snapshot;
 void vga_screen_save(void)
 {
     u32 cells;
+    int vt = vga_vt_id();
 
+    if (vt) {
+        vt_screen_save(vt);
+        return;
+    }
     if (g_snapshot) {
         kfree(g_snapshot);
         g_snapshot = NULL;
@@ -1638,6 +1709,11 @@ void vga_screen_save(void)
 
 void vga_screen_restore(void)
 {
+    int vt = vga_vt_id();
+    if (vt) {
+        vt_screen_restore(vt);
+        return;
+    }
     if (!g_snapshot)
         return;
 
@@ -1674,7 +1750,10 @@ uint32_t vga_screen_snapshot(void *out, uint32_t capacity)
     struct sys_screen_snapshot *hdr;
     struct sys_screen_cell *cells;
     uint32_t hist, live, stream, count, need, i, x;
+    int vt = vga_vt_id();
 
+    if (vt)
+        return vt_snapshot(vt, out, capacity);
     if (!g_gfx)
         return 0;
     hist = (sb_ch && sb_fg && sb_bg) ? sb_count : 0u;

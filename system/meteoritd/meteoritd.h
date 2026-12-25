@@ -19,7 +19,7 @@
 
 #define MD_MAX_SURFACES     16u
 #define MD_MAX_SURFACES_PER_CLIENT 8u
-#define MD_MAX_DAMAGE       16u
+#define MD_MAX_DAMAGE       64u
 #define MD_MAX_BUFFERS      3u
 #define MD_MAX_PENDING      2u
 #define MD_MAX_FENCES       32u
@@ -374,12 +374,14 @@ typedef struct md_compositor {
     int shell_ui;           /* рисовать декорации/панель задач (режим WM) */
     char taskbar_text[48];  /* системная сводка справа на панели задач */
     char taskbar_clock[32]; /* дата/время справа в панели задач */
-#define MD_START_MENU_MAX 12u
+#define MD_START_MENU_MAX 16u
 #define MD_START_MENU_ITEM_MAX 24u
+#define MD_START_MENU_TIP_MAX 64u
     int start_menu_open;
     int start_menu_hover;
     uint32_t start_menu_count;
     char start_menu_items[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
+    char start_menu_tips[MD_START_MENU_MAX][MD_START_MENU_TIP_MAX];
     /* Рамка предпросмотра перемещения/ресайза (outline drag): окно не
      * перекомпоновывается на каждый пиксель движения мыши. */
     int preview_active;
@@ -410,6 +412,8 @@ void md_set_taskbar_text(md_compositor_t *c, const char *text);
 void md_set_taskbar_clock(md_compositor_t *c, const char *text);
 void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
                              uint32_t count);
+void md_set_start_menu_tips(md_compositor_t *c, const char *const *tips,
+                            uint32_t count);
 void md_set_start_menu_open(md_compositor_t *c, int open);
 int md_start_menu_open(const md_compositor_t *c);
 int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out);

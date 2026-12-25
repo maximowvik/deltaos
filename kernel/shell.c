@@ -1792,6 +1792,37 @@ int shell_run_command(const char *cmd) {
     return 0;
 }
 
+static int shell_kill_one(int pid) {
+    const process_t *p = proc_find(pid);
+    int tid;
+    if (pid <= 1 || !p || p->state == PROC_STATE_FREE ||
+        p->state == PROC_STATE_ZOMBIE)
+        return 0;
+    tid = proc_task_id(pid);
+    if (tid > 0)
+        (void)sched_terminate_task(tid);
+    (void)proc_exit(pid, 128 + 9);
+    return 1;
+}
+
+int shell_interrupt(int pid, int children) {
+    int killed = 0;
+    int i;
+    if (pid <= 0)
+        return 0;
+    if (!children)
+        return shell_kill_one(pid);
+    for (i = 0; i < PROC_MAX; i++) {
+        const process_t *p = proc_at(i);
+        if (!p || p->state == PROC_STATE_FREE ||
+            p->state == PROC_STATE_ZOMBIE)
+            continue;
+        if (p->ppid == pid && p->pid > 1)
+            killed += shell_kill_one(p->pid);
+    }
+    return killed;
+}
+
 /* Fallback in-kernel shell loop, used only when /system/bin/shell.elf cannot
  * be loaded (e.g. a CD-only boot whose ISO carries no programs). */
 void shell_main(void) {

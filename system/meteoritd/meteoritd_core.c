@@ -23,6 +23,7 @@ void md_zero(void *dst, uint32_t n)
 
 static void md_copy_str(char *dst, uint32_t cap, const char *src);
 static int md_rect_contains(const md_rect_t *r, int32_t x, int32_t y);
+static void md_glyph_cache_reset(void);
 
 void md_theme_init(md_theme_t *t)
 {
@@ -175,6 +176,24 @@ void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
     c->damage_serial++;
 }
 
+void md_set_start_menu_tips(md_compositor_t *c, const char *const *tips,
+                            uint32_t count)
+{
+    uint32_t i;
+    md_rect_t r;
+    if (!c)
+        return;
+    md_zero(c->start_menu_tips, (uint32_t)sizeof(c->start_menu_tips));
+    for (i = 0u; i < count && i < MD_START_MENU_MAX; i++) {
+        if (!tips || !tips[i] || !tips[i][0])
+            continue;
+        md_copy_str(c->start_menu_tips[i], MD_START_MENU_TIP_MAX, tips[i]);
+    }
+    if (c->start_menu_open && md_start_menu_rect(c, &r))
+        md_damage_add(c, r);
+    c->damage_serial++;
+}
+
 void md_set_start_menu_open(md_compositor_t *c, int open)
 {
     md_rect_t r;
@@ -202,7 +221,12 @@ void md_set_start_menu_hover(md_compositor_t *c, int hover)
     if (!c || c->start_menu_hover == hover)
         return;
     if (md_start_menu_rect(c, &r)) {
+        md_rect_t strip;
         item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+        md_damage_add(c, r);
+        strip = (md_rect_t){ r.x + (int32_t)r.w, r.y,
+                             240u, r.h };
+        md_damage_add(c, strip);
         item_x = r.x + 2 + 24 + 4;
         if (c->start_menu_hover >= 0 &&
             (uint32_t)c->start_menu_hover < c->start_menu_count) {
@@ -310,6 +334,7 @@ void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,
     if (ops) c->font = *ops; else md_zero(&c->font, (uint32_t)sizeof(c->font));
     c->font_ctx = ctx;
     c->font_px = px ? px : 12u;
+    md_glyph_cache_reset();
     c->damage_serial++;
 }
 
@@ -394,6 +419,47 @@ static void md_rect_union(const md_rect_t *a, const md_rect_t *b,
     out->y = y0;
     out->w = (uint32_t)(x1 - x0);
     out->h = (uint32_t)(y1 - y0);
+}
+
+/* L0.4: объединять damage-прямоугольники только если bounding box не
+ * раздувает площадь больше чем на 20% (иначе дешевле рисовать два
+ * отдельных прямоугольника, чем лишнюю пустую площадь). */
+static int md_rect_merge_profitable(const md_rect_t *a, const md_rect_t *b)
+{
+    md_rect_t u;
+    uint64_t area_u, area_s;
+    md_rect_union(a, b, &u);
+    area_u = (uint64_t)u.w * (uint64_t)u.h;
+    area_s = (uint64_t)a->w * (uint64_t)a->h +
+             (uint64_t)b->w * (uint64_t)b->h;
+    return area_u * 5u <= area_s * 6u;
+}
+
+/* L0.4: вычитает cut из r, возвращая до 4 непересекающихся полос
+ * (region-подход как в pixman). */
+static uint32_t md_rect_subtract(const md_rect_t *r, const md_rect_t *cut,
+                                 md_rect_t out[4])
+{
+    md_rect_t ov;
+    uint32_t n = 0u;
+    int32_t rx1, ry1, ox1, oy1;
+    if (!md_rect_intersect(r, cut, &ov)) {
+        out[0] = *r;
+        return 1u;
+    }
+    rx1 = r->x + (int32_t)r->w;
+    ry1 = r->y + (int32_t)r->h;
+    ox1 = ov.x + (int32_t)ov.w;
+    oy1 = ov.y + (int32_t)ov.h;
+    if (ov.y > r->y)
+        out[n++] = (md_rect_t){ r->x, r->y, r->w, (uint32_t)(ov.y - r->y) };
+    if (oy1 < ry1)
+        out[n++] = (md_rect_t){ r->x, oy1, r->w, (uint32_t)(ry1 - oy1) };
+    if (ov.x > r->x)
+        out[n++] = (md_rect_t){ r->x, ov.y, (uint32_t)(ov.x - r->x), ov.h };
+    if (ox1 < rx1)
+        out[n++] = (md_rect_t){ ox1, ov.y, (uint32_t)(rx1 - ox1), ov.h };
+    return n;
 }
 
 static md_surface_t *md_surface_find(md_compositor_t *c, uint32_t id)
@@ -553,6 +619,7 @@ void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
     c->cursor_plane = g_default_cursor_plane;
     c->cursor_serial = 1u;
     c->cursor.visible = 0;
+    md_glyph_cache_reset();
     if (width && height) {
         c->pointer_x = (int32_t)(width / 2u);
         c->pointer_y = (int32_t)(height / 2u);
@@ -647,7 +714,8 @@ void md_damage_reset(md_compositor_t *c)
 
 int md_damage_add(md_compositor_t *c, md_rect_t r)
 {
-    uint32_t i;
+    uint32_t i, np;
+    md_rect_t pieces[MD_MAX_DAMAGE];
     if (!c)
         return MD_ERR_INVALID;
     if (c->width == 0 || c->height == 0)
@@ -663,42 +731,77 @@ int md_damage_add(md_compositor_t *c, md_rect_t r)
     c->damage_serial++;
     if (c->damage_full)
         return MD_OK;
-    for (i = 0; i < c->damage_count; i++) {
-        if (md_rect_overlap(&c->damage[i], &r)) {
-            md_rect_union(&c->damage[i], &r, &c->damage[i]);
-            /* Повторное объединение с остальными прямоугольниками. */
-            {
-                uint32_t j = 0;
-                while (j < c->damage_count) {
-                    if (j != i && md_rect_overlap(&c->damage[i], &c->damage[j])) {
-                        md_rect_t merged;
-                        md_rect_union(&c->damage[i], &c->damage[j], &merged);
-                        c->damage[i] = merged;
-                        c->damage[j] = c->damage[c->damage_count - 1u];
-                        c->damage_count--;
-                        if (j < i)
-                            i--;
-                        j = 0;
-                        continue;
-                    }
-                    j++;
-                }
+
+    /* L0.4: слияние только при выгодном объединении. */
+    {
+        int changed = 1;
+        while (changed) {
+            changed = 0;
+            for (i = 0; i < c->damage_count; i++) {
+                if (!md_rect_overlap(&c->damage[i], &r))
+                    continue;
+                if (!md_rect_merge_profitable(&c->damage[i], &r))
+                    continue;
+                md_rect_union(&c->damage[i], &r, &r);
+                c->damage[i] = c->damage[c->damage_count - 1u];
+                c->damage_count--;
+                changed = 1;
+                break;
             }
-            if (c->damage[i].w >= c->width && c->damage[i].h >= c->height) {
-                c->damage[0] = (md_rect_t){0, 0, c->width, c->height};
-                c->damage_count = 1;
-                c->damage_full = 1;
-            }
-            return MD_OK;
         }
     }
-    if (c->damage_count >= MD_MAX_DAMAGE) {
+    if (r.w >= c->width && r.h >= c->height) {
         c->damage[0] = (md_rect_t){0, 0, c->width, c->height};
-        c->damage_count = 1;
+        c->damage_count = 1u;
         c->damage_full = 1;
         return MD_OK;
     }
-    c->damage[c->damage_count++] = r;
+    if (c->damage_count == 0u) {
+        c->damage[0] = r;
+        c->damage_count = 1u;
+        return MD_OK;
+    }
+
+    /* L0.4: вычитаем перекрытия — список остаётся непересекающимся,
+     * поэтому md_compose не рисует одни и те же пиксели дважды. */
+    np = 1u;
+    pieces[0] = r;
+    for (i = 0; i < c->damage_count && np > 0u; i++) {
+        uint32_t p, next_n = 0u, k;
+        md_rect_t tmp[MD_MAX_DAMAGE];
+        if (!md_rect_overlap(&c->damage[i], &r))
+            continue;
+        for (p = 0; p < np; p++) {
+            uint32_t sub_n;
+            md_rect_t sub[4];
+            sub_n = md_rect_subtract(&pieces[p], &c->damage[i], sub);
+            for (k = 0; k < sub_n; k++) {
+                if (next_n >= MD_MAX_DAMAGE) {
+                    c->damage[0] = (md_rect_t){0, 0, c->width, c->height};
+                    c->damage_count = 1u;
+                    c->damage_full = 1;
+                    return MD_OK;
+                }
+                tmp[next_n++] = sub[k];
+            }
+        }
+        if (next_n == 0u) {
+            np = 0u;
+            break;
+        }
+        memcpy(pieces, tmp, next_n * sizeof(md_rect_t));
+        np = next_n;
+    }
+    if (np == 0u)
+        return MD_OK;
+    if (c->damage_count + np > MD_MAX_DAMAGE) {
+        c->damage[0] = (md_rect_t){0, 0, c->width, c->height};
+        c->damage_count = 1u;
+        c->damage_full = 1;
+        return MD_OK;
+    }
+    for (i = 0; i < np; i++)
+        c->damage[c->damage_count++] = pieces[i];
     return MD_OK;
 }
 
@@ -1739,12 +1842,14 @@ int md_surface_toggle_maximize(md_compositor_t *c, uint32_t id)
         s->saved_w = s->width;
         s->saved_h = s->height;
         s->maximized = 1;
+        s->flags |= MD_SURF_MAXIMIZED;
         nx = (int32_t)bx;
         ny = (int32_t)by;
         nw = bw;
         nh = bh;
     } else {
         s->maximized = 0;
+        s->flags &= ~MD_SURF_MAXIMIZED;
         nx = s->saved_x;
         ny = s->saved_y;
         nw = s->saved_w ? s->saved_w : s->width;
@@ -2234,6 +2339,103 @@ static uint32_t md_utf8_next(const char **pp)
 
 static unsigned char md_glyph_rgb[128 * 128 * 3];
 
+/* L1.3: A8-кэш растров глифов (ключ: codepoint + размер px). Растр
+ * font.glyph() хранится как одноканальная маска; блендинг — построчно
+ * через meteorit_accel_blend_mask_row (SSE2, (fg*a+dst*(255-a))>>8). */
+#define MD_GLYPH_CACHE 256u
+#define MD_GLYPH_HASH 512u
+#define MD_GLYPH_MAX_PX 48u
+typedef struct md_glyph_entry {
+    uint32_t cp;
+    uint32_t px;
+    int32_t w, h, adv, bx, by;
+    uint8_t mask[MD_GLYPH_MAX_PX * MD_GLYPH_MAX_PX];
+} md_glyph_entry_t;
+static md_glyph_entry_t md_glyph_cache[MD_GLYPH_CACHE];
+static int32_t md_glyph_hash[MD_GLYPH_HASH]; /* slot + 1, 0 = пусто */
+static uint32_t md_glyph_count;
+
+static void md_glyph_cache_reset(void)
+{
+    md_glyph_count = 0u;
+    md_zero(md_glyph_hash, (uint32_t)sizeof(md_glyph_hash));
+}
+
+static uint32_t md_glyph_slot(uint32_t cp, uint32_t px)
+{
+    return ((cp * 2654435761u) ^ (px * 40503u)) & (MD_GLYPH_HASH - 1u);
+}
+
+static md_glyph_entry_t *md_glyph_find(uint32_t cp, uint32_t px)
+{
+    uint32_t s = md_glyph_slot(cp, px);
+    uint32_t probes = 0u;
+    while (probes < MD_GLYPH_HASH) {
+        int32_t slot = md_glyph_hash[s];
+        md_glyph_entry_t *e;
+        if (!slot)
+            return 0;
+        e = &md_glyph_cache[slot - 1];
+        if (e->cp == cp && e->px == px)
+            return e;
+        s = (s + 1u) & (MD_GLYPH_HASH - 1u);
+        probes++;
+    }
+    return 0;
+}
+
+static md_glyph_entry_t *md_glyph_lookup(md_compositor_t *c, uint32_t cp,
+                                         int32_t px)
+{
+    int w = 0, h = 0, adv = 0, bx = 0, by = 0;
+    uint32_t s, probes = 0u, slot = 0u;
+    md_glyph_entry_t *e;
+    if (!c || !c->font.glyph || !c->font_ctx)
+        return 0;
+    e = md_glyph_find(cp, (uint32_t)px);
+    if (e)
+        return e;
+    if (md_glyph_count >= MD_GLYPH_CACHE)
+        return 0;
+    if (!c->font.glyph(c->font_ctx, cp, px, md_glyph_rgb,
+                       &w, &h, &adv, &bx, &by) || w <= 0 || h <= 0 ||
+        w > (int32_t)MD_GLYPH_MAX_PX || h > (int32_t)MD_GLYPH_MAX_PX)
+        return 0;
+    s = md_glyph_slot(cp, (uint32_t)px);
+    while (probes < MD_GLYPH_HASH && md_glyph_hash[s] != 0) {
+        e = &md_glyph_cache[md_glyph_hash[s] - 1];
+        if (e->cp == cp && e->px == (uint32_t)px)
+            return e;
+        s = (s + 1u) & (MD_GLYPH_HASH - 1u);
+        probes++;
+    }
+    if (probes >= MD_GLYPH_HASH)
+        return 0;
+    slot = md_glyph_count++;
+    e = &md_glyph_cache[slot];
+    e->cp = cp;
+    e->px = (uint32_t)px;
+    e->w = w;
+    e->h = h;
+    e->adv = adv;
+    e->bx = bx;
+    e->by = by;
+    {
+        int32_t y, x;
+        for (y = 0; y < h; y++) {
+            for (x = 0; x < w; x++) {
+                const unsigned char *p = md_glyph_rgb +
+                    ((size_t)(uint32_t)y * (size_t)(uint32_t)w +
+                     (size_t)(uint32_t)x) * 3u;
+                e->mask[(uint32_t)y * MD_GLYPH_MAX_PX + (uint32_t)x] =
+                    (uint8_t)((p[0] + p[1] + p[2]) / 3u);
+            }
+        }
+    }
+    md_glyph_hash[s] = (int32_t)(slot + 1u);
+    return e;
+}
+
 static int32_t md_font_h_px(const md_compositor_t *c, uint32_t fpx)
 {
     if (!fpx) fpx = 12u;
@@ -2326,18 +2528,22 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
             return;
         while (*p && (max_w <= 0 || cx < x_limit)) {
             uint32_t cp = md_utf8_next(&p);
-            int w = 0, h = 0, adv = 0, bx = 0, by = 0;
+            md_glyph_entry_t *g;
             int gx, gy, gx1, gy1, x0, y0, x1, y1, yy;
             if (cp == ' ') { cx += px / 3 + 1; continue; }
-            if (!c->font.glyph(c->font_ctx, cp, px, md_glyph_rgb,
-                               &w, &h, &adv, &bx, &by) || w <= 0 || h <= 0) {
+            g = md_glyph_lookup(c, cp, px);
+            if (!g) {
+                int w = 0, h = 0, adv = 0, bx = 0, by = 0;
+                if (c->font.metrics)
+                    (void)c->font.metrics(c->font_ctx, cp, px,
+                                          &w, &h, &adv, &bx, &by);
                 cx += adv > 0 ? adv : px / 2;
                 continue;
             }
-            gx = cx + bx;
-            gy = y + by;
-            gx1 = gx + w;
-            gy1 = gy + h;
+            gx = cx + g->bx;
+            gy = y + g->by;
+            gx1 = gx + g->w;
+            gy1 = gy + g->h;
             x0 = gx < clip.x ? clip.x : gx;
             y0 = gy < clip.y ? clip.y : gy;
             x1 = gx1 > clip.x + (int32_t)clip.w ?
@@ -2351,41 +2557,17 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
             if (y0 < 0) y0 = 0;
             if (x1 > x0 && y1 > y0) {
                 for (yy = y0; yy < y1; yy++) {
-                    const unsigned char *s3 =
-                        md_glyph_rgb + ((yy - gy) * w + (x0 - gx)) * 3;
-                    uint32_t *drow = (uint32_t *)((uint8_t *)c->fb +
-                        (uint64_t)(uint32_t)yy * c->pitch);
-                    int xx;
-                    for (xx = x0; xx < x1; xx++, s3 += 3) {
-                        uint32_t a0 = s3[0], a1 = s3[1], a2 = s3[2];
-                        uint32_t d, dr, dg, db, r, g, b, out;
-                        if (!(a0 | a1 | a2))
-                            continue;
-                        if (a0 == 255u && a1 == 255u && a2 == 255u) {
-                            drow[xx] = fg_packed;
-                            continue;
-                        }
-                        d = drow[xx];
-                        if (xbgr) {
-                            dr = d & 255u;
-                            dg = (d >> 8) & 255u;
-                            db = (d >> 16) & 255u;
-                        } else {
-                            dr = (d >> 16) & 255u;
-                            dg = (d >> 8) & 255u;
-                            db = d & 255u;
-                        }
-                        r = meteorit_accel_div255(dr * (255u - a0) + fr * a0);
-                        g = meteorit_accel_div255(dg * (255u - a1) + fgg * a1);
-                        b = meteorit_accel_div255(db * (255u - a2) + fb * a2);
-                        out = 0xFF000000u | (r << 16) | (g << 8) | b;
-                        if (xbgr)
-                            out = 0xFF000000u | (b << 16) | (g << 8) | r;
-                        drow[xx] = out;
-                    }
+                    const uint8_t *mrow = g->mask +
+                        (uint32_t)(yy - gy) * MD_GLYPH_MAX_PX +
+                        (uint32_t)(x0 - gx);
+                    uint32_t *drow = (uint32_t *)
+                        ((uint8_t *)c->fb +
+                         (uint64_t)(uint32_t)yy * c->pitch) + (uint32_t)x0;
+                    (void)meteorit_accel_blend_mask_row(
+                        drow, mrow, (unsigned)(x1 - x0), fg_packed);
                 }
             }
-            cx += adv > 0 ? adv : px / 2;
+            cx += g->adv > 0 ? g->adv : px / 2;
         }
         return;
     }
@@ -3263,6 +3445,39 @@ static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
                              hovered ? c->theme.start_hover_fg :
                                        c->theme.start_fg,
                              clip, (int32_t)row.w - pad - 4, fpx);
+    }
+    if (c->start_menu_hover >= 0 &&
+        (uint32_t)c->start_menu_hover < c->start_menu_count) {
+        const char *tip = c->start_menu_tips[c->start_menu_hover];
+        if (tip && tip[0]) {
+            md_rect_t box, tclip;
+            int32_t tw = 8, th = 24, tx, ty;
+            uint32_t k = 0u;
+            while (tip[k]) { k++; tw += 7; }
+            if (tw > (int32_t)c->width - 8)
+                tw = (int32_t)c->width - 8;
+            if (tw < 24) tw = 24;
+            tx = r.x + (int32_t)r.w + 4;
+            if (tx + tw > (int32_t)c->width - 2)
+                tx = (int32_t)c->width - tw - 2;
+            if (tx < 0) tx = 0;
+            ty = r.y + 4 + (int32_t)((uint32_t)c->start_menu_hover * item_h);
+            if (ty + th > (int32_t)c->height - 2)
+                ty = (int32_t)c->height - th - 2;
+            if (ty < 0) ty = 0;
+            box = (md_rect_t){ tx, ty, (uint32_t)tw, (uint32_t)th };
+            md_fill_clip(c, box, c->theme.start_border, clip);
+            md_fill_clip(c, (md_rect_t){ tx + 1, ty + 1,
+                                         (uint32_t)(tw - 2),
+                                         (uint32_t)(th - 2) },
+                         c->theme.start_bg, clip);
+            if (md_rect_intersect(&box, &clip, &tclip))
+                md_draw_text_clip_px(c, tx + 4,
+                                     ty + ((int32_t)th -
+                                           md_font_h_px(c, fpx)) / 2,
+                                     tip, c->theme.start_fg, tclip,
+                                     tw - 8, fpx);
+        }
     }
 }
 

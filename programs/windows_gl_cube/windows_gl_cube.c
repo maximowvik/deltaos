@@ -198,10 +198,96 @@ static void glcube_sync_surface(MeteoritWindow *win, DGLContext *ctx,
     dglMakeCurrent(ctx);
 }
 
+/* L0.5: клиент коммитит только damage — область реально изменившихся
+ * пикселей (куб + стёртый хвост прошлого кадра). Фон детерминирован,
+ * поэтому сравнение с прошлым кадром даёт точный bounding box. */
+static uint32_t *g_prev_px;
+static unsigned g_prev_cap;
+static int g_prev_valid;
+
+static void glcube_damage_reset(void)
+{
+    g_prev_valid = 0;
+}
+
+/* 1 — rect заполнен, 0 — изменений нет, -1 — нет буфера (present без damage). */
+static int glcube_damage_rect(MeteoritSurface *s, MeteoritRect *out)
+{
+    unsigned w, h, y, x, n;
+    int minx, miny, maxx, maxy;
+
+    if (!s || !s->pixels || s->width <= 0 || s->height <= 0 || !out)
+        return -1;
+    w = (unsigned)s->width;
+    h = (unsigned)s->height;
+    n = w * h;
+    if (!g_prev_px || g_prev_cap < n) {
+        if (g_prev_px)
+            delta_free(g_prev_px);
+        g_prev_px = (uint32_t *)delta_alloc(n * 4u);
+        g_prev_cap = g_prev_px ? n : 0u;
+        g_prev_valid = 0;
+        if (!g_prev_px)
+            return -1;
+    }
+    if (!g_prev_valid) {
+        for (y = 0; y < h; y++) {
+            uint32_t *row = (uint32_t *)((uint8_t *)s->pixels +
+                                         y * (unsigned)s->pitch);
+            for (x = 0; x < w; x++)
+                g_prev_px[y * w + x] = row[x];
+        }
+        g_prev_valid = 1;
+        out->x = 0;
+        out->y = 0;
+        out->width = w;
+        out->height = h;
+        return 1;
+    }
+    minx = (int)w;
+    miny = (int)h;
+    maxx = -1;
+    maxy = -1;
+    for (y = 0; y < h; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)s->pixels +
+                                     y * (unsigned)s->pitch);
+        uint32_t *prev = g_prev_px + y * w;
+        for (x = 0; x < w; x++) {
+            if (row[x] != prev[x]) {
+                prev[x] = row[x];
+                if ((int)x < minx) minx = (int)x;
+                if ((int)x > maxx) maxx = (int)x;
+                if ((int)y < miny) miny = (int)y;
+                if ((int)y > maxy) maxy = (int)y;
+            }
+        }
+    }
+    if (maxx < minx || maxy < miny)
+        return 0;
+    out->x = minx;
+    out->y = miny;
+    out->width = (unsigned)(maxx - minx + 1);
+    out->height = (unsigned)(maxy - miny + 1);
+    return 1;
+}
+
+/* 1 — кадр отправлен, 0 — изменений нет (ничего не отправляли), -1 — ошибка. */
+static int glcube_present_damage(MeteoritWindow *win, unsigned frame)
+{
+    MeteoritSurface *s = meteorit_window_surface(win);
+    MeteoritRect r;
+    int rc = glcube_damage_rect(s, &r);
+    if (rc == 0)
+        return 0; /* кадр не изменился — не будим композитор */
+    if (rc > 0)
+        return meteorit_window_present_damage(win, frame, &r, 1u) == 0 ? 1 : -1;
+    return meteorit_window_present(win, frame) == 0 ? 1 : -1;
+}
+
 static void glcube_present_and_wait(MeteoritWindow *win, unsigned frame)
 {
     MeteoritEvent ev;
-    if (meteorit_window_present(win, frame) == 0)
+    if (glcube_present_damage(win, frame) == 1)
         (void)meteorit_window_wait_frame(win, 2000u, &ev);
 }
 
@@ -328,7 +414,7 @@ int delta_main(unsigned drive)
             cube_scene(ctx, OW, OH,
                        (float)f * 360.0f / (float)(frames ? frames : 1));
             glFinish();
-            if (meteorit_window_present(win, f + 1u) == 0) {
+            if (glcube_present_damage(win, f + 1u) == 1) {
                 inflight++;
                 /* 9.6.3: frame pacing — не более 2 кадров в полёте:
                  * пока сервер собирает предыдущий, рендерим следующий. */
@@ -356,11 +442,14 @@ int delta_main(unsigned drive)
         gsay(" mode=interactive (ESC to exit)\n");
         for (;;) {
             int key = 0;
+            uint32_t frame_start = delta_uptime_ms();
             MeteoritEvent ev;
             while (meteorit_window_poll_event(win, &ev)) {
                 if (ev.type == METEORIT_EVENT_KEY && ev.pressed) {
                     if (ev.key == 1)
                         key = 27;
+                } else if (ev.type == METEORIT_EVENT_CLOSE) {
+                    key = 27;
                 } else if (ev.type == METEORIT_EVENT_TEXT &&
                            ev.codepoint == 27u) {
                     key = 27;
@@ -372,6 +461,7 @@ int delta_main(unsigned drive)
                         if (ws && ws->pixels) {
                             OW = ws->width;
                             OH = ws->height;
+                            glcube_damage_reset();
                             glcube_sync_surface(win, ctx, &ds);
                         }
                     }
@@ -393,7 +483,12 @@ int delta_main(unsigned drive)
             frame_no++;
             glcube_present_and_wait(win, frame_no);
             total_frames++;
-            delta_yield();
+            /* L0.5: программная анимация ограничена 30 FPS. */
+            {
+                uint32_t spent = delta_uptime_ms() - frame_start;
+                if (spent < 33u)
+                    delta_sleep(33u - spent);
+            }
         }
         glFinish();
         elapsed = delta_uptime_ms() - t0;

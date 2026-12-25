@@ -491,7 +491,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               system_shell=None, system_dtty=None, system_cmd=None,
               system_wm=None, system_desktop=None, system_init=None, system_driver=None,
               system_log=None,
-              drivers_conf=None, etc_services=None, system_fonts=None,
+              drivers_conf=None, etc_services=None, etc_start_menu=None,
+              system_fonts=None,
               driver_packages=None,
               system_boot_files=None, compositor_files=None,
               graphics_files=None, audio_files=None, meteoritd_files=None,
@@ -627,6 +628,39 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         etc_srv_joliet_size = len(pack_directory(dummy_srv_joliet))
         etc_srv_joliet_lba = next_sector
         next_sector += etc_srv_joliet_size // SECTOR
+
+    etc_menu_entries = []
+    etc_menu_plain_lba = etc_menu_plain_size = 0
+    etc_menu_joliet_lba = etc_menu_joliet_size = 0
+    if etc_start_menu:
+        used_menu = set()
+        for sname, sdata in sorted(etc_start_menu, key=lambda item: item[0]):
+            if not sname or "/" in sname or "\\" in sname or sname in (".", ".."):
+                raise ValueError(f"недопустимое имя start_menu: {sname!r}")
+            pname = plain_iso_name(sname, used_menu)
+            ext = next_sector
+            next_sector += (len(sdata) + SECTOR - 1) // SECTOR
+            etc_menu_entries.append((sname, pname, sdata, ext))
+        dummy_menu_plain = [
+            directory_record(0, SECTOR, 2, b"\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, pname, date7)
+            for _, pname, sdata, ext in etc_menu_entries
+        ]
+        dummy_menu_joliet = [
+            directory_record(0, SECTOR, 2, b"\x00\x00", date7),
+            directory_record(0, SECTOR, 2, b"\x00\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, ucs2be(sname), date7)
+            for sname, _, sdata, ext in etc_menu_entries
+        ]
+        etc_menu_plain_size = len(pack_directory(dummy_menu_plain))
+        etc_menu_plain_lba = next_sector
+        next_sector += etc_menu_plain_size // SECTOR
+        etc_menu_joliet_size = len(pack_directory(dummy_menu_joliet))
+        etc_menu_joliet_lba = next_sector
+        next_sector += etc_menu_joliet_size // SECTOR
 
     etc_file_entries = []
     if etc_files:
@@ -968,7 +1002,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     etc_joliet_lba = etc_joliet_size = 0
     etc_plain_name = etc_joliet_name = None
     has_etc = (drivers_conf is not None or bool(etc_services) or
-               bool(etc_file_entries))
+               bool(etc_start_menu) or bool(etc_file_entries))
     if has_etc:
         etc_plain_used = set()
         if drivers_conf is not None:
@@ -994,6 +1028,12 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             dummy_etc_joliet.append(
                 directory_record(0, etc_srv_joliet_size, 2,
                                  ucs2be("services"), date7))
+        if etc_start_menu:
+            dummy_etc_plain.append(
+                directory_record(0, etc_menu_plain_size, 2, b"STARTMEN", date7))
+            dummy_etc_joliet.append(
+                directory_record(0, etc_menu_joliet_size, 2,
+                                 ucs2be("start_menu"), date7))
         for fname, pname, fdata, _ in etc_file_entries:
             dummy_etc_plain.append(
                 directory_record(0, len(fdata), 0, pname, date7))
@@ -1271,6 +1311,30 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     etc_joliet_bytes = b""
     etc_srv_plain_bytes = b""
     etc_srv_joliet_bytes = b""
+    etc_menu_plain_bytes = b""
+    etc_menu_joliet_bytes = b""
+    if etc_start_menu:
+        etc_menu_plain_records = [
+            directory_record(etc_menu_plain_lba, etc_menu_plain_size, 2, b"\x00", date7),
+            directory_record(etc_plain_lba, etc_plain_size, 2, b"\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, pname, date7)
+            for _, pname, sdata, ext in etc_menu_entries
+        ]
+        etc_menu_joliet_records = [
+            directory_record(etc_menu_joliet_lba, etc_menu_joliet_size, 2,
+                             b"\x00\x00", date7),
+            directory_record(etc_joliet_lba, etc_joliet_size, 2,
+                             b"\x00\x01", date7),
+        ] + [
+            directory_record(ext, len(sdata), 0, ucs2be(sname), date7)
+            for sname, _, sdata, ext in etc_menu_entries
+        ]
+        etc_menu_plain_bytes = pack_directory(etc_menu_plain_records)
+        etc_menu_joliet_bytes = pack_directory(etc_menu_joliet_records)
+        if len(etc_menu_plain_bytes) != etc_menu_plain_size or \
+           len(etc_menu_joliet_bytes) != etc_menu_joliet_size:
+            raise ValueError("размер каталога /etc/start_menu изменился при сборке")
     if etc_services:
         etc_srv_plain_records = [
             directory_record(etc_srv_plain_lba, etc_srv_plain_size, 2, b"\x00", date7),
@@ -1318,6 +1382,13 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
             etc_joliet_records.append(
                 directory_record(etc_srv_joliet_lba, etc_srv_joliet_size, 2,
                                  ucs2be("services"), date7))
+        if etc_start_menu:
+            etc_plain_records.append(
+                directory_record(etc_menu_plain_lba, etc_menu_plain_size, 2,
+                                 b"STARTMEN", date7))
+            etc_joliet_records.append(
+                directory_record(etc_menu_joliet_lba, etc_menu_joliet_size, 2,
+                                 ucs2be("start_menu"), date7))
         for fname, pname, fdata, ext in etc_file_entries:
             etc_plain_records.append(
                 directory_record(ext, len(fdata), 0, pname, date7))
@@ -1387,6 +1458,11 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         put_sector(etc_srv_plain_lba, etc_srv_plain_bytes)
         put_sector(etc_srv_joliet_lba, etc_srv_joliet_bytes)
         for _, _, sdata, ext in etc_srv_entries:
+            put_sector(ext, sdata)
+    if etc_start_menu:
+        put_sector(etc_menu_plain_lba, etc_menu_plain_bytes)
+        put_sector(etc_menu_joliet_lba, etc_menu_joliet_bytes)
+        for _, _, sdata, ext in etc_menu_entries:
             put_sector(ext, sdata)
     for _, _, fdata, ext in etc_file_entries:
         put_sector(ext, fdata)
@@ -1492,6 +1568,11 @@ def main(argv=None):
         "--etc-services-dir",
         default=None,
         help="каталог *.link сервисов для /etc/services",
+    )
+    parser.add_argument(
+        "--etc-start-menu-dir",
+        default=None,
+        help="каталог *.link программ для /etc/start_menu",
     )
     parser.add_argument(
         "--etc-file",
@@ -1605,6 +1686,14 @@ def main(argv=None):
             for f in sorted(p for p in srv_root.iterdir()
                             if p.is_file() and p.name.endswith(".link")):
                 etc_services.append((f.name, f.read_bytes()))
+        etc_start_menu = []
+        if args.etc_start_menu_dir:
+            menu_root = Path(args.etc_start_menu_dir)
+            if not menu_root.is_dir():
+                return fail(f"--etc-start-menu-dir: нет каталога {menu_root}")
+            for f in sorted(p for p in menu_root.iterdir()
+                            if p.is_file() and p.name.endswith(".link")):
+                etc_start_menu.append((f.name, f.read_bytes()))
         etc_files = []
         for spec in args.etc_file:
             if "=" not in spec:
@@ -1699,7 +1788,7 @@ def main(argv=None):
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
                         system_shell, system_dtty, system_cmd, system_wm, system_desktop,
                         system_init, system_driver, system_log,
-                        drivers_conf, etc_services, system_fonts, driver_packages,
+                        drivers_conf, etc_services, etc_start_menu, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files,
                         audio_files, meteoritd_files, etc_files, resource_files)
     except (ValueError, OverflowError) as exc:

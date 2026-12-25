@@ -566,8 +566,11 @@ static int vboxvideo_init(unsigned arg)
     if (width && height && pitch && bpp == 32u && fb_phys != 0) {
         uint64_t map_size = (uint64_t)pitch * height;
         if (map_size != 0 && map_size <= (64ull * 1024ull * 1024ull)) {
-            g_fb_map = (unsigned char *)delta_drv_mmio_map(
+            g_fb_map = (unsigned char *)delta_drv_vram_map(
                 (uint64_t)fb_phys, (unsigned)map_size);
+            if (!g_fb_map)
+                g_fb_map = (unsigned char *)delta_drv_mmio_map(
+                    (uint64_t)fb_phys, (unsigned)map_size);
             if (g_fb_map) {
                 g_fb_map_width = width;
                 g_fb_map_height = height;

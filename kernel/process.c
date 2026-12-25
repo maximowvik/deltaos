@@ -120,6 +120,7 @@ static void proc_clear_slot(process_t *p)
     p->arg = 0;
     p->is_user = 0;
     p->driver_id = 0;
+    p->vt_id = 0;
     p->ring = RING_CLASS_USER;
     p->vm = 0;
     p->vm_old = 0;
@@ -315,6 +316,7 @@ void proc_init(void)
     g_procs[0].exit_code = 0;
     g_procs[0].task_id = 1;
     g_procs[0].priority = 120;
+    g_procs[0].vt_id = 0;
     g_procs[0].ring = RING_CLASS_KERNEL;
     proc_copy_name(g_procs[0].name, "init");
 }
@@ -394,6 +396,33 @@ int proc_current_pid(void)
 int proc_last_exit_status(void)
 {
     return g_last_exit_status;
+}
+
+int proc_set_vt(int pid, int vt_id)
+{
+    process_t *p = proc_find_mut(pid);
+    if (!p || p->state == PROC_STATE_FREE)
+        return -1;
+    p->vt_id = vt_id;
+    return 0;
+}
+
+int proc_current_vt(void)
+{
+    const process_t *p = proc_find(proc_current_pid());
+    return p ? p->vt_id : 0;
+}
+
+void proc_clear_vt(int vt_id)
+{
+    int i;
+    if (vt_id <= 0)
+        return;
+    for (i = 0; i < PROC_MAX; i++) {
+        if (g_procs[i].state != PROC_STATE_FREE &&
+            g_procs[i].vt_id == vt_id)
+            g_procs[i].vt_id = 0;
+    }
 }
 
 int proc_count(void)
@@ -479,7 +508,7 @@ int proc_bind_task(int pid, int task_id)
     return 0;
 }
 
-int proc_fork(int parent_pid)
+static int proc_fork_impl(int parent_pid, int inherit_memory)
 {
     process_t *parent = proc_find_mut(parent_pid);
     process_t *child;
@@ -505,23 +534,58 @@ int proc_fork(int parent_pid)
     child->priority = parent->priority;
     proc_copy_name(child->name, parent->name);
     child->system_prog = parent->system_prog;
+    /* Наследование параметров: потомок защищённого процесса также защищён. */
+    child->protected_proc = (parent->protected_proc ||
+        parent->pid == PROC_PID_INIT || parent->driver_id > 0 ||
+        (parent->system_prog && parent->ppid == PROC_PID_INIT)) ? 1u : 0u;
     child->init_prog = parent->init_prog;
     child->entry = parent->entry;
     child->arg = parent->arg;
     child->is_user = 0;
     child->driver_id = 0;
+    child->vt_id = parent->vt_id;
     child->ring = parent->ring;
-    child->mmap_count = parent->mmap_count;
-    for (int i = 0; i < PROC_MMAP_MAX; i++)
-        child->mmaps[i] = parent->mmaps[i];
-    child->heap_count = parent->heap_count;
-    for (int i = 0; i < PROC_USER_HEAP_MAX; i++)
-        child->heap[i] = parent->heap[i];
+    /* Память потомка всегда начинается с чистого адресного пространства.
+     * Для обычного fork клиентские регионы копируются отдельно (eager,
+     * приватные страницы); spawn/exec получают новую VM без метаданных
+     * родителя. Ни vm, ни page_dir, ни внешние маппинги не наследуются. */
+    child->vm = 0;
+    child->vm_old = 0;
+    child->page_dir = 0;
+    child->ext_maps = 0;
+    child->ext_map_count = 0;
+    child->dma_blocks = 0;
+    child->dma_count = 0;
+    child->mmap_count = 0;
+    child->heap_count = 0;
+    for (int i = 0; i < PROC_MMAP_MAX; i++) {
+        child->mmaps[i].base = 0;
+        child->mmaps[i].pages = 0;
+        child->mmaps[i].prot = 0;
+    }
+    for (int i = 0; i < PROC_USER_HEAP_MAX; i++) {
+        child->heap[i].base = 0;
+        child->heap[i].pages = 0;
+        child->heap[i].size = 0;
+    }
+    if (inherit_memory) {
+        child->mmap_count = parent->mmap_count;
+        for (int i = 0; i < PROC_MMAP_MAX; i++)
+            child->mmaps[i] = parent->mmaps[i];
+        child->heap_count = parent->heap_count;
+        for (int i = 0; i < PROC_USER_HEAP_MAX; i++)
+            child->heap[i] = parent->heap[i];
+    }
     if (proc_set_prog_args(pid, proc_get_prog_args(parent_pid)) != 0) {
         proc_clear_slot(child);
         return -1;
     }
     return pid;
+}
+
+int proc_fork(int parent_pid)
+{
+    return proc_fork_impl(parent_pid, 1);
 }
 
 int proc_exec(int pid, const char *name, proc_entry_t entry, void *arg)
@@ -644,6 +708,18 @@ int proc_getppid(int pid)
     if (!p)
         return -1;
     return p->ppid;
+}
+
+int proc_set_ppid(int pid, int ppid)
+{
+    process_t *p = proc_find_mut(pid);
+    process_t *np = proc_find_mut(ppid);
+
+    if (!p || !np || p->state == PROC_STATE_FREE ||
+        np->state == PROC_STATE_FREE)
+        return -1;
+    p->ppid = ppid;
+    return 0;
 }
 
 int proc_is_descendant(int pid, int ancestor)
@@ -782,14 +858,24 @@ int proc_is_protected(int pid)
         return 0;
     if (p->pid == PROC_PID_INIT)
         return 1;
+    if (p->protected_proc)
+        return 1;
     if (p->driver_id > 0)
         return 1;
     /* Системные сервисы, запущенные напрямую от init (delta-driver,
-     * meteorit-wm/meteoritd, log_system и т.п.). Пользовательские
-     * процессы, даже из /system/bin (cmd/dtty/shell из меню), имеют
-     * родителя WM/shell и остаются убиваемыми. */
+     * meteorit-wm/meteoritd, log_system и т.п.). */
     if (p->system_prog && p->ppid == PROC_PID_INIT)
         return 1;
+    return 0;
+}
+
+int proc_set_current_name(const char *name)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+
+    if (!p || !name || !name[0])
+        return -1;
+    proc_copy_name(p->name, name);
     return 0;
 }
 
@@ -934,6 +1020,38 @@ typedef struct user_fork_ctx {
 
 static int proc_path_is_system(const char *path);
 
+static int proc_name_eq(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
+/* L1.5: композитор и GPU-драйверы получают приоритет выше обычных задач
+ * (меньший номер — выше в MLFQ), фоновые задачи остаются на дефолтном.
+ * Возвращает -1, если путь не входит в политику. */
+static int proc_path_priority(const char *path, int driver_id)
+{
+    const char *base = path ? path : "";
+    const char *q;
+    for (q = base; *q; q++)
+        if (*q == '/' || *q == ':')
+            base = q + 1;
+    if (driver_id > 0)
+        return SCHED_PRIO_DEFAULT - 10;
+    if (proc_name_eq(base, "meteorit-wm.elf") ||
+        proc_name_eq(base, "meteoritd.elf"))
+        return SCHED_PRIO_DEFAULT - 20;
+    if (proc_name_eq(base, "vboxvideo.drv") ||
+        proc_name_eq(base, "qemu-vga.drv") ||
+        proc_name_eq(base, "stdvga.drv") ||
+        proc_name_eq(base, "drm-kms.drv") ||
+        proc_name_eq(base, "virtio-gpu.drv"))
+        return SCHED_PRIO_DEFAULT - 10;
+    return -1;
+}
+
 static void proc_set_name_from_path(process_t *p, const char *path)
 {
     const char *base = path ? path : "user";
@@ -1012,10 +1130,11 @@ static void proc_fill_user_frame(uint64_t *frame, uint64_t entry, uint64_t arg)
     frame[22] = GDT_SEL_USER_SS;       /* SS: ring3 */
 }
 
-/* Copy the private user PDE (ELF image, stack, context page) into a fresh
- * address space without marking the parent's pages read-only. Eager copy
- * keeps both address spaces independent and immediately writable (user
- * addresses never alias kernel frames). */
+/* Copy only the parent's private user pages into a fresh address space.
+ * Supervisor/kernel mappings and explicit external/shared mappings
+ * (MMIO/framebuffer/IPC/DMA, VM_PAGE_NO_REF) are skipped: a new process
+ * must not alias kernel frames or steal parent-owned memory. Every copied
+ * page gets a fresh private physical frame. */
 static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
 {
     uint32_t va;
@@ -1030,6 +1149,10 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
         uint32_t pflags = 0;
         if (!vm_translate(parent, va, &pphys, &pflags))
             continue;
+        if (!(pflags & VM_PAGE_USER))
+            continue; /* ядровое/служебное отображение в окне процесса */
+        if (vm_user_page_shared(parent, va))
+            continue; /* внешний/разделяемый ресурс, не приватная память */
         pflags &= VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PWT |
                   VM_PAGE_PCD;
         if (vm_user_alloc_page(child, va,
@@ -1142,7 +1265,7 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
         klog_print(KLOG_WARNING, "[spawn] duplicate system path=%s\n", path);
         return -1;
     }
-    pid = proc_fork(parent_pid);
+    pid = proc_fork_impl(parent_pid, 0);
     if (pid <= 0) {
         klog_print(KLOG_WARNING, "[spawn] fork failed pid=%d free=%u\n",
                    (int)pid, (unsigned)physmem_free_pages());
@@ -1179,6 +1302,11 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
     }
     proc_fill_user_frame(user_frame, entry, drive);
     proc_set_name_from_path(p, path);
+    {
+        int prio = proc_path_priority(path, driver_id);
+        if (prio >= 0)
+            p->priority = prio;
+    }
     p->entry = 0;
     p->arg = 0;
     main_tid = thread_alloc_user(pid, p->name, 1, 1);
@@ -1303,14 +1431,24 @@ int proc_is_protected(int pid)
         return 0;
     if (p->pid == PROC_PID_INIT)
         return 1;
+    if (p->protected_proc)
+        return 1;
     if (p->driver_id > 0)
         return 1;
     /* Системные сервисы, запущенные напрямую от init (delta-driver,
-     * meteorit-wm/meteoritd, log_system и т.п.). Пользовательские
-     * процессы, даже из /system/bin (cmd/dtty/shell из меню), имеют
-     * родителя WM/shell и остаются убиваемыми. */
+     * meteorit-wm/meteoritd, log_system и т.п.). */
     if (p->system_prog && p->ppid == PROC_PID_INIT)
         return 1;
+    return 0;
+}
+
+int proc_set_current_name(const char *name)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+
+    if (!p || !name || !name[0])
+        return -1;
+    proc_copy_name(p->name, name);
     return 0;
 }
 
@@ -1663,8 +1801,14 @@ int proc_user_map_shared(int pid, const uint64_t *phys, uint32_t pages,
     if (!p || !p->is_user || !p->vm || !phys || !pages || !virt_out)
         return -1;
     vm = (vm_space_t *)p->vm;
-    if (proc_find_free_block(vm, pages, &base) != 0)
-        return -1;
+    if (proc_find_free_block(vm, pages, &base) != 0) {
+        /* Регулярный регион занят ELF/heap/рамой окна (особенно у WM с
+         * несколькими клиентскими окнами): общие буферы можно положить в
+         * свободную часть MMIO-региона — для пользователя это обычная WB
+         * память, а capacity окна не исчерпывается после первого клиента. */
+        if (proc_find_free_mmio_block(vm, pages, &base) != 0)
+            return -1;
+    }
     for (i = 0; i < pages; i++) {
         if (map_memory(vm, base + i * VM_PAGE_SIZE, phys[i],
                        VM_PAGE_WRITABLE | VM_PAGE_USER |

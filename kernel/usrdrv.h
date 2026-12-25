@@ -49,6 +49,8 @@ int usrdrv_syscall_allowed(int nr);
 /* pid относится к доверенному display-драйверу (drm-kms/qemu-vga/vboxvideo):
  * его FB_GET/FB_SET разрешены ядром отдельно от DRM-lease пользователя. */
 int usrdrv_is_display_pid(int pid);
+/* Переподчинить запущенные драйверы процессу delta-driver.elf. */
+void usrdrv_reparent_all(int parent_pid);
 void usrdrv_sandbox_deny(int id);
 void usrdrv_on_process_exit(int pid, int status);
 void usrdrv_poll(void);

@@ -356,6 +356,26 @@ int input_device_info(unsigned index, struct sys_input_dev_info *out)
     return 1;
 }
 
+int input_has_pending(void)
+{
+    unsigned i;
+
+    if (!g_input_ready)
+        return 0;
+    for (i = 0; i < INPUT_MAX_DEVICES && i < g_input_count; i++) {
+        input_device_t *d = &g_input_devs[i];
+        if (!d->used)
+            continue;
+        if (d->source == 1u)
+            in_poll_keyboard(d);
+        else if (d->source == 2u)
+            in_poll_pointer(d);
+        if (d->count > 0u)
+            return 1;
+    }
+    return 0;
+}
+
 int input_read(unsigned index, struct sys_input_event *buf, unsigned max_events)
 {
     input_device_t *d;

@@ -316,7 +316,9 @@ static int qemu_vga_init(unsigned arg)
         (bpp == 8u || bpp == 32u) && pitch != 0 &&
         pitch >= width * qemu_vga_bpp_bytes(bpp) && fb_size != 0 &&
         fb_size <= vram_bytes && fb_size <= (64ull * 1024ull * 1024ull)) {
-        void *fb = delta_drv_mmio_map(fb_phys, (unsigned)fb_size);
+        void *fb = delta_drv_vram_map(fb_phys, (unsigned)fb_size);
+        if (!fb)
+            fb = delta_drv_mmio_map(fb_phys, (unsigned)fb_size);
         if (fb) {
             mapped = 1;
             g_fb_map = (uint8_t *)fb;

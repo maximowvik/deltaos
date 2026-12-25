@@ -1,0 +1,4 @@
+group=utils
+exec=/system/bin/cmd.elf --open=/programs/mc.elf
+icon=/programs/mc.elf
+tips="Файловый менеджер Midnight Commander"

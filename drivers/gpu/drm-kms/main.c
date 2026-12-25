@@ -284,13 +284,17 @@ static drm_fb_slot_t *drm_fb_find(uint32_t id)
 
 static int drm_cursor_available(void)
 {
-    return g_drm.ready && g_drm.has_fb && g_drm.bga && g_drm.bpp == 32u &&
-           g_drm_vram && gpu_plane_format_valid(g_drm.format);
+    /* На bochs-vbe/VBoxVGA нет аппаратного курсора. Программный курсор
+     * драйвера требовал save/restore пикселей в VRAM (чтение VRAM) на
+     * каждом flip. Курсор рисует композитор последним в RAM-тени. */
+    return 0;
 }
 
 static int drm_overlay_available(void)
 {
-    return drm_cursor_available();
+    /* Настоящих аппаратных overlay-плоскостей на VBE нет; программная
+     * эмуляция давала двойную попиксельную копию окна через VRAM. */
+    return 0;
 }
 
 static uint32_t drm_overlay_pixel_argb(uint32_t format, uint32_t raw)
@@ -314,7 +318,12 @@ static int drm_map_vram(void)
     if (!g_drm.has_fb || !g_drm.bga || !g_drm.fb_base ||
         g_drm.vram_size < DRM_PAGE_SIZE)
         return -1;
-    p = delta_drv_mmio_map(g_drm.fb_base, g_drm.vram_size);
+    /* VRAM — обычная RAM эмулятора: кэшируемый WB-маппинг вместо
+     * uncached MMIO (PCD|PWT). MMIO-регистры VBE по-прежнему идут через
+     * port I/O. При недоступности WB — откат на прежний mmio_map. */
+    p = delta_drv_vram_map(g_drm.fb_base, g_drm.vram_size);
+    if (!p)
+        p = delta_drv_mmio_map(g_drm.fb_base, g_drm.vram_size);
     if (!p)
         return -1;
     g_drm_vram = (unsigned char *)p;
@@ -656,6 +665,12 @@ static int32_t drm_op_init(void)
      * разрешение — сохраняем его и не перезаписываем максимумом из
      * статического списка. Modeset по умолчанию нужен только если
      * текущий режим явно непригоден (например, 8bpp). */
+    /* L0.8: для отладки производительности предпочитаем 1280x720 вместо
+     * 1280x1024 (в 2.2 раза меньше пикселей), если доступен Bochs VBE. */
+    if (g_drm.bga && g_drm.width == 1280u && g_drm.height == 1024u) {
+        if (drm_op_set_mode(1280u, 720u, 32u) != 0)
+            (void)drm_op_set_mode(g_drm.width, g_drm.height, g_drm.bpp);
+    }
     if (g_drm.bga && (g_drm.width < 320u || g_drm.height < 200u ||
                       g_drm.bpp != 32u)) {
         for (i = 1; i < DRM_MAX_MODES; i++) {
@@ -996,21 +1011,33 @@ static int32_t drm_op_fb_info(uint32_t id, struct sys_drm_fb_info *out)
     return 1;
 }
 
-static int32_t drm_op_flip(uint32_t id, uint32_t flags)
+static uint32_t g_pending_flip_id;
+static int g_pending_flip_valid;
+
+static int drm_flip_valid(uint32_t id, uint32_t flags)
 {
     drm_fb_slot_t *slot;
-    uint32_t y_offset, old_offset, old_fb;
-    int cursor_on;
-
     if (!g_drm.ready || !g_drm.has_fb || !g_drm.bga || flags != 0)
-        return -1;
+        return 0;
     slot = drm_fb_find(id);
     if (!slot || (slot->flags & DRM_FB_CURSOR) ||
         slot->width != g_drm.width ||
         slot->height != g_drm.height || slot->pitch != g_drm.pitch ||
         slot->bpp != g_drm.bpp || slot->format != g_drm.format ||
         slot->offset % g_drm.pitch != 0)
+        return 0;
+    return 1;
+}
+
+static int32_t drm_op_flip(uint32_t id, uint32_t flags)
+{
+    drm_fb_slot_t *slot;
+    uint32_t y_offset, old_offset, old_fb;
+    int cursor_on;
+
+    if (!drm_flip_valid(id, flags))
         return -1;
+    slot = drm_fb_find(id);
     old_fb = g_drm.current_fb;
     cursor_on = drm_cursor_available() &&
                 (g_planes[DRM_PLANE_CURSOR].flags & DRM_PLANE_F_ENABLE) &&
@@ -1051,6 +1078,28 @@ static int32_t drm_op_flip(uint32_t id, uint32_t flags)
     g_planes[DRM_PLANE_PRIMARY].supported = 1u;
     g_drm.page_flips++;
     return 0;
+}
+
+/* L0.7: асинхронная очередь flip. Клиент получает ответ сразу, а дорогой
+ * VBE I/O выполняется после yield (уже параллельно подготовке следующего
+ * кадра композитором). Несколько запросов подряд схлопываются в последний. */
+static int32_t drm_queue_flip(uint32_t id, uint32_t flags)
+{
+    if (!drm_flip_valid(id, flags))
+        return -1;
+    g_pending_flip_id = id;
+    g_pending_flip_valid = 1;
+    return 0;
+}
+
+static void drm_process_pending_flip(void)
+{
+    uint32_t id;
+    if (!g_pending_flip_valid)
+        return;
+    id = g_pending_flip_id;
+    g_pending_flip_valid = 0;
+    (void)drm_op_flip(id, 0);
 }
 
 static int32_t drm_op_plane_set(uint32_t plane, uint32_t fb_id,
@@ -1370,6 +1419,7 @@ static void drm_handle_request(const drm_rpc_request_t *req)
     uint8_t payload[128];
     uint32_t plen = 0;
     int32_t status = -1;
+    int no_reply = 0;
 
     drm_zero(payload, sizeof(payload));
     switch (req->op) {
@@ -1408,7 +1458,11 @@ static void drm_handle_request(const drm_rpc_request_t *req)
             plen = sizeof(struct sys_drm_fb_info);
         break;
     case DRM_RPC_OP_FLIP:
-        status = drm_op_flip(req->args[1], req->args[2]);
+        status = drm_queue_flip(req->args[1], req->args[2]);
+        break;
+    case DRM_RPC_OP_FLIP_ASYNC:
+        status = drm_queue_flip(req->args[1], req->args[2]);
+        no_reply = 1;
         break;
     case DRM_RPC_OP_SYNC:
         status = 0;
@@ -1438,7 +1492,15 @@ static void drm_handle_request(const drm_rpc_request_t *req)
         status = -1;
         break;
     }
-    drm_send_reply(req->pid, req->seq, status, plen ? payload : 0, plen);
+    if (!no_reply)
+        drm_send_reply(req->pid, req->seq, status, plen ? payload : 0, plen);
+    if ((req->op == DRM_RPC_OP_FLIP ||
+         req->op == DRM_RPC_OP_FLIP_ASYNC) && status == 0) {
+        /* Даём композитору начать следующий кадр, затем выполняем дорогой
+         * VBE flip асинхронно (в очереди). */
+        delta_yield();
+        drm_process_pending_flip();
+    }
 }
 
 static int drm_kms_driver_init(unsigned arg)

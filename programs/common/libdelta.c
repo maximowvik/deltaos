@@ -206,6 +206,36 @@ uint32_t delta_screen_snapshot(void *buf, uint32_t capacity)
     return (uint32_t)sys_call2(SYS_SCREEN_SNAPSHOT, (uint32_t)(uintptr_t)buf, capacity);
 }
 
+int delta_vt_create(unsigned cols, unsigned rows)
+{
+    return (int)sys_call2(SYS_VT_CREATE, cols, rows);
+}
+
+int delta_vt_attach(int vt_id)
+{
+    return (int)sys_call1(SYS_VT_ATTACH, (uint32_t)vt_id);
+}
+
+int delta_vt_resize(unsigned cols, unsigned rows)
+{
+    return (int)sys_call2(SYS_VT_RESIZE, cols, rows);
+}
+
+uint32_t delta_vt_snapshot(void *buf, uint32_t capacity)
+{
+    return (uint32_t)sys_call2(SYS_VT_SNAPSHOT, (uint32_t)(uintptr_t)buf, capacity);
+}
+
+int delta_vt_scroll(int lines)
+{
+    return (int)sys_call1(SYS_VT_SCROLL, (uint32_t)lines);
+}
+
+void delta_vt_destroy(int vt_id)
+{
+    (void)sys_call1(SYS_VT_DESTROY, (uint32_t)vt_id);
+}
+
 void delta_vga_shadow_mode(int enable)
 {
     (void)sys_call1(SYS_VGA_SHADOW_MODE, (uint32_t)(enable ? 1 : 0));
@@ -1227,6 +1257,14 @@ void *delta_drv_mmio_map(uint64_t phys, unsigned length)
     return (void *)(uintptr_t)addr;
 }
 
+void *delta_drv_vram_map(uint64_t phys, unsigned length)
+{
+    uint32_t addr = (uint32_t)sys_call3(SYS_DRV_MAP_WB,
+                                        (uint32_t)(phys & 0xFFFFFFFFu),
+                                        (uint32_t)(phys >> 32), length);
+    return (void *)(uintptr_t)addr;
+}
+
 void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out)
 {
     uint32_t addr = (uint32_t)sys_call2(SYS_DRV_DMA_ALLOC, length,
@@ -1490,6 +1528,24 @@ int delta_input_dev_create(const char *name, unsigned type, unsigned seat)
 int delta_input_dev_destroy(unsigned index)
 {
     return sys_call1(SYS_INPUT_DEV_DESTROY, index) == 0 ? 0 : -1;
+}
+
+int delta_input_watch(int enable)
+{
+    return sys_call1(SYS_INPUT_WATCH, enable ? 1u : 0u) == 0 ? 0 : -1;
+}
+
+int delta_set_process_name(const char *name)
+{
+    if (!name || !name[0])
+        return -1;
+    return sys_call1(SYS_SET_PROC_NAME, (uint32_t)(uintptr_t)name) == 0 ? 0 : -1;
+}
+
+int delta_interrupt_process(int pid, int children)
+{
+    return (int)sys_call2(SYS_SHELL_INTERRUPT, (uint32_t)pid,
+                          children ? 1u : 0u);
 }
 
 int delta_drm_info(unsigned card, struct sys_drm_info *out)

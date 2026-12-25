@@ -1,0 +1,4 @@
+group=utils
+exec=/system/bin/cmd.elf --open=/programs/btop.elf
+icon=/programs/btop.elf
+tips="Системный монитор btop"

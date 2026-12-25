@@ -277,6 +277,20 @@
 #define SYS_DELTA_MEM                233 /* (const struct delta_mem_call *) -> status (10.1.2) */
 #define SYS_GPU_STATS                234 /* (struct sys_gpu_stats *) -> 1/0 */
 #define SYS_POWER                    235 /* (action: 0=poweroff, 1=reboot) -> 0 */
+/* WB-маппинг VRAM/FB для драйверов (driver_id > 0): обычная кэшируемая
+ * память, в отличие от SYS_DRV_MMIO_MAP (PCD|PWT) для MMIO-регистров. */
+#define SYS_DRV_MAP_WB               236 /* (phys_lo, phys_hi, length) -> user virt or 0 */
+/* L0.6: регистрация процесса-наблюдателя ввода: SYS_DELTA_IPC_WAIT будит
+ * его при появлении событий ввода (без 1-мс поллинга композитора). */
+#define SYS_INPUT_WATCH              237 /* (enable) -> 0 */
+#define SYS_SET_PROC_NAME            238 /* (const char *name) -> 0/-1 */
+#define SYS_SHELL_INTERRUPT          239 /* (pid, children) -> count/>0; Ctrl+C */
+#define SYS_VT_CREATE                240 /* (cols, rows) -> vt id/-1; независимый буфер терминала */
+#define SYS_VT_ATTACH                241 /* (vt id) -> 0/-1; привязать текущий процесс к VT (0 = консоль) */
+#define SYS_VT_RESIZE                242 /* (cols, rows) -> 0/-1; изменить сетку текущего VT */
+#define SYS_VT_SNAPSHOT              243 /* (out, capacity) -> bytes/0; снимок буфера текущего VT */
+#define SYS_VT_SCROLL                244 /* (lines) -> 0/1; прокрутка истории текущего VT */
+#define SYS_VT_DESTROY               245 /* (vt id) -> 0/-1; освободить VT */
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */

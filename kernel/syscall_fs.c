@@ -461,6 +461,47 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_SCROLL:
         ret = (uint32_t)vga_scrollback((int)a1);
         break;
+    case SYS_VT_CREATE:
+        ret = (a1 == 0 && a2 == 0)
+                  ? (uint32_t)vt_create(120u, 40u, cur_pid)
+                  : (uint32_t)vt_create((unsigned)a1, (unsigned)a2, cur_pid);
+        break;
+    case SYS_VT_ATTACH:
+        ret = (a1 == 0 || vt_exists((int)a1))
+                  ? (uint32_t)proc_set_vt(cur_pid, (int)a1)
+                  : (uint32_t)-1;
+        break;
+    case SYS_VT_RESIZE: {
+        int v = proc_current_vt();
+        ret = (v > 0 && vt_resize(v, (unsigned)a1, (unsigned)a2) == 0)
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_VT_SNAPSHOT: {
+        int v = proc_current_vt();
+        uint32_t cap = (uint32_t)a2;
+        if (v <= 0) {
+            ret = 0;
+            break;
+        }
+        if (cap > 131072u)
+            cap = 131072u;
+        if (a1 && cap > 0 && !is_user_ptr_writable((void *)(uintptr_t)a1, cap)) {
+            ret = 0;
+            break;
+        }
+        ret = vt_snapshot(v, (void *)(uintptr_t)a1, cap);
+        break;
+    }
+    case SYS_VT_SCROLL: {
+        int v = proc_current_vt();
+        ret = (v > 0) ? (uint32_t)vt_scrollback(v, (int)a1) : 0u;
+        break;
+    }
+    case SYS_VT_DESTROY:
+        vt_destroy((int)a1);
+        ret = 0;
+        break;
     case SYS_DELTA_STAT: {
         char path[FS_PATH_CAP];
         object_info_t out;

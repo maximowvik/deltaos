@@ -120,6 +120,15 @@ int delta_shell_info(const char *cmd);
 uint32_t delta_screen_snapshot(void *buf, uint32_t capacity);
 void delta_vga_shadow_mode(int enable);
 
+/* Независимый буфер виртуального терминала (для экземпляров cmd).
+ * Привязанный процесс выводит клетки/строки в свой VT, а не в VGA. */
+int delta_vt_create(unsigned cols, unsigned rows);
+int delta_vt_attach(int vt_id);
+int delta_vt_resize(unsigned cols, unsigned rows);
+uint32_t delta_vt_snapshot(void *buf, uint32_t capacity);
+int delta_vt_scroll(int lines);
+void delta_vt_destroy(int vt_id);
+
 /* Block devices and FS cache control are declared in block.h / fs.h;
  * the implementations here forward to syscalls, so binaries do not
  * link the kernel drivers. fs_invalidate_drive() is declared in
@@ -171,6 +180,8 @@ int delta_datetime(struct sys_datetime *out);
 int delta_getpid(void);
 /* Find a live user process by basename (e.g. "meteoritd.elf"); 0 if absent. */
 int delta_find_process(const char *name);
+int delta_set_process_name(const char *name);
+int delta_interrupt_process(int pid, int children);
 int delta_getppid(void);
 int delta_setpgid(int pid, int pgid);
 int delta_getpgid(int pid);
@@ -345,6 +356,8 @@ int delta_drv_pci_write(unsigned packed, unsigned offset, uint32_t value);
 int delta_drv_io_read(unsigned port, unsigned width);
 int delta_drv_io_write(unsigned port, unsigned width, uint32_t value);
 void *delta_drv_mmio_map(uint64_t phys, unsigned length);
+/* Кэшируемый (WB) маппинг VRAM/FB для драйверов; MMIO-регистры — mmio_map. */
+void *delta_drv_vram_map(uint64_t phys, unsigned length);
 void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out);
 int delta_drv_fb_get(struct sys_drv_fb_info *out);
 int delta_drv_fb_set(const struct sys_drv_fb_info *info);
@@ -421,6 +434,7 @@ int delta_input_inject(unsigned index, unsigned type, unsigned code,
                        int value);
 int delta_input_dev_create(const char *name, unsigned type, unsigned seat);
 int delta_input_dev_destroy(unsigned index);
+int delta_input_watch(int enable);
 
 /* Window compositor / window manager (TODO 4.1.2/4.1.3). */
 void delta_drm_win_req_default(struct sys_drm_win_req *req, unsigned fb_id);

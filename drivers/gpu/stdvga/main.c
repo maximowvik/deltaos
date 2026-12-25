@@ -229,8 +229,11 @@ static int stdvga_init(unsigned arg)
     fb_size = (uint64_t)pitch * height;
     fb = 0;
     if (fb_phys != 0 && width >= 320u && height >= 200u && pitch != 0 &&
-        fb_size != 0 && fb_size <= 0x600000u)
-        fb = delta_drv_mmio_map(fb_phys, (unsigned)fb_size);
+        fb_size != 0 && fb_size <= 0x600000u) {
+        fb = delta_drv_vram_map(fb_phys, (unsigned)fb_size);
+        if (!fb)
+            fb = delta_drv_mmio_map(fb_phys, (unsigned)fb_size);
+    }
     if (fb) {
         mapped = 1;
         g_fb_map = (uint8_t *)fb;

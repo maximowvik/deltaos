@@ -26,4 +26,8 @@ int shell_info_execute(const char *cmd);
  * shell program cannot be loaded (e.g. CD-only boot without programs). */
 void shell_main(void);
 
+/* Ctrl+C: завершить процесс pid (children=0) или всех его детей
+ * (children=1). Возвращает число завершённых процессов. */
+int shell_interrupt(int pid, int children);
+
 #endif /* SHELL_H */

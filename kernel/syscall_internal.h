@@ -18,6 +18,7 @@
 #include "keyinput.h"
 #include "sched.h"
 #include "process.h"
+#include "vt.h"
 #include "ringpolicy.h"
 #include "vmem.h"
 #include "thread.h"

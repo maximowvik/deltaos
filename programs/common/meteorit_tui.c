@@ -748,13 +748,68 @@ int meteorit_tui_init_window(const char *title, int x, int y,
     return tui_init_common(title, x, y, width, height, 0);
 }
 
+static int tui_str_eq(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
+static int tui_name_is_terminal(const char *name)
+{
+    unsigned i;
+    if (!name || !name[0]) return 0;
+    if (tui_str_eq(name, "cmd.elf") || tui_str_eq(name, "dtty.elf") ||
+        tui_str_eq(name, "DeltaTerminal"))
+        return 1;
+    for (i = 0u; i < 14u; i++) {
+        static const char pre[] = "DeltaTerminal-";
+        if (!pre[i]) break;
+        if (name[i] != pre[i]) return 0;
+    }
+    return name[0] == 'D' && name[13] == '-';
+}
+
+/* Ребёнок, запущенный внутри DeltaTerminal (viewport), не создаёт своё
+ * окно: TUI рисует в консольные ячейки, которые терминал показывает в
+ * своём GUI-viewport. */
+static int tui_parent_is_terminal(void)
+{
+    int ppid = delta_getppid();
+    unsigned i;
+    if (ppid <= 0)
+        return 0;
+    for (i = 0u; i < 32u; i++) {
+        struct sys_proc_info pi;
+        if (delta_proc_info(i, &pi) != 1 || pi.pid != ppid)
+            continue;
+        return tui_name_is_terminal(pi.name);
+    }
+    return 0;
+}
+
 int meteorit_tui_init_terminal(const char *title, unsigned width,
                                unsigned height)
 {
     unsigned ww = width ? width : 960u;
     unsigned hh = height ? height : 624u;
-    return tui_init_common(title ? title : "DeltaOS Terminal", -1, -1,
-                           ww, hh, 0);
+    int rc;
+    if (tui_parent_is_terminal()) {
+        delta_serial_print("TUI: viewport mode (inside DeltaTerminal)\n");
+        return 0;
+    }
+    rc = tui_init_common(title ? title : "DeltaTerminal", -1, -1,
+                         ww, hh, 0);
+    if (rc && title && title[0])
+        (void)delta_set_process_name(title);
+    return rc;
+}
+
+int meteorit_tui_set_title(const char *title)
+{
+    if (!tui_active || !tui_win || !title || !title[0])
+        return -1;
+    return meteorit_window_set_title(tui_win, title);
 }
 
 int meteorit_tui_active(void) { return tui_active; }
@@ -1019,6 +1074,12 @@ int meteorit_tui_poll_key(void)
         return 0;
     if (tui_qcount == 0)
         tui_pump_events();
+    /* Закрытие окна крестиком должно завершать TUI-приложение, даже если
+     * его собственный цикл не проверяет close_requested (mc/nano и др.). */
+    if (tui_close_flag) {
+        meteorit_tui_shutdown();
+        delta_exit();
+    }
     if (tui_qcount == 0) {
         if (tui_dirty)
             tui_render();

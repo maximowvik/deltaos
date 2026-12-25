@@ -469,6 +469,18 @@ uint32_t vm_user_pages(const vm_space_t *space)
     return count_user_pages(space, space->pd_phys, 3);
 }
 
+bool vm_user_page_shared(const vm_space_t *space, uintptr_t virt)
+{
+    uint64_t *pte;
+
+    if (!space || !space->ready)
+        return false;
+    pte = find_pte(space, (uint64_t)virt, 0);
+    if (!pte || !(*pte & VM_PAGE_PRESENT) || !(*pte & VM_PAGE_USER))
+        return false;
+    return (*pte & VM_PAGE_NO_REF) != 0;
+}
+
 uint16_t vm_frame_refcount(const vm_space_t *space, uint64_t phys)
 {
     uint16_t *ref;
@@ -712,6 +724,12 @@ int vm_user_ensure_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
     int rc;
     if (!space || !space->ready) return VM_ERR_INVAL;
     if (vm_translate(space, virt, &existing, &fl)) {
+        /* Уже существующее отображение можно переиспользовать только если
+         * это пользовательская страница. Ядровые (scratch/identity) и
+         * чужие супервизорные отображения в окне процесса не отдаём:
+         * иначе процесс получил бы физическую память ядра. */
+        if (!(fl & VM_PAGE_USER))
+            return VM_ERR_EXIST;
         if (phys_out) *phys_out = existing & VM_PAGE_MASK;
         return VM_OK;
     }

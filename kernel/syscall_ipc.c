@@ -1,5 +1,8 @@
 #include "syscall_internal.h"
 
+/* L0.6: pid композитора, который ждёт ввода через SYS_DELTA_IPC_WAIT. */
+static int g_input_watch_pid;
+
 int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid, int drv_id, struct syscall_regs *regs, uint64_t *ret_io)
 {
     uint64_t ret = *ret_io;
@@ -207,6 +210,13 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         }
         break;
     }
+    case SYS_INPUT_WATCH:
+        if (a1)
+            g_input_watch_pid = proc_current_pid();
+        else if (g_input_watch_pid == proc_current_pid())
+            g_input_watch_pid = 0;
+        ret = 0u;
+        break;
     case SYS_DELTA_IPC_WAIT: {
         uint32_t type = (uint32_t)a1;
         uint32_t timeout = (uint32_t)a2;
@@ -214,12 +224,14 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         uint32_t start = timer_get_ticks();
         int found = 0;
 
-        if (ipc_mail_has(pid, type)) {
+        if (ipc_mail_has(pid, type) ||
+            (g_input_watch_pid == pid && input_has_pending())) {
             found = 1;
         } else {
             sched_set_waiting(1);
             for (;;) {
-                if (ipc_mail_has(pid, type)) {
+                if (ipc_mail_has(pid, type) ||
+                    (g_input_watch_pid == pid && input_has_pending())) {
                     found = 1;
                     break;
                 }
@@ -233,7 +245,8 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                  * впереди адресата тратила полный тик (1 мс). hlt —
                  * только когда других готовых задач нет. */
                 sched_yield();
-                if (ipc_mail_has(pid, type)) {
+                if (ipc_mail_has(pid, type) ||
+                    (g_input_watch_pid == pid && input_has_pending())) {
                     found = 1;
                     break;
                 }

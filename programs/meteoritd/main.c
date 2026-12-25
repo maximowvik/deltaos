@@ -62,6 +62,14 @@ static struct sys_drm_fb_info g_fb_info;
 static struct sys_drm_fb_info g_fb_info_b;
 static uint32_t g_fb_id_b;
 static void *g_fb_map_b;
+/* Этап L0.1: теневой framebuffer в ОЗУ. Композитор рисует в кэшируемый
+ * RAM-буфер (SSE2-примитивы), а в VRAM перед flip копируются только
+ * damage-прямоугольники. Чтения из VRAM (блендинг/текст) исключены. */
+static void *g_shadow_map;
+static void *g_shadow_map_b;
+static uint32_t g_shadow_pitch;
+static uint32_t g_shadow_w;
+static uint32_t g_shadow_h;
 static int g_fb_double;
 static int g_fb_front;
 static int g_cursor_plane;
@@ -115,15 +123,28 @@ static uint32_t g_resize_w, g_resize_h;
 static uint32_t g_taskbar_last_ms;
 static char g_taskbar_last[48];
 static char g_clock_last[32];
-static char g_start_paths[MD_START_MENU_MAX][80];
+static char g_start_paths[MD_START_MENU_MAX][128];
 static char g_start_labels[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
+static char g_start_tips[MD_START_MENU_MAX][MD_START_MENU_TIP_MAX];
 static const char *g_start_ptr[MD_START_MENU_MAX];
+static const char *g_start_tip_ptr[MD_START_MENU_MAX];
 static uint32_t g_start_count;
-static char g_prog_paths[MD_START_MENU_MAX - 1][80];
-static char g_prog_labels[MD_START_MENU_MAX - 1][MD_START_MENU_ITEM_MAX];
-static const char *g_prog_ptr[MD_START_MENU_MAX - 1];
-static uint32_t g_prog_count;
 static int g_start_view;
+#define WM_LINK_MAX 24u
+#define WM_LINK_EXEC_MAX 112u
+#define WM_LINK_GROUP_MAX 24u
+#define WM_LINK_TIP_MAX 48u
+typedef struct wm_link {
+    char label[MD_START_MENU_ITEM_MAX];
+    char exec[WM_LINK_EXEC_MAX];
+    char group[WM_LINK_GROUP_MAX];
+    char icon[48];
+    char tips[WM_LINK_TIP_MAX];
+} wm_link_t;
+static wm_link_t g_links[WM_LINK_MAX];
+static uint32_t g_link_count;
+static char g_groups[12][WM_LINK_GROUP_MAX];
+static uint32_t g_group_count;
 
 /* --- Ресурсы WM: растеризованный DFNT-шрифт, курсорная тема и иконки --- */
 static void *g_wm_font;
@@ -1050,6 +1071,112 @@ static void md_sync_cursor_plane(void)
     }
 }
 
+/* Освободить теневые буферы (при закрытии DRM/смене режима). */
+static void md_shadow_free(void)
+{
+    if (g_shadow_map) {
+        delta_free(g_shadow_map);
+        g_shadow_map = 0;
+    }
+    if (g_shadow_map_b) {
+        delta_free(g_shadow_map_b);
+        g_shadow_map_b = 0;
+    }
+    g_shadow_pitch = 0u;
+    g_shadow_w = 0u;
+    g_shadow_h = 0u;
+}
+
+/* Убедиться, что теневые буферы соответствуют текущему режиму.
+ * Возвращает 1 — буферы только что созданы (требуется полный кадр),
+ * 0 — годятся прежние, -1 — память недоступна (композит напрямую в VRAM). */
+static int md_shadow_ensure(uint32_t w, uint32_t h, uint32_t pitch,
+                            int want_b)
+{
+    uint64_t bytes;
+    if (g_shadow_map && g_shadow_w == w && g_shadow_h == h &&
+        g_shadow_pitch == pitch && (!want_b || g_shadow_map_b))
+        return 0;
+    md_shadow_free();
+    if (!w || !h || !pitch || (uint64_t)pitch * h > 0x7FFFFFFFu)
+        return -1;
+    bytes = (uint64_t)pitch * h;
+    g_shadow_map = delta_alloc((unsigned)bytes);
+    if (!g_shadow_map)
+        return -1;
+    if (want_b) {
+        g_shadow_map_b = delta_alloc((unsigned)bytes);
+        if (!g_shadow_map_b) {
+            delta_free(g_shadow_map);
+            g_shadow_map = 0;
+            return -1;
+        }
+    }
+    g_shadow_pitch = pitch;
+    g_shadow_w = w;
+    g_shadow_h = h;
+    return 1;
+}
+
+/* Скопировать прямоугольник из RAM-тени в VRAM (только запись). */
+static void md_shadow_copy_rect(void *dst, uint32_t dst_pitch,
+                                const void *src, uint32_t src_pitch,
+                                md_rect_t r)
+{
+    int32_t x = r.x, y = r.y;
+    uint32_t w = r.w, h = r.h, row, col;
+    uint32_t x0, y0;
+    if (!dst || !src || !w || !h)
+        return;
+    if (x < 0) {
+        if ((uint32_t)(-x) >= w)
+            return;
+        w -= (uint32_t)(-x);
+        x = 0;
+    }
+    if (y < 0) {
+        if ((uint32_t)(-y) >= h)
+            return;
+        h -= (uint32_t)(-y);
+        y = 0;
+    }
+    x0 = (uint32_t)x;
+    y0 = (uint32_t)y;
+    if (x0 >= g_card_w || y0 >= g_card_h)
+        return;
+    if (x0 + w > g_card_w)
+        w = g_card_w - x0;
+    if (y0 + h > g_card_h)
+        h = g_card_h - y0;
+    if (!w || !h)
+        return;
+    for (row = 0u; row < h; row++) {
+        uint32_t *d = (uint32_t *)((uint8_t *)dst +
+                                   (uint64_t)(y0 + row) * dst_pitch);
+        const uint32_t *s = (const uint32_t *)((const uint8_t *)src +
+                                   (uint64_t)(y0 + row) * src_pitch);
+        for (col = 0u; col < w; col++)
+            d[x0 + col] = s[x0 + col];
+    }
+}
+
+/* Сбросить в VRAM накопленный damage из RAM-тени. */
+static void md_shadow_flush(void *vram, uint32_t vram_pitch,
+                            const void *shadow, uint32_t shadow_pitch,
+                            const md_rect_t *rects, uint32_t n, int full)
+{
+    uint32_t i;
+    if (!vram || !shadow || vram == shadow)
+        return;
+    if (full || !rects || n == 0u) {
+        md_shadow_copy_rect(vram, vram_pitch, shadow, shadow_pitch,
+                            (md_rect_t){ 0, 0, g_card_w, g_card_h });
+        return;
+    }
+    for (i = 0u; i < n; i++)
+        md_shadow_copy_rect(vram, vram_pitch, shadow, shadow_pitch, rects[i]);
+}
+
 static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
                        uint32_t *out_format)
 {
@@ -1158,7 +1285,27 @@ static void md_drm_close(void)
     g_drm_active = 0;
     g_fb_front = 0;
     g_vblank_sync = 0;
+    md_shadow_free();
     md_retained_reset();
+}
+
+/* L0.7: ждём vblank перед началом композита (а не между compose и flip),
+ * чтобы flip ушёл в драйвер сразу после готовности кадра. */
+static void md_vblank_before_compose(void)
+{
+    uint32_t v0;
+
+    if (!g_vblank_sync)
+        return;
+    v0 = delta_perf_now_us();
+    if (delta_drm_vblank_wait(0u, 32u) == 0) {
+        delta_perf_record(METEORIT_PERF_VBLANK_WAIT,
+                          delta_perf_now_us() - v0, 0);
+    } else {
+        /* Драйвер не дал vblank за отведённое время — не тормозим
+         * каждый последующий кадр таймаутом. */
+        g_vblank_sync = 0;
+    }
 }
 
 static int md_drm_flip_to(uint32_t fb_id)
@@ -1173,17 +1320,6 @@ static int md_drm_flip_to(uint32_t fb_id)
     req.fb_id = fb_id;
     req.fence_id = 0;
     req.timeout_ms = 500;
-    if (g_vblank_sync) {
-        uint32_t v0 = delta_perf_now_us();
-        if (delta_drm_vblank_wait(0u, 32u) == 0) {
-            delta_perf_record(METEORIT_PERF_VBLANK_WAIT,
-                              delta_perf_now_us() - v0, 0);
-        } else {
-            /* Драйвер не дал vblank за отведённое время — не тормозим
-             * каждый последующий кадр таймаутом. */
-            g_vblank_sync = 0;
-        }
-    }
     {
         uint32_t perf_t0 = delta_perf_now_us();
         if (delta_drm_flip_fence(&req) != 0)
@@ -1507,14 +1643,36 @@ static void wm_sync_overlay_planes(void)
  * damage с прошлого показа и перерисовываем только его области из
  * scene graph (плюс новый damage). При неинициализированном/устаревшем
  * буфере — полный кадр с явным счётчиком full_frame_fallbacks. */
+/* Снимок damage-списка до md_compose (он очищает damage). Возвращает
+ * число прямоугольников; *full_out=1 — нужен полный экран. */
+static uint32_t md_capture_damage(md_rect_t *out, uint32_t cap, int *full_out)
+{
+    uint32_t i, n = 0, c;
+    *full_out = md_damage_full(&g_comp) ? 1 : 0;
+    if (*full_out) {
+        if (cap)
+            out[0] = (md_rect_t){ 0, 0, g_card_w, g_card_h };
+        return 1u;
+    }
+    c = md_damage_count(&g_comp);
+    if (c > cap)
+        c = cap;
+    for (i = 0u; i < c; i++)
+        if (md_damage_get(&g_comp, i, &out[n]) == MD_OK)
+            n++;
+    return n;
+}
+
 static int md_server_present(void)
 {
     md_rect_t cur[MD_MAX_DAMAGE];
-    uint32_t cur_count = 0, i, dcount;
-    int full, back, other, fallback_full = 0;
+    md_rect_t flush_r[MD_MAX_DAMAGE];
+    uint32_t cur_count = 0, flush_n = 0, i, dcount;
+    int full, flush_full = 0, back, other, fallback_full = 0;
+    int use_shadow, shadow_state;
     uint32_t back_id;
     uint32_t frame_t0 = delta_perf_now_us();
-    void *back_map;
+    void *back_map, *back_shadow, *target;
 
     if (!g_drm_active || !g_comp.fb)
         return 0;
@@ -1525,18 +1683,38 @@ static int md_server_present(void)
                           delta_perf_now_us() - apply_t0, 0);
     }
     wm_sync_overlay_planes();
+    /* L0.1: композит в RAM-тень; в VRAM уходит только damage. Если
+     * выделить тень не удалось — работаем напрямую в VRAM (старый путь). */
+    shadow_state = md_shadow_ensure(g_card_w, g_card_h, g_card_pitch,
+                                    (g_fb_double && g_fb_map_b) ? 1 : 0);
+    use_shadow = shadow_state >= 0 && g_shadow_map != 0;
+    if (shadow_state == 1) {
+        /* Тень только что выделена: содержимое не определено -> полный кадр. */
+        md_damage_reset(&g_comp);
+        g_comp.damage_full = 1;
+    }
     full = md_damage_full(&g_comp);
     dcount = md_damage_count(&g_comp);
     if (!full && dcount == 0u)
         return 0;
+    md_vblank_before_compose();
     if (!g_fb_double || !g_fb_map_b) {
         uint32_t perf_c0 = delta_perf_now_us();
         int cr;
-        md_set_target(&g_comp, g_fb_map, g_card_pitch, g_card_format);
-        if (md_can_direct_scanout(&g_comp, 0))
+        target = use_shadow ? g_shadow_map : g_fb_map;
+        md_set_target(&g_comp, target, g_card_pitch, g_card_format);
+        flush_n = md_capture_damage(flush_r, MD_MAX_DAMAGE, &flush_full);
+        if (md_can_direct_scanout(&g_comp, 0)) {
             cr = md_compose_direct(&g_comp);
-        else
+            if (cr == 1 && use_shadow)
+                md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
+                                g_shadow_pitch, 0, 0, 1);
+        } else {
             cr = md_compose(&g_comp);
+            if (cr == 1 && use_shadow)
+                md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
+                                g_shadow_pitch, flush_r, flush_n, flush_full);
+        }
         if (cr == 1) {
             uint32_t c_us = delta_perf_now_us() - perf_c0;
             delta_perf_record(METEORIT_PERF_COMPOSE, c_us, 0);
@@ -1560,14 +1738,21 @@ static int md_server_present(void)
     other = 1 - back;
     back_id = back ? g_fb_id_b : g_fb_id;
     back_map = back ? g_fb_map_b : g_fb_map;
+    back_shadow = back ? g_shadow_map_b : g_shadow_map;
+    if (!use_shadow || !back_shadow)
+        use_shadow = 0;
+    target = use_shadow ? back_shadow : back_map;
 
-    md_set_target(&g_comp, back_map, g_card_pitch, g_card_format);
+    md_set_target(&g_comp, target, g_card_pitch, g_card_format);
     if (md_can_direct_scanout(&g_comp, 0)) {
         uint32_t perf_c0 = delta_perf_now_us();
         int dr = md_compose_direct(&g_comp);
         uint32_t d_us = delta_perf_now_us() - perf_c0;
         if (dr != 1)
             return 0;
+        if (use_shadow)
+            md_shadow_flush(back_map, g_card_pitch, back_shadow,
+                            g_shadow_pitch, 0, 0, 1);
         delta_perf_record(METEORIT_PERF_COMPOSE, d_us, 0);
         md_note_frame_time(&g_comp, d_us);
         md_drm_flip_to(back_id);
@@ -1584,8 +1769,9 @@ static int md_server_present(void)
     }
 
     if (!full) {
+        /* L0.4: не сбрасываемся в полный кадр по возрасту буфера —
+         * накопленный retained damage докрашивает только изменившееся. */
         if (!g_fb_valid[back] || g_ret_full[back] ||
-            g_fb_age[back] > 2u ||
             g_ret_count[back] + cur_count > MD_MAX_DAMAGE) {
             fallback_full = 1;
         }
@@ -1599,10 +1785,14 @@ static int md_server_present(void)
             (void)md_damage_add(&g_comp, g_ret_dmg[back][i]);
         g_ret_count[back] = 0u;
     }
+    flush_n = md_capture_damage(flush_r, MD_MAX_DAMAGE, &flush_full);
     {
         uint32_t perf_c0 = delta_perf_now_us();
         int cr = md_compose(&g_comp);
         uint32_t c_us = delta_perf_now_us() - perf_c0;
+        if (cr == 1 && use_shadow)
+            md_shadow_flush(back_map, g_card_pitch, back_shadow,
+                            g_shadow_pitch, flush_r, flush_n, flush_full);
         delta_perf_record(METEORIT_PERF_COMPOSE, c_us, 0);
         md_note_frame_time(&g_comp, c_us);
         if (cr != 1)
@@ -2222,6 +2412,7 @@ static void md_restore_mode(uint32_t w, uint32_t h, int was_double)
     if (id_b)
         g_fb_info_b = fi_b;
     md_retained_reset();
+    md_shadow_free();
     md_set_output(&g_comp, info.width, info.height, fi.pitch, g_card_format,
                   map);
     (void)md_compose(&g_comp);
@@ -2378,6 +2569,7 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     g_card_h = info.height;
     g_card_pitch = fi.pitch;
     g_card_format = md_fmt_from_drm(info.format);
+    md_shadow_free();
     return 0;
 
 fail_new:
@@ -2412,6 +2604,7 @@ fail_new:
             g_fb_id_b = 0;
             g_fb_map_b = 0;
             md_retained_reset();
+            md_shadow_free();
             return -1;
         }
     }
@@ -2610,96 +2803,238 @@ static int wm_menu_program_allowed(const char *name)
            wm_ends_with(name, "btop.elf");
 }
 
+static int wm_key_eq(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
+static void wm_menu_trim(char *s)
+{
+    unsigned n = 0u, i = 0u;
+    char *p = s;
+    if (!s) return;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    while (p[n]) n++;
+    while (n > 0u && (p[n - 1u] == ' ' || p[n - 1u] == '\t' ||
+                      p[n - 1u] == '\r' || p[n - 1u] == '\n'))
+        n--;
+    for (i = 0u; i < n; i++) s[i] = p[i];
+    s[n] = '\0';
+}
+
+static int wm_group_add(const char *g)
+{
+    uint32_t i;
+    if (!g || !g[0]) return -1;
+    for (i = 0u; i < g_group_count; i++)
+        if (wm_key_eq(g_groups[i], g)) return (int)i;
+    if (g_group_count >= 12u) return -1;
+    wm_copy(g_groups[g_group_count], sizeof(g_groups[0]), g);
+    i = g_group_count++;
+    return (int)i;
+}
+
+static int wm_group_find(const char *g)
+{
+    uint32_t i;
+    if (!g || !g[0]) return -1;
+    for (i = 0u; i < g_group_count; i++)
+        if (wm_key_eq(g_groups[i], g)) return (int)i;
+    return -1;
+}
+
+static void wm_link_add(const char *label, const char *exec, const char *group,
+                        const char *icon, const char *tips)
+{
+    wm_link_t *l;
+    if (!label || !label[0] || !exec || !exec[0] ||
+        g_link_count >= WM_LINK_MAX)
+        return;
+    l = &g_links[g_link_count];
+    md_zero(l, (uint32_t)sizeof(*l));
+    wm_copy(l->label, sizeof(l->label), label);
+    wm_copy(l->exec, sizeof(l->exec), exec);
+    if (group) wm_copy(l->group, sizeof(l->group), group);
+    if (icon) wm_copy(l->icon, sizeof(l->icon), icon);
+    if (tips) wm_copy(l->tips, sizeof(l->tips), tips);
+    g_link_count++;
+    (void)wm_group_add(l->group);
+}
+
+static void wm_link_parse_file(const char *path, const char *label)
+{
+    char buf[512];
+    unsigned len = 0u;
+    wm_link_t lk;
+    char *p;
+    char *end;
+    md_zero(&lk, (uint32_t)sizeof(lk));
+    if (label) wm_copy(lk.label, sizeof(lk.label), label);
+    if (!fs_file_read(path, buf, (unsigned)sizeof(buf) - 1u, &len) || !len)
+        return;
+    if (len >= sizeof(buf)) len = (unsigned)sizeof(buf) - 1u;
+    buf[len] = '\0';
+    p = buf;
+    end = buf + len;
+    while (p < end && *p) {
+        char *nl = p;
+        char line[192];
+        unsigned n;
+        while (nl < end && *nl && *nl != '\n') nl++;
+        n = (unsigned)(nl - p);
+        if (n >= sizeof(line)) n = (unsigned)sizeof(line) - 1u;
+        for (unsigned k = 0u; k < n; k++) line[k] = p[k];
+        line[n] = '\0';
+        wm_menu_trim(line);
+        if (line[0] && line[0] != '#') {
+            char *eq = line;
+            while (*eq && *eq != '=') eq++;
+            if (*eq == '=') {
+                char *k = line, *v = eq + 1;
+                *eq = '\0';
+                wm_menu_trim(k);
+                wm_menu_trim(v);
+                if ((v[0] == '"') && (n > 0u)) {
+                    unsigned vl = 0u;
+                    while (v[vl]) vl++;
+                    if (vl >= 2u && v[vl - 1u] == '"') {
+                        v[vl - 1u] = '\0';
+                        v++;
+                    }
+                }
+                if (wm_key_eq(k, "group"))
+                    wm_copy(lk.group, sizeof(lk.group), v);
+                else if (wm_key_eq(k, "exec"))
+                    wm_copy(lk.exec, sizeof(lk.exec), v);
+                else if (wm_key_eq(k, "icon"))
+                    wm_copy(lk.icon, sizeof(lk.icon), v);
+                else if (wm_key_eq(k, "tips"))
+                    wm_copy(lk.tips, sizeof(lk.tips), v);
+            }
+        }
+        if (nl >= end || !*nl) break;
+        p = nl + 1;
+    }
+    if (lk.exec[0])
+        wm_link_add(lk.label, lk.exec, lk.group, lk.icon, lk.tips);
+}
+
+static void wm_start_add(uint32_t *count, const char *label, const char *path,
+                         const char *tips)
+{
+    uint32_t idx;
+    if (!count || *count >= MD_START_MENU_MAX) return;
+    idx = *count;
+    wm_copy(g_start_labels[idx], sizeof(g_start_labels[idx]), label ? label : "");
+    wm_copy(g_start_paths[idx], sizeof(g_start_paths[idx]), path ? path : "");
+    if (tips && tips[0])
+        wm_copy(g_start_tips[idx], sizeof(g_start_tips[idx]), tips);
+    else
+        g_start_tips[idx][0] = '\0';
+    g_start_ptr[idx] = g_start_labels[idx];
+    g_start_tip_ptr[idx] = g_start_tips[idx];
+    (*count)++;
+}
+
 static void wm_start_apply_view(int view)
 {
     uint32_t count = 0u, i;
     g_start_view = view;
-    if (view == 1) {
-        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]), "Back");
-        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]), "@back");
-        g_start_ptr[count] = g_start_labels[count];
-        count++;
-        for (i = 0u; i < g_prog_count &&
-                     count < MD_START_MENU_MAX; i++) {
-            wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
-                    g_prog_labels[i]);
-            wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
-                    g_prog_paths[i]);
-            g_start_ptr[count] = g_start_labels[count];
-            count++;
+    if (view >= 3) {
+        uint32_t gi = (uint32_t)(view - 3);
+        wm_start_add(&count, "Back", "@back", "");
+        if (gi < g_group_count) {
+            for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
+                if (wm_key_eq(g_links[i].group, g_groups[gi]))
+                    wm_start_add(&count, g_links[i].label, g_links[i].exec,
+                                 g_links[i].tips);
+            }
         }
     } else if (view == 2) {
         static const char *plab[3] = { "Back", "Shut down", "Reboot" };
         static const char *ppath[3] = { "@back", "@poweroff", "@reboot" };
-        for (i = 0u; i < 3u; i++) {
-            wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
-                    plab[i]);
-            wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
-                    ppath[i]);
-            g_start_ptr[count] = g_start_labels[count];
-            count++;
+        for (i = 0u; i < 3u; i++)
+            wm_start_add(&count, plab[i], ppath[i], "");
+    } else if (view == 1) {
+        wm_start_add(&count, "Back", "@back", "");
+        for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
+            if (!g_links[i].group[0])
+                wm_start_add(&count, g_links[i].label, g_links[i].exec,
+                             g_links[i].tips);
+        }
+        for (i = 0u; i < g_group_count && count < MD_START_MENU_MAX; i++) {
+            char glab[MD_START_MENU_ITEM_MAX];
+            char gpath[48];
+            wm_copy(glab, sizeof(glab), g_groups[i]);
+            wm_append(glab, sizeof(glab), " >");
+            wm_copy(gpath, sizeof(gpath), "@group:");
+            wm_append(gpath, sizeof(gpath), g_groups[i]);
+            wm_start_add(&count, glab, gpath, "Открыть группу программ");
         }
     } else {
-        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
-                "Programs");
-        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
-                "@programs");
-        g_start_ptr[count] = g_start_labels[count];
-        count++;
-        wm_copy(g_start_labels[count], sizeof(g_start_labels[count]),
-                "Power");
-        wm_copy(g_start_paths[count], sizeof(g_start_paths[count]),
-                "@power");
-        g_start_ptr[count] = g_start_labels[count];
-        count++;
+        wm_start_add(&count, "Programs", "@programs", "Программы");
+        wm_start_add(&count, "Power", "@power", "Завершение работы");
     }
     g_start_count = count;
     md_set_start_menu_items(&g_comp, g_start_ptr, count);
+    md_set_start_menu_tips(&g_comp, g_start_tip_ptr, count);
 }
 
 static void md_wm_load_programs(void)
 {
     struct sys_dirent ents[64];
     int n, i;
-    uint32_t count = 0u;
-    /* Терминал не автозапускается: открывается из папки Programs. */
-    if (count < MD_START_MENU_MAX - 1u) {
-        wm_copy(g_prog_labels[count], sizeof(g_prog_labels[count]),
-                "Terminal");
-        wm_copy(g_prog_paths[count], sizeof(g_prog_paths[count]),
-                "/system/bin/cmd.elf");
-        g_prog_ptr[count] = g_prog_labels[count];
-        count++;
+    g_link_count = 0u;
+    g_group_count = 0u;
+    n = delta_read_dir("/etc/start_menu", ents, 64);
+    if (n > 0) {
+        for (i = 0; i < n && i < 64; i++) {
+            const char *name = ents[i].name;
+            char path[160];
+            char label[MD_START_MENU_ITEM_MAX];
+            unsigned len = 0u, k;
+            if (ents[i].is_dir || name[0] == '.' ||
+                !wm_ends_with(name, ".link"))
+                continue;
+            while (name[len]) len++;
+            if (len <= 5u) continue;
+            if (len - 5u >= sizeof(label)) k = 0u;
+            else {
+                for (k = 0u; k < len - 5u; k++) label[k] = name[k];
+                label[len - 5u] = '\0';
+            }
+            wm_copy(path, sizeof(path), "/etc/start_menu/");
+            wm_append(path, sizeof(path), name);
+            wm_link_parse_file(path, label);
+        }
     }
-    n = delta_read_dir("/programs", ents, 64);
-    if (n < 0)
-        n = 0;
-    for (i = 0; i < n && count < MD_START_MENU_MAX - 1u; i++) {
-        const char *name = ents[i].name;
-        unsigned len = 0u, lab, k;
-        char *dst;
-        if (ents[i].is_dir || name[0] == '.' || !wm_ends_with(name, ".elf"))
-            continue;
-        if (!wm_menu_program_allowed(name))
-            continue;
-        while (name[len])
-            len++;
-        if (len <= 4u)
-            continue;
-        lab = len - 4u;
-        if (lab >= MD_START_MENU_ITEM_MAX)
-            lab = MD_START_MENU_ITEM_MAX - 1u;
-        dst = g_prog_labels[count];
-        for (k = 0u; k < lab; k++)
-            dst[k] = name[k];
-        dst[lab] = '\0';
-        wm_copy(g_prog_paths[count], sizeof(g_prog_paths[count]),
-                "/programs/");
-        wm_append(g_prog_paths[count], sizeof(g_prog_paths[count]), name);
-        g_prog_ptr[count] = g_prog_labels[count];
-        count++;
+    if (g_link_count == 0u) {
+        /* Fallback, если .link-файлов ещё нет. */
+        wm_link_add("DeltaTerminal", "/system/bin/cmd.elf", "", "", "Терминал DeltaOS");
+        n = delta_read_dir("/programs", ents, 64);
+        if (n < 0) n = 0;
+        for (i = 0; i < n && g_link_count < WM_LINK_MAX; i++) {
+            const char *name = ents[i].name;
+            char label[MD_START_MENU_ITEM_MAX];
+            char exec[WM_LINK_EXEC_MAX];
+            unsigned len = 0u, k;
+            if (ents[i].is_dir || name[0] == '.' ||
+                !wm_ends_with(name, ".elf") ||
+                !wm_menu_program_allowed(name))
+                continue;
+            while (name[len]) len++;
+            if (len <= 4u) continue;
+            k = len - 4u;
+            if (k >= sizeof(label)) k = (unsigned)sizeof(label) - 1u;
+            for (unsigned j = 0u; j < k; j++) label[j] = name[j];
+            label[k] = '\0';
+            wm_copy(exec, sizeof(exec), "/programs/");
+            wm_append(exec, sizeof(exec), name);
+            wm_link_add(label, exec, "", "", "");
+        }
     }
-    g_prog_count = count;
     wm_start_apply_view(0);
 }
 
@@ -2710,36 +3045,64 @@ static int wm_path_is_gui_or_tui(const char *path)
            wm_ends_with(path, "meteorit_bench.elf") ||
            wm_ends_with(path, "compositor.elf") ||
            wm_ends_with(path, "meteorit-wm.elf") ||
-           wm_ends_with(path, "meteoritd.elf") ||
-           wm_ends_with(path, "btop.elf") ||
-           wm_ends_with(path, "mc.elf") ||
-           wm_ends_with(path, "nano.elf") ||
+           wm_ends_with(path, "meteoritd.elf");
+}
+
+static int wm_path_is_terminal(const char *path)
+{
+    return wm_ends_with(path, "deltaterminal.elf") ||
            wm_ends_with(path, "cmd.elf") ||
            wm_ends_with(path, "dtty.elf");
 }
 
-static void md_wm_launch_path(const char *path)
+static void md_wm_launch_path(const char *line)
 {
-    char args[160];
-    char cmd[128];
-    unsigned n;
-    if (!path || !*path)
+    char saved[160];
+    char token[96];
+    char argbuf[160];
+    char cmd[160];
+    const char *p = line;
+    unsigned n = 0u, an = 0u;
+    if (!line || !*line)
         return;
-    if (!wm_path_is_gui_or_tui(path)) {
-        /* Консольное приложение открываем в отдельном терминале:
-         * cmd.elf --exec <program>. Аргументы наследуются spawn'ом. */
-        n = delta_prog_args(args, (unsigned)sizeof(args) - 1u);
-        if (n >= sizeof(args))
-            n = (unsigned)sizeof(args) - 1u;
-        args[n] = '\0';
-        wm_copy(cmd, sizeof(cmd), "--exec ");
-        wm_append(cmd, sizeof(cmd), path);
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && *p != ' ' && *p != '\t' && n + 1u < sizeof(token))
+        token[n++] = *p++;
+    token[n] = '\0';
+    while (*p == ' ' || *p == '\t') p++;
+    while (*p && an + 1u < sizeof(argbuf)) argbuf[an++] = *p++;
+    argbuf[an] = '\0';
+    if (!n) return;
+    n = delta_prog_args(saved, (unsigned)sizeof(saved) - 1u);
+    if (n >= sizeof(saved)) n = (unsigned)sizeof(saved) - 1u;
+    saved[n] = '\0';
+
+    if (wm_path_is_terminal(token)) {
+        /* Каждый запуск DeltaTerminal — отдельный процесс со своим окном. */
+        wm_copy(cmd, sizeof(cmd), argbuf);
         (void)delta_set_prog_args(cmd);
         (void)delta_spawn("/system/bin/cmd.elf", 0);
-        (void)delta_set_prog_args(args);
+        (void)delta_set_prog_args(saved);
         return;
     }
-    (void)delta_spawn(path, 0);
+    if (wm_path_is_gui_or_tui(token)) {
+        wm_copy(cmd, sizeof(cmd), argbuf);
+        (void)delta_set_prog_args(cmd);
+        (void)delta_spawn(token, 0);
+        (void)delta_set_prog_args(saved);
+        return;
+    }
+    /* TUI/консоль из графического режима: отдельный процесс терминала
+     * DeltaTerminal-<app> и приложение внутри его viewport. */
+    wm_copy(cmd, sizeof(cmd), "--open=");
+    wm_append(cmd, sizeof(cmd), token);
+    if (argbuf[0]) {
+        wm_append(cmd, sizeof(cmd), " ");
+        wm_append(cmd, sizeof(cmd), argbuf);
+    }
+    (void)delta_set_prog_args(cmd);
+    (void)delta_spawn("/system/bin/cmd.elf", 0);
+    (void)delta_set_prog_args(saved);
 }
 
 static void md_wm_load_theme(void)
@@ -2948,6 +3311,12 @@ static void md_handle_client_exit(int32_t pid)
     }
     (void)md_process_exit_ex(&g_comp, pid, lost, MD_MAX_SURFACES, &count);
     md_client_remove(pid);
+    /* Дочерние процессы, запущенные WM (cmd/DeltaTerminal, glcube и т.п.),
+     * после выхода оставались зомби: их никто не пожинал. */
+    {
+        int wait_status = 0;
+        (void)delta_wait(pid, &wait_status);
+    }
     for (i = 0; i < count; i++) {
         uint32_t c;
         for (c = 0; c < g_client_count; c++)
@@ -3664,14 +4033,21 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
             if (md_start_menu_hit(&g_comp, g_comp.pointer_x,
                                   g_comp.pointer_y, &idx) &&
                 idx < g_start_count) {
-                char path[80];
+                char path[128];
                 wm_copy(path, sizeof(path), g_start_paths[idx]);
                 if (wm_ncmp(path, "@programs", 10) == 0 && !path[9]) {
                     wm_start_apply_view(1);
                 } else if (wm_ncmp(path, "@power", 7) == 0 && !path[6]) {
                     wm_start_apply_view(2);
+                } else if (wm_ncmp(path, "@group:", 7) == 0) {
+                    int gi = wm_group_find(path + 7);
+                    if (gi >= 0)
+                        wm_start_apply_view(3 + gi);
                 } else if (wm_ncmp(path, "@back", 6) == 0 && !path[5]) {
-                    wm_start_apply_view(0);
+                    if (g_start_view >= 3)
+                        wm_start_apply_view(1);
+                    else
+                        wm_start_apply_view(0);
                 } else if (wm_ncmp(path, "@poweroff", 10) == 0 && !path[9]) {
                     md_set_start_menu_open(&g_comp, 0);
                     delta_power(0);
@@ -4113,6 +4489,9 @@ int delta_main(unsigned drive)
         md_write_pid_file();
     }
 
+    /* L0.6: композитор просыпается по IPC-сообщениям или событиям ввода,
+     * а не по 1-мс таймеру опроса. */
+    (void)delta_input_watch(1);
     {
     uint32_t last_acquire_ms = 0;
     uint32_t last_present_ms = 0;
@@ -4195,12 +4574,10 @@ int delta_main(unsigned drive)
                 uint32_t now2 = delta_uptime_ms();
                 uint32_t elapsed = last_present_ms ?
                     (uint32_t)(now2 - last_present_ms) : frame_period_ms;
+                /* L0.6: спим до границы кадра; ввод и IPC будят wait
+                 * событийно через SYS_INPUT_WATCH/почту. */
                 wait_ms = elapsed < frame_period_ms ?
                           frame_period_ms - elapsed : 1u;
-                /* 9.6.4: не спим весь кадр и не используем delta_sleep(2):
-                 * poll ввода просыпается не реже 1 мс. */
-                if (wait_ms > 1u)
-                    wait_ms = 1u;
             }
             if (wait_ms)
                 (void)delta_ipc_wait(0u, wait_ms);

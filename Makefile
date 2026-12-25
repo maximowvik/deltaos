@@ -233,6 +233,7 @@ KERNEL_O       := $(KERNEL_DIR)/kernel.o
 SHELL_O        := $(KERNEL_DIR)/shell.o
 SELFTEST_O     := $(KERNEL_DIR)/selftest.o
 VGA_O          := $(KERNEL_DIR)/vga.o
+VT_O           := $(KERNEL_DIR)/vt.o
 FONT_O         := $(KERNEL_DIR)/font.o
 POWER_O        := $(KERNEL_DIR)/power.o
 SHUTDOWN_O     := $(KERNEL_DIR)/shutdown.o
@@ -320,7 +321,7 @@ ISO_EFI_PREREQ :=
 ISO_EFI_OPT    :=
 endif
 
-KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(FONT_O) $(POWER_O) $(SHUTDOWN_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
+KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(VT_O) $(FONT_O) $(POWER_O) $(SHUTDOWN_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(MOUSE_O) \
                   $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
@@ -971,8 +972,12 @@ $(SELFTEST_O): $(SELFTEST_C) $(SRC_DIR)/kernel/selftest.h $(SRC_DIR)/kernel/sche
 	@echo "🔨 Compiling selftest.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/drivers/video/font.h $(SRC_DIR)/drivers/video/mouse_cursor.h | $(KERNEL_DIR)
+$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/drivers/video/font.h $(SRC_DIR)/drivers/video/mouse_cursor.h $(SRC_DIR)/kernel/vt.h $(SRC_DIR)/kernel/process.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling vga.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(VT_O): $(SRC_DIR)/kernel/vt.c $(SRC_DIR)/kernel/vt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling vt.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(FONT_O): $(SRC_DIR)/drivers/video/font.c $(SRC_DIR)/drivers/video/font.h $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
@@ -1098,7 +1103,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 $(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_SHELL_ELF) $(SYSTEM_DTTY_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-dtty "$(SYSTEM_DTTY_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-shell "$(SYSTEM_SHELL_ELF)" --system-dtty "$(SYSTEM_DTTY_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --etc-start-menu-dir "$(SRC_DIR)/etc/start_menu" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.

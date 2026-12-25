@@ -51,6 +51,7 @@ unsigned meteorit_tui_mods(void);
 int meteorit_tui_mouse_state(int *x, int *y, unsigned *buttons);
 void meteorit_tui_shutdown(void);
 int meteorit_tui_close_requested(void);
+int meteorit_tui_set_title(const char *title);
 
 #ifdef __cplusplus
 }

@@ -138,6 +138,7 @@ static int drm_call_once(uint32_t op, const uint32_t args[DRM_RPC_MAX_ARGS],
     if (ipc_mail_send(ui.pid, DRM_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
         return -1;
 
+    sched_set_waiting(1);
     start = timer_get_ticks();
     while (!saw_total || got < total) {
         for (i = 0; i < DRM_RPC_MAX_MSGS; i++) {
@@ -172,10 +173,20 @@ static int drm_call_once(uint32_t op, const uint32_t args[DRM_RPC_MAX_ARGS],
         }
         if (saw_total && got >= total)
             break;
-        if ((uint32_t)(timer_get_ticks() - start) >= DRM_RPC_TIMEOUT_TICKS)
+        if ((uint32_t)(timer_get_ticks() - start) >= DRM_RPC_TIMEOUT_TICKS) {
+            sched_set_waiting(0);
             return -1;
+        }
+        /* L0.6: сначала даём драйверу выполниться, затем ждём прерывание
+         * (таймер/IPC) в hlt, не вращаясь в sched_yield()-спине. */
         sched_yield();
+        if (ipc_mail_has(proc_current_pid(), DRM_RPC_RESP_TYPE))
+            continue;
+#ifndef DELTA_HOST_TEST
+        __asm__ volatile("sti\n\thlt" ::: "memory");
+#endif
     }
+    sched_set_waiting(0);
     if (status_out)
         *status_out = status;
     if (len_out)
@@ -455,10 +466,33 @@ int drm_kms_fb_unmap(uint32_t card, uint32_t id, uint32_t virt)
     return proc_user_unmap_shared(pid, virt, pages) == 0 ? 0 : -1;
 }
 
+static int drm_send_async(uint32_t op, const uint32_t args[DRM_RPC_MAX_ARGS])
+{
+    struct sys_userdrv_info ui;
+    drm_rpc_request_t req;
+    uint32_t seq;
+    unsigned i;
+
+    if (!usrdrv_info(DRM_RPC_DRIVER_NAME, &ui) ||
+        ui.state != USRDRV_STATE_RUNNING || ui.pid <= 0)
+        return -1;
+    (void)__builtin_memset(&req, 0, sizeof(req));
+    seq = g_drm_seq++;
+    if (seq == 0)
+        seq = g_drm_seq++;
+    req.seq = seq;
+    req.op = op;
+    req.pid = (uint32_t)proc_current_pid();
+    if (args)
+        for (i = 0; i < DRM_RPC_MAX_ARGS; i++)
+            req.args[i] = args[i];
+    return ipc_mail_send(ui.pid, DRM_RPC_REQ_TYPE, &req, sizeof(req)) == 0
+               ? 0 : -1;
+}
+
 int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
 {
     uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
-    int32_t status = -1;
 
     if (card != 0 || !drm_kms_ready())
         return -1;
@@ -467,9 +501,9 @@ int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
     args[2] = flags;
     {
         uint64_t perf_t0 = meteorit_perf_now_us();
-        int rc = drm_call_once(DRM_RPC_OP_FLIP, args, &status, 0, 0, 0);
+        int rc = drm_send_async(DRM_RPC_OP_FLIP_ASYNC, args);
         meteorit_perf_record(METEORIT_PERF_PAGE_FLIP, perf_t0, 0);
-        if (rc != 0 || status != 0)
+        if (rc != 0)
             return -1;
     }
     drm_wm_invalidate_card();

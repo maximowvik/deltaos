@@ -37,6 +37,8 @@
 #define DRM_RPC_OP_PLANE_SET     14u
 #define DRM_RPC_OP_PLANE_GET     15u
 #define DRM_RPC_OP_VBLANK_WAIT   16u
+/* L0.7: асинхронный flip — запрос без ответа (драйвер применяет в очереди). */
+#define DRM_RPC_OP_FLIP_ASYNC    17u
 
 /* Приоритеты запросов (8.3.6): завершение кадра/синхронизация важнее
  * информационных и регистрационных запросов. */

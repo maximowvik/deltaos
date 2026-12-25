@@ -766,7 +766,8 @@ static int mt_ipc_attach_surface(MeteoritWindow *w)
     d->ipc_generation = rep[1];
     for (i = 0u; i < w->buffer_count; i++) {
         args[0] = w->ipc_surface;
-        args[1] = w->buffers[i].shm_id;
+        args[1] = w->buffers[i].mem_id ? w->buffers[i].mem_id :
+                  w->buffers[i].shm_id;
         args[2] = w->ipc_size;
         args[3] = w->ipc_pitch;
         args[4] = 0u;
@@ -1397,7 +1398,7 @@ static int mt_surface_attach_buffers(MeteoritWindow *w,
     unsigned i, n = *count_io;
     for (i = 0u; i < n; i++) {
         args[0] = w->ipc_surface;
-        args[1] = bufs[i].shm_id;
+        args[1] = bufs[i].mem_id ? bufs[i].mem_id : bufs[i].shm_id;
         args[2] = size;
         args[3] = pitch;
         args[4] = 0u;
@@ -1437,7 +1438,8 @@ static int mt_surface_restore_geometry(MeteoritWindow *w)
         return -1;
     for (i = 0u; i < w->buffer_count; i++) {
         args[0] = w->ipc_surface;
-        args[1] = w->buffers[i].shm_id;
+        args[1] = w->buffers[i].mem_id ? w->buffers[i].mem_id :
+                  w->buffers[i].shm_id;
         args[2] = w->ipc_size;
         args[3] = w->ipc_pitch;
         args[4] = 0u; args[5] = 0u;
