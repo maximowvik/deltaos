@@ -28,6 +28,7 @@ static void di_say(const char *s)
 {
     delta_serial_print(s);
     delta_vga_print(s);
+    (void)delta_log_send("deltaInit", s);
 }
 
 static void di_append(char *dst, unsigned cap, unsigned *pos, const char *s)
@@ -392,6 +393,36 @@ int delta_main(unsigned drive)
     if (delta_getpid() != 1 && args[0]) {
         di_say("[deltaInit] CLI mode\n");
         return di_cli(args);
+    }
+    /* Подсистема логирования действий: deltaInit использует уже
+     * запущенный ядром log_system.elf (он стартует до delta-driver, чтобы
+     * захватить его действия), либо запускает его сам. */
+    {
+        int lpid = (di_file_exists("/system/bin/log_system.elf") ||
+                    delta_find_process("log_system.elf") > 0)
+                       ? delta_find_process("log_system.elf") : 0;
+        if (lpid <= 0 && di_file_exists("/system/bin/log_system.elf")) {
+            delta_set_prog_args("");
+            lpid = delta_spawn("/system/bin/log_system.elf", 0);
+        }
+        if (lpid > 0) {
+            char line[96];
+            unsigned pos = 0;
+            di_append(line, sizeof(line), &pos, "[deltaInit] log_system.elf pid=");
+            {
+                char num[12];
+                unsigned v = (unsigned)lpid, k = 0, j;
+                if (!v) num[k++] = '0';
+                while (v && k < sizeof(num)) { num[k++] = (char)('0' + v % 10u); v /= 10u; }
+                for (j = 0; j < k; j++) {
+                    if (pos + 1u < sizeof(line)) line[pos++] = num[k - 1u - j];
+                }
+            }
+            di_append(line, sizeof(line), &pos, "\n");
+            di_say(line);
+        } else {
+            di_say("[deltaInit] log_system.elf failed to start\n");
+        }
     }
     di_load_services();
     di_say("[deltaInit] OpenRC runlevels: sysinit -> boot -> default\n");

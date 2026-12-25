@@ -1,4 +1,4 @@
-/* meteoritd_theme.c — минимальный CSS-парсер темы WM (Windows 98 и др.). */
+/* meteoritd_theme.c — минимальный CSS-парсер темы WM (DeltaOS и др.). */
 
 #include "meteoritd_theme.h"
 

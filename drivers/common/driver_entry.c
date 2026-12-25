@@ -10,6 +10,16 @@
 
 extern int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
 extern int delta_ipc_wait(unsigned type, unsigned timeout_ms);
+/* Слабая ссылка: в реальных образах драйверов libdelta.o даёт сильный
+ * символ; host-тест driver_entry_test.c линкуется без libdelta. */
+extern int delta_log_send(const char *component, const char *msg)
+    __attribute__((weak));
+
+static void driver_log(const char *name, const char *msg)
+{
+    if (delta_log_send)
+        (void)delta_log_send(name ? name : "driver", msg);
+}
 
 __attribute__((weak)) int delta_driver_service(void)
 {
@@ -30,9 +40,13 @@ int delta_main(unsigned arg)
 
     if (!desc || !desc->init)
         return 1;
+    driver_log(desc->name, "driver init");
     rc = desc->init(arg);
-    if (rc != 0)
+    if (rc != 0) {
+        driver_log(desc->name, "driver init failed");
         return rc;
+    }
+    driver_log(desc->name, "driver started");
 
     for (;;) {
         unsigned interval = delta_driver_service_interval_ms();
@@ -50,6 +64,7 @@ int delta_main(unsigned arg)
             break;
         (void)delta_driver_service();
     }
+    driver_log(desc->name, "driver stop");
     if (desc->exit)
         desc->exit();
     return 0;

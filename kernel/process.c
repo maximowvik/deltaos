@@ -774,6 +774,25 @@ int proc_driver_id(int pid)
     return p->driver_id;
 }
 
+int proc_is_protected(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return 0;
+    if (p->pid == PROC_PID_INIT)
+        return 1;
+    if (p->driver_id > 0)
+        return 1;
+    /* Системные сервисы, запущенные напрямую от init (delta-driver,
+     * meteorit-wm/meteoritd, log_system и т.п.). Пользовательские
+     * процессы, даже из /system/bin (cmd/dtty/shell из меню), имеют
+     * родителя WM/shell и остаются убиваемыми. */
+    if (p->system_prog && p->ppid == PROC_PID_INIT)
+        return 1;
+    return 0;
+}
+
 int proc_start_init_elf(const char *path)
 {
     (void)path;
@@ -1274,6 +1293,25 @@ int proc_driver_id(int pid)
     if (!p || p->state == PROC_STATE_FREE)
         return 0;
     return p->driver_id;
+}
+
+int proc_is_protected(int pid)
+{
+    process_t *p = proc_find_mut(pid);
+
+    if (!p || p->state == PROC_STATE_FREE)
+        return 0;
+    if (p->pid == PROC_PID_INIT)
+        return 1;
+    if (p->driver_id > 0)
+        return 1;
+    /* Системные сервисы, запущенные напрямую от init (delta-driver,
+     * meteorit-wm/meteoritd, log_system и т.п.). Пользовательские
+     * процессы, даже из /system/bin (cmd/dtty/shell из меню), имеют
+     * родителя WM/shell и остаются убиваемыми. */
+    if (p->system_prog && p->ppid == PROC_PID_INIT)
+        return 1;
+    return 0;
 }
 
 int proc_start_init_elf(const char *path)

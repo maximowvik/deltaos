@@ -127,6 +127,7 @@ static void drv_out(const char *s, int to_vga, int to_serial)
         delta_vga_print(s);
     if (to_serial)
         delta_serial_print(s);
+    (void)delta_log_send("delta-driver", s);
 }
 
 static const char *drv_state_name(int state)

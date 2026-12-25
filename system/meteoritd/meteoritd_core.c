@@ -3193,7 +3193,7 @@ static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
     int32_t pad, item_x, stripe_w = 24;
     if (!c || !c->start_menu_open || !md_start_menu_rect(c, &r))
         return;
-    /* Windows 98: объёмная рамка меню, левая синяя полоса с названием
+    /* DeltaOS: объёмная рамка меню, левая синяя полоса с названием
      * системы и серые пункты с синей подсветкой наведения. */
     md_fill_clip(c, r, c->theme.start_border, clip);
     in = r;

@@ -1005,6 +1005,33 @@ int delta_ipc_send(int pid, unsigned type, const void *data, unsigned len)
                      (uint32_t)(uintptr_t)data, len) == 0 ? 0 : -1;
 }
 
+int delta_log_send(const char *component, const char *msg)
+{
+    char buf[IPC_MSG_MAX];
+    unsigned n = 0, i;
+    int pid;
+
+    if (!component)
+        component = "?";
+    if (!msg)
+        msg = "";
+    while (component[n] && n + 2u < sizeof(buf)) {
+        buf[n] = component[n];
+        n++;
+    }
+    if (n + 1u < sizeof(buf))
+        buf[n++] = ':';
+    if (n + 1u < sizeof(buf))
+        buf[n++] = ' ';
+    for (i = 0; msg[i] && n + 1u < sizeof(buf); i++)
+        buf[n++] = msg[i];
+    buf[n] = '\0';
+    pid = delta_find_process("log_system.elf");
+    if (pid <= 0)
+        return -1;
+    return delta_ipc_send(pid, DELTA_LOG_IPC_TYPE, buf, n) == 0 ? 0 : -1;
+}
+
 int delta_ipc_recv(unsigned type, void *data, unsigned capacity)
 {
     return sys_call3(SYS_DELTA_IPC_RECV, type, (uint32_t)(uintptr_t)data,

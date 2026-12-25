@@ -39,6 +39,10 @@ static md_compositor_t g_comp;
 static delta_mem_manager_t g_dmem;
 static mbus_bus_t g_bus;
 static int g_drm_active;
+/* Роль процесса Meteorit: сервер (-d) обслуживает DRM/IPC/композитинг,
+ * оконный менеджер (-wm) рисует панель/меню и управляет окнами;
+ * -gui/-tui — клиентские роли (см. system/meteorit и meteorit_tui.c). */
+static int g_wm_enabled = 1;
 static uint32_t g_input_mods;
 static uint32_t g_focus_notified;
 static uint32_t g_pointer_notified;
@@ -401,16 +405,31 @@ static const unsigned char *wm_dfnt_bitmap(wm_dfnt_slot_t *e, int *cw, int *ch)
     if (ch) *ch = f->ch;
     return f->data + 16u + (unsigned)e->index * stride + 4u;
 }
+/* Box-фильтр ресэмплинг: вместо nearest+threshold, который давал
+ * «обгрызанные» глифы, используем настоящую усреднённую прорисовку
+ * (полутона, альфа-смешивание в core.c уже умеет плавные пиксели). */
 static int wm_raster_sample(const unsigned char *bmp, int cw, int ch,
-                            int x, int y)
+                            int x, int y, int tw, int th)
 {
-    int sx = (x * cw) / WM_RASTER_W;
-    int sy = (y * ch) / WM_RASTER_H;
-    if (sx < 0) sx = 0;
-    if (sx >= cw) sx = cw - 1;
-    if (sy < 0) sy = 0;
-    if (sy >= ch) sy = ch - 1;
-    return bmp[sy * cw + sx];
+    int sx0, sy0, sx1, sy1, v, n, sx, sy;
+
+    if (cw <= 0 || ch <= 0 || tw <= 0 || th <= 0)
+        return 0;
+    sx0 = (x * cw) / tw;
+    sy0 = (y * ch) / th;
+    sx1 = ((x + 1) * cw) / tw;
+    sy1 = ((y + 1) * ch) / th;
+    if (sx1 <= sx0) sx1 = sx0 + 1;
+    if (sy1 <= sy0) sy1 = sy0 + 1;
+    if (sx1 > cw) sx1 = cw;
+    if (sy1 > ch) sy1 = ch;
+    v = 0; n = 0;
+    for (sy = sy0; sy < sy1; sy++)
+        for (sx = sx0; sx < sx1; sx++) {
+            v += bmp[sy * cw + sx];
+            n++;
+        }
+    return n ? v / n : 0;
 }
 static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
                             int *w, int *h, int *adv, int *bx, int *by)
@@ -442,10 +461,7 @@ static int wm_font_glyph_cb(void *ctx, uint32_t cp, int px, unsigned char *rgb,
         return 0;
     for (y = 0; y < WM_RASTER_H; y++) {
         for (x = 0; x < WM_RASTER_W; x++) {
-            int a = wm_raster_sample(bmp, cw, ch, x, y);
-            /* Растеризованный DFNT: бинарная маска 0/255 вместо
-             * полутонов ускоряет вывод (непрозрачный fast-path). */
-            a = a >= 96 ? 255 : 0;
+            int a = wm_raster_sample(bmp, cw, ch, x, y, WM_RASTER_W, WM_RASTER_H);
             k = (y * WM_RASTER_W + x) * 3;
             rgb[k] = (unsigned char)a;
             rgb[k + 1] = (unsigned char)a;
@@ -2745,13 +2761,13 @@ static void md_wm_load_theme(void)
     }
     md_set_theme(&g_comp, &t);
     md_set_background(&g_comp, t.desktop_bg);
-    md_set_shell_ui(&g_comp, 1);
+    md_set_shell_ui(&g_comp, g_wm_enabled);
     md_cursor_set_visible(&g_comp, 1);
     md_set_taskbar_text(&g_comp, "");
     md_wm_load_programs();
     md_set_start_menu_open(&g_comp, 0);
     md_log(css_loaded ? "METEORIT_WM: theme /etc/wm.css\n"
-                      : "METEORIT_WM: theme win98 default\n");
+                      : "METEORIT_WM: theme deltaos default\n");
     md_log("METEORIT_ACCEL: 2D SSE2 fill/blit enabled\n");
     md_wm_apply_resources();
 }
@@ -3973,6 +3989,33 @@ int delta_main(unsigned drive)
     mode_serve = md_arg_has(args, "serve");
     mode_takeover = md_arg_has(args, "takeover");
     mode_mem = md_arg_has(args, "test-mem");
+    /* Роли разделённой архитектуры Meteorit (сервер/клиент, Wayland-like):
+     *   -d   — сервер отображения (DRM/KMS, композитор, IPC);
+     *   -wm  — оконный менеджер (панель задач, меню Пуск, декор);
+     *   -gui — клиентский GUI-рантайм (system/meteorit);
+     *   -tui — клиентский TUI-рантайм, рисует через GUI-слой DGL.
+     * Без флагов сохраняется совместимое поведение -d -wm. */
+    {
+        int role_d = md_arg_has(args, "-d") || md_arg_has(args, " display");
+        int role_wm = md_arg_has(args, "-wm");
+        int role_gui = md_arg_has(args, "-gui");
+        int role_tui = md_arg_has(args, "-tui");
+        if (role_d && !role_wm)
+            g_wm_enabled = 0;
+        if (role_wm)
+            g_wm_enabled = 1;
+        if (role_d || role_wm || role_gui || role_tui) {
+            const char *role_name = role_d ? "display-server" :
+                                    (role_wm ? "window-manager" :
+                                     (role_gui ? "gui-client" : "tui-client"));
+            char rline[96];
+            unsigned rpos = 0;
+            md_put_str(rline, &rpos, sizeof(rline), "METEORITD ROLE: ");
+            md_put_str(rline, &rpos, sizeof(rline), role_name);
+            md_put_str(rline, &rpos, sizeof(rline), "\n");
+            md_log(rline);
+        }
+    }
 
     md_ipc_init();
     (void)dmem_manager_init_service(&g_dmem);

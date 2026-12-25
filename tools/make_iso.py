@@ -490,6 +490,7 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               system_shell=None, system_dtty=None, system_cmd=None,
               system_wm=None, system_desktop=None, system_init=None, system_driver=None,
+              system_log=None,
               drivers_conf=None, etc_services=None, system_fonts=None,
               driver_packages=None,
               system_boot_files=None, compositor_files=None,
@@ -788,6 +789,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
         bin_files.append(("deltainit.elf", system_init))
     if system_driver is not None:
         bin_files.append(("delta-driver.elf", system_driver))
+    if system_log is not None:
+        bin_files.append(("log_system.elf", system_log))
     bin_root = init_tree_root(bin_files)
     bin_dir_blocks = []
     services_files = [("compositor/" + n, d) for n, d in comp_files_in]
@@ -1476,6 +1479,11 @@ def main(argv=None):
         help="ELF delta-driver для /system/bin/delta-driver.elf",
     )
     parser.add_argument(
+        "--system-log",
+        default=None,
+        help="ELF log_system для /system/bin/log_system.elf",
+    )
+    parser.add_argument(
         "--drivers-conf",
         default=None,
         help="конфигурация драйверов для /etc/drivers.conf",
@@ -1583,6 +1591,9 @@ def main(argv=None):
         system_driver = (
             Path(args.system_driver).read_bytes() if args.system_driver else None
         )
+        system_log = (
+            Path(args.system_log).read_bytes() if args.system_log else None
+        )
         drivers_conf = (
             Path(args.drivers_conf).read_bytes() if args.drivers_conf else None
         )
@@ -1687,7 +1698,7 @@ def main(argv=None):
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
                         system_shell, system_dtty, system_cmd, system_wm, system_desktop,
-                        system_init, system_driver,
+                        system_init, system_driver, system_log,
                         drivers_conf, etc_services, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files,
                         audio_files, meteoritd_files, etc_files, resource_files)

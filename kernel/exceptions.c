@@ -409,17 +409,26 @@ void exc_init_kernel_stack(void)
                                      : 0x2000ULL; /* 8 KiB bootstrap-стек */
     uint64_t low = high - size;
     uint64_t guard_low = low;
-    vm_space_t *space;
-    uint64_t addr;
-    bool guard_off = true;
+    uint64_t guard_high = low;
+    vm_space_t *space = vmem_current_space();
+    bool guard_ok = false;
 
-    exc_set_stack_bounds(low, high, guard_low, low);
+    /* Guard-страница: у runtime-стека страница непосредственно под стеком
+     * (RT_STACK_VA_BASE) не отображена rt_stack_init() — рост стека в неё
+     * даст #PF, который exc_dispatch распознает как stack-overflow по CR2.
+     * Без paging снимать нечего — останутся canary/ESP-проверки. */
+    if (rt_stack_ready() && low >= EXC_PAGE_SIZE && space &&
+        vmem_paging_enabled()) {
+        uint64_t g = low - EXC_PAGE_SIZE;
+        if (!vm_translate(space, (uintptr_t)g, 0, 0)) {
+            guard_low = g;
+            guard_high = low;
+            guard_ok = true;
+        }
+    }
 
-    /* Снять guard-страницу с карты: рост стека в неё даст #PF,
-     * который exc_dispatch распознает как stack-overflow по CR2.
-     * Без paging снимать нечего — останется только canary/ESP-проверки. */
-    space = vmem_current_space();
-    g_guard_active = false; /* guard-страница больше не держится в .bss */
+    exc_set_stack_bounds(low, high, guard_low, guard_high);
+    g_guard_active = guard_ok;
 
     klog_print(KLOG_INFO,
                "[exc] stack 0x%llx-0x%llx guard=0x%llx(%s) canary=ok\n",

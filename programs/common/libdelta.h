@@ -299,6 +299,11 @@ int delta_mq_destroy(int id);
 /* DeltaOS-specific calls (TODO 1.8.2). */
 int delta_spawn(const char *path, unsigned drive);
 int delta_ipc_send(int pid, unsigned type, const void *data, unsigned len);
+/* Подсистема логирования действий (log_system.elf): отправляет строку
+ * "<component>: <msg>" в почтовый ящик процесса log_system.elf. Если
+ * сервис не запущен — возвращает -1 (вызывающий сам печатает в serial). */
+#define DELTA_LOG_IPC_TYPE 0x4C4F4753u /* 'LOGS' */
+int delta_log_send(const char *component, const char *msg);
 int delta_ipc_recv(unsigned type, void *data, unsigned capacity);
 int delta_ipc_recv_from(unsigned type, void *data, unsigned capacity,
                         int *sender_pid_out);

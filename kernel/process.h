@@ -154,6 +154,9 @@ int proc_reap_pid(int pid, int *status_out);
 int proc_shutdown_all(int keep_pid);
 /* 1-based usrdrv id of the process, or 0 for an ordinary process. */
 int proc_driver_id(int pid);
+/* 1 для системного процесса (init, образ из /system, драйвер), который
+ * нельзя убить сигналом извне; 0 для пользовательского процесса. */
+int proc_is_protected(int pid);
 /* Logical ring class of the process (0 kernel, 1 system, 2 service, 3 user). */
 int proc_ring(int pid);
 /* Spawn a user-space driver ELF with an explicit logical ring class

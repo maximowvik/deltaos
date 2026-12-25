@@ -579,6 +579,22 @@ static int boot_probe_drivers(void)
             return 1;
     }
     (void)driverpkg_load_boot();
+    /* Подсистема логирования действий должна работать до запуска
+     * delta-driver, чтобы в журнал попадали загрузка драйверов и их
+     * дочерние процессы (deltaInit -> log_system.elf; deltaInit ->
+     * delta-driver.elf -> драйверы). deltaInit переиспользует этот
+     * экземпляр, если он уже запущен. */
+    {
+        uint32_t lsize = 0;
+        int ldir = 0;
+        if (fs_stat_path("/system/bin/log_system.elf", &lsize, &ldir) &&
+            !ldir) {
+            int lpid = proc_spawn_elf_from(PROC_PID_INIT,
+                                           "/system/bin/log_system.elf", 0);
+            if (lpid > 0)
+                klog_print(KLOG_INFO, "[log_system] early pid=%d\n", lpid);
+        }
+    }
     {
         uint32_t fsize = 0;
         int is_dir = 0;

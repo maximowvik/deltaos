@@ -135,6 +135,20 @@ static void tui_fill_rect(int x0, int y0, int x1, int y1, uint32_t raw)
     if (y1 > tui_surf->height) y1 = tui_surf->height;
     if (x1 <= x0 || y1 <= y0)
         return;
+    /* В графическом режиме TUI рендерит всё через GUI-слой Meteorit (DGL):
+     * заливки идут тем же 2D-пайплайном, что и текст, без прямых записей
+     * в пиксели поверхности клиентского окна. */
+    if (tui_ctx) {
+        uint32_t argb;
+        if (tui_format == DELTA_FMT_XBGR8888_LE)
+            argb = 0xFF000000u | ((raw & 0xFFu) << 16) |
+                   (raw & 0xFF00u) | ((raw >> 16) & 0xFFu);
+        else
+            argb = 0xFF000000u | (raw & 0xFFFFFFu);
+        dglMakeCurrent(tui_ctx);
+        dgl2dFillRect(tui_ctx, x0, y0, x1 - x0, y1 - y0, argb);
+        return;
+    }
     pixels = (uint32_t *)tui_surf->pixels;
     stride = tui_surf->pitch / 4u;
     /* 9.3.5: общий SSE2-примитив 9.3.6 вместо ручной 64-битной заливки. */

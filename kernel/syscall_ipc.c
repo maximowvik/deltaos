@@ -29,9 +29,14 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
     case SYS_KILL: {
         int target = a1 ? (int)a1 : proc_current_pid();
         int sig = (int)a2;
-        if (!proc_find(target))
+        const process_t *tp = proc_find(target);
+        if (!tp)
             ret = (uint32_t)-1;
-        else {
+        else if (target != proc_current_pid() && proc_is_protected(target)) {
+            /* Системные процессы (init, сервисы из /system, драйверы,
+             * композитор/WM) убивать нельзя: их гибель ломает систему. */
+            ret = (uint32_t)-1;
+        } else {
             uint32_t handler = IPC_SIG_DFL;
             ret = ipc_signal_send(target, sig) == 0 ? 0u : (uint32_t)-1;
             if (ret == 0u && target != proc_current_pid() &&

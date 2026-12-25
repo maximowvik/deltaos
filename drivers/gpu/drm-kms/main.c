@@ -213,18 +213,24 @@ static uint32_t drm_query_vram_size(uint32_t id)
 {
     uint32_t bytes;
     unsigned blocks;
+    /* Границы в 64 битах: 4u*1024u*1024u*1024u в 32-битной арифметике
+     * переполняется в 0, из-за чего проверка диапазона всегда ложно. */
+    const uint64_t vram_min = 1ull * 1024ull * 1024ull;
+    const uint64_t vram_max = 4ull * 1024ull * 1024ull * 1024ull;
 
     /* VirtualBox при 32-битном чтении DATA-порта возвращает размер VRAM,
      * если выбранный ID отличается от CFG. Для QEMU/Bochs это значение
      * отбраковывается по диапазону, и используется VBE-регистр 64K. */
     bytes = (uint32_t)delta_drv_io_read(DRM_VBE_DATA_PORT, 4);
-    if (bytes >= (1u * 1024u * 1024u) &&
-        bytes <= (256u * 1024u * 1024u))
+    /* Акцептуем любой разумный объём: 512 MiB / 2 GiB / 56 MiB — иначе
+     * система теряла бы реальный размер адаптера и падала на 16 MiB
+     * fallback, даже когда адаптер имеет сотни МиБ VRAM. */
+    if ((uint64_t)bytes >= vram_min && (uint64_t)bytes <= vram_max)
         return bytes;
     blocks = drm_vbe_read(0x0Au);
     if (blocks) {
         uint64_t b = (uint64_t)blocks * 65536ull;
-        if (b >= (1u * 1024u * 1024u) && b <= (256u * 1024u * 1024u))
+        if (b >= vram_min && b <= vram_max)
             return (uint32_t)b;
     }
     (void)id;
@@ -1011,14 +1017,30 @@ static int32_t drm_op_flip(uint32_t id, uint32_t flags)
                 g_planes[DRM_PLANE_CURSOR].fb_id != 0u;
     if (cursor_on)
         (void)drm_cursor_restore();
+
+    /* Сначала полностью готовим целевой FB (overlay-плоскости и курсор),
+     * и только затем переключаем scanout. Раньше VBE Y_OFFSET писался до
+     * drm_planes_composite()/drm_cursor_draw(): между переключением и
+     * досрисовкой окна и курсора виден промежуточный кадр — окно и весь
+     * интерфейс мерцали на каждом обновлении экрана. */
+    drm_planes_composite(id);
+    if (cursor_on) {
+        g_drm.current_fb = id;
+        (void)drm_cursor_draw();
+        g_drm.current_fb = old_fb;
+    }
+
     y_offset = slot->offset / g_drm.pitch;
     old_offset = drm_vbe_read(DRM_VBE_Y_OFFSET);
     drm_vbe_write(DRM_VBE_X_OFFSET, 0);
     drm_vbe_write(DRM_VBE_Y_OFFSET, (uint16_t)y_offset);
     if (drm_vbe_read(DRM_VBE_Y_OFFSET) != (uint16_t)y_offset) {
         drm_vbe_write(DRM_VBE_Y_OFFSET, (uint16_t)old_offset);
-        if (cursor_on)
+        if (cursor_on) {
+            /* Откат: возвращаем курсор на прежний (видимый) FB. */
+            g_drm.current_fb = old_fb;
             (void)drm_cursor_draw();
+        }
         return -1;
     }
     g_drm.current_fb = id;
@@ -1027,11 +1049,7 @@ static int32_t drm_op_flip(uint32_t id, uint32_t flags)
     g_planes[DRM_PLANE_PRIMARY].height = g_drm.height;
     g_planes[DRM_PLANE_PRIMARY].flags = DRM_PLANE_F_ENABLE;
     g_planes[DRM_PLANE_PRIMARY].supported = 1u;
-    drm_planes_composite(id);
-    (void)old_fb;
     g_drm.page_flips++;
-    if (cursor_on)
-        (void)drm_cursor_draw();
     return 0;
 }
 

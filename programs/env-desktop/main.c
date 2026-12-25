@@ -1,5 +1,5 @@
 /* /system/bin/env-desktop.elf — пример графического рабочего стола DeltaOS
- * в стиле Windows 98 на Meteorit GUI/DGL. Рисует обои, значки и панель задач
+ * в стиле фирменного DeltaOS на Meteorit GUI/DGL. Рисует обои, значки и панель задач
  * (без TUI/VGA); шрифты latin/cyrillic/symbols/emoji грузятся из /system/fonts. */
 #include "libdelta.h"
 #include "meteorit/meteorit.h"
