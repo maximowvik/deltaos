@@ -1,7 +1,7 @@
-/* system/meteorit/src/compute.c — DeltaCompute и каркасы Vulkan/OpenCL. */
+/* system/meteorit/src/compute.c — DeltaCompute и каркас OpenCL.
+ * Vulkan-задел вынесен в libmeteorit-vulkan (пункт 5.6). */
 
 #include "meteorit/delta_compute.h"
-#include "meteorit/vulkan.h"
 #include "meteorit/opencl.h"
 
 static int met_compute_map(int st)
@@ -192,140 +192,6 @@ int met_compute_fence_wait(met_compute_device_t *dev, uint32_t fence_id,
     return signaled ? MET_COMPUTE_OK : MET_COMPUTE_ERR_BUSY;
 }
 
-/* --- Vulkan skeleton ---------------------------------------------------- */
-
-int met_vk_create_device(met_vk_device_t *vk, delta_mem_manager_t *mem,
-                         int32_t owner_pid)
-{
-    int st;
-
-    if (!vk)
-        return MET_VK_ERROR_INVALID_ARGUMENT;
-    vk->mem = mem;
-    vk->api_version = MET_VK_API_VERSION;
-    vk->initialized = 0;
-    st = met_compute_device_init(&vk->compute, mem, owner_pid);
-    if (st != MET_COMPUTE_OK)
-        return MET_VK_ERROR_INITIALIZATION_FAILED;
-    if (met_compute_queue_init(&vk->queue, &vk->compute) != MET_COMPUTE_OK)
-        return MET_VK_ERROR_INITIALIZATION_FAILED;
-    vk->initialized = 1;
-    return MET_VK_SUCCESS;
-}
-
-void met_vk_destroy_device(met_vk_device_t *vk)
-{
-    if (!vk)
-        return;
-    vk->initialized = 0;
-    vk->mem = 0;
-}
-
-int met_vk_create_buffer(met_vk_device_t *vk,
-                         const met_vk_buffer_create_info_t *info,
-                         met_vk_buffer_t *out)
-{
-    met_compute_buffer_t b;
-    int st;
-
-    if (!vk || !vk->initialized || !info || !out)
-        return MET_VK_ERROR_INVALID_ARGUMENT;
-    st = met_compute_buffer_create(&vk->compute, info->width, info->height,
-                                   info->format, info->domain_mask,
-                                   info->pixels, &b);
-    if (st == MET_COMPUTE_OK) {
-        out->mem_id = b.mem_id;
-        out->width = b.width;
-        out->height = b.height;
-        out->pitch = b.pitch;
-        out->size = b.size;
-        out->format = b.format;
-        return MET_VK_SUCCESS;
-    }
-    if (st == MET_COMPUTE_ERR_STALE)
-        return MET_VK_ERROR_STALE_GENERATION;
-    if (st == MET_COMPUTE_ERR_NO_RES)
-        return MET_VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    return MET_VK_ERROR_INVALID_ARGUMENT;
-}
-
-int met_vk_destroy_buffer(met_vk_device_t *vk, met_vk_buffer_t *buf)
-{
-    met_compute_buffer_t b;
-    int st;
-
-    if (!vk || !vk->initialized || !buf || !buf->mem_id)
-        return MET_VK_ERROR_INVALID_ARGUMENT;
-    b.mem_id = buf->mem_id;
-    b.width = buf->width;
-    b.height = buf->height;
-    b.pitch = buf->pitch;
-    b.size = buf->size;
-    b.format = buf->format;
-    b.domain_mask = DMEM_DOMAIN_GPU;
-    st = met_compute_buffer_destroy(&vk->compute, &b);
-    if (st != MET_COMPUTE_OK)
-        return MET_VK_ERROR_INVALID_ARGUMENT;
-    buf->mem_id = 0u;
-    return MET_VK_SUCCESS;
-}
-
-uint32_t met_vk_create_fence(met_vk_device_t *vk)
-{
-    if (!vk || !vk->initialized)
-        return 0u;
-    return met_compute_fence_create(&vk->compute);
-}
-
-int met_vk_queue_submit(met_vk_device_t *vk,
-                        const met_vk_submit_info_t *info, uint32_t *seq_out)
-{
-    int st;
-
-    if (!vk || !vk->initialized || !info)
-        return MET_VK_ERROR_INVALID_ARGUMENT;
-    st = met_compute_queue_submit(&vk->queue, info->op, info->mem_id,
-                                  info->fence_id, info->arg0, info->arg1,
-                                  info->arg2, seq_out);
-    if (st == MET_COMPUTE_ERR_STALE)
-        return MET_VK_ERROR_STALE_GENERATION;
-    if (st == MET_COMPUTE_ERR_BUSY)
-        return MET_VK_ERROR_BUSY;
-    if (st != MET_COMPUTE_OK)
-        return MET_VK_ERROR_INVALID_ARGUMENT;
-    return MET_VK_SUCCESS;
-}
-
-int met_vk_queue_wait_idle(met_vk_device_t *vk)
-{
-    int st;
-
-    if (!vk || !vk->initialized)
-        return MET_VK_ERROR_INVALID_DEVICE;
-    st = met_compute_queue_drain(&vk->queue);
-    if (st < 0)
-        return st == MET_COMPUTE_ERR_STALE ? MET_VK_ERROR_STALE_GENERATION
-                                          : MET_VK_ERROR_INVALID_DEVICE;
-    return MET_VK_SUCCESS;
-}
-
-int met_vk_wait_fence(met_vk_device_t *vk, uint32_t fence_id,
-                      uint32_t *signaled_out)
-{
-    int st;
-
-    if (!vk || !vk->initialized)
-        return MET_VK_ERROR_INVALID_DEVICE;
-    st = met_compute_fence_wait(&vk->compute, fence_id, signaled_out);
-    if (st == MET_COMPUTE_OK)
-        return MET_VK_SUCCESS;
-    if (st == MET_COMPUTE_ERR_STALE)
-        return MET_VK_ERROR_STALE_GENERATION;
-    if (st == MET_COMPUTE_ERR_BUSY)
-        return MET_VK_ERROR_BUSY;
-    return MET_VK_ERROR_INVALID_ARGUMENT;
-}
-
 /* --- OpenCL skeleton ---------------------------------------------------- */
 
 int met_cl_create_context(met_cl_context_t *ctx, delta_mem_manager_t *mem,
@@ -400,22 +266,19 @@ int met_cl_release_buffer(met_cl_context_t *ctx, met_cl_mem_t *buf)
 }
 
 int met_cl_enqueue_ndrange(met_cl_context_t *ctx, uint32_t mem_id,
-                           uint32_t fence_id, uint32_t work_x,
-                           uint32_t work_y, uint32_t work_z,
-                           uint32_t *seq_out)
+                           uint32_t fence_id, uint32_t gx, uint32_t gy,
+                           uint32_t gz, uint32_t *seq_out)
 {
     int st;
 
-    if (!ctx || !ctx->initialized || work_x == 0u || work_y == 0u ||
-        work_z == 0u)
+    if (!ctx || !ctx->initialized || gx == 0u || gy == 0u || gz == 0u)
+        return MET_CL_ERR_INVALID;
+    if (gy == 0u || gz == 0u)
         return MET_CL_ERR_INVALID;
     st = met_compute_queue_submit(&ctx->queue, MET_COMPUTE_OP_DISPATCH,
-                                  mem_id, fence_id, work_x, work_y, work_z,
-                                  seq_out);
+                                  mem_id, fence_id, gx, gy, gz, seq_out);
     if (st == MET_COMPUTE_ERR_STALE)
         return MET_CL_ERR_STALE;
-    if (st == MET_COMPUTE_ERR_BUSY)
-        return MET_CL_ERR_BUSY;
     if (st != MET_COMPUTE_OK)
         return MET_CL_ERR_INVALID;
     return MET_CL_SUCCESS;
@@ -424,7 +287,6 @@ int met_cl_enqueue_ndrange(met_cl_context_t *ctx, uint32_t mem_id,
 int met_cl_finish(met_cl_context_t *ctx)
 {
     int st;
-
     if (!ctx || !ctx->initialized)
         return MET_CL_ERR_INVALID;
     st = met_compute_queue_drain(&ctx->queue);
@@ -438,7 +300,6 @@ int met_cl_wait_fence(met_cl_context_t *ctx, uint32_t fence_id,
                       uint32_t *signaled_out)
 {
     int st;
-
     if (!ctx || !ctx->initialized)
         return MET_CL_ERR_INVALID;
     st = met_compute_fence_wait(&ctx->compute, fence_id, signaled_out);

@@ -35,6 +35,35 @@ int main(void)
     check(!mg_rect_contains(10, 20, 30, 40, 40, 20), "rect outside");
     check(!mg_rect_contains(10, 20, 0, 40, 10, 20), "rect empty");
 
+    {
+        mg_theme_t theme;
+        mg_layout_t lay;
+        mg_rect_t r;
+        mg_theme_init_default(&theme);
+        check(theme.window_bg == 0xFFC0C0C0u, "theme bg");
+        check(theme.button_face == 0xFFC0C0C0u, "theme button face");
+        check(theme.accent == 0xFF000080u, "theme accent");
+        check(theme.pad == 4 && theme.row_h == 22, "theme metrics");
+
+        mg_layout_init(&lay, 10, 20, 100, 120,
+                       MG_LAYOUT_VERTICAL, 4, 2);
+        check(mg_layout_next(&lay, 0, 20, &r), "vlayout first");
+        check(r.x == 14 && r.y == 24 && r.w == 92 && r.h == 20,
+              "vlayout first rect");
+        check(mg_layout_next(&lay, 0, 20, &r), "vlayout second");
+        check(r.x == 14 && r.y == 46, "vlayout second rect");
+        check(!mg_layout_next(&lay, 0, 100, &r), "vlayout overflow");
+
+        mg_layout_init(&lay, 0, 0, 120, 30,
+                       MG_LAYOUT_HORIZONTAL, 3, 5);
+        check(mg_layout_next(&lay, 40, 0, &r), "hlayout first");
+        check(r.x == 3 && r.y == 3 && r.w == 40 && r.h == 24,
+              "hlayout first rect");
+        check(mg_layout_next(&lay, 40, 0, &r), "hlayout second");
+        check(r.x == 48 && r.y == 3, "hlayout second rect");
+        check(!mg_layout_next(&lay, 40, 0, &r), "hlayout overflow");
+    }
+
     if (fails) {
         printf("METEORIT GUI TEST: FAIL (%d)\n", fails);
         return 1;

@@ -29,6 +29,7 @@ static unsigned g_item_count;
 static MeteoritWindow *g_menu_win;
 static DGLContext *g_menu_ctx;
 static unsigned g_menu_frame;
+static mg_theme_t g_theme;
 
 static void sh_copy(char *dst, unsigned cap, const char *src)
 {
@@ -248,17 +249,18 @@ static void shell_draw_taskbar(DGLContext *ctx, DGLFont *font, int w, int h,
                                const char *clock)
 {
     mg_canvas_t cv;
+    mg_rect_t btn;
     int fh, ty, cw = 76, cx;
     if (!ctx || !font || w <= 0 || h <= 0)
         return;
     mg_canvas_init(&cv, ctx, font, 0, w, h, 0, 0);
     dglMakeCurrent(ctx);
-    mg_fill_rect(&cv, 0, 0, w, h, 0xFFC0C0C0u);
-    mg_fill_rect(&cv, 0, 0, w, 2, 0xFFFFFFFFu);
-    mg_fill_rect(&cv, 0, 2, w, 1, 0xFF808080u);
-    mg_draw_button(&cv, 2, SHELL_START_GAP, SHELL_START_W,
-                   h - SHELL_START_GAP * 2, "Start",
-                   0xFFC0C0C0u, 0xFF000000u, 0, 10);
+    mg_fill_rect(&cv, 0, 0, w, h, g_theme.window_bg);
+    mg_fill_rect(&cv, 0, 0, w, g_theme.bevel_w, g_theme.window_light);
+    mg_fill_rect(&cv, 0, g_theme.bevel_w, w, 1, g_theme.window_shadow);
+    btn = (mg_rect_t){ 2, SHELL_START_GAP, SHELL_START_W,
+                       h - SHELL_START_GAP * 2 };
+    mg_draw_button_ex(&cv, &g_theme, &btn, "Start", 0, 10);
     fh = dglFontCellH(font);
     if (fh <= 0)
         fh = 16;
@@ -268,38 +270,43 @@ static void shell_draw_taskbar(DGLContext *ctx, DGLFont *font, int w, int h,
         cw = 32;
     cx = w - cw;
     mg_draw_bevel(&cv, cx, SHELL_START_GAP, cw, h - SHELL_START_GAP * 2,
-                  0xFFC0C0C0u, 1);
+                  g_theme.button_face, 1);
     ty = SHELL_START_GAP + ((h - SHELL_START_GAP * 2) - fh) / 2;
     if (ty < 0)
         ty = 0;
-    mg_draw_text(&cv, cx + 8, ty, clock, 0xFF000000u,
-                 0xFFC0C0C0u, 8);
+    mg_draw_text(&cv, cx + 8, ty, clock, g_theme.window_fg,
+                 g_theme.window_bg, 8);
 }
 
 static void shell_draw_menu(DGLContext *ctx, DGLFont *font, int w, int h)
 {
     mg_canvas_t cv;
-    int fh, y;
+    mg_rect_t panel;
+    mg_layout_t lay;
+    int fh;
     if (!ctx || !font || w <= 0 || h <= 0)
         return;
     mg_canvas_init(&cv, ctx, font, 0, w, h, 0, 0);
     dglMakeCurrent(ctx);
-    mg_fill_rect(&cv, 0, 0, w, h, 0xFFC0C0C0u);
-    mg_fill_rect(&cv, 0, 0, w, 1, 0xFF000000u);
-    mg_fill_rect(&cv, 0, h - 1, w, 1, 0xFF000000u);
-    mg_fill_rect(&cv, 0, 0, 1, h, 0xFF000000u);
-    mg_fill_rect(&cv, w - 1, 0, 1, h, 0xFF000000u);
+    panel = (mg_rect_t){ 0, 0, w, h };
+    mg_draw_panel(&cv, &g_theme, &panel, 0);
     fh = dglFontCellH(font);
     if (fh <= 0)
         fh = 16;
-    y = SHELL_MENU_PAD;
+    mg_layout_init(&lay, 0, 0, w, h, MG_LAYOUT_VERTICAL,
+                   SHELL_MENU_PAD, 0);
     for (unsigned i = 0u; i < g_item_count; i++) {
-        int ty = y + (SHELL_MENU_ROW_H - fh) / 2;
-        if (ty < y)
-            ty = y;
-        mg_draw_text(&cv, 8, ty, g_items[i].label, 0xFF000000u,
-                     0xFFC0C0C0u, SHELL_ITEM_LABEL - 1);
-        y += SHELL_MENU_ROW_H;
+        mg_rect_t row;
+        int ty;
+        if (!mg_layout_next(&lay, w - 2 * SHELL_MENU_PAD,
+                            SHELL_MENU_ROW_H, &row))
+            break;
+        ty = row.y + (row.h - fh) / 2;
+        if (ty < row.y)
+            ty = row.y;
+        mg_draw_text(&cv, row.x + 4, ty, g_items[i].label,
+                     g_theme.menu_fg, g_theme.menu_bg,
+                     SHELL_ITEM_LABEL - 1);
     }
 }
 
@@ -369,12 +376,11 @@ static int shell_open_menu(MeteoritDisplay *dpy, DGLFont *font,
     ds.height = ws->height;
     ds.pitch = ws->pitch;
     ds.format = ws->format;
-    g_menu_ctx = dglCreateContextSurface(&ds, 0, 0, 0);
+    g_menu_ctx = mg_context_create_surface(&ds, 0, 0);
     if (!g_menu_ctx) {
         shell_close_menu();
         return -1;
     }
-    dglMakeCurrent(g_menu_ctx);
     shell_draw_menu(g_menu_ctx, font, ws->width, ws->height);
     (void)meteorit_window_present(g_menu_win, g_menu_frame++);
     return 0;
@@ -427,6 +433,7 @@ int delta_main(unsigned drive)
     int running = 1;
     (void)drive;
 
+    mg_theme_init_default(&g_theme);
     shell_load_items();
     if (meteorit_init(&dpy) != 0 || !dpy ||
         meteorit_get_display_info(dpy, &di) != 0 ||
@@ -457,21 +464,13 @@ int delta_main(unsigned drive)
     ds.height = ws->height;
     ds.pitch = ws->pitch;
     ds.format = ws->format;
-    ctx = dglCreateContextSurface(&ds, 0, 0, 0);
+    ctx = mg_context_create_surface(&ds, 0, 0);
     if (!ctx) {
         meteorit_window_destroy(bar_win);
         meteorit_shutdown(dpy);
         return 1;
     }
-    dglMakeCurrent(ctx);
-    font = dglFontLoadBuiltin(0);
-    if (font) {
-        (void)dglFontLoadFile(font, "/system/fonts/latin.dfnt");
-        (void)dglFontLoadFile(font, "/system/fonts/cyrillic.dfnt");
-        (void)dglFontLoadFile(font, "/system/fonts/symbols.dfnt");
-        (void)dglFontLoadFile(font, "/system/fonts/emoji.dfnt");
-        dglBindFont(font);
-    }
+    font = mg_font_create_default();
     shell_make_clock(clock, sizeof(clock));
     if (shell_sync_surface(bar_win, ctx, &ds) == 0)
         shell_draw_taskbar(ctx, font, ws->width, ws->height, clock);

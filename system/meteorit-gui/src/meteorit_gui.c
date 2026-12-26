@@ -4,6 +4,35 @@
 #include "GL/dgl.h"
 #include "meteorit2d.h"
 
+DGLContext *mg_context_create_surface(const dgl_surface_t *surface,
+                                      int depth_bits, int double_buffer)
+{
+    DGLContext *ctx;
+    if (!surface)
+        return 0;
+    ctx = dglCreateContextSurface(surface, 0, depth_bits, double_buffer);
+    if (ctx)
+        dglMakeCurrent(ctx);
+    return ctx;
+}
+
+DGLFont *mg_font_create_default(void)
+{
+    DGLFont *font = dglFontLoadBuiltin(0);
+    if (!font)
+        return 0;
+    (void)dglFontLoadFile(font, "/system/fonts/latin.dfnt");
+    (void)dglFontLoadFile(font, "/system/resources/fonts/latin.dfnt");
+    (void)dglFontLoadFile(font, "/system/resources/fonts/cyrillic.dfnt");
+    (void)dglFontLoadFile(font, "/system/fonts/cyrillic.dfnt");
+    (void)dglFontLoadFile(font, "/system/resources/fonts/symbols.dfnt");
+    (void)dglFontLoadFile(font, "/system/fonts/symbols.dfnt");
+    (void)dglFontLoadFile(font, "/system/resources/fonts/emoji.dfnt");
+    (void)dglFontLoadFile(font, "/system/fonts/emoji.dfnt");
+    dglBindFont(font);
+    return font;
+}
+
 void mg_canvas_init(mg_canvas_t *cv, DGLContext *ctx, DGLFont *font,
                     void *pixels, int width, int height,
                     unsigned pitch, unsigned format)
@@ -181,4 +210,105 @@ void mg_draw_button(mg_canvas_t *cv, int x, int y, int w, int h,
     if (ty < y)
         ty = y;
     (void)mg_draw_text(cv, x + 8, ty, label, fg, face, max_cells);
+}
+
+void mg_draw_panel(mg_canvas_t *cv, const mg_theme_t *theme,
+                   const mg_rect_t *r, int sunken)
+{
+    if (!cv || !theme || !r || r->w <= 0 || r->h <= 0)
+        return;
+    mg_fill_rect(cv, r->x, r->y, r->w, r->h, theme->panel_bg);
+    if (theme->border_w > 0) {
+        mg_fill_rect(cv, r->x, r->y, r->w, theme->border_w,
+                     sunken ? theme->window_shadow : theme->border_dark);
+        mg_fill_rect(cv, r->x, r->y, theme->border_w, r->h,
+                     sunken ? theme->window_shadow : theme->border_dark);
+        mg_fill_rect(cv, r->x, r->y + r->h - theme->border_w, r->w,
+                     theme->border_w,
+                     sunken ? theme->window_light : theme->border_dark);
+        mg_fill_rect(cv, r->x + r->w - theme->border_w, r->y,
+                     theme->border_w, r->h,
+                     sunken ? theme->window_light : theme->border_dark);
+    }
+}
+
+void mg_draw_label(mg_canvas_t *cv, const mg_theme_t *theme,
+                   const mg_rect_t *r, const char *text, int selected)
+{
+    int fh, ty;
+    uint32_t fg, bg;
+    if (!cv || !theme || !r || !text || r->w <= 0 || r->h <= 0)
+        return;
+    fg = selected ? theme->selection_fg : theme->window_fg;
+    bg = selected ? theme->selection_bg : theme->window_bg;
+    if (selected)
+        mg_fill_rect(cv, r->x, r->y, r->w, r->h, bg);
+    if (!cv->font)
+        return;
+    fh = dglFontCellH(cv->font);
+    if (fh <= 0)
+        fh = 16;
+    ty = r->y + (r->h - fh) / 2;
+    if (ty < r->y)
+        ty = r->y;
+    (void)mg_draw_text(cv, r->x + 2, ty, text, fg, bg, r->w / 8);
+}
+
+void mg_draw_button_ex(mg_canvas_t *cv, const mg_theme_t *theme,
+                       const mg_rect_t *r, const char *label,
+                       int pressed, int max_cells)
+{
+    if (!cv || !theme || !r || r->w <= 0 || r->h <= 0)
+        return;
+    mg_draw_bevel(cv, r->x, r->y, r->w, r->h, theme->button_face,
+                  pressed ? 1 : 0);
+    if (label)
+        (void)mg_draw_text(cv, r->x + 8,
+                           r->y + (r->h - (cv->font ?
+                                  dglFontCellH(cv->font) : 16)) / 2,
+                           label, theme->button_fg, theme->button_face,
+                           max_cells);
+}
+
+void mg_draw_checkbox(mg_canvas_t *cv, const mg_theme_t *theme,
+                      const mg_rect_t *r, const char *label, int checked)
+{
+    int box = 14;
+    int by;
+    if (!cv || !theme || !r || r->w <= 0 || r->h <= 0)
+        return;
+    if (box > r->h)
+        box = r->h;
+    by = r->y + (r->h - box) / 2;
+    mg_draw_bevel(cv, r->x, by, box, box, theme->button_face, 1);
+    if (checked && box >= 8)
+        mg_fill_rect(cv, r->x + 4, by + 4, box - 8, box - 8, theme->accent);
+    if (label && cv->font) {
+        int fh = dglFontCellH(cv->font);
+        int ty = r->y + (r->h - (fh > 0 ? fh : 16)) / 2;
+        (void)mg_draw_text(cv, r->x + box + 6, ty < r->y ? r->y : ty,
+                           label, theme->window_fg, theme->window_bg,
+                           r->w / 8);
+    }
+}
+
+void mg_draw_progress(mg_canvas_t *cv, const mg_theme_t *theme,
+                      const mg_rect_t *r, int permille)
+{
+    int inner_w;
+    int fill_w;
+    if (!cv || !theme || !r || r->w <= 0 || r->h <= 0)
+        return;
+    mg_draw_bevel(cv, r->x, r->y, r->w, r->h, theme->button_face, 1);
+    if (permille < 0)
+        permille = 0;
+    if (permille > 1000)
+        permille = 1000;
+    inner_w = r->w - 4;
+    if (inner_w <= 0)
+        return;
+    fill_w = inner_w * permille / 1000;
+    if (fill_w > 0)
+        mg_fill_rect(cv, r->x + 2, r->y + 2, fill_w, r->h - 4,
+                     theme->accent);
 }

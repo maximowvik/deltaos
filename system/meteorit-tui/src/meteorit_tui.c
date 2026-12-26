@@ -608,21 +608,13 @@ static int tui_init_common(const char *title, int x, int y,
     ds.height = ms->height;
     ds.pitch = ms->pitch;
     ds.format = ms->format;
-    tui_ctx = dglCreateContextSurface(&ds, 0, 0, 0);
+    tui_ctx = mg_context_create_surface(&ds, 0, 0);
     if (!tui_ctx)
         goto fail;
-    dglMakeCurrent(tui_ctx);
     tui_setup_gl();
-    tui_font = dglFontLoadBuiltin(0);
+    tui_font = mg_font_create_default();
     if (!tui_font)
         goto fail;
-    (void)dglFontLoadFile(tui_font, "/system/resources/fonts/cyrillic.dfnt");
-    (void)dglFontLoadFile(tui_font, "/system/fonts/cyrillic.dfnt");
-    (void)dglFontLoadFile(tui_font, "/system/resources/fonts/symbols.dfnt");
-    (void)dglFontLoadFile(tui_font, "/system/fonts/symbols.dfnt");
-    (void)dglFontLoadFile(tui_font, "/system/resources/fonts/emoji.dfnt");
-    (void)dglFontLoadFile(tui_font, "/system/fonts/emoji.dfnt");
-    dglBindFont(tui_font);
     mg_canvas_init(&tui_cv, tui_ctx, tui_font, tui_surf->pixels,
                    tui_surf->width, tui_surf->height,
                    tui_surf->pitch, tui_surf->format);
