@@ -62,7 +62,8 @@ static void ipc_free_page(uint64_t phys)
 
 static void ipc_yield(void)
 {
-    sched_yield();
+    if (!sched_block_wait(0u, 0, 0u, 1u))
+        sched_yield();
 }
 #endif
 
@@ -803,6 +804,10 @@ int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
     for (; i < IPC_MSG_MAX; i++)
         slot->data[i] = 0;
     m->count++;
+#ifndef IPC_HOST_TEST
+    /* L1.5: событийное пробуждение задачи, ожидающей сообщение в этой почте. */
+    sched_wake_mail(dst_pid, type);
+#endif
     return 0;
 }
 

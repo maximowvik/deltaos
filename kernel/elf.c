@@ -298,6 +298,7 @@ int elf_load_and_run(const char *path, unsigned int arg)
             return 0;
         if (r < 0)
             return -1;
-        sched_yield();
+        if (!sched_block_wait(SCHED_WAIT_PROC, parent, (uint32_t)pid, 0u))
+            sched_yield();
     }
 }

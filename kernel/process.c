@@ -606,11 +606,17 @@ int proc_exec(int pid, const char *name, proc_entry_t entry, void *arg)
 int proc_exit(int pid, int status)
 {
     process_t *p = proc_find_mut(pid);
+#ifndef PROC_HOST_TEST
+    int parent_pid;
+#endif
 
     if (!p || p->state == PROC_STATE_FREE)
         return -1;
     if (p->state == PROC_STATE_ZOMBIE)
         return 0;
+#ifndef PROC_HOST_TEST
+    parent_pid = p->ppid;
+#endif
     p->exit_code = status;
     for (int i = 0; i < PROC_MAX; i++) {
         if (g_procs[i].state != PROC_STATE_FREE &&
@@ -635,7 +641,37 @@ int proc_exit(int pid, int status)
 #endif
     p->state = PROC_STATE_ZOMBIE;
     p->task_id = 0; /* scheduler slot is free to reuse; zombie keeps pid only */
+#ifndef PROC_HOST_TEST
+    sched_wake_proc(parent_pid);
+#endif
     return 0;
+}
+
+int proc_wait_ready(int parent_pid, int target)
+{
+    process_t *parent = proc_find_mut(parent_pid);
+    int live = 0;
+
+    if (!parent || parent->state == PROC_STATE_FREE)
+        return -1;
+    for (int i = 0; i < PROC_MAX; i++) {
+        process_t *p = &g_procs[i];
+        int matches;
+        if (p->state == PROC_STATE_FREE || p->ppid != parent_pid)
+            continue;
+        if (target > 0)
+            matches = (p->pid == target);
+        else if (target < 0)
+            matches = (p->pgid == -target);
+        else
+            matches = 1;
+        if (!matches)
+            continue;
+        if (p->state == PROC_STATE_ZOMBIE)
+            return 1;
+        live = 1;
+    }
+    return live ? 0 : -1;
 }
 
 void proc_exit_current(int status)
@@ -1043,6 +1079,11 @@ static int proc_path_priority(const char *path, int driver_id)
     if (proc_name_eq(base, "meteorit-wm.elf") ||
         proc_name_eq(base, "meteoritd.elf"))
         return SCHED_PRIO_DEFAULT - 20;
+    /* L1.5: фоновые анимации (демо-кубы и т.п.) уступают интерактивным
+     * задачам и композитору — понижаем их эффективный приоритет MLFQ. */
+    if (proc_name_eq(base, "windows_gl_cube.elf") ||
+        proc_name_eq(base, "meteorit_bench.elf"))
+        return SCHED_PRIO_DEFAULT + 10;
     if (proc_name_eq(base, "vboxvideo.drv") ||
         proc_name_eq(base, "qemu-vga.drv") ||
         proc_name_eq(base, "stdvga.drv") ||

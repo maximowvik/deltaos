@@ -27,6 +27,9 @@ int input_device_info(unsigned index, struct sys_input_dev_info *out);
 int input_read(unsigned index, struct sys_input_event *buf, unsigned max_events);
 /* L0.6: опросить устройства и проверить, есть ли готовые события ввода. */
 int input_has_pending(void);
+/* L1.5: опросить все устройства (вызывается из таймера для событийного
+ * пробуждения waiters по вводу). Возвращает 1, если есть готовые события. */
+int input_poll_devices(void);
 int input_inject(unsigned index, uint32_t type, uint32_t code, int32_t value);
 int input_device_create(const char *name, uint32_t type, uint32_t seat);
 int input_device_destroy(unsigned index);

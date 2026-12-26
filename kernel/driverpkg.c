@@ -412,7 +412,8 @@ static int dp_wait_stopped(const char *name)
         if ((uint32_t)(timer_get_ticks() - start) >= 3000u)
             return -1;
         usrdrv_poll();
-        sched_yield();
+        if (!sched_block_wait(0u, 0, 0u, 1u))
+            sched_yield();
     }
 }
 

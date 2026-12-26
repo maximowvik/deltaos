@@ -223,6 +223,10 @@ int meteorit_window_signal_fence(MeteoritWindow *window, uint32_t fence_id);
 /* Последний release-fence и ожидание его завершения (явный опрос). */
 uint32_t meteorit_window_fence(MeteoritWindow *window);
 int meteorit_window_wait_fence(MeteoritWindow *window, unsigned timeout_ms);
+/* L1.4: per-buffer release fence (индекс клиентского буфера 0..buffer_count-1). */
+uint32_t meteorit_window_buffer_fence(MeteoritWindow *window, unsigned index);
+int meteorit_window_wait_buffer_fence(MeteoritWindow *window, unsigned index,
+                                      unsigned timeout_ms);
 
 /* Контекст 2D/3D над поверхностью окна или пользовательским буфером. */
 MeteoritContext *meteorit_context_create(MeteoritSurface *surface,

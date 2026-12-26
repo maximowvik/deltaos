@@ -31,6 +31,10 @@
 #include "kstack.h"
 #include "tss.h"
 #include "runtime_stack.h"
+#include "ipc.h"
+#include "process.h"
+#include "thread.h"
+#include "drm_fence.h"
 extern char _bootstrap_stack_end;
 #endif
 
@@ -409,6 +413,10 @@ static void sched_reset_task(sched_task_t *t)
     t->switches = 0;
     t->ticks = 0;
     t->wait_idle = 0;
+    t->wait_kind = 0;
+    t->wait_pid = 0;
+    t->wait_type = 0;
+    t->wait_deadline = 0;
     t->cpu = 0;
     t->affinity_mask = 1u;
     t->migrate_pending = 0;
@@ -726,6 +734,10 @@ int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
     g_tasks[slot].switches = 0;
     g_tasks[slot].ticks = 0;
     g_tasks[slot].wait_idle = 0;
+    g_tasks[slot].wait_kind = 0;
+    g_tasks[slot].wait_pid = 0;
+    g_tasks[slot].wait_type = 0;
+    g_tasks[slot].wait_deadline = 0;
     g_tasks[slot].cpu = cpu;
     g_tasks[slot].affinity_mask = mask;
     g_tasks[slot].migrate_pending = 0;
@@ -818,6 +830,10 @@ int sched_create_user_task(const char *name, const uint64_t *user_frame,
     g_tasks[slot].switches = 0;
     g_tasks[slot].ticks = 0;
     g_tasks[slot].wait_idle = 0;
+    g_tasks[slot].wait_kind = 0;
+    g_tasks[slot].wait_pid = 0;
+    g_tasks[slot].wait_type = 0;
+    g_tasks[slot].wait_deadline = 0;
     g_tasks[slot].cpu = cpu;
     g_tasks[slot].affinity_mask = mask;
     g_tasks[slot].migrate_pending = 0;
@@ -1072,6 +1088,41 @@ static void sched_update_loadavg(void)
     g_load15 = (g_load15 * 899u + active * 100u) / 900u;
 }
 
+static void sched_wake_slot_locked(int slot)
+{
+    sched_task_t *t = &g_tasks[slot];
+    t->wait_kind = 0u;
+    t->wait_pid = 0u;
+    t->wait_type = 0u;
+    t->wait_deadline = 0u;
+    t->state = SCHED_STATE_READY;
+    t->wait_ticks = 0u;
+    sched_place_ready(slot);
+}
+
+static void sched_kick_current_locked(void)
+{
+    int cur = g_cpus[0].current;
+    if (cur >= 0 && cur < SCHED_MAX_TASKS &&
+        g_tasks[cur].state == SCHED_STATE_RUNNING &&
+        g_tasks[cur].quantum_left > 1u)
+        g_tasks[cur].quantum_left = 1u;
+}
+
+/* L1.5: будим задачи, ожидающие событие с истёкшим таймаутом. */
+static void sched_wake_expired(uint32_t now)
+{
+    int slot;
+    for (slot = 0; slot < SCHED_MAX_TASKS; slot++) {
+        sched_task_t *t = &g_tasks[slot];
+        if (t->state != SCHED_STATE_BLOCKED || t->wait_deadline == 0u)
+            continue;
+        if ((int32_t)(now - t->wait_deadline) < 0)
+            continue;
+        sched_wake_slot_locked(slot);
+    }
+}
+
 static int sched_tick_on(int cpu, int hard)
 {
     sched_task_t *cur;
@@ -1095,6 +1146,7 @@ static int sched_tick_on(int cpu, int hard)
     if (!cur->wait_idle)
         cur->ticks++;
     sched_update_loadavg();
+    sched_wake_expired(g_ticks);
     sched_age_ready_tasks(cpu);
     if (g_cpu_count > 1 && (g_ticks % SCHED_BALANCE_INTERVAL) == 0)
         (void)sched_balance();
@@ -1157,6 +1209,20 @@ static int sched_yield_on(int cpu, uint64_t *regs, int hard)
     if (cur_idx < 0)
         return sched_idle_start(cpu, hard);
     cur = &g_tasks[cur_idx];
+    if (cur->state == SCHED_STATE_BLOCKED) {
+        if (hard && regs)
+            cur->esp = (uintptr_t)regs;
+        next = sched_ready_pop_highest(cpu);
+        if (next < 0) {
+            /* Нет готовых задач: возвращаемся, вызывающий повторит попытку
+             * (на BSP всегда есть фоновая задача ядра). */
+            cur->state = SCHED_STATE_RUNNING;
+            cur->quantum_left = SCHED_QUANTUM_TICKS;
+            return cur->id;
+        }
+        sched_commit_switch(cpu, next, 0, hard);
+        return g_tasks[next].id;
+    }
     if (cur->state == SCHED_STATE_RUNNING) {
         if (hard && regs)
             cur->esp = (uintptr_t)regs;
@@ -1241,6 +1307,120 @@ void sched_yield(void)
      * at IF=0 the PIT never fires and lower-priority READY tasks starve. */
     __asm__ volatile("sti\n\tint $0x81" ::: "memory");
 #endif
+}
+
+/* L1.5: общее событийное блокирующее ожидание. Под прерываниями
+ * проверяем готовность объекта (без потери пробуждения), затем переводим
+ * задачу в SCHED_STATE_BLOCKED. Возврат после пробуждения/таймаута;
+ * вызывающий повторно проверяет условие. */
+int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
+                     uint32_t timeout_ticks)
+{
+    uint32_t flags;
+    int slot;
+    int woken;
+
+    if (!g_initialized || (kinds == 0u && timeout_ticks == 0u))
+        return 0;
+    flags = irq_save();
+    slot = g_cpus[0].current;
+    if (slot < 0 || slot >= SCHED_MAX_TASKS) {
+        irq_restore(flags);
+        return 0;
+    }
+#ifndef SCHED_HOST_TEST
+    if ((kinds & SCHED_WAIT_MAIL) && ipc_mail_has(id, aux)) {
+        irq_restore(flags);
+        return 1;
+    }
+    if ((kinds & SCHED_WAIT_FENCE) &&
+        drm_fence_is_signaled((uint32_t)id, aux)) {
+        irq_restore(flags);
+        return 1;
+    }
+    if ((kinds & SCHED_WAIT_PROC) && proc_wait_ready(id, (int)aux) > 0) {
+        irq_restore(flags);
+        return 1;
+    }
+    if ((kinds & SCHED_WAIT_THREAD) && thread_join_ready(id)) {
+        irq_restore(flags);
+        return 1;
+    }
+#endif
+    g_tasks[slot].wait_kind = kinds;
+    g_tasks[slot].wait_pid = (uint32_t)id;
+    g_tasks[slot].wait_type = aux;
+    g_tasks[slot].wait_deadline = timeout_ticks ?
+        (uint32_t)(g_ticks + timeout_ticks) : 0u;
+    g_tasks[slot].state = SCHED_STATE_BLOCKED;
+    /* Прерывания остаются выключенными до трапа: иначе тик может увидеть
+     * текущую задачу в BLOCKED и поставить её в READY до переключения. */
+#ifdef SCHED_HOST_TEST
+    sched_handle_yield_trap(0);
+#else
+    __asm__ volatile("int $0x81" ::: "memory");
+#endif
+    woken = g_tasks[slot].wait_kind == 0u;
+    g_tasks[slot].wait_kind = 0u;
+    g_tasks[slot].wait_pid = 0u;
+    g_tasks[slot].wait_type = 0u;
+    g_tasks[slot].wait_deadline = 0u;
+    irq_restore(flags);
+    return woken;
+}
+
+static int sched_wake_waiters(uint32_t kindbit, int id, int match_id,
+                              uint32_t type, int match_type)
+{
+    uint32_t flags;
+    int slot;
+    int woke = 0;
+
+    if (!g_initialized)
+        return 0;
+    flags = irq_save();
+    for (slot = 0; slot < SCHED_MAX_TASKS; slot++) {
+        sched_task_t *t = &g_tasks[slot];
+        if (t->state != SCHED_STATE_BLOCKED ||
+            !(t->wait_kind & kindbit))
+            continue;
+        if (match_id && t->wait_pid != (uint32_t)id)
+            continue;
+        if (match_type && type != 0u && t->wait_type != 0u &&
+            t->wait_type != type)
+            continue;
+        sched_wake_slot_locked(slot);
+        woke = 1;
+    }
+    if (woke)
+        sched_kick_current_locked();
+    irq_restore(flags);
+    return woke;
+}
+
+void sched_wake_mail(int pid, uint32_t type)
+{
+    (void)sched_wake_waiters(SCHED_WAIT_MAIL, pid, 1, type, 1);
+}
+
+void sched_wake_input(void)
+{
+    (void)sched_wake_waiters(SCHED_WAIT_INPUT, 0, 0, 0u, 0);
+}
+
+void sched_wake_fence(uint32_t id)
+{
+    (void)sched_wake_waiters(SCHED_WAIT_FENCE, (int)id, 1, 0u, 0);
+}
+
+void sched_wake_proc(int pid)
+{
+    (void)sched_wake_waiters(SCHED_WAIT_PROC, pid, 1, 0u, 0);
+}
+
+void sched_wake_thread(int tid)
+{
+    (void)sched_wake_waiters(SCHED_WAIT_THREAD, tid, 1, 0u, 0);
 }
 
 int sched_terminate_task(int task_id)
@@ -1492,6 +1672,7 @@ const char *sched_state_name(sched_state_t state)
     case SCHED_STATE_READY:      return "ready";
     case SCHED_STATE_RUNNING:    return "running";
     case SCHED_STATE_TERMINATED: return "terminated";
+    case SCHED_STATE_BLOCKED:    return "blocked";
     default:                     return "?";
     }
 }

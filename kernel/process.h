@@ -131,6 +131,9 @@ int proc_start(int pid, int priority);
  * 0 if matching live child exists but is not a zombie yet, -1 if no
  * matching child. */
 int proc_wait(int parent_pid, int target, int *status_out);
+/* Неразрушающая проверка: 1 — есть готовый зомби-потомок, 0 — есть
+ * живой подходящий потомок, -1 — подходящих потомков нет. */
+int proc_wait_ready(int parent_pid, int target);
 
 /* exit(): mark process ZOMBIE, store exit status, reparent its children
  * to init (pid 1). Returns 0 or -1 for unknown process. */

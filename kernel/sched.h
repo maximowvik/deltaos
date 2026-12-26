@@ -31,11 +31,19 @@
 #define SCHED_AGING_STEP      20
 #define SCHED_AGING_TICKS     8
 
+/* L1.5: виды событий, на которых может блокироваться задача. */
+#define SCHED_WAIT_MAIL       1u   /* почта IPC: wait_pid=pid, wait_type=type (0=любой) */
+#define SCHED_WAIT_INPUT      2u   /* ввод: любое новое событие */
+#define SCHED_WAIT_FENCE      4u   /* DRM fence: wait_pid=id, wait_type=generation */
+#define SCHED_WAIT_PROC       8u   /* завершение потомка: wait_pid=parent, wait_type=target */
+#define SCHED_WAIT_THREAD     16u  /* завершение потока: wait_pid=tid */
+
 typedef enum {
     SCHED_STATE_FREE = 0,
     SCHED_STATE_READY,
     SCHED_STATE_RUNNING,
-    SCHED_STATE_TERMINATED
+    SCHED_STATE_TERMINATED,
+    SCHED_STATE_BLOCKED
 } sched_state_t;
 
 /* Process Control Block (PCB) — описание задачи. */
@@ -56,6 +64,10 @@ typedef struct sched_task {
     uint32_t switches;              /* how often this task was scheduled */
     uint32_t ticks;                 /* timer ticks spent running */
     uint32_t wait_idle;             /* 1 = задача спит в SYS_SLEEP_IDLE */
+    uint32_t wait_kind;             /* L1.5: битовая маска SCHED_WAIT_* */
+    uint32_t wait_pid;              /* L1.5: идентификатор ожидаемого объекта */
+    uint32_t wait_type;             /* L1.5: тип/доп. параметр ожидания */
+    uint32_t wait_deadline;         /* L1.5: тик пробуждения по таймауту */
     int cpu;                        /* CPU index owning this task */
     uint32_t affinity_mask;         /* allowed CPU bitmask */
     int migrate_pending;            /* RUNNING task must move when preempted */
@@ -155,6 +167,19 @@ void sched_yield(void);
  * учитываются как простой CPU и не идут в процессорное время процесса. */
 void sched_set_waiting(int waiting);
 int sched_current_waiting(void);
+/* L1.5: общее событийное блокирующее ожидание. Задача переводится в
+ * SCHED_STATE_BLOCKED и снимается с выполнения до прихода события из kinds
+ * (SCHED_WAIT_MAIL/INPUT/FENCE/PROC/THREAD) или истечения timeout_ticks
+ * (0 = без таймаута). id/aux — параметры ожидания. Возвращает 1, если
+ * событие уже наступило/задача пробуждена, 0 — если переключиться было не
+ * на кого (вызывающий проверяет условие и повторяет). */
+int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
+                     uint32_t timeout_ticks);
+void sched_wake_mail(int pid, uint32_t type);
+void sched_wake_input(void);
+void sched_wake_fence(uint32_t id);
+void sched_wake_proc(int pid);
+void sched_wake_thread(int tid);
 /* Forcibly mark a non-current task TERMINATED and remove it from READY queues. */
 int sched_terminate_task(int task_id);
 

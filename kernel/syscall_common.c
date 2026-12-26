@@ -600,9 +600,8 @@ void sys_sleep_ms(uint32_t ms)
     }
 }
 
-/* Blocking sleep on the 1000 Hz kernel tick. While the task is marked
- * wait_idle its ticks are accounted as CPU idle and interrupts stay
- * enabled, so timer IRQ0 continues to advance uptime/loadavg. */
+/* L1.5: блокирующий сон на 1000 Гц тике через событийное ожидание
+ * таймаута планировщика (без hlt-опроса и wait_idle-петли). */
 void sys_sleep_idle_ms(uint32_t ms)
 {
     uint32_t start;
@@ -612,14 +611,11 @@ void sys_sleep_idle_ms(uint32_t ms)
         return;
     }
     start = timer_get_ticks();
-    sched_set_waiting(1);
     while ((uint32_t)(timer_get_ticks() - start) < ms) {
-#ifndef DELTA_HOST_TEST
-        __asm__ volatile("sti\n\thlt" ::: "memory");
-#endif
-        sched_yield();
+        uint32_t elapsed = (uint32_t)(timer_get_ticks() - start);
+        if (!sched_block_wait(0u, 0, 0u, ms - elapsed))
+            sched_yield();
     }
-    sched_set_waiting(0);
 }
 
 /* Days since 1970-01-01 (Howard Hinnant's civil-from-days inverse). */

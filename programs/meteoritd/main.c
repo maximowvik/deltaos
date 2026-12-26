@@ -36,6 +36,22 @@ static void wm_overlay_cleanup_slot(int idx);
 static void wm_sync_overlay_planes(void);
 
 static md_compositor_t g_comp;
+/* L1.1: кэш-поверхности (декорации/панель задач/меню) выделяются через
+ * штатный аллокатор пользовательского процесса. */
+static void *md_cache_alloc_cb(void *ctx, uint32_t bytes)
+{
+    (void)ctx;
+    return delta_alloc((unsigned)bytes);
+}
+static void md_cache_free_cb(void *ctx, void *ptr)
+{
+    (void)ctx;
+    if (ptr)
+        delta_free(ptr);
+}
+static const md_alloc_ops_t g_md_alloc_ops = {
+    md_cache_alloc_cb, md_cache_free_cb, 0
+};
 static delta_mem_manager_t g_dmem;
 static mbus_bus_t g_bus;
 static int g_drm_active;
@@ -758,6 +774,7 @@ static void md_comp_init(uint32_t width, uint32_t height, uint32_t pitch,
                          uint32_t format, void *fb)
 {
     md_init(&g_comp, width, height, pitch, format, fb);
+    md_set_allocator(&g_comp, &g_md_alloc_ops);
     md_set_generation(&g_comp, md_new_generation());
 }
 
@@ -1921,10 +1938,10 @@ static int md_run_scene(int with_drm, int verbose)
                 md_log("METEORITD SCENE: FAIL drm-open\n");
             return -1;
         }
-        md_init(&g_comp, w, h, pitch, format, g_fb_map);
+        md_comp_init(w, h, pitch, format, g_fb_map);
     } else {
         w = 640u; h = 480u; pitch = w * 4u; format = DELTA_FMT_XRGB8888_LE;
-        md_init(&g_comp, w, h, pitch, format, 0);
+        md_comp_init(w, h, pitch, format, 0);
     }
     {
         int scene = md_scene_init(w, h);
@@ -2023,7 +2040,7 @@ static int md_test_modeset(void)
     (void)delta_drm_lease_acquire("meteoritd", 0u);
     if (md_drm_open(&g_card_w, &g_card_h, &g_card_pitch, &g_card_format) != 0)
         return -1;
-    md_init(&g_comp, g_card_w, g_card_h, g_card_pitch, g_card_format,
+    md_comp_init(g_card_w, g_card_h, g_card_pitch, g_card_format,
             g_fb_map);
     if (md_scene_init(g_card_w, g_card_h) != 0) {
         md_drm_close();
@@ -2197,7 +2214,7 @@ static int md_run_mem_test(void)
         md_log("METEORITD MEM: FAIL drm-open\n");
         return -1;
     }
-    md_init(&g_comp, w, h, pitch, format, g_fb_map);
+    md_comp_init(w, h, pitch, format, g_fb_map);
     (void)dmem_manager_init_service(&g_dmem);
     if (dmem_os_create(&g_dmem, delta_getpid(), 240u, 160u, DMEM_FMT_RGB,
                        DMEM_DOMAIN_ALL, &obj) != DMEM_OK || !obj ||
@@ -3602,7 +3619,15 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             out[0] = fs->release_seq;
             st = MD_OK;
         } else {
+            uint32_t bi;
             st = MD_ERR_BUSY;
+            for (bi = 0u; bi < fs->buffer_count; bi++) {
+                if (fs->buffers[bi].release_fence_id == req->v[1]) {
+                    out[0] = fs->buffers[bi].commit_seq;
+                    st = MD_OK;
+                    break;
+                }
+            }
         }
         break;
     }
@@ -3678,7 +3703,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             uint32_t saved_gen = md_generation(&g_comp);
             g_fb_double = 1;
             if (md_drm_open(&aw, &ah, &ap, &af) == 0) {
-                md_init(&g_comp, aw, ah, ap, af, g_fb_map);
+                md_comp_init(aw, ah, ap, af, g_fb_map);
                 md_set_generation(&g_comp, saved_gen ? saved_gen :
                                    md_new_generation());
                 md_wm_load_theme();
@@ -4464,17 +4489,17 @@ int delta_main(unsigned drive)
 
         g_fb_double = 1;
         if (md_drm_open(&w, &h, &pitch, &format) == 0) {
-            md_init(&g_comp, w, h, pitch, format, g_fb_map);
+            md_comp_init(w, h, pitch, format, g_fb_map);
             md_wm_load_theme();
             md_wm_update_taskbar();
             md_log_ready(mode_name, g_lease_gen, 1u, w, h);
         } else {
             struct sys_drm_info info;
             if (delta_drm_info(0, &info) == 1 && info.width && info.height)
-                md_init(&g_comp, info.width, info.height, info.pitch,
+                md_comp_init(info.width, info.height, info.pitch,
                         md_fmt_from_drm(info.format), 0);
             else
-                md_init(&g_comp, 0, 0, 0, 0, 0);
+                md_comp_init(0, 0, 0, 0, 0);
             md_wm_load_theme();
             md_log_ready(mode_name, 0u, 0u, g_comp.width, g_comp.height);
         }
@@ -4522,7 +4547,7 @@ int delta_main(unsigned drive)
                 if (g_comp.width && g_comp.height)
                     md_set_output(&g_comp, aw, ah, ap, af, g_fb_map);
                 else {
-                    md_init(&g_comp, aw, ah, ap, af, g_fb_map);
+                    md_comp_init(aw, ah, ap, af, g_fb_map);
                     md_set_generation(&g_comp, saved_gen ? saved_gen :
                                        md_new_generation());
                     md_wm_load_theme();

@@ -195,6 +195,11 @@ static int test_buffers_backpressure_grab_cursor(void)
     CHECK(md_compose(&c) == 1, "compose with cursor");
     CHECK((g_fb[4 * 128 + 4] & 0xFFFFFFu) == 0xF2F2F2u,
           "cursor pixel drawn");
+    /* L1.2: фон под полностью непрозрачным окном не очищается (occlusion
+     * culling), поэтому проверяем pixels_cleared на открытом участке. */
+    md_damage_reset(&c);
+    md_damage_add(&c, (md_rect_t){100, 100, 8, 8});
+    CHECK(md_compose(&c) == 1, "compose desktop damage");
     /* 9.1.2: расширенные счётчики производительности. */
     CHECK(c.commits == 3u, "commit counter");
     CHECK(c.frames_dropped == 1u, "dropped frame counter");
@@ -1081,8 +1086,10 @@ static int test_perf_96_damage_proportional(void)
         CHECK(md_compose(&c) == 1, "perf96 full compose");
         CHECK(c.last_compose_area == 128u * 128u,
               "full damage area exact");
-        CHECK(c.pixels_cleared - cleared0 == 4u * partial_cleared,
-              "clear cost scales with damage area 4x");
+        /* L1.2: область непрозрачного окна 32x32 не очищается (occlusion). */
+        CHECK(c.pixels_cleared - cleared0 ==
+              4u * partial_cleared - 32u * 32u,
+              "clear cost scales with damage area minus opaque window");
         CHECK(c.pixels_copied - copied0 == 32u * 32u && copied_partial == 0u,
               "surface blit only where damaged");
     }

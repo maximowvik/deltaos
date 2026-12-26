@@ -5,6 +5,7 @@
 #include "exceptions.h"
 #include "sched.h"
 #include "meteorit_perf.h"
+#include "input.h"
 
 #define IRQ_COUNT 16
 
@@ -70,6 +71,9 @@ void irq0_handler(uint8_t irq)
      * провал — лог и остановка внутри проверки. До
      * exc_init_kernel_stack() проверка — no-op. */
     exc_stack_check_now();
+    /* L1.5: событийное пробуждение по вводу — опрашиваем устройства
+     * каждый тик и будим ожидающих через sched_wake_input() в in_push(). */
+    (void)input_poll_devices();
     meteorit_perf_poll(); /* неблокирующий дренаж буфера COM1 */
     pic_send_eoi(0);  // Acknowledge the interrupt
     /* Таймерная преемпция (TODO 1.4.1): уменьшает квант текущей задачи

@@ -720,7 +720,8 @@ void usrdrv_shutdown_all(void)
             break;
         if ((uint32_t)(timer_get_ticks() - start) >= 1500u)
             break;
-        sched_yield();
+        if (!sched_block_wait(0u, 0, 0u, 1u))
+            sched_yield();
     }
     /* Force-stop drivers that ignored the unload request. */
     for (i = 0; i < USRDRV_MAX; i++) {

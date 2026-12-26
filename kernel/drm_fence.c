@@ -94,7 +94,14 @@ int drm_fence_signal(uint32_t id, uint32_t generation)
     if (!f || f->generation != generation)
         return -1;
     f->signaled = 1u;
+    sched_wake_fence(f->id);
     return 0;
+}
+
+int drm_fence_is_signaled(uint32_t id, uint32_t generation)
+{
+    drm_fence_slot_t *f = fence_find(id);
+    return f && f->generation == generation && f->signaled ? 1 : 0;
 }
 
 int drm_fence_wait(uint32_t id, uint32_t generation, uint32_t timeout_ms)
@@ -108,12 +115,15 @@ int drm_fence_wait(uint32_t id, uint32_t generation, uint32_t timeout_ms)
         return 0;
     start = timer_get_ticks();
     while (!f->signaled) {
-        if (timeout_ms != 0u &&
-            (uint32_t)(timer_get_ticks() - start) >= timeout_ms) {
+        uint32_t elapsed = (uint32_t)(timer_get_ticks() - start);
+        uint32_t remain = timeout_ms ? timeout_ms - elapsed : 0u;
+        if (timeout_ms != 0u && elapsed >= timeout_ms) {
             drm_lease_trace("fence_timeout", f->owner_pid, (int)f->id);
             return -1;
         }
-        sched_yield();
+        if (!sched_block_wait(SCHED_WAIT_FENCE, (int)f->id, generation,
+                              remain))
+            sched_yield();
         if (f->generation != generation)
             return -1;
     }

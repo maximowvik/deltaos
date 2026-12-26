@@ -224,40 +224,23 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         uint32_t start = timer_get_ticks();
         int found = 0;
 
-        if (ipc_mail_has(pid, type) ||
-            (g_input_watch_pid == pid && input_has_pending())) {
-            found = 1;
-        } else {
-            sched_set_waiting(1);
-            for (;;) {
-                if (ipc_mail_has(pid, type) ||
-                    (g_input_watch_pid == pid && input_has_pending())) {
-                    found = 1;
-                    break;
-                }
-                if (timeout != 0u &&
-                    (uint32_t)(timer_get_ticks() - start) >= timeout)
-                    break;
-                /* 9.6.4: сначала кооперативно уступить CPU и повторить
-                 * проверку почты — во время RPC-обмена отправитель уже
-                 * готов и ответ приходит без ожидания тика. Раньше hlt
-                 * стоял до sched_yield, поэтому каждая ожидающая задача
-                 * впереди адресата тратила полный тик (1 мс). hlt —
-                 * только когда других готовых задач нет. */
-                sched_yield();
-                if (ipc_mail_has(pid, type) ||
-                    (g_input_watch_pid == pid && input_has_pending())) {
-                    found = 1;
-                    break;
-                }
-                if (timeout != 0u &&
-                    (uint32_t)(timer_get_ticks() - start) >= timeout)
-                    break;
-#ifndef DELTA_HOST_TEST
-                __asm__ volatile("sti\n\thlt" ::: "memory");
-#endif
+        for (;;) {
+            int watching = (g_input_watch_pid == pid);
+            uint32_t elapsed;
+            uint32_t kinds = SCHED_WAIT_MAIL;
+            if (ipc_mail_has(pid, type) ||
+                (watching && input_has_pending())) {
+                found = 1;
+                break;
             }
-            sched_set_waiting(0);
+            elapsed = (uint32_t)(timer_get_ticks() - start);
+            if (timeout != 0u && elapsed >= timeout)
+                break;
+            if (watching)
+                kinds |= SCHED_WAIT_INPUT;
+            if (!sched_block_wait(kinds, pid, type,
+                                  timeout ? timeout - elapsed : 0u))
+                sched_yield();
         }
         ret = found ? 1u : 0u;
         break;

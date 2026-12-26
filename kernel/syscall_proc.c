@@ -147,7 +147,9 @@ int syscall_proc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
                 ret = (uint32_t)-1;
                 break;
             }
-            sched_yield();
+            if (!sched_block_wait(SCHED_WAIT_PROC, pid, (uint32_t)target,
+                                  0u))
+                sched_yield();
         }
         break;
     }

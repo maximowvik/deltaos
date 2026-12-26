@@ -63,6 +63,8 @@ int kthread_create(const char *name, int (*entry)(void *), void *arg,
 void kthread_exit(int status) __attribute__((noreturn));
 int kthread_join(int tid, int *status_out);
 int kthread_self(void);
+/* 1, если поток уже завершился (zombie) и join может его забрать. */
+int thread_join_ready(int tid);
 
 /* Thread table / user-thread bookkeeping (used by process.c and syscalls). */
 thread_t *thread_find(int tid);

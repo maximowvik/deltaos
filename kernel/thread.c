@@ -9,7 +9,10 @@
 #else
 #include "heap.h"
 #include "sched.h"
-#define THREAD_YIELD() sched_yield()
+#define THREAD_YIELD() do { \
+    if (!sched_block_wait(0u, 0, 0u, 1u)) \
+        sched_yield(); \
+} while (0)
 #endif
 
 #ifndef THREAD_HOST_TEST
@@ -224,6 +227,9 @@ void thread_mark_zombie(int tid, int status)
         return;
     t->exit_code = status;
     t->state = THREAD_STATE_ZOMBIE;
+#ifndef THREAD_HOST_TEST
+    sched_wake_thread(tid);
+#endif
 }
 
 void thread_mark_current_exit(int status)
@@ -232,7 +238,16 @@ void thread_mark_current_exit(int status)
     if (t) {
         t->exit_code = status;
         t->state = THREAD_STATE_ZOMBIE;
+#ifndef THREAD_HOST_TEST
+        sched_wake_thread(t->tid);
+#endif
     }
+}
+
+int thread_join_ready(int tid)
+{
+    thread_t *t = thread_find(tid);
+    return t && t->state == THREAD_STATE_ZOMBIE ? 1 : 0;
 }
 
 void thread_free(int tid)
@@ -389,7 +404,8 @@ static int thread_join_common(int tid, int *status_out, int owner_pid,
 #ifdef THREAD_HOST_TEST
         return -1;
 #else
-        sched_yield();
+        if (!sched_block_wait(SCHED_WAIT_THREAD, tid, 0u, 0u))
+            sched_yield();
 #endif
     }
 }

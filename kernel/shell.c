@@ -764,11 +764,14 @@ static int shell_driver_alias_call(int pid, const char *args)
                 }
             }
         } else {
-            if ((uint32_t)(timer_get_ticks() - start) >= 3000u) {
+            uint32_t elapsed = (uint32_t)(timer_get_ticks() - start);
+            if (elapsed >= 3000u) {
                 out("alias: delta-driver timeout\n", VGA_LIGHTRED);
                 return -1;
             }
-            sched_yield();
+            if (!sched_block_wait(SCHED_WAIT_MAIL, proc_current_pid(),
+                                  DRV_IPC_RESP_TYPE, 3000u - elapsed))
+                sched_yield();
         }
     }
     return status == 0 ? 0 : -1;

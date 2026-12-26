@@ -138,7 +138,6 @@ static int drm_call_once(uint32_t op, const uint32_t args[DRM_RPC_MAX_ARGS],
     if (ipc_mail_send(ui.pid, DRM_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
         return -1;
 
-    sched_set_waiting(1);
     start = timer_get_ticks();
     while (!saw_total || got < total) {
         for (i = 0; i < DRM_RPC_MAX_MSGS; i++) {
@@ -173,20 +172,22 @@ static int drm_call_once(uint32_t op, const uint32_t args[DRM_RPC_MAX_ARGS],
         }
         if (saw_total && got >= total)
             break;
-        if ((uint32_t)(timer_get_ticks() - start) >= DRM_RPC_TIMEOUT_TICKS) {
-            sched_set_waiting(0);
-            return -1;
+        {
+            uint32_t now = timer_get_ticks();
+            uint32_t elapsed = (uint32_t)(now - start);
+            if (elapsed >= DRM_RPC_TIMEOUT_TICKS)
+                return -1;
+            /* L1.5: полностью событийное ожидание — блокируем задачу до
+             * прихода ответа в почту (пробуждение в ipc_mail_send_ex) или
+             * таймаута. Без sched_yield()-цикла и без hlt-опроса. */
+            if (!ipc_mail_has(proc_current_pid(), DRM_RPC_RESP_TYPE)) {
+                if (!sched_block_wait(SCHED_WAIT_MAIL, proc_current_pid(),
+                                      DRM_RPC_RESP_TYPE,
+                                      DRM_RPC_TIMEOUT_TICKS - elapsed))
+                    sched_yield(); /* некого было перепланировать */
+            }
         }
-        /* L0.6: сначала даём драйверу выполниться, затем ждём прерывание
-         * (таймер/IPC) в hlt, не вращаясь в sched_yield()-спине. */
-        sched_yield();
-        if (ipc_mail_has(proc_current_pid(), DRM_RPC_RESP_TYPE))
-            continue;
-#ifndef DELTA_HOST_TEST
-        __asm__ volatile("sti\n\thlt" ::: "memory");
-#endif
     }
-    sched_set_waiting(0);
     if (status_out)
         *status_out = status;
     if (len_out)

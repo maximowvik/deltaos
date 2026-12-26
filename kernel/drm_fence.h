@@ -13,6 +13,7 @@
 void drm_fence_init(void);
 uint32_t drm_fence_create(int pid, uint32_t generation);
 int drm_fence_signal(uint32_t id, uint32_t generation);
+int drm_fence_is_signaled(uint32_t id, uint32_t generation);
 int drm_fence_wait(uint32_t id, uint32_t generation, uint32_t timeout_ms);
 int drm_fence_info(uint32_t id, struct sys_drm_fence_info *out);
 void drm_fence_release_pid(int pid);

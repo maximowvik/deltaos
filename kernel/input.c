@@ -7,6 +7,7 @@
 #include "drivers/input/keyboard/keyboard.h"
 #include "drivers/input/keyboard/ps2.h"
 #include "drivers/input/mouse/mouse.h"
+#include "sched.h"
 #include "timer.h"
 
 typedef struct input_device {
@@ -100,6 +101,7 @@ static void in_push(input_device_t *d, uint32_t type, uint32_t code,
     e->value = value;
     d->tail = (d->tail + 1u) % INPUT_QUEUE_SIZE;
     d->count++;
+    sched_wake_input();
 }
 
 static void in_register_static(unsigned index, const char *name,
@@ -356,9 +358,10 @@ int input_device_info(unsigned index, struct sys_input_dev_info *out)
     return 1;
 }
 
-int input_has_pending(void)
+int input_poll_devices(void)
 {
     unsigned i;
+    int any = 0;
 
     if (!g_input_ready)
         return 0;
@@ -371,9 +374,14 @@ int input_has_pending(void)
         else if (d->source == 2u)
             in_poll_pointer(d);
         if (d->count > 0u)
-            return 1;
+            any = 1;
     }
-    return 0;
+    return any;
+}
+
+int input_has_pending(void)
+{
+    return input_poll_devices();
 }
 
 int input_read(unsigned index, struct sys_input_event *buf, unsigned max_events)

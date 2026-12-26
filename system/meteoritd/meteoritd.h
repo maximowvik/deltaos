@@ -91,6 +91,26 @@ typedef struct md_rect {
     uint32_t h;
 } md_rect_t;
 
+/* L1.2: region — pixman-подобный набор y-полос (bands) с отсортированными
+ * непересекающимися x-интервалами. `rects/count` — уплощённый вид полос
+ * (каждый прямоугольник несёт y/h своей полосы) для итерации и API.
+ * При переполнении регион деградирует до bounding box (супермножество:
+ * лишняя перерисовка безопасна). */
+#define MD_REGION_MAX 64u
+#define MD_REGION_MAX_BANDS 32u
+typedef struct md_region_band {
+    int32_t y;
+    uint32_t h;
+    uint16_t first;     /* индекс первого x-интервала в rects[] */
+    uint16_t count;     /* число x-интервалов в полосе */
+} md_region_band_t;
+typedef struct md_region {
+    md_rect_t rects[MD_REGION_MAX];
+    uint32_t count;
+    md_region_band_t bands[MD_REGION_MAX_BANDS];
+    uint32_t band_count;
+} md_region_t;
+
 typedef struct md_buffer {
     void *pixels;
     uint32_t width;
@@ -145,8 +165,14 @@ typedef struct md_surface {
     uint32_t pending_seq[MD_MAX_PENDING];
     uint32_t pending_count;
 
-    md_rect_t pending_damage[MD_MAX_PENDING][MD_MAX_DAMAGE];
-    uint32_t pending_damage_count[MD_MAX_PENDING];
+    md_region_t pending_damage[MD_MAX_PENDING];
+
+    /* L1.1: retained-поверхность декораций окна (рамка/заголовок/кнопки).
+     * Перерисовывается только при смене заголовка/фокуса/темы/геометрии. */
+    void *deco_pixels;
+    uint32_t deco_w, deco_h, deco_pitch, deco_format;
+    uint64_t deco_stamp;
+    int deco_valid;
 } md_surface_t;
 
 #define MD_BUTTON_MIN   1u
@@ -300,6 +326,12 @@ typedef struct md_theme {
 #define MD_TASKBAR_START  1
 #define MD_TASKBAR_WINDOW 2
 
+typedef struct md_alloc_ops {
+    void *(*alloc)(void *ctx, uint32_t bytes);
+    void (*free)(void *ctx, void *ptr);
+    void *ctx;
+} md_alloc_ops_t;
+
 typedef struct md_compositor {
     uint32_t width;
     uint32_t height;
@@ -334,8 +366,7 @@ typedef struct md_compositor {
     uint32_t font_px;
     md_icon_ops_t icon_ops;
     void *icon_ctx;
-    md_rect_t damage[MD_MAX_DAMAGE];
-    uint32_t damage_count;
+    md_region_t damage_region;
     int damage_full;
     uint32_t damage_serial;
 
@@ -399,12 +430,27 @@ typedef struct md_compositor {
      * любом обновлении позиции/формы/видимости. */
     int cursor_plane;
     uint32_t cursor_serial;
+
+    /* L1.1: retained-поверхности UI (кэш панели задач и меню Пуск). */
+    md_alloc_ops_t alloc_ops;
+    void *taskbar_pixels;
+    uint32_t taskbar_w, taskbar_h, taskbar_pitch, taskbar_format;
+    uint64_t taskbar_stamp;
+    int taskbar_valid;
+    void *menu_pixels;
+    uint32_t menu_w, menu_h, menu_pitch, menu_format;
+    uint64_t menu_stamp;
+    int menu_valid;
+    int32_t draw_off_x, draw_off_y;       /* сдвиг начала координат кэша */
+    uint32_t draw_bounds_w, draw_bounds_h; /* 0 — ширина/высота экрана */
 } md_compositor_t;
 
 void md_zero(void *dst, uint32_t n);
 void md_init(md_compositor_t *c, uint32_t width, uint32_t height,
              uint32_t pitch, uint32_t format, void *fb);
 void md_set_background(md_compositor_t *c, uint32_t color);
+/* L1.1: внешний аллокатор для кэш-поверхностей (WM задаёт delta_alloc). */
+void md_set_allocator(md_compositor_t *c, const md_alloc_ops_t *ops);
 void md_theme_init(md_theme_t *t);
 void md_set_theme(md_compositor_t *c, const md_theme_t *t);
 void md_set_shell_ui(md_compositor_t *c, int enabled);
@@ -515,6 +561,17 @@ uint32_t md_damage_count(const md_compositor_t *c);
 int md_damage_full(const md_compositor_t *c);
 int md_damage_get(const md_compositor_t *c, uint32_t index, md_rect_t *out);
 int md_damage_union(md_compositor_t *c);
+
+/* --- Regions (L1.2) ---------------------------------------------------- */
+void md_region_reset(md_region_t *reg);
+void md_region_add_rect(md_region_t *reg, md_rect_t rect);
+void md_region_subtract_rect(md_region_t *reg, md_rect_t rect);
+void md_region_intersect_rect(md_region_t *reg, md_rect_t clip);
+void md_region_translate(md_region_t *reg, int32_t dx, int32_t dy);
+uint32_t md_region_count(const md_region_t *reg);
+int md_region_get(const md_region_t *reg, uint32_t index, md_rect_t *out);
+uint32_t md_region_area(const md_region_t *reg);
+int md_region_empty(const md_region_t *reg);
 
 /* --- Курсор ------------------------------------------------------------ */
 
