@@ -8,5 +8,5 @@
   "deps": [
     "drm-kms"
   ],
-  "description": "Virtio GPU 2D: virtqueue, scanout/flush, cursor"
+  "description": "Virtio GPU 2D + optional virgl 3D command stream"
 }

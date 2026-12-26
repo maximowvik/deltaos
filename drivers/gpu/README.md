@@ -36,8 +36,10 @@
   `Documents/os/4.5-meteorit-lock.md`.
 - `drivers/gpu/virtio-gpu/` — драйвер VirtIO GPU (`1AF4:1050`),
   общий контракт `drm_kms`, безопасный пропуск при отсутствии устройства;
-  `fill/copy/blit_locked`, `cursor_set` (`UPDATE_CURSOR`) и честный
-  software fallback. Документация: `Documents/os/4.5-meteorit-gpu.md`.
+  `fill/copy/blit_locked`, `cursor_set` (`UPDATE_CURSOR`), опциональное
+  согласование `VIRTIO_GPU_F_VIRGL` (capset, контекст virgl, raw
+  `submit_3d` command stream, `ACCEL3D` только при готовом контексте) и
+  честный 2D software fallback. Документация: `Documents/os/4.5-meteorit-gpu.md`.
 
 Общий контракт драйверов — `drivers/gpu/gpu_driver.h` (ABI 1,
 `gpu_driver_desc_t`, caps modeset/page_flip/map_fb/lease/fence/hotplug/MMIO/

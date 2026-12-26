@@ -293,9 +293,9 @@ static void glcube_present_and_wait(MeteoritWindow *win, unsigned frame)
 
 int delta_main(unsigned drive)
 {
-    char args[64];
+    char args[128];
     unsigned frames, win_w = 0, win_h = 0;
-    int fullscreen;
+    int fullscreen, virgl_scanout;
     MeteoritDisplay *dpy = 0;
     MeteoritDisplayInfo di;
     MeteoritWindowDesc wd;
@@ -310,6 +310,9 @@ int delta_main(unsigned drive)
     if (frames > 240) frames = 240;
     parse_size_arg(args, "--size", &win_w, &win_h);
     fullscreen = arg_has(args, "--fullscreen");
+    virgl_scanout = arg_has(args, "--virgl-scanout");
+    if (virgl_scanout)
+        gsay("GLCUBE: virgl-scanout enabled\n");
 
     if (meteorit_init(&dpy) != 0 || !dpy ||
         meteorit_get_display_info(dpy, &di) != 0 ||
@@ -414,6 +417,8 @@ int delta_main(unsigned drive)
             cube_scene(ctx, OW, OH,
                        (float)f * 360.0f / (float)(frames ? frames : 1));
             glFinish();
+            if (virgl_scanout)
+                (void)dglVirglPresent(ctx);
             if (glcube_present_damage(win, f + 1u) == 1) {
                 inflight++;
                 /* 9.6.3: frame pacing — не более 2 кадров в полёте:
@@ -480,6 +485,8 @@ int delta_main(unsigned drive)
             glcube_sync_surface(win, ctx, &ds);
             cube_scene(ctx, OW, OH, angle);
             glFinish();
+            if (virgl_scanout)
+                (void)dglVirglPresent(ctx);
             frame_no++;
             glcube_present_and_wait(win, frame_no);
             total_frames++;

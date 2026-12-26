@@ -524,12 +524,26 @@ static void sched_request_switch(const sched_task_t *next)
     sched_switch_space = sched_task_vm_space(next);
 }
 
+/* L1.5: длительность кванта зависит от эффективного приоритета задачи. */
+static uint32_t sched_quantum_for(const sched_task_t *t)
+{
+    if (!t)
+        return SCHED_QUANTUM_TICKS;
+    if (t->priority == SCHED_QUANTUM_HIGH_PRIO)
+        return SCHED_QUANTUM_HIGH_TICKS;
+    if (t->priority == SCHED_QUANTUM_MID_PRIO)
+        return SCHED_QUANTUM_MID_TICKS;
+    if (t->priority >= SCHED_QUANTUM_LOW_PRIO)
+        return SCHED_QUANTUM_LOW_TICKS;
+    return SCHED_QUANTUM_TICKS;
+}
+
 static void sched_commit_switch(int cpu, int next_idx, int preempt, int hard)
 {
     sched_task_t *next = &g_tasks[next_idx];
 
     next->state = SCHED_STATE_RUNNING;
-    next->quantum_left = SCHED_QUANTUM_TICKS;
+    next->quantum_left = sched_quantum_for(next);
     next->wait_ticks = 0;
     next->switches++;
     g_cpus[cpu].current = next_idx;
@@ -562,7 +576,7 @@ static int sched_idle_start(int cpu, int hard)
         return 0;
     t = &g_tasks[next];
     t->state = SCHED_STATE_RUNNING;
-    t->quantum_left = SCHED_QUANTUM_TICKS;
+    t->quantum_left = sched_quantum_for(t);
     t->wait_ticks = 0;
     t->switches++;
     g_cpus[cpu].current = next;
@@ -642,7 +656,7 @@ void sched_init(void)
     g_tasks[0].state = SCHED_STATE_RUNNING;
     g_tasks[0].base_priority = SCHED_PRIO_DEFAULT;
     g_tasks[0].priority = SCHED_PRIO_DEFAULT;
-    g_tasks[0].quantum_left = SCHED_QUANTUM_TICKS;
+    g_tasks[0].quantum_left = sched_quantum_for(&g_tasks[0]);
     g_tasks[0].cpu = 0;
     g_tasks[0].affinity_mask = 1u;
 #ifndef SCHED_HOST_TEST
@@ -902,7 +916,7 @@ int sched_set_priority(int task_id, int priority)
         sched_ready_push(slot);
     if (t->state == SCHED_STATE_RUNNING && sched_cpu_valid(t->cpu) &&
         g_cpus[t->cpu].current == slot)
-        t->quantum_left = SCHED_QUANTUM_TICKS;
+        t->quantum_left = sched_quantum_for(t);
     irq_restore(flags);
     return 0;
 }
@@ -1157,7 +1171,7 @@ static int sched_tick_on(int cpu, int hard)
         return cur->id;
 
     if (g_cpus[cpu].ready_count == 0) {
-        cur->quantum_left = SCHED_QUANTUM_TICKS;
+        cur->quantum_left = sched_quantum_for(cur);
         return cur->id;
     }
 
@@ -1174,12 +1188,12 @@ static int sched_tick_on(int cpu, int hard)
             return 0;
         }
         cur->state = SCHED_STATE_RUNNING;
-        cur->quantum_left = SCHED_QUANTUM_TICKS;
+        cur->quantum_left = sched_quantum_for(cur);
         return cur->id;
     }
     if (next == cur_idx) {
         cur->state = SCHED_STATE_RUNNING;
-        cur->quantum_left = SCHED_QUANTUM_TICKS;
+        cur->quantum_left = sched_quantum_for(cur);
         cur->wait_ticks = 0;
         return cur->id;
     }
@@ -1217,7 +1231,7 @@ static int sched_yield_on(int cpu, uint64_t *regs, int hard)
             /* Нет готовых задач: возвращаемся, вызывающий повторит попытку
              * (на BSP всегда есть фоновая задача ядра). */
             cur->state = SCHED_STATE_RUNNING;
-            cur->quantum_left = SCHED_QUANTUM_TICKS;
+            cur->quantum_left = sched_quantum_for(cur);
             return cur->id;
         }
         sched_commit_switch(cpu, next, 0, hard);
@@ -1237,7 +1251,7 @@ static int sched_yield_on(int cpu, uint64_t *regs, int hard)
             return g_tasks[next].id;
         }
         cur->state = SCHED_STATE_RUNNING;
-        cur->quantum_left = SCHED_QUANTUM_TICKS;
+        cur->quantum_left = sched_quantum_for(cur);
         cur->wait_ticks = 0;
         return cur->id;
     }
@@ -1249,10 +1263,10 @@ static int sched_yield_on(int cpu, uint64_t *regs, int hard)
                 g_cpus[cpu].current = -1;
                 return 0;
             }
-            cur->state = SCHED_STATE_RUNNING;
-            cur->quantum_left = SCHED_QUANTUM_TICKS;
-            cur->wait_ticks = 0;
-            return cur->id;
+    cur->state = SCHED_STATE_RUNNING;
+    cur->quantum_left = sched_quantum_for(cur);
+    cur->wait_ticks = 0;
+    return cur->id;
         }
         g_cpus[cpu].current = -1;
         return 0;

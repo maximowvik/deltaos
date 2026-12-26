@@ -19,6 +19,14 @@
 #define SCHED_MAX_CPUS        8
 #define SCHED_STACK_SIZE      16384u
 #define SCHED_QUANTUM_TICKS   2u
+/* L1.5: квант зависит от приоритета: композитор и GPU-драйверы получают
+ * больше времени до вытеснения, фоновые анимации — меньше. */
+#define SCHED_QUANTUM_HIGH_TICKS 4u
+#define SCHED_QUANTUM_MID_TICKS  3u
+#define SCHED_QUANTUM_LOW_TICKS  1u
+#define SCHED_QUANTUM_HIGH_PRIO  (SCHED_PRIO_DEFAULT - 20)
+#define SCHED_QUANTUM_MID_PRIO   (SCHED_PRIO_DEFAULT - 10)
+#define SCHED_QUANTUM_LOW_PRIO   (SCHED_PRIO_DEFAULT + 10)
 #define SCHED_YIELD_VECTOR    0x81u
 #define SCHED_BALANCE_INTERVAL 16u
 

@@ -460,6 +460,7 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_FIND_PROCESS:
     case SYS_DELTA_IPC_SEND:
     case SYS_DELTA_IPC_RECV:
+    case SYS_DELTA_IPC_RECV_FROM:
     case SYS_DELTA_IPC_WAIT:
     case SYS_DRV_PCI_FIND:
     case SYS_DRV_PCI_FIND_CLASS:

@@ -1,17 +1,20 @@
 /* virtio-gpu — драйвер VirtIO GPU (PCI 1AF4:1050), этап 9.5.3.
  *
  * Реализован 2D-бэкенд через legacy virtio-pci control queue:
- * feature negotiation (VIRGL не запрашиваем), RESOURCE_CREATE_2D/
- * ATTACH_BACKING/TRANSFER_TO_HOST_2D/SET_SCANOUT/RESOURCE_FLUSH,
- * cursor plane (UPDATE_CURSOR). При отсутствии legacy I/O BAR или
- * устройства драйвер честно сообщает caps=0 и не притворяется
- * ускорителем; программный fallback остаётся за композитором. */
+ * RESOURCE_CREATE_2D/ATTACH_BACKING/TRANSFER_TO_HOST_2D/SET_SCANOUT/
+ * RESOURCE_FLUSH, cursor plane (UPDATE_CURSOR). Если хост предлагает
+ * VIRTIO_GPU_F_VIRGL, драйвер согласует 3D, запрашивает capset virgl,
+ * создаёт контекст и разрешает raw virgl command stream через submit_3d
+ * (GPU_DRIVER_CAP_ACCEL3D только после успешного создания контекста).
+ * При отсутствии legacy I/O BAR, VIRGL или maste контекста драйвер
+ * остаётся 2D-fallback и не притворяется ускорителем. */
 
 #include "driver_entry.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
 #include "gpu/gpu_driver.h"
 #include "gpu/gpu_plane.h"
+#include "kernel/gpu3d_rpc.h"
 #include <string.h>
 
 #define VIRTIO_GPU_VENDOR       0x1AF4u
@@ -31,27 +34,77 @@
 #define VIO_STATUS_DRIVER       2u
 #define VIO_STATUS_DRIVER_OK    4u
 #define VIO_STATUS_FAILED       128u
+#define VIO_FEATURES_OK         8u
+
+/* Modern virtio-pci (VIRTIO_F_VERSION_1) capability layout. */
+#define VG_PCI_CAP_VNDR         0x09u
+#define VG_PCI_CAP_COMMON_CFG   1u
+#define VG_PCI_CAP_NOTIFY_CFG   2u
+#define VG_PCI_CAP_DEVICE_CFG   4u
+#define VG_PCI_CAP_CFG_TYPE     3u
+#define VG_PCI_CAP_BAR          4u
+#define VG_PCI_CAP_OFFSET       8u
+#define VG_PCI_CAP_LENGTH       12u
+#define VG_PCI_CAP_NOTIFY_MULT  16u
+#define VG_COMMON_DFSELECT      0u
+#define VG_COMMON_DF            4u
+#define VG_COMMON_GFSELECT      8u
+#define VG_COMMON_GF            12u
+#define VG_COMMON_NUMQ          18u
+#define VG_COMMON_STATUS        20u
+#define VG_COMMON_Q_SELECT      22u
+#define VG_COMMON_Q_SIZE        24u
+#define VG_COMMON_Q_ENABLE      28u
+#define VG_COMMON_Q_NOFF        30u
+#define VG_COMMON_Q_DESCLO      32u
+#define VG_COMMON_Q_DESCHI      36u
+#define VG_COMMON_Q_AVAILLO     40u
+#define VG_COMMON_Q_AVAILHI     44u
+#define VG_COMMON_Q_USEDLO      48u
+#define VG_COMMON_Q_USEDHI      52u
+#define VG_FEAT_VERSION_1_HI    0x00000001u
 
 #define VG_CMD_GET_DISPLAY_INFO       0x0100u
 #define VG_CMD_RESOURCE_CREATE_2D     0x0101u
 #define VG_CMD_RESOURCE_UNREF         0x0102u
 #define VG_CMD_SET_SCANOUT            0x0103u
-#define VG_CMD_TRANSFER_TO_HOST_2D    0x0104u
-#define VG_CMD_RESOURCE_FLUSH         0x0105u
+#define VG_CMD_RESOURCE_FLUSH         0x0104u
+#define VG_CMD_TRANSFER_TO_HOST_2D    0x0105u
 #define VG_CMD_RESOURCE_ATTACH_BACKING 0x0106u
+#define VG_CMD_GET_CAPSET_INFO        0x0108u
+#define VG_CMD_GET_CAPSET             0x0109u
 #define VG_CMD_UPDATE_CURSOR          0x0300u
+#define VG_CMD_CTX_CREATE             0x0200u
+#define VG_CMD_CTX_DESTROY            0x0201u
+#define VG_CMD_CTX_ATTACH_RESOURCE    0x0202u
+#define VG_CMD_CTX_DETACH_RESOURCE    0x0203u
+#define VG_CMD_RESOURCE_CREATE_3D     0x0204u
+#define VG_CMD_TRANSFER_TO_HOST_3D    0x0205u
+#define VG_CMD_TRANSFER_FROM_HOST_3D  0x0206u
+#define VG_CMD_SUBMIT_3D              0x0207u
 #define VG_RESP_OK_NODATA             0x1100u
 #define VG_RESP_OK_DISPLAY_INFO       0x1101u
+#define VG_RESP_OK_CAPSET_INFO        0x1102u
+#define VG_RESP_OK_CAPSET             0x1103u
 #define VG_FMT_B8G8R8A8_UNORM         1u
+#define VG_FEAT_VIRGL                 0x0001u
+#define VG_FEAT_CONTEXT_INIT          0x0010u
+#define VG_CAPSET_VIRGL               1u
+#define VG_CAPSET_VIRGL2              2u
+#define VG_CTX_DEFAULT                1u
 
 #define VG_FB_MAX 4
 #define VG_REQ_OFF 0u
-#define VG_RESP_OFF 512u
+#define VG_REQ_MAX 8192u
+#define VG_RESP_OFF VG_REQ_MAX
 #define VG_RESP_MAX 512u
 #define VG_DMA_SIZE 16384u
+#define VG_3D_HEADER_SIZE 32u
+#define VG_3D_STREAM_MAX (VG_REQ_MAX - VG_3D_HEADER_SIZE)
 
 typedef struct vg_fb {
     int used;
+    int is_3d;
     uint32_t id;
     uint32_t res_id;
     uint32_t width;
@@ -81,6 +134,18 @@ static uint32_t g_display_w, g_display_h;
 static uint32_t g_cursor_res;
 static unsigned char *g_cursor_pixels;
 static uint32_t g_cursor_phys;
+static int g_modern;
+static volatile uint8_t *g_common_cfg;
+static volatile uint8_t *g_notify_cfg;
+static uint32_t g_notify_off_multiplier;
+static uint32_t g_queue_notify_off;
+static uint32_t g_host_features;
+static uint32_t g_guest_features;
+static int g_virgl;
+static int g_virgl_ctx_ready;
+static uint32_t g_virgl_capset_id;
+static uint32_t g_virgl_capset_version;
+static uint32_t g_virgl_capset_size;
 
 static uint32_t get32(const unsigned char *p, unsigned off)
 {
@@ -141,8 +206,9 @@ static int vg_submit(unsigned req_len, unsigned resp_len)
     unsigned char *avail = g_queue + g_avail_off;
     uint16_t slot;
 
-    if (!g_queue_ready || req_len == 0u || resp_len < 24u ||
-        resp_len > VG_RESP_MAX)
+    if (!g_queue_ready || req_len == 0u || req_len > VG_REQ_MAX ||
+        resp_len < 24u || resp_len > VG_RESP_MAX ||
+        VG_RESP_OFF + resp_len > VG_DMA_SIZE)
         return -1;
     put64(desc, 0u, (uint64_t)g_dma_phys + VG_REQ_OFF);
     put32(desc, 8u, req_len);
@@ -158,19 +224,30 @@ static int vg_submit(unsigned req_len, unsigned resp_len)
     g_avail_idx++;
     *(volatile uint16_t *)(avail + 2u) = (uint16_t)g_avail_idx;
     vg_barrier();
-    if (g_io_base) {
+    if (g_modern && g_notify_cfg) {
+        /* Modern notify: запись 16-битного queue_index по адресу
+         * notify_base + queue_notify_off * multiplier. */
+        uint32_t mult = g_notify_off_multiplier ?
+                        g_notify_off_multiplier : 1u;
+        volatile uint16_t *notify = (volatile uint16_t *)
+            (g_notify_cfg + (uint64_t)g_queue_notify_off * (uint64_t)mult);
+        *notify = 0u;
+        vg_barrier();
+    } else if (g_io_base) {
         (void)delta_drv_io_write(g_io_base + VIO_REG_QUEUE_NOTIFY, 2u, 0u);
     }
     return vg_wait_used(1000u);
 }
 
-static int vg_cmd(uint32_t type, unsigned req_len, unsigned resp_len,
-                  uint32_t expect_resp)
+static int vg_cmd_ctx(uint32_t type, uint32_t ctx_id, unsigned req_len,
+                      unsigned resp_len, uint32_t expect_resp)
 {
     unsigned char *req = g_dma + VG_REQ_OFF;
     unsigned char *resp = g_dma + VG_RESP_OFF;
     uint32_t got;
     vg_hdr(req, type);
+    if (ctx_id)
+        put32(req, 16u, ctx_id);
     memset(resp, 0, VG_RESP_MAX);
     if (vg_submit(req_len, resp_len) != 0)
         return -1;
@@ -178,6 +255,74 @@ static int vg_cmd(uint32_t type, unsigned req_len, unsigned resp_len,
     if (got != expect_resp)
         return -1;
     return 0;
+}
+
+static int vg_cmd(uint32_t type, unsigned req_len, unsigned resp_len,
+                  uint32_t expect_resp)
+{
+    return vg_cmd_ctx(type, 0u, req_len, resp_len, expect_resp);
+}
+
+/* L2.1: запрос capset у хоста. Нас интересуют VIRGL/VIRGL2; выбираем
+ * VIRGL2, если доступен оба варианта. */
+static int vg_query_capset(void)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    unsigned index;
+
+    for (index = 0u; index < 16u; index++) {
+        uint32_t id, version, size;
+        memset(req, 0, 32u);
+        put32(req, 24u, index); /* capset_index */
+        if (vg_cmd(VG_CMD_GET_CAPSET_INFO, 32u, 40u,
+                   VG_RESP_OK_CAPSET_INFO) != 0)
+            break;
+        id = get32(g_dma + VG_RESP_OFF, 24u);
+        version = get32(g_dma + VG_RESP_OFF, 28u);
+        size = get32(g_dma + VG_RESP_OFF, 32u);
+        if (id != VG_CAPSET_VIRGL && id != VG_CAPSET_VIRGL2)
+            continue;
+        if (g_virgl_capset_id == VG_CAPSET_VIRGL2 &&
+            id == VG_CAPSET_VIRGL)
+            continue;
+        g_virgl_capset_id = id;
+        g_virgl_capset_version = version;
+        g_virgl_capset_size = size;
+    }
+    return g_virgl_capset_id ? 0 : -1;
+}
+
+/* L2.1: создать контекст virgl. Для устройств без CONTEXT_INIT (старый
+ * virtio-gpu legacy) context_init оставляем нулевым; если современный хост
+ * отверг capset id, пробуем совместимый вариант без context_init. */
+static int vg_create_virgl_context(void)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    const char name[] = "deltaos";
+    const uint32_t nlen = (uint32_t)(sizeof(name) - 1u);
+    uint32_t context_init = 0u;
+    unsigned attempt;
+
+    if (!g_queue_ready || !g_virgl || !g_virgl_capset_id)
+        return -1;
+    if (g_guest_features & VG_FEAT_CONTEXT_INIT)
+        context_init = g_virgl_capset_id & 0xFFu;
+
+    for (attempt = 0u; attempt < 2u; attempt++) {
+        uint32_t init = attempt == 0u ? context_init : 0u;
+        if (attempt == 1u && context_init == 0u)
+            break;
+        memset(req, 0, 96u);
+        put32(req, 24u, nlen);
+        put32(req, 28u, init);
+        memcpy(req + 32u, name, nlen);
+        if (vg_cmd_ctx(VG_CMD_CTX_CREATE, VG_CTX_DEFAULT, 96u, 24u,
+                       VG_RESP_OK_NODATA) == 0) {
+            g_virgl_ctx_ready = 1;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 static void vg_log(const char *prefix, uint32_t value, const char *suffix)
@@ -203,6 +348,235 @@ static void vg_log(const char *prefix, uint32_t value, const char *suffix)
     delta_serial_print(line);
 }
 
+static uint8_t vg_pci_r8(uint32_t pci, uint32_t off)
+{
+    uint32_t v = delta_drv_pci_read(pci, off & ~3u);
+    return (uint8_t)(v >> ((off & 3u) * 8u));
+}
+
+static uint32_t vg_pci_r32u(uint32_t pci, uint32_t off)
+{
+    return (uint32_t)vg_pci_r8(pci, off) |
+           ((uint32_t)vg_pci_r8(pci, off + 1u) << 8) |
+           ((uint32_t)vg_pci_r8(pci, off + 2u) << 16) |
+           ((uint32_t)vg_pci_r8(pci, off + 3u) << 24);
+}
+
+static uint64_t vg_pci_bar_addr(uint32_t pci, uint8_t bar)
+{
+    uint32_t lo;
+    if (bar >= 6u)
+        return 0u;
+    lo = delta_drv_pci_read(pci, 0x10u + (uint32_t)bar * 4u);
+    if (lo & 1u)
+        return 0u;
+    if ((lo & 0x6u) == 0x4u && bar < 5u) {
+        uint32_t hi = delta_drv_pci_read(pci, 0x14u + (uint32_t)bar * 4u);
+        return ((uint64_t)hi << 32) | (uint64_t)(lo & ~0xFu);
+    }
+    return (uint64_t)(lo & ~0xFu);
+}
+
+static void *vg_map_bar_cap(uint32_t pci, uint8_t bar, uint32_t off,
+                            uint32_t len)
+{
+    uint64_t bar_phys = vg_pci_bar_addr(pci, bar);
+    uint64_t phys, page;
+    uint32_t page_off, map_len;
+    unsigned char *p;
+    if (!bar_phys || !len)
+        return 0;
+    phys = bar_phys + (uint64_t)off;
+    page_off = (uint32_t)(phys & 0xFFFu);
+    page = phys & ~0xFFFu;
+    map_len = (page_off + len + 0xFFFu) & ~0xFFFu;
+    p = (unsigned char *)delta_drv_mmio_map(page, map_len);
+    if (!p)
+        return 0;
+    return (void *)(p + page_off);
+}
+
+static uint8_t vg_cfg_r8(uint32_t off)
+{
+    return *(volatile uint8_t *)(g_common_cfg + off);
+}
+
+static uint16_t vg_cfg_r16(uint32_t off)
+{
+    return *(volatile uint16_t *)(g_common_cfg + off);
+}
+
+static uint32_t vg_cfg_r32(uint32_t off)
+{
+    return *(volatile uint32_t *)(g_common_cfg + off);
+}
+
+static void vg_cfg_w8(uint32_t off, uint8_t v)
+{
+    *(volatile uint8_t *)(g_common_cfg + off) = v;
+    vg_barrier();
+}
+
+static void vg_cfg_w16(uint32_t off, uint16_t v)
+{
+    *(volatile uint16_t *)(g_common_cfg + off) = v;
+    vg_barrier();
+}
+
+static void vg_cfg_w32(uint32_t off, uint32_t v)
+{
+    *(volatile uint32_t *)(g_common_cfg + off) = v;
+    vg_barrier();
+}
+
+static uint16_t vg_pick_qsize(uint16_t max)
+{
+    uint16_t limit = max < 256u ? max : 256u;
+    uint16_t q = 1u;
+    while ((uint32_t)q * 2u <= limit)
+        q = (uint16_t)(q * 2u);
+    return q >= 2u ? q : 0u;
+}
+
+/* L2.1: modern virtio-pci (VIRTIO_F_VERSION_1). QEMU 11.2 отдаёт
+ * virtio-gpu-pci только как modern-устройство без legacy I/O BAR, поэтому
+ * именно этот путь нужен для реального запуска с virtio-gpu/virgl. */
+static int vg_init_modern(uint32_t pci)
+{
+    uint32_t cmd;
+    uint32_t cap_ptr;
+    uint32_t common_bar = 0u, common_off = 0u, common_len = 0u;
+    uint32_t notify_bar = 0u, notify_off = 0u, notify_len = 0u;
+    uint32_t notify_mult = 0u;
+    int have_common = 0, have_notify = 0;
+    unsigned guard;
+    uint32_t host_lo, host_hi, guest;
+    uint8_t status;
+    uint16_t qmax, qsize;
+    uint32_t need;
+
+    cmd = delta_drv_pci_read(pci, 0x04u);
+    if ((cmd & (1u << 20)) == 0u) /* capabilities list present */
+        return -1;
+    cap_ptr = delta_drv_pci_read(pci, 0x34u) & 0xFFu;
+    for (guard = 0u; cap_ptr && guard < 48u; guard++) {
+        uint8_t cap_id = vg_pci_r8(pci, cap_ptr);
+        uint8_t cap_next = vg_pci_r8(pci, cap_ptr + 1u);
+        uint8_t cap_len = vg_pci_r8(pci, cap_ptr + 2u);
+        if (cap_id == VG_PCI_CAP_VNDR && cap_len >= 16u) {
+            uint8_t cfg_type = vg_pci_r8(pci, cap_ptr + VG_PCI_CAP_CFG_TYPE);
+            uint8_t bar = vg_pci_r8(pci, cap_ptr + VG_PCI_CAP_BAR);
+            uint32_t off = vg_pci_r32u(pci, cap_ptr + VG_PCI_CAP_OFFSET);
+            uint32_t len = vg_pci_r32u(pci, cap_ptr + VG_PCI_CAP_LENGTH);
+            if (cfg_type == VG_PCI_CAP_COMMON_CFG) {
+                common_bar = bar;
+                common_off = off;
+                common_len = len;
+                have_common = 1;
+            } else if (cfg_type == VG_PCI_CAP_NOTIFY_CFG && cap_len >= 20u) {
+                notify_bar = bar;
+                notify_off = off;
+                notify_len = len;
+                notify_mult = vg_pci_r32u(pci, cap_ptr + VG_PCI_CAP_NOTIFY_MULT);
+                have_notify = 1;
+            }
+        }
+        if (!cap_next || cap_next == cap_ptr)
+            break;
+        cap_ptr = cap_next;
+    }
+    if (!have_common || !have_notify)
+        return -1;
+
+    (void)delta_drv_pci_write(pci, 0x04u, cmd | 0x0007u);
+    g_common_cfg = (volatile uint8_t *)vg_map_bar_cap(pci, (uint8_t)common_bar,
+                                                      common_off, common_len);
+    g_notify_cfg = (volatile uint8_t *)vg_map_bar_cap(pci, (uint8_t)notify_bar,
+                                                      notify_off, notify_len);
+    if (!g_common_cfg || !g_notify_cfg) {
+        g_common_cfg = 0;
+        g_notify_cfg = 0;
+        return -1;
+    }
+    g_notify_off_multiplier = notify_mult;
+    g_modern = 1;
+    vg_cfg_w8(VG_COMMON_STATUS, 0u);
+    vg_cfg_w8(VG_COMMON_STATUS, VIO_STATUS_ACK);
+    vg_cfg_w8(VG_COMMON_STATUS, VIO_STATUS_ACK | VIO_STATUS_DRIVER);
+
+    vg_cfg_w32(VG_COMMON_DFSELECT, 0u);
+    host_lo = vg_cfg_r32(VG_COMMON_DF);
+    vg_cfg_w32(VG_COMMON_DFSELECT, 1u);
+    host_hi = vg_cfg_r32(VG_COMMON_DF);
+    if (!(host_hi & VG_FEAT_VERSION_1_HI))
+        return -1;
+
+    guest = 0u;
+    g_host_features = host_lo;
+    if (host_lo & VG_FEAT_VIRGL) {
+        guest |= VG_FEAT_VIRGL;
+        g_virgl = 1;
+        delta_serial_print("VIRTIO-GPU: VIRGL offered, negotiating 3D\n");
+    }
+    if (g_virgl && (host_lo & VG_FEAT_CONTEXT_INIT))
+        guest |= VG_FEAT_CONTEXT_INIT;
+    g_guest_features = guest;
+    vg_cfg_w32(VG_COMMON_GFSELECT, 0u);
+    vg_cfg_w32(VG_COMMON_GF, guest);
+    vg_cfg_w32(VG_COMMON_GFSELECT, 1u);
+    vg_cfg_w32(VG_COMMON_GF, VG_FEAT_VERSION_1_HI);
+    vg_cfg_w8(VG_COMMON_STATUS,
+              VIO_STATUS_ACK | VIO_STATUS_DRIVER | VIO_FEATURES_OK);
+    status = vg_cfg_r8(VG_COMMON_STATUS);
+    if ((status & VIO_FEATURES_OK) == 0u)
+        return -1;
+
+    vg_cfg_w16(VG_COMMON_Q_SELECT, 0u);
+    qmax = vg_cfg_r16(VG_COMMON_Q_SIZE);
+    qsize = vg_pick_qsize(qmax);
+    if (!qsize) {
+        vg_log("VIRTIO-GPU: invalid modern queue size ", qmax, "\n");
+        return -1;
+    }
+    g_queue = (unsigned char *)delta_drv_dma_alloc(32768u, &g_queue_phys);
+    if (!g_queue || (g_queue_phys & 0xFFFu) != 0u) {
+        delta_serial_print("VIRTIO-GPU: queue DMA failed\n");
+        return -1;
+    }
+    g_queue_size = qsize;
+    g_desc_off = 0u;
+    g_avail_off = (uint32_t)qsize * 16u;
+    need = g_avail_off + 4u + (uint32_t)qsize * 2u;
+    g_used_off = (need + 4095u) & ~0xFFFu;
+    if (g_used_off + 6u + (uint32_t)qsize * 8u > 32768u) {
+        delta_serial_print("VIRTIO-GPU: queue layout overflow\n");
+        return -1;
+    }
+    memset(g_queue, 0, 32768u);
+    vg_cfg_w16(VG_COMMON_Q_SIZE, qsize);
+    vg_cfg_w32(VG_COMMON_Q_DESCLO, g_queue_phys + g_desc_off);
+    vg_cfg_w32(VG_COMMON_Q_DESCHI, 0u);
+    vg_cfg_w32(VG_COMMON_Q_AVAILLO, g_queue_phys + g_avail_off);
+    vg_cfg_w32(VG_COMMON_Q_AVAILHI, 0u);
+    vg_cfg_w32(VG_COMMON_Q_USEDLO, g_queue_phys + g_used_off);
+    vg_cfg_w32(VG_COMMON_Q_USEDHI, 0u);
+    g_queue_notify_off = vg_cfg_r16(VG_COMMON_Q_NOFF);
+    vg_cfg_w16(VG_COMMON_Q_ENABLE, 1u);
+    vg_cfg_w8(VG_COMMON_STATUS,
+              VIO_STATUS_ACK | VIO_STATUS_DRIVER | VIO_FEATURES_OK |
+              VIO_STATUS_DRIVER_OK);
+    g_dma = (unsigned char *)delta_drv_dma_alloc(VG_DMA_SIZE, &g_dma_phys);
+    if (!g_dma) {
+        delta_serial_print("VIRTIO-GPU: request DMA failed\n");
+        return -1;
+    }
+    memset(g_dma, 0, VG_DMA_SIZE);
+    g_queue_ready = 1;
+    g_last_used = *(volatile uint16_t *)(g_queue + g_used_off + 2u);
+    g_avail_idx = *(volatile uint16_t *)(g_queue + g_avail_off + 2u);
+    return 0;
+}
+
 static int vg_init_queue(uint32_t pci)
 {
     uint32_t qsize, need;
@@ -218,15 +592,23 @@ static int vg_init_queue(uint32_t pci)
     (void)delta_drv_io_write(g_io_base + VIO_REG_STATUS, 1u, VIO_STATUS_ACK);
     (void)delta_drv_io_write(g_io_base + VIO_REG_STATUS, 1u,
                              VIO_STATUS_ACK | VIO_STATUS_DRIVER);
-    /* Виртуальный GPU 2D не требует feature bits; VIRGL опционально
-     * отклоняется (в лог попадает факт наличия). */
+    /* L2.1: база — 2D; VIRGL согласуем только если хост его предлагает. */
     {
         uint32_t features = (uint32_t)delta_drv_io_read(
             g_io_base + VIO_REG_FEATURES, 4u);
-        if (features & 1u)
-            delta_serial_print("VIRTIO-GPU: VIRGL offered (not negotiated)\n");
+        uint32_t guest = 0u;
+        g_host_features = features;
+        if (features & VG_FEAT_VIRGL) {
+            guest |= VG_FEAT_VIRGL;
+            g_virgl = 1;
+            delta_serial_print("VIRTIO-GPU: VIRGL offered, negotiating 3D\n");
+        }
+        if (g_virgl && (features & VG_FEAT_CONTEXT_INIT))
+            guest |= VG_FEAT_CONTEXT_INIT;
+        g_guest_features = guest;
+        (void)delta_drv_io_write(g_io_base + VIO_REG_GUEST_FEATURES, 4u,
+                                 guest);
     }
-    (void)delta_drv_io_write(g_io_base + VIO_REG_GUEST_FEATURES, 4u, 0u);
     (void)delta_drv_io_write(g_io_base + VIO_REG_QUEUE_SELECT, 2u, 0u);
     qsize = (uint32_t)delta_drv_io_read(g_io_base + VIO_REG_QUEUE_SIZE, 2u);
     if (qsize < 2u || qsize > 256u) {
@@ -303,6 +685,43 @@ static int vg_transfer_flush(vg_fb_t *fb, uint32_t x, uint32_t y,
     return vg_cmd(VG_CMD_RESOURCE_FLUSH, 48u, 24u, VG_RESP_OK_NODATA);
 }
 
+static int vg_flush_resource(vg_fb_t *fb)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    if (!fb || !fb->used) return -1;
+    vg_hdr(req, VG_CMD_RESOURCE_FLUSH);
+    put32(req, 24u, 0u);
+    put32(req, 28u, 0u);
+    put32(req, 32u, fb->width);
+    put32(req, 36u, fb->height);
+    put32(req, 40u, fb->res_id);
+    put32(req, 44u, 0u);
+    return vg_cmd(VG_CMD_RESOURCE_FLUSH, 48u, 24u, VG_RESP_OK_NODATA);
+}
+
+static int vg_transfer_3d(vg_fb_t *fb, int to_host)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    uint32_t cmd;
+    if (!fb || !fb->used || !fb->is_3d) return -1;
+    memset(req, 0, 72u);
+    cmd = to_host ? VG_CMD_TRANSFER_TO_HOST_3D :
+                    VG_CMD_TRANSFER_FROM_HOST_3D;
+    vg_hdr(req, cmd);
+    put32(req, 24u, 0u); /* box.x */
+    put32(req, 28u, 0u); /* box.y */
+    put32(req, 32u, 0u); /* box.z */
+    put32(req, 36u, fb->width);
+    put32(req, 40u, fb->height);
+    put32(req, 44u, 1u);
+    put64(req, 48u, 0u);
+    put32(req, 56u, fb->res_id);
+    put32(req, 60u, 0u); /* level */
+    put32(req, 64u, fb->pitch);
+    put32(req, 68u, 0u); /* layer_stride */
+    return vg_cmd_ctx(cmd, VG_CTX_DEFAULT, 72u, 24u, VG_RESP_OK_NODATA);
+}
+
 static int vg_set_scanout(vg_fb_t *fb)
 {
     unsigned char *req = g_dma + VG_REQ_OFF;
@@ -316,6 +735,8 @@ static int vg_set_scanout(vg_fb_t *fb)
     put32(req, 44u, fb->res_id);
     if (vg_cmd(VG_CMD_SET_SCANOUT, 48u, 24u, VG_RESP_OK_NODATA) != 0)
         return -1;
+    if (fb->is_3d)
+        return vg_flush_resource(fb);
     return vg_transfer_flush(fb, 0, 0, fb->width, fb->height);
 }
 
@@ -370,6 +791,89 @@ static vg_fb_t *vg_alloc_fb(uint32_t w, uint32_t h, uint32_t fmt,
     }
     memset(fb, 0, sizeof(*fb));
     fb->used = 1;
+    fb->id = (uint32_t)(fb - g_fbs) + 1u;
+    fb->res_id = res_id;
+    fb->width = w;
+    fb->height = h;
+    fb->pitch = pitch;
+    fb->format = fmt;
+    fb->size = size;
+    fb->phys = phys;
+    fb->pixels = pixels;
+    if (id_out) *id_out = fb->id;
+    return fb;
+}
+
+static vg_fb_t *vg_alloc_fb3d(uint32_t w, uint32_t h, uint32_t fmt,
+                              uint32_t bind, uint32_t *id_out)
+{
+    unsigned i;
+    vg_fb_t *fb = 0;
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    uint32_t pitch, size, res_id, phys;
+    unsigned char *pixels;
+
+    if (!g_queue_ready || !g_virgl_ctx_ready || w == 0u || h == 0u ||
+        w > 4096u || h > 2160u)
+        return 0;
+    for (i = 0; i < VG_FB_MAX; i++) {
+        if (!g_fbs[i].used) {
+            fb = &g_fbs[i];
+            break;
+        }
+    }
+    if (!fb) return 0;
+    pitch = w * 4u;
+    size = pitch * h;
+    if (size < pitch || size > (64u * 1024u * 1024u))
+        return 0;
+    pixels = (unsigned char *)delta_drv_dma_alloc(size, &phys);
+    if (!pixels) return 0;
+    memset(pixels, 0, size);
+    res_id = g_next_res_id++;
+    if (res_id == 0u) res_id = g_next_res_id++;
+    memset(req, 0, 72u);
+    vg_hdr(req, VG_CMD_RESOURCE_CREATE_3D);
+    put32(req, 24u, res_id);
+    put32(req, 28u, 2u); /* PIPE_TEXTURE_2D */
+    put32(req, 32u, fmt ? fmt : VG_FMT_B8G8R8A8_UNORM);
+    put32(req, 36u, bind ? bind :
+          (2u | (1u << 18))); /* render target | scanout */
+    put32(req, 40u, w);
+    put32(req, 44u, h);
+    put32(req, 48u, 1u); /* depth */
+    put32(req, 52u, 1u); /* array_size */
+    put32(req, 56u, 0u); /* last_level */
+    put32(req, 60u, 0u); /* nr_samples */
+    put32(req, 64u, 1u); /* Y_0_TOP */
+    if (vg_cmd(VG_CMD_RESOURCE_CREATE_3D, 72u, 24u,
+               VG_RESP_OK_NODATA) != 0) {
+        delta_serial_print("VIRTIO-GPU: RESOURCE_CREATE_3D failed\n");
+        return 0;
+    }
+    vg_hdr(req, VG_CMD_RESOURCE_ATTACH_BACKING);
+    put32(req, 24u, res_id);
+    put32(req, 28u, 1u);
+    put64(req, 32u, (uint64_t)phys);
+    put32(req, 40u, size);
+    put32(req, 44u, 0u);
+    if (vg_cmd(VG_CMD_RESOURCE_ATTACH_BACKING, 48u, 24u,
+               VG_RESP_OK_NODATA) != 0) {
+        delta_serial_print("VIRTIO-GPU: 3D ATTACH_BACKING failed\n");
+        return 0;
+    }
+    memset(req, 0, 32u);
+    vg_hdr(req, VG_CMD_CTX_ATTACH_RESOURCE);
+    put32(req, 24u, res_id);
+    put32(req, 28u, 0u);
+    if (vg_cmd_ctx(VG_CMD_CTX_ATTACH_RESOURCE, VG_CTX_DEFAULT,
+                   32u, 24u, VG_RESP_OK_NODATA) != 0) {
+        delta_serial_print("VIRTIO-GPU: CTX_ATTACH_RESOURCE failed\n");
+        return 0;
+    }
+    memset(fb, 0, sizeof(*fb));
+    fb->used = 1;
+    fb->is_3d = 1;
     fb->id = (uint32_t)(fb - g_fbs) + 1u;
     fb->res_id = res_id;
     fb->width = w;
@@ -569,6 +1073,25 @@ static int virtio_gpu_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
     return vg_cmd(VG_CMD_UPDATE_CURSOR, 48u, 24u, VG_RESP_OK_NODATA);
 }
 
+static int virtio_gpu_ops_submit_3d(uint32_t cmd, const void *data,
+                                    uint32_t len)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+
+    if (!g_ready || !g_queue_ready || !g_virgl_ctx_ready)
+        return -1;
+    /* cmd зарезервирован: 0 = raw virgl command stream в контекст по
+     * умолчанию; ненулевые значения пока не определены. */
+    if (cmd != 0u || !data || len == 0u || len > VG_3D_STREAM_MAX)
+        return -1;
+    memset(req, 0, VG_3D_HEADER_SIZE);
+    put32(req, 24u, len); /* size */
+    put32(req, 28u, 0u);  /* padding */
+    memcpy(req + VG_3D_HEADER_SIZE, data, len);
+    return vg_cmd_ctx(VG_CMD_SUBMIT_3D, VG_CTX_DEFAULT,
+                      VG_3D_HEADER_SIZE + len, 24u, VG_RESP_OK_NODATA);
+}
+
 static int virtio_gpu_ops_vblank_wait(uint32_t timeout_ms)
 {
     (void)timeout_ms;
@@ -586,7 +1109,7 @@ static const gpu_driver_ops_t g_virtio_gpu_ops = {
     virtio_gpu_ops_event_poll,
     virtio_gpu_ops_fill,
     virtio_gpu_ops_copy,
-    0,
+    virtio_gpu_ops_submit_3d,
     virtio_gpu_ops_blit_locked,
     virtio_gpu_ops_cursor_set,
     virtio_gpu_ops_vblank_wait
@@ -650,16 +1173,40 @@ static int virtio_gpu_init(unsigned arg)
     g_ready = 0;
     g_queue_ready = 0;
     g_active_fb = 0;
+    g_modern = 0;
+    g_common_cfg = 0;
+    g_notify_cfg = 0;
+    g_notify_off_multiplier = 0u;
+    g_queue_notify_off = 0u;
+    g_host_features = 0u;
+    g_guest_features = 0u;
+    g_virgl = 0;
+    g_virgl_ctx_ready = 0;
+    g_virgl_capset_id = 0u;
+    g_virgl_capset_version = 0u;
+    g_virgl_capset_size = 0u;
     memset(g_fbs, 0, sizeof(g_fbs));
-    if (vg_init_queue((uint32_t)pci) != 0) {
-        g_virtio_gpu_desc.caps = 0u;
-        p = line;
-        p = append_str(p, "VIRTIO-GPU fallback: no legacy queue, caps=0x");
-        p = append_hex32(p, g_virtio_gpu_desc.caps);
-        p = append_str(p, "\n");
-        *p = '\0';
-        delta_serial_print(line);
-        return 0;
+    if (vg_init_modern((uint32_t)pci) != 0) {
+        g_modern = 0;
+        g_common_cfg = 0;
+        g_notify_cfg = 0;
+        g_notify_off_multiplier = 0u;
+        g_queue_notify_off = 0u;
+        g_host_features = 0u;
+        g_guest_features = 0u;
+        g_virgl = 0;
+        if (vg_init_queue((uint32_t)pci) != 0) {
+            g_virgl = 0;
+            g_virgl_ctx_ready = 0;
+            g_virtio_gpu_desc.caps = 0u;
+            p = line;
+            p = append_str(p, "VIRTIO-GPU fallback: no modern/legacy queue, caps=0x");
+            p = append_hex32(p, g_virtio_gpu_desc.caps);
+            p = append_str(p, "\n");
+            *p = '\0';
+            delta_serial_print(line);
+            return 0;
+        }
     }
     g_ready = 1;
     req = g_dma + VG_REQ_OFF;
@@ -676,12 +1223,24 @@ static int virtio_gpu_init(unsigned arg)
             g_virtio_gpu_desc.max_height = h;
         }
     }
+    if (g_virgl && (g_host_features & VG_FEAT_VIRGL)) {
+        if (vg_query_capset() == 0 && vg_create_virgl_context() == 0)
+            delta_serial_print("VIRTIO-GPU: virgl context ready\n");
+        else {
+            delta_serial_print("VIRTIO-GPU: virgl context failed, 2D fallback\n");
+            g_virgl_ctx_ready = 0;
+        }
+    }
     g_virtio_gpu_desc.caps = GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
                              GPU_DRIVER_CAP_VIRTIO | GPU_DRIVER_CAP_ACCEL2D |
                              GPU_DRIVER_CAP_CURSOR_PLANE |
                              GPU_DRIVER_CAP_HW_CURSOR;
+    if (g_virgl_ctx_ready)
+        g_virtio_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL3D;
     p = line;
-    p = append_str(p, "VIRTIO-GPU ready queue=legacy qsize=");
+    p = append_str(p, "VIRTIO-GPU ready queue=");
+    p = append_str(p, g_modern ? "modern" : "legacy");
+    p = append_str(p, " qsize=");
     p = append_uint(p, g_queue_size);
     p = append_str(p, " display=");
     p = append_uint(p, g_display_w);
@@ -689,6 +1248,14 @@ static int virtio_gpu_init(unsigned arg)
     p = append_uint(p, g_display_h);
     p = append_str(p, " caps=0x");
     p = append_hex32(p, g_virtio_gpu_desc.caps);
+    p = append_str(p, " virgl=");
+    p = append_uint(p, g_virgl_ctx_ready ? 1u : 0u);
+    p = append_str(p, " capset=");
+    p = append_uint(p, g_virgl_capset_id);
+    p = append_str(p, " ver=");
+    p = append_uint(p, g_virgl_capset_version);
+    p = append_str(p, " capset_size=");
+    p = append_uint(p, g_virgl_capset_size);
     p = append_str(p, " bar0=0x");
     p = append_hex32(p, delta_drv_pci_read((unsigned)pci, 0x10u));
     p = append_str(p, " bar1=0x");
@@ -699,6 +1266,146 @@ static int virtio_gpu_init(unsigned arg)
     (void)bar0;
     (void)bar1;
     return 0;
+}
+
+static void vg_rpc_reply(int pid, uint32_t seq, int32_t status,
+                         uint32_t value, const void *data, uint32_t len)
+{
+    gpu3d_rpc_response_t resp;
+    if (pid <= 0)
+        return;
+    memset(&resp, 0, sizeof(resp));
+    resp.seq = seq;
+    resp.status = status;
+    resp.value = value;
+    if (len > sizeof(resp.data))
+        len = (uint32_t)sizeof(resp.data);
+    resp.len = len;
+    if (len && data)
+        memcpy(resp.data, data, len);
+    (void)delta_ipc_send(pid, GPU3D_RPC_RESP_TYPE, &resp,
+                         (unsigned)sizeof(resp));
+}
+
+static uint32_t g_rpc_submit_count;
+
+static void vg_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
+{
+    int pid = sender > 0 ? sender : (int)req->pid;
+    int32_t status = -1;
+    uint32_t value = 0u;
+
+    switch (req->op) {
+    case GPU3D_RPC_OP_INFO: {
+        gpu3d_info_t info;
+        memset(&info, 0, sizeof(info));
+        info.present = g_ready ? 1u : 0u;
+        info.virgl = g_virgl_ctx_ready ? 1u : 0u;
+        info.accel3d = (g_virtio_gpu_desc.caps & GPU_DRIVER_CAP_ACCEL3D) ?
+                       1u : 0u;
+        info.max_width = g_virtio_gpu_desc.max_width;
+        info.max_height = g_virtio_gpu_desc.max_height;
+        info.capset_id = g_virgl_capset_id;
+        info.capset_version = g_virgl_capset_version;
+        status = 0;
+        vg_rpc_reply(pid, req->seq, status, 0u, &info,
+                     (uint32_t)sizeof(info));
+        return;
+    }
+    case GPU3D_RPC_OP_CREATE: {
+        uint32_t id = 0u;
+        vg_fb_t *fb = vg_alloc_fb3d(req->args[0], req->args[1],
+                                    req->args[2], req->args[3], &id);
+        if (fb) {
+            status = 0;
+            value = id;
+            vg_log("VIRTIO-GPU: rpc create3d id=", id, "\n");
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_DESTROY:
+        status = virtio_gpu_ops_fb_destroy(req->args[0]);
+        break;
+    case GPU3D_RPC_OP_WRITE: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        uint32_t off = req->args[1];
+        if (fb && fb->pixels && off <= fb->size &&
+            req->len <= fb->size - off) {
+            memcpy(fb->pixels + off, req->data, req->len);
+            status = 0;
+        } else {
+            delta_serial_print("VIRTIO-GPU: rpc write failed\n");
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_TRANSFER: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        if (fb && fb->is_3d)
+            status = vg_transfer_3d(fb, req->args[1] != 0u);
+        break;
+    }
+    case GPU3D_RPC_OP_SUBMIT:
+        status = virtio_gpu_ops_submit_3d(0u, req->data, req->len);
+        if (status == 0) {
+            if (g_rpc_submit_count < 3u)
+                delta_serial_print("VIRTIO-GPU: rpc submit3d ok\n");
+            g_rpc_submit_count++;
+        }
+        break;
+    case GPU3D_RPC_OP_FLUSH: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        if (fb) {
+            if (fb->is_3d) {
+                status = vg_transfer_3d(fb, 1);
+                if (status != 0)
+                    delta_serial_print("VIRTIO-GPU: rpc flush transfer failed\n");
+                else
+                    status = vg_flush_resource(fb);
+            } else {
+                status = vg_transfer_flush(fb, 0u, 0u, fb->width, fb->height);
+            }
+        }
+        if (status != 0)
+            delta_serial_print("VIRTIO-GPU: rpc flush failed\n");
+        break;
+    }
+    case GPU3D_RPC_OP_SCANOUT: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        if (fb) {
+            g_active_fb = fb;
+            status = vg_set_scanout(fb);
+            if (status == 0)
+                delta_serial_print("VIRTIO-GPU: rpc scanout ok\n");
+            else
+                delta_serial_print("VIRTIO-GPU: rpc scanout failed\n");
+        }
+        break;
+    }
+    default:
+        status = -1;
+        break;
+    }
+    vg_rpc_reply(pid, req->seq, status, value, 0, 0u);
+}
+
+int delta_driver_service(void)
+{
+    unsigned i;
+    for (i = 0u; i < 16u; i++) {
+        uint8_t buf[GPU3D_RPC_MSG_MAX];
+        int sender = 0;
+        int n = delta_ipc_recv_from(GPU3D_RPC_REQ_TYPE, buf,
+                                    (unsigned)sizeof(buf), &sender);
+        if (n < (int)sizeof(gpu3d_rpc_request_t))
+            break;
+        vg_rpc_handle((const gpu3d_rpc_request_t *)(const void *)buf, sender);
+    }
+    return 0;
+}
+
+unsigned delta_driver_service_interval_ms(void)
+{
+    return DELTA_DRIVER_SERVICE_WAIT;
 }
 
 DELTA_DRIVER_REGISTER("virtio-gpu", "0.2.0", "drm_kms",

@@ -52,6 +52,9 @@ DGLContext *dglGetCurrentContext(void);
 int dglAttachSurface(DGLContext *ctx, const dgl_surface_t *surface,
                      int own_pixels);
 void dglSwapBuffers(DGLContext *ctx);
+/* Загрузить текущий буфер DGL в 3D-ресурс virtio-gpu и переключить scanout.
+ * Возвращает 0 при успехе, -1 если virgl/драйвер недоступен (ПО-fallback). */
+int dglVirglPresent(DGLContext *ctx);
 void dglSetSwapHook(DGLContext *ctx, void (*hook)(void *), void *user);
 void *dglGetBackBuffer(DGLContext *ctx);
 void *dglGetFrontBuffer(DGLContext *ctx);

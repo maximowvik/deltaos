@@ -123,10 +123,20 @@ static int stdvga_ops_vblank_wait(uint32_t timeout_ms)
     }
     limit = timeout_ms ? timeout_ms : 1000u;
     start = now;
-    while ((int32_t)(delta_uptime_ms() - deadline) < 0) {
-        if ((uint32_t)(delta_uptime_ms() - start) >= limit)
+    for (;;) {
+        uint32_t cur = delta_uptime_ms();
+        uint32_t elapsed = cur - start;
+        uint32_t remain;
+        if ((int32_t)(cur - deadline) >= 0)
+            break;
+        if (elapsed >= limit)
             return -1;
-        delta_sleep(1u);
+        remain = deadline - cur;
+        if (remain > limit - elapsed)
+            remain = limit - elapsed;
+        if (remain == 0u)
+            return -1;
+        delta_sleep(remain);
     }
     gpu_vblank_mark(&g_vblank, delta_uptime_ms());
     return 0;

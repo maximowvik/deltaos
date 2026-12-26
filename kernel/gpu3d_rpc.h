@@ -1,0 +1,66 @@
+#ifndef DELTA_GPU3D_RPC_H
+#define DELTA_GPU3D_RPC_H
+
+#include <stdint.h>
+
+/* kernel/gpu3d_rpc.h — RPC между клиентской libGL (DGL/meteoritGL) и
+ * драйвером virtio-gpu: создание 3D-ресурса под scanout, передача пикселей,
+ * отправка virgl command stream и привязка ресурса к scanout.
+ *
+ * Запрос/ответ передаются через почтовые ящики IPC (kernel/ipc). Один
+ * запрос целиком помещается в IPC_MSG_MAX=512 байт (заголовок 40 + данные
+ * до 472 байт), ответ — 80 байт. */
+
+#define GPU3D_RPC_REQ_TYPE    0x47330001u
+#define GPU3D_RPC_RESP_TYPE   0x47330002u
+#define GPU3D_RPC_DRIVER_NAME "virtio-gpu.drv"
+#define GPU3D_RPC_DRIVER_ALT  "virtio-gpu"
+
+#define GPU3D_RPC_MSG_MAX        512u
+#define GPU3D_RPC_DATA_MAX       (GPU3D_RPC_MSG_MAX - 40u)
+#define GPU3D_RPC_RESP_DATA_MAX  64u
+
+#define GPU3D_RPC_OP_INFO        1u /* () -> gpu3d_info_t */
+#define GPU3D_RPC_OP_CREATE      2u /* (w, h, format, bind) -> resource id */
+#define GPU3D_RPC_OP_DESTROY     3u /* (res) -> 0 */
+#define GPU3D_RPC_OP_WRITE       4u /* (res, offset) + data */
+#define GPU3D_RPC_OP_TRANSFER    5u /* (res, dir) -> 0; 1=to_host, 0=from_host */
+#define GPU3D_RPC_OP_SUBMIT      6u /* (ctx) + virgl stream */
+#define GPU3D_RPC_OP_FLUSH       7u /* (res) -> 0; transfer+flush scanout */
+#define GPU3D_RPC_OP_SCANOUT     8u /* (res, w, h) -> 0; SET_SCANOUT */
+
+#define GPU3D_FMT_B8G8R8A8_UNORM 1u
+
+/* Привязки virgl (совпадают с virglrenderer.h). */
+#define GPU3D_BIND_RENDER_TARGET (1u << 1)
+#define GPU3D_BIND_SCANOUT       (1u << 18)
+
+typedef struct gpu3d_info {
+    uint32_t present;      /* 1: устройство virtio-gpu инициализировано */
+    uint32_t virgl;        /* 1: virgl-контекст готов, submit_3d доступен */
+    uint32_t accel3d;      /* 1: GPU_DRIVER_CAP_ACCEL3D */
+    uint32_t max_width;
+    uint32_t max_height;
+    uint32_t capset_id;    /* 1 = VIRGL, 2 = VIRGL2 */
+    uint32_t capset_version;
+    uint32_t reserved;
+} gpu3d_info_t;
+
+typedef struct gpu3d_rpc_request {
+    uint32_t seq;
+    uint32_t op;
+    uint32_t pid;
+    uint32_t args[6];
+    uint32_t len;
+    uint8_t data[GPU3D_RPC_DATA_MAX];
+} gpu3d_rpc_request_t;
+
+typedef struct gpu3d_rpc_response {
+    uint32_t seq;
+    int32_t status;
+    uint32_t value;
+    uint32_t len;
+    uint8_t data[GPU3D_RPC_RESP_DATA_MAX];
+} gpu3d_rpc_response_t;
+
+#endif /* DELTA_GPU3D_RPC_H */

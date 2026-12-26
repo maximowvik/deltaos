@@ -7,6 +7,7 @@
 
 #include "GL/gl.h"
 #include "GL/dgl.h"
+#include "meteorit/virgl.h"
 #include "libdelta.h"
 #include "drivers/video/fbfont.h"
 #include "drivers/gpu/delta_fmt.h"
@@ -154,6 +155,7 @@ struct DGLContext {
     GLenum error;
     dgl_stats_t stats;
     u64 frame_start_cycles;
+    mt_virgl_backend_t *virgl;
 
     void (*swap_hook)(void *);
     void *swap_user;
@@ -382,6 +384,30 @@ static void dgl_stats_pixel(DGLContext *c, unsigned n)
     if (c) c->stats.pixels += n;
 }
 
+static void dgl_virgl_start(DGLContext *c, int depth_bits)
+{
+    if (!c || depth_bits <= 0 || c->virgl)
+        return;
+    c->virgl = (mt_virgl_backend_t *)delta_alloc(
+        (unsigned)sizeof(mt_virgl_backend_t));
+    if (!c->virgl)
+        return;
+    if (!mt_virgl_init(c->virgl, (uint32_t)c->front.width,
+                       (uint32_t)c->front.height, c->front.format)) {
+        delta_free(c->virgl);
+        c->virgl = NULL;
+    }
+}
+
+static void dgl_virgl_stop(DGLContext *c)
+{
+    if (!c || !c->virgl)
+        return;
+    mt_virgl_destroy(c->virgl);
+    delta_free(c->virgl);
+    c->virgl = NULL;
+}
+
 DGLContext *dglCreateContext(int width, int height, int depth_bits,
                              int double_buffer)
 {
@@ -425,6 +451,7 @@ DGLContext *dglCreateContext(int width, int height, int depth_bits,
     c->drawable = 1;
     dgl_sync_draw(c);
     dgl_init_state(c);
+    dgl_virgl_start(c, depth_bits);
     return c;
 }
 
@@ -464,6 +491,7 @@ DGLContext *dglCreateContextSurface(const dgl_surface_t *surface,
     c->drawable = 1;
     dgl_sync_draw(c);
     dgl_init_state(c);
+    dgl_virgl_start(c, depth_bits);
     return c;
 }
 
@@ -481,6 +509,7 @@ void dglDestroyContext(DGLContext *c)
     dgl_depth_free(c);
     if (c->has_back && c->back.pixels) delta_free(c->back.pixels);
     if (c->own_front && c->front.pixels) delta_free(c->front.pixels);
+    dgl_virgl_stop(c);
     delta_free(c);
 }
 
@@ -517,15 +546,23 @@ DGLContext *dglGetCurrentContext(void) { return dgl_current_ctx(); }
 int dglAttachSurface(DGLContext *c, const dgl_surface_t *surface,
                      int own_pixels)
 {
+    int old_w, old_h, resized;
     if (!c || !surface || !surface->pixels || surface->width <= 0 ||
         surface->height <= 0 || surface->pitch < (unsigned)surface->width * 4u)
         return -1;
+    old_w = c->front.width;
+    old_h = c->front.height;
+    resized = (surface->width != old_w || surface->height != old_h);
     if (c->own_front && c->front.pixels) delta_free(c->front.pixels);
     c->front = *surface;
     c->own_front = own_pixels;
     if (surface->width != c->back.width || surface->height != c->back.height)
         c->has_back = 0;
     dgl_sync_draw(c);
+    if (resized && c->virgl) {
+        dgl_virgl_stop(c);
+        dgl_virgl_start(c, c->depth_bits);
+    }
     return 0;
 }
 
@@ -546,7 +583,24 @@ void dglSwapBuffers(DGLContext *c)
     }
     c->stats.frames++;
     c->stats.frame_ms = delta_uptime_ms();
+    if (c->virgl)
+        (void)mt_virgl_flush_stream(c->virgl);
     if (c->swap_hook) c->swap_hook(c->swap_user);
+}
+
+int dglVirglPresent(DGLContext *c)
+{
+    dgl_surface_t *s;
+
+    if (!c) c = dgl_current_ctx();
+    if (!c || !c->virgl)
+        return -1;
+    dgl_sync_draw(c);
+    s = c->draw ? c->draw : &c->front;
+    if (!s->pixels || s->width <= 0 || s->height <= 0)
+        return -1;
+    return mt_virgl_present(c->virgl, s->pixels, (uint32_t)s->width,
+                            (uint32_t)s->height, s->format);
 }
 
 void dglSetSwapHook(DGLContext *c, void (*hook)(void *), void *user)
@@ -673,6 +727,13 @@ void dgl2dClear(DGLContext *c, uint32_t argb)
     for (int y = 0; y < s->height; y++)
         dgl_fill_row(p + (u64)y * stride, 0, s->width, raw);
     dgl_stats_pixel(c, (unsigned)s->width * (unsigned)s->height);
+    if (c->virgl) {
+        float r = (float)((argb >> 16) & 255u) / 255.0f;
+        float g = (float)((argb >> 8) & 255u) / 255.0f;
+        float b = (float)(argb & 255u) / 255.0f;
+        float a = (float)((argb >> 24) & 255u) / 255.0f;
+        (void)mt_virgl_clear(c->virgl, GL_COLOR_BUFFER_BIT, r, g, b, a, 1.0f);
+    }
 }
 
 void dgl2dFillRect(DGLContext *c, int x, int y, int w, int h, uint32_t argb)
@@ -1023,10 +1084,23 @@ void glClear(GLbitfield mask)
             dgl_fill_row(drow, sx, sx + sw, dv);
         }
     }
+    if (c->virgl)
+        (void)mt_virgl_clear(c->virgl, (uint32_t)mask,
+                             c->clear_color[0], c->clear_color[1],
+                             c->clear_color[2], c->clear_color[3],
+                             c->clear_depth);
 }
 
-void glFlush(void) { }
-void glFinish(void) { }
+void glFlush(void)
+{
+    DGLContext *c = dgl_current_ctx();
+    if (c && c->virgl) (void)mt_virgl_flush_stream(c->virgl);
+}
+void glFinish(void)
+{
+    DGLContext *c = dgl_current_ctx();
+    if (c && c->virgl) (void)mt_virgl_flush_stream(c->virgl);
+}
 void glHint(GLenum target, GLenum mode) { (void)target; (void)mode; }
 
 static int dgl_cap_index(GLenum cap)
@@ -1090,6 +1164,8 @@ void glViewport(GLint x, GLint y, GLsizei w, GLsizei h)
     if (w < 0 || h < 0) { dgl_set_error(c, GL_INVALID_VALUE); return; }
     c->viewport[0] = x; c->viewport[1] = y;
     c->viewport[2] = w; c->viewport[3] = h;
+    if (c->virgl)
+        (void)mt_virgl_viewport(c->virgl, x, y, (uint32_t)w, (uint32_t)h);
 }
 void glScissor(GLint x, GLint y, GLsizei w, GLsizei h)
 {
@@ -2331,6 +2407,8 @@ static void dgl_flush_immediate(DGLContext *c)
         }
         c->stats.draw_calls++;
     }
+    if (c->virgl && n)
+        (void)mt_virgl_draw_vbo(c->virgl, (uint32_t)m, 0u, n);
     c->im_count = 0;
 }
 
