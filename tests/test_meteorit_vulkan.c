@@ -62,6 +62,15 @@ int main(void)
           vk2.backend_active == MET_VK_BACKEND_SOFTWARE &&
           met_vk_device_backend(&vk2) == (int)MET_VK_BACKEND_SOFTWARE,
           "venus fallback active backend");
+    CHECK(vk2.venus_capset_id == 0u && vk2.venus_ctx_id == 0u,
+          "venus fallback has no context");
+    CHECK(met_vk_venus_submit(&vk2, px1, 4u) ==
+          MET_VK_ERROR_INVALID_DEVICE,
+          "venus submit rejected on software backend");
+    CHECK(met_vk_venus_submit(&vk2, px1, 0u) ==
+          MET_VK_ERROR_INVALID_ARGUMENT, "venus submit empty rejected");
+    CHECK(met_vk_venus_submit(&vk2, px1, MET_VK_VENUS_STREAM_MAX + 1u) ==
+          MET_VK_ERROR_INVALID_ARGUMENT, "venus submit oversized rejected");
 
     memset(px1, 0, sizeof(px1));
     memset(px2, 0, sizeof(px2));

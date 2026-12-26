@@ -25,11 +25,20 @@
 #define GPU3D_RPC_OP_DESTROY     3u /* (res) -> 0 */
 #define GPU3D_RPC_OP_WRITE       4u /* (res, offset) + data */
 #define GPU3D_RPC_OP_TRANSFER    5u /* (res, dir) -> 0; 1=to_host, 0=from_host */
-#define GPU3D_RPC_OP_SUBMIT      6u /* (ctx) + virgl stream */
+#define GPU3D_RPC_OP_SUBMIT      6u /* (ctx) + stream; ctx 0=virgl, 1=venus */
 #define GPU3D_RPC_OP_FLUSH       7u /* (res) -> 0; transfer+flush scanout */
 #define GPU3D_RPC_OP_SCANOUT     8u /* (res, w, h) -> 0; SET_SCANOUT */
 
 #define GPU3D_FMT_B8G8R8A8_UNORM 1u
+
+/* Селектор контекста для GPU3D_RPC_OP_SUBMIT (args[0]). */
+#define GPU3D_CTX_VIRGL          0u
+#define GPU3D_CTX_VENUS          1u
+
+/* capset id virtio-gpu (совпадают с virtio_gpu.h). */
+#define GPU3D_CAPSET_VIRGL       1u
+#define GPU3D_CAPSET_VIRGL2      2u
+#define GPU3D_CAPSET_VENUS       4u
 
 /* Привязки virgl (совпадают с virglrenderer.h). */
 #define GPU3D_BIND_RENDER_TARGET (1u << 1)
@@ -44,6 +53,10 @@ typedef struct gpu3d_info {
     uint32_t capset_id;    /* 1 = VIRGL, 2 = VIRGL2 */
     uint32_t capset_version;
     uint32_t reserved;
+    uint32_t venus;               /* 1: venus-контекст готов (Vulkan-путь) */
+    uint32_t venus_capset_id;     /* 4 = VENUS */
+    uint32_t venus_capset_version;
+    uint32_t venus_ctx_id;        /* id контекста virtio-gpu для submit */
 } gpu3d_info_t;
 
 typedef struct gpu3d_rpc_request {

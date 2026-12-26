@@ -202,7 +202,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
             ret = (uint32_t)-1;
             break;
         }
-        if (a1 == 0) {
+        if (a1 == 0 && !sys_fd_is_used(0)) {
             char tmp[8];
             uint32_t want = count < sizeof(tmp) ? count : (uint32_t)sizeof(tmp);
             int n = sys_stdin_read(tmp, want);
@@ -221,7 +221,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
             ret = (uint32_t)-1;
             break;
         }
-        if (a1 == 1 || a1 == 2) {
+        if ((a1 == 1 || a1 == 2) && !sys_fd_is_used((int)a1)) {
             uint8_t tmp[128];
             uint32_t off = 0;
             int bad = 0;
@@ -249,6 +249,20 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_CLOSE:
         ret = (uint32_t)sys_fd_close((int)a1);
         break;
+    case SYS_DUP2: {
+        int r = sys_fd_dup2((int)a1, (int)a2);
+        ret = r >= 0 ? (uint32_t)r : (uint32_t)-1;
+        break;
+    }
+    case SYS_CHDIR: {
+        char path[FS_PATH_CAP];
+        if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = fs_change_dir(path) ? 0u : (uint32_t)-1;
+        break;
+    }
     case SYS_LSEEK:
         ret = (uint32_t)sys_fd_seek((int)a1, (int32_t)a2, a3);
         break;

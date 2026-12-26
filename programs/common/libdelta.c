@@ -522,6 +522,16 @@ int fs_close(int fd)
     return sys_call1(SYS_CLOSE, (uint32_t)fd);
 }
 
+int delta_dup2(int oldfd, int newfd)
+{
+    return (int)sys_call2(SYS_DUP2, (uint32_t)oldfd, (uint32_t)newfd);
+}
+
+int delta_chdir(const char *path)
+{
+    return (int)sys_call1(SYS_CHDIR, (uint32_t)(uintptr_t)path);
+}
+
 int fs_seek(int fd, int offset, int whence)
 {
     return sys_call3(SYS_LSEEK, (uint32_t)fd, (uint32_t)offset,

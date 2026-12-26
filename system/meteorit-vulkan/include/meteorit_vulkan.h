@@ -10,13 +10,19 @@
  * Каркас met_vk_*: device/queue/buffer/submit/fence отображаются на
  * DeltaMemObject, cmd_queue и delta_fence_slot. Бэкенды:
  *   MET_VK_BACKEND_SOFTWARE — программный CPU-бэкенд (№1);
- *   MET_VK_BACKEND_VENUS    — будущий venus/HW (пока fallback на software).
- * Транспорт/WSI поверх meteoritd и SPIR-V-интерпретатор — следующие шаги. */
+ *   MET_VK_BACKEND_VENUS    — venus-контекст virtio-gpu (L2.2), если хост
+ *                             предлагает capset VENUS; иначе fallback
+ *                             на software.
+ * SPIR-V-интерпретатор, полный venus-протокол ресурсов и WSI поверх
+ * meteoritd — следующие шаги. */
 
 #define MET_VK_API_VERSION 1u
 
 #define MET_VK_BACKEND_SOFTWARE 1u
 #define MET_VK_BACKEND_VENUS    2u
+
+/* Максимальный размер одного сырого venus-потока в RPC-запросе. */
+#define MET_VK_VENUS_STREAM_MAX 472u
 
 #define MET_VK_SUCCESS                        0
 #define MET_VK_ERROR_INITIALIZATION_FAILED   -1
@@ -34,6 +40,8 @@ typedef struct met_vk_device {
     int initialized;
     uint32_t backend_requested;
     uint32_t backend_active;
+    uint32_t venus_capset_id;
+    uint32_t venus_ctx_id;
 } met_vk_device_t;
 
 typedef struct met_vk_buffer_create_info {
@@ -96,5 +104,9 @@ int met_vk_buffer_copy(met_vk_device_t *vk,
                        const met_vk_buffer_t *dst, uint32_t dst_offset,
                        const met_vk_buffer_t *src, uint32_t src_offset,
                        uint32_t bytes);
+
+/* L2.2: отправить сырой venus command stream в venus-контекст virtio-gpu.
+ * Доступно только при активном MET_VK_BACKEND_VENUS. */
+int met_vk_venus_submit(met_vk_device_t *vk, const void *data, uint32_t len);
 
 #endif /* METEORIT_VULKAN_H */

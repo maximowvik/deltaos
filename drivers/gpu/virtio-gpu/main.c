@@ -91,7 +91,9 @@
 #define VG_FEAT_CONTEXT_INIT          0x0010u
 #define VG_CAPSET_VIRGL               1u
 #define VG_CAPSET_VIRGL2              2u
+#define VG_CAPSET_VENUS               4u
 #define VG_CTX_DEFAULT                1u
+#define VG_CTX_VENUS                  2u
 
 #define VG_FB_MAX 4
 #define VG_REQ_OFF 0u
@@ -146,6 +148,10 @@ static int g_virgl_ctx_ready;
 static uint32_t g_virgl_capset_id;
 static uint32_t g_virgl_capset_version;
 static uint32_t g_virgl_capset_size;
+static int g_venus_ctx_ready;
+static uint32_t g_venus_capset_id;
+static uint32_t g_venus_capset_version;
+static uint32_t g_venus_capset_size;
 
 static uint32_t get32(const unsigned char *p, unsigned off)
 {
@@ -263,8 +269,8 @@ static int vg_cmd(uint32_t type, unsigned req_len, unsigned resp_len,
     return vg_cmd_ctx(type, 0u, req_len, resp_len, expect_resp);
 }
 
-/* L2.1: запрос capset у хоста. Нас интересуют VIRGL/VIRGL2; выбираем
- * VIRGL2, если доступен оба варианта. */
+/* L2.1/L2.2: запрос capset у хоста. Нас интересуют VIRGL/VIRGL2 и VENUS;
+ * для virgl выбираем VIRGL2, если доступны оба варианта. */
 static int vg_query_capset(void)
 {
     unsigned char *req = g_dma + VG_REQ_OFF;
@@ -280,6 +286,12 @@ static int vg_query_capset(void)
         id = get32(g_dma + VG_RESP_OFF, 24u);
         version = get32(g_dma + VG_RESP_OFF, 28u);
         size = get32(g_dma + VG_RESP_OFF, 32u);
+        if (id == VG_CAPSET_VENUS) {
+            g_venus_capset_id = id;
+            g_venus_capset_version = version;
+            g_venus_capset_size = size;
+            continue;
+        }
         if (id != VG_CAPSET_VIRGL && id != VG_CAPSET_VIRGL2)
             continue;
         if (g_virgl_capset_id == VG_CAPSET_VIRGL2 &&
@@ -289,13 +301,13 @@ static int vg_query_capset(void)
         g_virgl_capset_version = version;
         g_virgl_capset_size = size;
     }
-    return g_virgl_capset_id ? 0 : -1;
+    return (g_virgl_capset_id || g_venus_capset_id) ? 0 : -1;
 }
 
-/* L2.1: создать контекст virgl. Для устройств без CONTEXT_INIT (старый
- * virtio-gpu legacy) context_init оставляем нулевым; если современный хост
- * отверг capset id, пробуем совместимый вариант без context_init. */
-static int vg_create_virgl_context(void)
+/* L2.1/L2.2: создать 3D-контекст с capset_id. Для virgl на legacy-хост
+ * допускаем context_init=0; venus требует CONTEXT_INIT с id capset. */
+static int vg_create_context(uint32_t ctx_id, uint32_t capset_id,
+                             int allow_legacy)
 {
     unsigned char *req = g_dma + VG_REQ_OFF;
     const char name[] = "deltaos";
@@ -303,10 +315,12 @@ static int vg_create_virgl_context(void)
     uint32_t context_init = 0u;
     unsigned attempt;
 
-    if (!g_queue_ready || !g_virgl || !g_virgl_capset_id)
+    if (!g_queue_ready || !g_virgl || !capset_id || !ctx_id)
         return -1;
     if (g_guest_features & VG_FEAT_CONTEXT_INIT)
-        context_init = g_virgl_capset_id & 0xFFu;
+        context_init = capset_id & 0xFFu;
+    else if (!allow_legacy)
+        return -1;
 
     for (attempt = 0u; attempt < 2u; attempt++) {
         uint32_t init = attempt == 0u ? context_init : 0u;
@@ -316,11 +330,9 @@ static int vg_create_virgl_context(void)
         put32(req, 24u, nlen);
         put32(req, 28u, init);
         memcpy(req + 32u, name, nlen);
-        if (vg_cmd_ctx(VG_CMD_CTX_CREATE, VG_CTX_DEFAULT, 96u, 24u,
-                       VG_RESP_OK_NODATA) == 0) {
-            g_virgl_ctx_ready = 1;
+        if (vg_cmd_ctx(VG_CMD_CTX_CREATE, ctx_id, 96u, 24u,
+                       VG_RESP_OK_NODATA) == 0)
             return 0;
-        }
     }
     return -1;
 }
@@ -1077,18 +1089,29 @@ static int virtio_gpu_ops_submit_3d(uint32_t cmd, const void *data,
                                     uint32_t len)
 {
     unsigned char *req = g_dma + VG_REQ_OFF;
+    uint32_t ctx_id;
 
-    if (!g_ready || !g_queue_ready || !g_virgl_ctx_ready)
+    if (!g_ready || !g_queue_ready)
         return -1;
-    /* cmd зарезервирован: 0 = raw virgl command stream в контекст по
-     * умолчанию; ненулевые значения пока не определены. */
-    if (cmd != 0u || !data || len == 0u || len > VG_3D_STREAM_MAX)
+    /* cmd: GPU3D_CTX_VIRGL (0) или GPU3D_CTX_VENUS (1). */
+    if (cmd == GPU3D_CTX_VIRGL) {
+        if (!g_virgl_ctx_ready)
+            return -1;
+        ctx_id = VG_CTX_DEFAULT;
+    } else if (cmd == GPU3D_CTX_VENUS) {
+        if (!g_venus_ctx_ready)
+            return -1;
+        ctx_id = VG_CTX_VENUS;
+    } else {
+        return -1;
+    }
+    if (!data || len == 0u || len > VG_3D_STREAM_MAX)
         return -1;
     memset(req, 0, VG_3D_HEADER_SIZE);
     put32(req, 24u, len); /* size */
     put32(req, 28u, 0u);  /* padding */
     memcpy(req + VG_3D_HEADER_SIZE, data, len);
-    return vg_cmd_ctx(VG_CMD_SUBMIT_3D, VG_CTX_DEFAULT,
+    return vg_cmd_ctx(VG_CMD_SUBMIT_3D, ctx_id,
                       VG_3D_HEADER_SIZE + len, 24u, VG_RESP_OK_NODATA);
 }
 
@@ -1185,6 +1208,10 @@ static int virtio_gpu_init(unsigned arg)
     g_virgl_capset_id = 0u;
     g_virgl_capset_version = 0u;
     g_virgl_capset_size = 0u;
+    g_venus_ctx_ready = 0;
+    g_venus_capset_id = 0u;
+    g_venus_capset_version = 0u;
+    g_venus_capset_size = 0u;
     memset(g_fbs, 0, sizeof(g_fbs));
     if (vg_init_modern((uint32_t)pci) != 0) {
         g_modern = 0;
@@ -1198,6 +1225,7 @@ static int virtio_gpu_init(unsigned arg)
         if (vg_init_queue((uint32_t)pci) != 0) {
             g_virgl = 0;
             g_virgl_ctx_ready = 0;
+            g_venus_ctx_ready = 0;
             g_virtio_gpu_desc.caps = 0u;
             p = line;
             p = append_str(p, "VIRTIO-GPU fallback: no modern/legacy queue, caps=0x");
@@ -1224,18 +1252,32 @@ static int virtio_gpu_init(unsigned arg)
         }
     }
     if (g_virgl && (g_host_features & VG_FEAT_VIRGL)) {
-        if (vg_query_capset() == 0 && vg_create_virgl_context() == 0)
+        (void)vg_query_capset();
+        if (g_virgl_capset_id &&
+            vg_create_context(VG_CTX_DEFAULT, g_virgl_capset_id, 1) == 0) {
+            g_virgl_ctx_ready = 1;
             delta_serial_print("VIRTIO-GPU: virgl context ready\n");
-        else {
-            delta_serial_print("VIRTIO-GPU: virgl context failed, 2D fallback\n");
+        } else {
+            delta_serial_print("VIRTIO-GPU: virgl context failed\n");
             g_virgl_ctx_ready = 0;
+        }
+        if (g_venus_capset_id) {
+            if (vg_create_context(VG_CTX_VENUS, g_venus_capset_id, 0) == 0) {
+                g_venus_ctx_ready = 1;
+                delta_serial_print("VIRTIO-GPU: venus context ready\n");
+            } else {
+                delta_serial_print("VIRTIO-GPU: venus context failed\n");
+                g_venus_ctx_ready = 0;
+            }
+        } else {
+            delta_serial_print("VIRTIO-GPU: venus capset not offered\n");
         }
     }
     g_virtio_gpu_desc.caps = GPU_DRIVER_CAP_MODESET | GPU_DRIVER_CAP_PAGE_FLIP |
                              GPU_DRIVER_CAP_VIRTIO | GPU_DRIVER_CAP_ACCEL2D |
                              GPU_DRIVER_CAP_CURSOR_PLANE |
                              GPU_DRIVER_CAP_HW_CURSOR;
-    if (g_virgl_ctx_ready)
+    if (g_virgl_ctx_ready || g_venus_ctx_ready)
         g_virtio_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL3D;
     p = line;
     p = append_str(p, "VIRTIO-GPU ready queue=");
@@ -1256,6 +1298,14 @@ static int virtio_gpu_init(unsigned arg)
     p = append_uint(p, g_virgl_capset_version);
     p = append_str(p, " capset_size=");
     p = append_uint(p, g_virgl_capset_size);
+    p = append_str(p, " venus=");
+    p = append_uint(p, g_venus_ctx_ready ? 1u : 0u);
+    p = append_str(p, " vcapset=");
+    p = append_uint(p, g_venus_capset_id);
+    p = append_str(p, " vcapver=");
+    p = append_uint(p, g_venus_capset_version);
+    p = append_str(p, " vcapset_size=");
+    p = append_uint(p, g_venus_capset_size);
     p = append_str(p, " bar0=0x");
     p = append_hex32(p, delta_drv_pci_read((unsigned)pci, 0x10u));
     p = append_str(p, " bar1=0x");
@@ -1307,6 +1357,10 @@ static void vg_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
         info.max_height = g_virtio_gpu_desc.max_height;
         info.capset_id = g_virgl_capset_id;
         info.capset_version = g_virgl_capset_version;
+        info.venus = g_venus_ctx_ready ? 1u : 0u;
+        info.venus_capset_id = g_venus_capset_id;
+        info.venus_capset_version = g_venus_capset_version;
+        info.venus_ctx_id = VG_CTX_VENUS;
         status = 0;
         vg_rpc_reply(pid, req->seq, status, 0u, &info,
                      (uint32_t)sizeof(info));
@@ -1344,14 +1398,17 @@ static void vg_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
             status = vg_transfer_3d(fb, req->args[1] != 0u);
         break;
     }
-    case GPU3D_RPC_OP_SUBMIT:
-        status = virtio_gpu_ops_submit_3d(0u, req->data, req->len);
+    case GPU3D_RPC_OP_SUBMIT: {
+        uint32_t ctx_kind = req->args[0] == GPU3D_CTX_VENUS ?
+                            GPU3D_CTX_VENUS : GPU3D_CTX_VIRGL;
+        status = virtio_gpu_ops_submit_3d(ctx_kind, req->data, req->len);
         if (status == 0) {
             if (g_rpc_submit_count < 3u)
                 delta_serial_print("VIRTIO-GPU: rpc submit3d ok\n");
             g_rpc_submit_count++;
         }
         break;
+    }
     case GPU3D_RPC_OP_FLUSH: {
         vg_fb_t *fb = vg_fb_by_id(req->args[0]);
         if (fb) {

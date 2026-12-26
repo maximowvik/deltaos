@@ -685,11 +685,54 @@ sys_file_t *sys_fd_get(int fd)
 {
     sys_file_t *files = sys_fd_current_files(0);
 
-    if (!files || fd < 3 || fd >= SYS_MAX_FDS)
+    if (!files || fd < 0 || fd >= SYS_MAX_FDS)
         return NULL;
     if (!files[fd].used)
         return NULL;
     return &files[fd];
+}
+
+int sys_fd_is_used(int fd)
+{
+    return sys_fd_get(fd) != NULL;
+}
+
+int sys_fd_close_in(sys_file_t *files, int fd);
+
+/* Перенаправление stdio для пользовательской оболочки (bash):
+ * dup2(oldfd, newfd). Для pipe дублируется ссылка через ipc_pipe_dup,
+ * чтобы закрытие одного конца не ломало другой. Для обычного файла
+ * дескриптор переносится (oldfd освобождается), что покрывает идиому
+ * open() -> dup2(fd, 1) -> close(fd). */
+int sys_fd_dup2(int oldfd, int newfd)
+{
+    sys_file_t *files = sys_fd_current_files(0);
+    sys_file_t *src;
+    sys_file_t *dst;
+
+    if (!files || oldfd < 0 || oldfd >= SYS_MAX_FDS ||
+        newfd < 0 || newfd >= SYS_MAX_FDS)
+        return -1;
+    src = &files[oldfd];
+    if (!src->used)
+        return -1;
+    if (oldfd == newfd)
+        return newfd;
+    dst = &files[newfd];
+    if (dst->used) {
+        if (sys_fd_close_in(files, newfd) != 0)
+            return -1;
+    }
+    if (src->pipe_dir != 0) {
+        if (ipc_pipe_dup(src->pipe_id, src->pipe_dir) != 0)
+            return -1;
+        *dst = *src;
+        dst->data = NULL;
+        return newfd;
+    }
+    *dst = *src;
+    sys_memzero(src, (uint32_t)sizeof(*src));
+    return newfd;
 }
 
 int sys_fd_open(const char *path, uint32_t flags)
@@ -867,7 +910,7 @@ int sys_fd_close_in(sys_file_t *files, int fd)
 
 int sys_fd_close(int fd)
 {
-    if (fd >= 0 && fd <= 2)
+    if (fd >= 0 && fd <= 2 && !sys_fd_is_used(fd))
         return 0;
     return sys_fd_close_in(sys_fd_current_files(0), fd);
 }
@@ -884,7 +927,7 @@ void sys_fd_cleanup_pid(int pid)
             continue;
         if (t->files) {
             int fd;
-            for (fd = 3; fd < SYS_MAX_FDS; fd++) {
+            for (fd = 0; fd < SYS_MAX_FDS; fd++) {
                 if (t->files[fd].used)
                     (void)sys_fd_close_in(t->files, fd);
             }
@@ -913,7 +956,7 @@ int sys_fd_fork(int parent_pid, int child_pid)
     cf = sys_fd_files_for(child_pid, 1);
     if (!cf)
         return -1;
-    for (i = 3; i < SYS_MAX_FDS; i++) {
+    for (i = 0; i < SYS_MAX_FDS; i++) {
         sys_file_t *s = &pf[i];
         sys_file_t *d = &cf[i];
         if (!s->used)

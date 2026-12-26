@@ -291,6 +291,9 @@
 #define SYS_VT_SNAPSHOT              243 /* (out, capacity) -> bytes/0; снимок буфера текущего VT */
 #define SYS_VT_SCROLL                244 /* (lines) -> 0/1; прокрутка истории текущего VT */
 #define SYS_VT_DESTROY               245 /* (vt id) -> 0/-1; освободить VT */
+/* POSIX-поддержка пользовательской оболочки (bash-совместимый shell.elf). */
+#define SYS_DUP2                     246 /* (oldfd, newfd) -> newfd/-1; перенаправление fd 0/1/2 */
+#define SYS_CHDIR                    247 /* (path) -> 0/-1; сменить текущий каталог */
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */

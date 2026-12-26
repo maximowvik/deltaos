@@ -214,6 +214,8 @@ int fs_read(int fd, void *buffer, unsigned count);
 int fs_write(int fd, const void *buffer, unsigned count);
 int fs_close(int fd);
 int fs_seek(int fd, int offset, int whence);
+int delta_dup2(int oldfd, int newfd);
+int delta_chdir(const char *path);
 /* Metadata without opening: 1 when the path exists. */
 int fs_stat(const char *path, unsigned *size, int *is_dir);
 

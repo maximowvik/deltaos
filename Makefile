@@ -1344,7 +1344,7 @@ $(SYSTEM_METEORIT_BUILD)/virgl.o: $(SYSTEM_METEORIT_SRC)/src/virgl.c $(SYSTEM_ME
 $(SYSTEM_METEORIT_BUILD)/meteorit_gl.o: $(SYSTEM_METEORIT_GL_SRC)/src/meteorit_gl.c $(SYSTEM_METEORIT_GL_SRC)/include/meteorit_gl.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_SRC)/include -I$(SYSTEM_METEORIT_GL_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
-$(SYSTEM_METEORIT_BUILD)/meteorit_vulkan.o: $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_vulkan.c $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_vulkan.h $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h | $(SYSTEM_METEORIT_BUILD)
+$(SYSTEM_METEORIT_BUILD)/meteorit_vulkan.o: $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_vulkan.c $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_vulkan.h $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SRC_DIR)/programs/common/libdelta.h $(SRC_DIR)/kernel/gpu3d_rpc.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_VULKAN_SRC)/include -I$(SYSTEM_METEORIT_SRC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
 $(SYSTEM_METEORIT_BUILD)/glu.o: $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h | $(SYSTEM_METEORIT_BUILD)
@@ -1473,7 +1473,7 @@ $(BUILD_DIR)/meteorit-gl-test: $(SRC_DIR)/tests/test_meteorit_gl.c $(SRC_DIR)/sy
 
 test-meteorit-vulkan: $(BUILD_DIR)/meteorit-vulkan-test
 	$<
-$(BUILD_DIR)/meteorit-vulkan-test: $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_vulkan.h $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h | $(BUILD_DIR)
+$(BUILD_DIR)/meteorit-vulkan-test: $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_vulkan.h $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h $(SRC_DIR)/kernel/gpu3d_rpc.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
 
 test-client-damage: $(BUILD_DIR)/client-damage-test

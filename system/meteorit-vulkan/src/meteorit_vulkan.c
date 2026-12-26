@@ -1,12 +1,90 @@
-/* system/meteorit-vulkan/src/meteorit_vulkan.c — libmeteorit-vulkan (5.6). */
+/* system/meteorit-vulkan/src/meteorit_vulkan.c — libmeteorit-vulkan (5.6/L2.2). */
 #include "../include/meteorit_vulkan.h"
 #include "delta_mem.h"
+#include <string.h>
+
+#ifndef DELTA_MEM_HOST_TEST
+#include "libdelta.h"
+#include "kernel/gpu3d_rpc.h"
+
+static int met_vk_find_driver(void)
+{
+    int pid = delta_find_process(GPU3D_RPC_DRIVER_NAME);
+    if (pid <= 0)
+        pid = delta_find_process(GPU3D_RPC_DRIVER_ALT);
+    return pid;
+}
+
+static int met_vk_rpc(int pid, uint32_t op, const uint32_t args[6],
+                      const void *payload, uint32_t plen,
+                      gpu3d_rpc_response_t *resp)
+{
+    gpu3d_rpc_request_t req;
+    gpu3d_rpc_response_t local;
+    uint8_t buf[GPU3D_RPC_MSG_MAX];
+    uint32_t seq;
+    unsigned i;
+    int n;
+
+    if (pid <= 0 || plen > GPU3D_RPC_DATA_MAX)
+        return -1;
+    memset(&req, 0, sizeof(req));
+    seq = (uint32_t)delta_uptime_ms();
+    if (seq == 0u)
+        seq = 1u;
+    req.seq = seq;
+    req.op = op;
+    for (i = 0u; i < 6u; i++)
+        req.args[i] = args ? args[i] : 0u;
+    req.len = plen;
+    if (plen && payload)
+        memcpy(req.data, payload, plen);
+    if (delta_ipc_send(pid, GPU3D_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
+        return -1;
+    if (delta_ipc_wait(GPU3D_RPC_RESP_TYPE, 2000) <= 0)
+        return -1;
+    n = delta_ipc_recv(GPU3D_RPC_RESP_TYPE, buf, sizeof(buf));
+    if (n < (int)sizeof(gpu3d_rpc_response_t))
+        return -1;
+    memcpy(&local, buf, sizeof(local));
+    if (local.seq != seq || local.status != 0)
+        return -1;
+    if (resp)
+        *resp = local;
+    return 0;
+}
+
+static int met_vk_query_driver(gpu3d_info_t *out)
+{
+    gpu3d_rpc_response_t resp;
+    int pid;
+    int st;
+
+    if (!out)
+        return -1;
+    pid = met_vk_find_driver();
+    if (pid <= 0)
+        return -1;
+    st = met_vk_rpc(pid, GPU3D_RPC_OP_INFO, 0, 0, 0u, &resp);
+    if (st != 0 || resp.len < sizeof(gpu3d_info_t))
+        return -1;
+    memcpy(out, resp.data, sizeof(*out));
+    return 0;
+}
+#endif /* !DELTA_MEM_HOST_TEST */
 
 int met_vk_backend_available(uint32_t backend)
 {
     if (backend == MET_VK_BACKEND_SOFTWARE)
         return 1;
-    /* Транспорт venus/HW ещё не реализован. */
+#ifndef DELTA_MEM_HOST_TEST
+    if (backend == MET_VK_BACKEND_VENUS) {
+        gpu3d_info_t info;
+        if (met_vk_query_driver(&info) == 0)
+            return (info.present && info.venus) ? 1 : 0;
+    }
+#endif
+    /* venus/HW недоступен (нет драйвера, capset VENUS или контекста). */
     return 0;
 }
 
@@ -23,13 +101,23 @@ int met_vk_create_device_ex(met_vk_device_t *vk, delta_mem_manager_t *mem,
     vk->initialized = 0;
     vk->backend_requested = backend;
     vk->backend_active = MET_VK_BACKEND_SOFTWARE;
+    vk->venus_capset_id = 0u;
+    vk->venus_ctx_id = 0u;
     st = met_compute_device_init(&vk->compute, mem, owner_pid);
     if (st != MET_COMPUTE_OK)
         return MET_VK_ERROR_INITIALIZATION_FAILED;
     if (met_compute_queue_init(&vk->queue, &vk->compute) != MET_COMPUTE_OK)
         return MET_VK_ERROR_INITIALIZATION_FAILED;
-    if (backend == MET_VK_BACKEND_VENUS && met_vk_backend_available(backend))
-        vk->backend_active = MET_VK_BACKEND_VENUS;
+#ifndef DELTA_MEM_HOST_TEST
+    if (backend == MET_VK_BACKEND_VENUS) {
+        gpu3d_info_t info;
+        if (met_vk_query_driver(&info) == 0 && info.present && info.venus) {
+            vk->backend_active = MET_VK_BACKEND_VENUS;
+            vk->venus_capset_id = info.venus_capset_id;
+            vk->venus_ctx_id = info.venus_ctx_id;
+        }
+    }
+#endif
     vk->initialized = 1;
     return MET_VK_SUCCESS;
 }
@@ -54,6 +142,8 @@ void met_vk_destroy_device(met_vk_device_t *vk)
     vk->mem = 0;
     vk->backend_requested = 0u;
     vk->backend_active = 0u;
+    vk->venus_capset_id = 0u;
+    vk->venus_ctx_id = 0u;
 }
 
 int met_vk_create_buffer(met_vk_device_t *vk,
@@ -232,4 +322,29 @@ int met_vk_buffer_copy(met_vk_device_t *vk,
             dp[i] = sp[i];
     }
     return MET_VK_SUCCESS;
+}
+
+int met_vk_venus_submit(met_vk_device_t *vk, const void *data, uint32_t len)
+{
+    if (!vk || !vk->initialized || !data || len == 0u ||
+        len > MET_VK_VENUS_STREAM_MAX)
+        return MET_VK_ERROR_INVALID_ARGUMENT;
+    if (vk->backend_active != MET_VK_BACKEND_VENUS)
+        return MET_VK_ERROR_INVALID_DEVICE;
+#ifndef DELTA_MEM_HOST_TEST
+    {
+        uint32_t args[6];
+        int pid;
+        memset(args, 0, sizeof(args));
+        args[0] = GPU3D_CTX_VENUS;
+        pid = met_vk_find_driver();
+        if (pid <= 0)
+            return MET_VK_ERROR_INVALID_DEVICE;
+        if (met_vk_rpc(pid, GPU3D_RPC_OP_SUBMIT, args, data, len, 0) != 0)
+            return MET_VK_ERROR_BUSY;
+    }
+    return MET_VK_SUCCESS;
+#else
+    return MET_VK_ERROR_INVALID_DEVICE;
+#endif
 }

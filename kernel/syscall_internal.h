@@ -108,6 +108,8 @@ extern int sys_drv_pci_find(unsigned vendor, unsigned device);
 extern int sys_drv_pci_find_class(unsigned class_code, unsigned index);
 extern int sys_drv_pci_valid(unsigned packed, unsigned offset);
 extern int sys_fd_close(int fd);
+extern int sys_fd_dup2(int oldfd, int newfd);
+extern int sys_fd_is_used(int fd);
 extern int sys_fd_open(const char *path, uint32_t flags);
 extern int sys_fd_read(int fd, void *buffer, uint32_t count);
 extern int sys_fd_seek(int fd, int32_t offset, uint32_t whence);
