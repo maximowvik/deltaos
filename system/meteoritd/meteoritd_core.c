@@ -3,7 +3,7 @@
 
 #include "meteoritd.h"
 #include "meteoritd_font5x12.h"
-#include "meteorit/accel.h"
+#include "../meteorit2d/include/meteorit2d.h"
 #ifndef METEORITD_HOST_TEST
 #include "kernel/meteorit_perf.h"
 extern uint32_t delta_perf_now_us(void);
@@ -109,12 +109,24 @@ void md_set_shell_ui(md_compositor_t *c, int enabled)
     c->damage_serial++;
 }
 
+void md_set_external_shell(md_compositor_t *c, int enabled)
+{
+    if (!c)
+        return;
+    c->external_shell = enabled ? 1 : 0;
+    if (c->external_shell)
+        c->start_menu_open = 0;
+    c->damage_full = 1;
+    c->damage_serial++;
+}
+
 void md_set_taskbar_text(md_compositor_t *c, const char *text)
 {
     if (!c)
         return;
     md_copy_str(c->taskbar_text, (uint32_t)sizeof(c->taskbar_text), text);
-    if (c->shell_ui && c->width && c->height && c->theme.taskbar_h) {
+    if (c->shell_ui && !c->external_shell && c->width && c->height &&
+        c->theme.taskbar_h) {
         md_rect_t r;
         r.x = 0;
         r.y = (int32_t)(c->height - c->theme.taskbar_h);
@@ -130,7 +142,8 @@ void md_set_taskbar_clock(md_compositor_t *c, const char *text)
         return;
     md_copy_str(c->taskbar_clock, (uint32_t)sizeof(c->taskbar_clock),
                 text ? text : "");
-    if (c->shell_ui && c->width && c->height && c->theme.taskbar_h) {
+    if (c->shell_ui && !c->external_shell && c->width && c->height &&
+        c->theme.taskbar_h) {
         md_rect_t r;
         uint32_t cw = c->theme.clock_w ? c->theme.clock_w : 132u;
         if (cw > c->width)
@@ -200,6 +213,8 @@ void md_set_start_menu_open(md_compositor_t *c, int open)
     int had_old = 0;
     if (!c)
         return;
+    if (c->external_shell)
+        open = 0;
     if (c->start_menu_open && md_start_menu_rect(c, &r)) {
         md_damage_add(c, r);
         had_old = 1;
@@ -259,8 +274,8 @@ int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out)
 {
     uint32_t item_h, h, w;
     int32_t y;
-    if (!c || !out || !c->start_menu_open || !c->start_menu_count ||
-        !c->theme.taskbar_h || !c->width || !c->height)
+    if (!c || !out || c->external_shell || !c->start_menu_open ||
+        !c->start_menu_count || !c->theme.taskbar_h || !c->width || !c->height)
         return 0;
     item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
     w = c->theme.start_w ? c->theme.start_w : 232u;
@@ -395,532 +410,7 @@ static int md_rect_touch(const md_rect_t *a, const md_rect_t *b)
              b->y + (int32_t)b->h < a->y);
 }
 
-/* Реальное перекрытие с ненулевой площадью (не просто соприкосновение
- * краями). Используется при слиянии damage-rect, чтобы два соседних
- * прямоугольника курсора не объединялись в большой блок. */
-static void md_rect_union(const md_rect_t *a, const md_rect_t *b,
-                          md_rect_t *out)
-{
-    int32_t x0 = md_min_i32(a->x, b->x);
-    int32_t y0 = md_min_i32(a->y, b->y);
-    int32_t x1 = md_max_i32(a->x + (int32_t)a->w, b->x + (int32_t)b->w);
-    int32_t y1 = md_max_i32(a->y + (int32_t)a->h, b->y + (int32_t)b->h);
-    out->x = x0;
-    out->y = y0;
-    out->w = (uint32_t)(x1 - x0);
-    out->h = (uint32_t)(y1 - y0);
-}
 
-/* Пересечение с ненулевой площадью (не касание краями). */
-static int md_rect_overlap(const md_rect_t *a, const md_rect_t *b)
-{
-    if (!a || !b || md_rect_empty(a) || md_rect_empty(b))
-        return 0;
-    return !(a->x + (int32_t)a->w <= b->x ||
-             b->x + (int32_t)b->w <= a->x ||
-             a->y + (int32_t)a->h <= b->y ||
-             b->y + (int32_t)b->h <= a->y);
-}
-
-/* Выгодно ли объединять в bounding box (рост площади <= 20%). */
-static int md_rect_merge_profitable(const md_rect_t *a, const md_rect_t *b)
-{
-    md_rect_t u;
-    uint64_t area_u, area_s;
-    md_rect_union(a, b, &u);
-    area_u = (uint64_t)u.w * (uint64_t)u.h;
-    area_s = (uint64_t)a->w * (uint64_t)a->h +
-             (uint64_t)b->w * (uint64_t)b->h;
-    return area_u * 5u <= area_s * 6u;
-}
-
-/* --- L1.2: regions (y-полосы с x-интервалами, pixman-подобно) ---------- */
-
-static int md_region_rect_valid(const md_rect_t *r)
-{
-    return r && r->w > 0u && r->h > 0u;
-}
-
-static void md_region_set_single(md_region_t *reg, md_rect_t rect)
-{
-    if (!reg)
-        return;
-    reg->count = 0u;
-    reg->band_count = 0u;
-    if (!md_region_rect_valid(&rect))
-        return;
-    reg->rects[0] = rect;
-    reg->count = 1u;
-    reg->bands[0].y = rect.y;
-    reg->bands[0].h = rect.h;
-    reg->bands[0].first = 0u;
-    reg->bands[0].count = 1u;
-    reg->band_count = 1u;
-}
-
-void md_region_reset(md_region_t *reg)
-{
-    if (!reg)
-        return;
-    reg->count = 0u;
-    reg->band_count = 0u;
-}
-
-uint32_t md_region_count(const md_region_t *reg)
-{
-    return reg ? reg->count : 0u;
-}
-
-int md_region_empty(const md_region_t *reg)
-{
-    return !reg || reg->count == 0u;
-}
-
-int md_region_get(const md_region_t *reg, uint32_t index, md_rect_t *out)
-{
-    if (!reg || !out || index >= reg->count)
-        return 0;
-    *out = reg->rects[index];
-    return 1;
-}
-
-uint32_t md_region_area(const md_region_t *reg)
-{
-    uint32_t i, area = 0u;
-    if (!reg)
-        return 0u;
-    for (i = 0u; i < reg->count; i++)
-        area += reg->rects[i].w * reg->rects[i].h;
-    return area;
-}
-
-static void md_region_bounds(const md_region_t *reg, md_rect_t *out)
-{
-    int32_t x0, y0, x1, y1;
-    uint32_t i;
-    if (!out)
-        return;
-    out->x = 0; out->y = 0; out->w = 0; out->h = 0;
-    if (!reg || reg->count == 0u)
-        return;
-    x0 = reg->rects[0].x;
-    y0 = reg->rects[0].y;
-    x1 = x0 + (int32_t)reg->rects[0].w;
-    y1 = y0 + (int32_t)reg->rects[0].h;
-    for (i = 1u; i < reg->count; i++) {
-        const md_rect_t *r = &reg->rects[i];
-        if (r->x < x0) x0 = r->x;
-        if (r->y < y0) y0 = r->y;
-        if (r->x + (int32_t)r->w > x1) x1 = r->x + (int32_t)r->w;
-        if (r->y + (int32_t)r->h > y1) y1 = r->y + (int32_t)r->h;
-    }
-    out->x = x0;
-    out->y = y0;
-    out->w = (uint32_t)(x1 - x0);
-    out->h = (uint32_t)(y1 - y0);
-}
-
-/* Переполнение региона: заменяем bounding box (супермножество). */
-static void md_region_collapse(md_region_t *reg)
-{
-    md_rect_t bb;
-    if (!reg || reg->count == 0u)
-        return;
-    md_region_bounds(reg, &bb);
-    md_region_set_single(reg, bb);
-}
-
-/* Слияние x-интервалов полосы: сортировка по x и объединение смежных. */
-static uint32_t md_region_merge_xruns(md_rect_t *xr, uint32_t n)
-{
-    uint32_t i, j, out_n = 0u;
-    if (!xr || n <= 1u)
-        return n;
-    for (i = 1u; i < n; i++) {
-        md_rect_t key = xr[i];
-        j = i;
-        while (j > 0u && xr[j - 1u].x > key.x) {
-            xr[j] = xr[j - 1u];
-            j--;
-        }
-        xr[j] = key;
-    }
-    for (i = 0u; i < n; i++) {
-        md_rect_t r = xr[i];
-        if (out_n > 0u) {
-            md_rect_t *prev = &xr[out_n - 1u];
-            int32_t prev_end = prev->x + (int32_t)prev->w;
-            int32_t r_end = r.x + (int32_t)r.w;
-            if (r.x <= prev_end) {
-                if (r_end > prev_end)
-                    prev->w = (uint32_t)(r_end - prev->x);
-                continue;
-            }
-        }
-        xr[out_n++] = r;
-    }
-    return out_n;
-}
-
-/* Добавить полосу в регион. Соседние полосы с одинаковыми x-интервалами
- * коалесцируются по y. Возвращает 0 при переполнении ёмкости. */
-static int md_region_append_band(md_region_t *out, int32_t y, uint32_t h,
-                                 const md_rect_t *xr, uint32_t n)
-{
-    uint32_t i;
-    if (!out || n == 0u || h == 0u)
-        return 1;
-    if (out->band_count > 0u) {
-        md_region_band_t *pb = &out->bands[out->band_count - 1u];
-        if (pb->y + (int32_t)pb->h == y && pb->count == n) {
-            int same = 1;
-            for (i = 0u; i < n; i++) {
-                md_rect_t *pr = &out->rects[pb->first + i];
-                if (pr->x != xr[i].x || pr->w != xr[i].w) {
-                    same = 0;
-                    break;
-                }
-            }
-            if (same) {
-                pb->h += h;
-                for (i = 0u; i < n; i++)
-                    out->rects[pb->first + i].h = pb->h;
-                return 1;
-            }
-        }
-    }
-    if (out->band_count >= MD_REGION_MAX_BANDS ||
-        out->count + n > MD_REGION_MAX)
-        return 0;
-    {
-        uint32_t first = out->count;
-        for (i = 0u; i < n; i++) {
-            out->rects[out->count] = xr[i];
-            out->rects[out->count].y = y;
-            out->rects[out->count].h = h;
-            out->count++;
-        }
-        out->bands[out->band_count].y = y;
-        out->bands[out->band_count].h = h;
-        out->bands[out->band_count].first = (uint16_t)first;
-        out->bands[out->band_count].count = (uint16_t)n;
-        out->band_count++;
-    }
-    return 1;
-}
-
-/* 1D-вычитание x-интервала [cx, cx+cw) из отсортированных полос. */
-static int md_region_x_subtract(const md_rect_t *in, uint32_t n,
-                                int32_t cx, uint32_t cw,
-                                md_rect_t *out, uint32_t *out_n)
-{
-    uint32_t i, k = 0u;
-    int64_t c0 = (int64_t)cx;
-    int64_t c1 = c0 + (int64_t)cw;
-    if (!in || !out || !out_n)
-        return 0;
-    for (i = 0u; i < n; i++) {
-        int64_t x0 = in[i].x;
-        int64_t x1 = x0 + (int64_t)in[i].w;
-        if (c1 <= x0 || c0 >= x1) {
-            if (k >= MD_REGION_MAX)
-                return 0;
-            out[k++] = in[i];
-            continue;
-        }
-        if (c0 > x0) {
-            if (k >= MD_REGION_MAX)
-                return 0;
-            out[k] = in[i];
-            out[k].w = (uint32_t)((c0 < x1 ? c0 : x1) - x0);
-            k++;
-        }
-        if (c1 < x1) {
-            int64_t nx0 = c1 > x0 ? c1 : x0;
-            if (k >= MD_REGION_MAX)
-                return 0;
-            out[k] = in[i];
-            out[k].x = (int32_t)nx0;
-            out[k].w = (uint32_t)(x1 - nx0);
-            k++;
-        }
-    }
-    *out_n = k;
-    return 1;
-}
-
-static void md_region_band_x(const md_region_t *reg,
-                             const md_region_band_t *b, md_rect_t *xr)
-{
-    uint32_t i;
-    for (i = 0u; i < b->count; i++)
-        xr[i] = reg->rects[b->first + i];
-}
-
-/* Нормализация: соседние полосы с одинаковыми x-интервалами объединяются. */
-static void md_region_merge(md_region_t *reg)
-{
-    if (!reg || reg->band_count <= 1u)
-        return;
-    /* Операции сами поддерживают коалесцирование полос; вызов оставлен для
-     * совместимости с md_damage_union(). */
-    {
-        md_region_t tmp = *reg;
-        uint32_t b;
-        md_region_reset(reg);
-        for (b = 0u; b < tmp.band_count; b++) {
-            md_rect_t xr[MD_REGION_MAX];
-            const md_region_band_t *pb = &tmp.bands[b];
-            uint32_t n = pb->count;
-            if (n > MD_REGION_MAX)
-                n = MD_REGION_MAX;
-            md_region_band_x(&tmp, pb, xr);
-            if (!md_region_append_band(reg, pb->y, pb->h, xr, n)) {
-                md_rect_t bb;
-                md_region_bounds(&tmp, &bb);
-                md_region_set_single(reg, bb);
-                return;
-            }
-        }
-    }
-}
-
-void md_region_subtract_rect(md_region_t *reg, md_rect_t cut)
-{
-    md_region_t out;
-    uint32_t b;
-    int overflow = 0;
-    if (!reg || !md_region_rect_valid(&cut) || reg->count == 0u)
-        return;
-    md_region_reset(&out);
-    {
-        int32_t cy0 = cut.y;
-        int32_t cy1 = cut.y + (int32_t)cut.h;
-        for (b = 0u; b < reg->band_count && !overflow; b++) {
-            const md_region_band_t *band = &reg->bands[b];
-            md_rect_t xr[MD_REGION_MAX];
-            int32_t by0 = band->y;
-            int32_t by1 = by0 + (int32_t)band->h;
-            uint32_t n = band->count;
-            if (n > MD_REGION_MAX)
-                n = MD_REGION_MAX;
-            md_region_band_x(reg, band, xr);
-            if (by1 <= cy0 || by0 >= cy1) {
-                if (!md_region_append_band(&out, by0, band->h, xr, n))
-                    overflow = 1;
-                continue;
-            }
-            if (cy0 > by0) {
-                if (!md_region_append_band(&out, by0, (uint32_t)(cy0 - by0),
-                                           xr, n))
-                    overflow = 1;
-            }
-            if (!overflow) {
-                int32_t my0 = by0 > cy0 ? by0 : cy0;
-                int32_t my1 = by1 < cy1 ? by1 : cy1;
-                if (my1 > my0) {
-                    md_rect_t outx[MD_REGION_MAX];
-                    uint32_t on = 0u;
-                    if (!md_region_x_subtract(xr, n, cut.x, cut.w,
-                                              outx, &on)) {
-                        overflow = 1;
-                    } else if (!md_region_append_band(&out, my0,
-                                                      (uint32_t)(my1 - my0),
-                                                      outx, on)) {
-                        overflow = 1;
-                    }
-                }
-            }
-            if (!overflow && by1 > cy1) {
-                if (!md_region_append_band(&out, cy1,
-                                           (uint32_t)(by1 - cy1), xr, n))
-                    overflow = 1;
-            }
-        }
-    }
-    if (overflow) {
-        md_region_collapse(reg);
-        return;
-    }
-    *reg = out;
-}
-
-void md_region_add_rect(md_region_t *reg, md_rect_t rect)
-{
-    uint32_t b, i;
-    int32_t ys[2u * MD_REGION_MAX_BANDS + 2u];
-    uint32_t ny = 0u;
-    md_region_t out;
-    int overflow = 0;
-
-    if (!reg || !md_region_rect_valid(&rect))
-        return;
-    if (reg->count == 0u) {
-        md_region_set_single(reg, rect);
-        return;
-    }
-    /* Сохраняем эвристику L0.4: одиночный прямоугольник, перекрытый новым
-     * и выгодный по площади, объединяется в bounding box (damage-семантика
-     * допускает супермножество). */
-    if (reg->band_count == 1u && reg->count == 1u &&
-        md_rect_overlap(&reg->rects[0], &rect) &&
-        md_rect_merge_profitable(&reg->rects[0], &rect)) {
-        md_rect_t u;
-        md_rect_union(&reg->rects[0], &rect, &u);
-        md_region_set_single(reg, u);
-        return;
-    }
-    for (b = 0u; b < reg->band_count; b++) {
-        ys[ny++] = reg->bands[b].y;
-        ys[ny++] = reg->bands[b].y + (int32_t)reg->bands[b].h;
-    }
-    ys[ny++] = rect.y;
-    ys[ny++] = rect.y + (int32_t)rect.h;
-    for (i = 1u; i < ny; i++) {
-        int32_t key = ys[i];
-        uint32_t j = i;
-        while (j > 0u && ys[j - 1u] > key) {
-            ys[j] = ys[j - 1u];
-            j--;
-        }
-        ys[j] = key;
-    }
-    {
-        uint32_t un = 1u;
-        for (i = 1u; i < ny; i++)
-            if (ys[i] != ys[un - 1u])
-                ys[un++] = ys[i];
-        ny = un;
-    }
-    md_region_reset(&out);
-    for (i = 0u; i + 1u < ny && !overflow; i++) {
-        int32_t y0 = ys[i];
-        int32_t y1 = ys[i + 1u];
-        md_rect_t xr[MD_REGION_MAX];
-        uint32_t xn = 0u;
-        if (y1 <= y0)
-            continue;
-        for (b = 0u; b < reg->band_count; b++) {
-            const md_region_band_t *band = &reg->bands[b];
-            int32_t by0 = band->y;
-            int32_t by1 = by0 + (int32_t)band->h;
-            uint32_t k;
-            if (by0 > y0 || by1 < y1)
-                continue;
-            for (k = 0u; k < band->count; k++) {
-                if (xn >= MD_REGION_MAX) {
-                    overflow = 1;
-                    break;
-                }
-                xr[xn++] = reg->rects[band->first + k];
-            }
-            if (overflow)
-                break;
-        }
-        if (overflow)
-            break;
-        if (rect.y <= y0 && rect.y + (int32_t)rect.h >= y1) {
-            if (xn >= MD_REGION_MAX) {
-                overflow = 1;
-                break;
-            }
-            xr[xn] = rect;
-            xn++;
-        }
-        xn = md_region_merge_xruns(xr, xn);
-        if (!md_region_append_band(&out, y0, (uint32_t)(y1 - y0), xr, xn)) {
-            overflow = 1;
-            break;
-        }
-    }
-    if (overflow) {
-        md_rect_t bb;
-        md_region_bounds(reg, &bb);
-        md_rect_union(&bb, &rect, &bb);
-        md_region_set_single(reg, bb);
-        return;
-    }
-    *reg = out;
-}
-
-void md_region_intersect_rect(md_region_t *reg, md_rect_t clip)
-{
-    md_region_t out;
-    uint32_t b;
-    int overflow = 0;
-    if (!reg)
-        return;
-    if (!md_region_rect_valid(&clip) || reg->count == 0u) {
-        md_region_reset(reg);
-        return;
-    }
-    md_region_reset(&out);
-    {
-        int32_t cx0 = clip.x;
-        int32_t cx1 = clip.x + (int32_t)clip.w;
-        int32_t cy0 = clip.y;
-        int32_t cy1 = clip.y + (int32_t)clip.h;
-        for (b = 0u; b < reg->band_count && !overflow; b++) {
-            const md_region_band_t *band = &reg->bands[b];
-            int32_t by0 = band->y;
-            int32_t by1 = by0 + (int32_t)band->h;
-            int32_t iy0 = by0 > cy0 ? by0 : cy0;
-            int32_t iy1 = by1 < cy1 ? by1 : cy1;
-            md_rect_t xr[MD_REGION_MAX];
-            uint32_t xn = 0u, k;
-            if (iy1 <= iy0)
-                continue;
-            for (k = 0u; k < band->count; k++) {
-                const md_rect_t *r = &reg->rects[band->first + k];
-                int32_t x0 = r->x > cx0 ? r->x : cx0;
-                int32_t x1 = r->x + (int32_t)r->w < cx1 ?
-                             r->x + (int32_t)r->w : cx1;
-                if (x1 <= x0)
-                    continue;
-                if (xn >= MD_REGION_MAX) {
-                    overflow = 1;
-                    break;
-                }
-                xr[xn++] = *r;
-                xr[xn - 1u].x = x0;
-                xr[xn - 1u].w = (uint32_t)(x1 - x0);
-            }
-            if (overflow)
-                break;
-            xn = md_region_merge_xruns(xr, xn);
-            if (!md_region_append_band(&out, iy0, (uint32_t)(iy1 - iy0),
-                                       xr, xn)) {
-                overflow = 1;
-                break;
-            }
-        }
-    }
-    if (overflow) {
-        md_rect_t bb;
-        md_region_bounds(reg, &bb);
-        if (md_rect_intersect(&bb, &clip, &bb))
-            md_region_set_single(reg, bb);
-        else
-            md_region_reset(reg);
-        return;
-    }
-    *reg = out;
-}
-
-void md_region_translate(md_region_t *reg, int32_t dx, int32_t dy)
-{
-    uint32_t b, i;
-    if (!reg)
-        return;
-    for (b = 0u; b < reg->band_count; b++) {
-        md_region_band_t *band = &reg->bands[b];
-        band->y += dy;
-        for (i = 0u; i < band->count; i++) {
-            reg->rects[band->first + i].x += dx;
-            reg->rects[band->first + i].y = band->y;
-        }
-    }
-}
 
 /* --- L1.1: helpers кэш-поверхностей ------------------------------------ */
 
@@ -1019,7 +509,7 @@ static int md_blit_cache_rect(md_compositor_t *c, const void *pixels,
             ((uint8_t *)c->fb +
              (uint64_t)(uint32_t)(cl.y + (int32_t)row) * c->pitch) +
             (uint32_t)cl.x;
-        meteorit_accel_copy_row(dst, 0u, src, 0u, cl.w);
+        m2d_copy_row(dst, 0u, src, 0u, cl.w);
     }
     return 1;
 }
@@ -1145,7 +635,8 @@ static void md_surface_damage_bounds(md_compositor_t *c, const md_surface_t *s)
 static void md_taskbar_damage(md_compositor_t *c)
 {
     md_rect_t r;
-    if (!c || !c->shell_ui || !c->width || !c->height || !c->theme.taskbar_h)
+    if (!c || !c->shell_ui || c->external_shell || !c->width || !c->height ||
+        !c->theme.taskbar_h)
         return;
     r.x = 0;
     r.y = (int32_t)(c->height - c->theme.taskbar_h);
@@ -2151,8 +1642,9 @@ int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
         *part = MD_HIT_NONE;
     if (!c)
         return 0;
-    if (c->shell_ui && c->height && c->theme.taskbar_h &&
-        y >= 0 && (uint32_t)y >= c->height - c->theme.taskbar_h)
+    if (c->shell_ui && !c->external_shell && c->height &&
+        c->theme.taskbar_h && y >= 0 &&
+        (uint32_t)y >= c->height - c->theme.taskbar_h)
         return 0;
     for (i = (int)c->order_count - 1; i >= 0; i--) {
         const md_surface_t *s = md_surface_find_const(c, c->order[i]);
@@ -2272,8 +1764,8 @@ static int md_taskbar_item_rect(const md_compositor_t *c, uint32_t id,
     uint32_t i, idx = 0, total;
     md_rect_t r, sr;
     int32_t start_w, gap, tray_w, avail, bw;
-    if (!c || !out || !c->shell_ui || !c->width || !c->height ||
-        !c->theme.taskbar_h || !md_taskbar_start_rect(c, &sr))
+    if (!c || !out || !c->shell_ui || c->external_shell || !c->width ||
+        !c->height || !c->theme.taskbar_h || !md_taskbar_start_rect(c, &sr))
         return 0;
     total = md_taskbar_window_count(c);
     if (!total)
@@ -2313,7 +1805,7 @@ int md_taskbar_hit(const md_compositor_t *c, int32_t x, int32_t y,
     uint32_t i;
     if (surface_id) *surface_id = 0u;
     if (kind) *kind = MD_TASKBAR_NONE;
-    if (!c || !c->shell_ui || !c->width || !c->height ||
+    if (!c || !c->shell_ui || c->external_shell || !c->width || !c->height ||
         !c->theme.taskbar_h)
         return 0;
     if ((uint32_t)y < c->height - c->theme.taskbar_h || y < 0 ||
@@ -2765,9 +2257,9 @@ static uint32_t md_blend(uint32_t dst, uint32_t src)
     g = ((src >> 8) & 0xFFu) * a + dg * (255u - a);
     b = (src & 0xFFu) * a + db * (255u - a);
     return 0xFF000000u |
-           (meteorit_accel_div255(r) << 16) |
-           (meteorit_accel_div255(g) << 8) |
-           meteorit_accel_div255(b);
+           (m2d_div255(r) << 16) |
+           (m2d_div255(g) << 8) |
+           m2d_div255(b);
 }
 
 static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
@@ -2808,12 +2300,12 @@ static void md_fill_clip(md_compositor_t *c, md_rect_t r, uint32_t color,
         out.w = bw - (uint32_t)out.x;
     if ((uint32_t)out.y + out.h > bh)
         out.h = bh - (uint32_t)out.y;
-    raw = meteorit_accel_pack(color, c->format == DELTA_FMT_XBGR8888_LE ? 1u : 0u);
+    raw = m2d_pack(color, c->format == DELTA_FMT_XBGR8888_LE ? 1u : 0u);
     c->pixels_cleared += out.w * out.h;
     for (y = out.y; y < out.y + (int32_t)out.h; y++) {
         uint32_t *dst = (uint32_t *)
             ((uint8_t *)c->fb + (uint64_t)(uint32_t)y * c->pitch) + out.x;
-        meteorit_accel_fill_row(dst, 0u, out.w, raw);
+        m2d_fill_row(dst, 0u, out.w, raw);
     }
 }
 
@@ -2871,7 +2363,7 @@ static unsigned char md_glyph_rgb[128 * 128 * 3];
 
 /* L1.3: A8-кэш растров глифов (ключ: codepoint + размер px). Растр
  * font.glyph() хранится как одноканальная маска; блендинг — построчно
- * через meteorit_accel_blend_mask_row (SSE2, (fg*a+dst*(255-a))>>8). */
+ * через m2d_blend_mask_row (SSE2, (fg*a+dst*(255-a))>>8). */
 #define MD_GLYPH_CACHE 256u
 #define MD_GLYPH_HASH 512u
 #define MD_GLYPH_MAX_PX 48u
@@ -3103,7 +2595,7 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
                     uint32_t *drow = (uint32_t *)
                         ((uint8_t *)c->fb +
                          (uint64_t)(uint32_t)yy * c->pitch) + (uint32_t)x0;
-                    (void)meteorit_accel_blend_mask_row(
+                    (void)m2d_blend_mask_row(
                         drow, mrow, (unsigned)(x1 - x0), fg_packed);
                 }
             }
@@ -3575,7 +3067,7 @@ static void md_draw_taskbar_direct(md_compositor_t *c, md_rect_t clip)
     md_rect_t bar, start, item;
     uint32_t i;
     int32_t tray_w = md_taskbar_tray_w(c);
-    if (!c || !c->shell_ui || !c->width || !c->height ||
+    if (!c || !c->shell_ui || c->external_shell || !c->width || !c->height ||
         !c->theme.taskbar_h || !md_taskbar_start_rect(c, &start))
         return;
     bar.x = 0;
@@ -3699,7 +3191,7 @@ static uint64_t md_taskbar_stamp(const md_compositor_t *c, md_rect_t bar)
 static void md_draw_taskbar(md_compositor_t *c, md_rect_t clip)
 {
     md_rect_t bar;
-    if (!c || !c->shell_ui || !c->width || !c->height ||
+    if (!c || !c->shell_ui || c->external_shell || !c->width || !c->height ||
         !c->theme.taskbar_h)
         return;
     bar.x = 0;
@@ -3781,7 +3273,7 @@ static void md_draw_surface_scale(md_compositor_t *c, const md_surface_t *s,
             drow = (uint32_t *)((uint8_t *)c->fb +
                                 (uint64_t)(uint32_t)y * c->pitch) + x0;
             sx_acc = (uint32_t)((uint64_t)lx0 * step_x);
-            meteorit_accel_scale_nn_row_mask(drow, 0u, srow, sr.w,
+            m2d_scale_nn_row_mask(drow, 0u, srow, sr.w,
                                              (uint32_t)step_x, &sx_acc,
                                              0xFF000000u);
         }
@@ -3848,9 +3340,9 @@ static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
                 ((uint8_t *)c->fb +
                  (uint64_t)(y0 + row) * c->pitch) + (uint32_t)x0;
             if (mask)
-                meteorit_accel_copy_row_or(dst, 0u, src, 0u, count, mask);
+                m2d_copy_row_or(dst, 0u, src, 0u, count, mask);
             else
-                meteorit_accel_copy_row(dst, 0u, src, 0u, count);
+                m2d_copy_row(dst, 0u, src, 0u, count);
         }
         return;
     }
@@ -3870,7 +3362,7 @@ static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
                 ((uint8_t *)c->fb +
                  (uint64_t)(y0 + row) * c->pitch) + (uint32_t)x0;
             c->pixels_blended +=
-                meteorit_accel_blend_argb_row(dst, src, sr.w);
+                m2d_blend_argb_row(dst, src, sr.w);
         }
         return;
     }
@@ -3889,7 +3381,7 @@ static void md_draw_surface(md_compositor_t *c, const md_surface_t *s,
             uint32_t *dst = (uint32_t *)
                 ((uint8_t *)c->fb +
                  (uint64_t)(y0 + row) * c->pitch) + (uint32_t)x0;
-            meteorit_accel_swap_rb_or_row(dst, 0u, src, 0u, sr.w,
+            m2d_swap_rb_or_row(dst, 0u, src, 0u, sr.w,
                                           0xFF000000u);
         }
         return;
@@ -4053,7 +3545,7 @@ int md_can_direct_scanout(const md_compositor_t *c, uint32_t *surface_id_out)
         return 0;
     if (c->cursor.visible && !c->cursor_plane)
         return 0;
-    if (c->shell_ui && c->theme.taskbar_h != 0u)
+    if (c->shell_ui && !c->external_shell && c->theme.taskbar_h != 0u)
         return 0;
     for (i = 0; i < c->order_count; i++) {
         md_surface_t *cs = md_surface_find((md_compositor_t *)c, c->order[i]);
@@ -4102,7 +3594,7 @@ int md_compose_direct(md_compositor_t *c)
             ((const uint8_t *)b->pixels + (uint64_t)row * b->pitch);
         uint32_t *dst = (uint32_t *)
             ((uint8_t *)c->fb + (uint64_t)row * c->pitch);
-        meteorit_accel_copy_row_or(dst, 0u, src, 0u, c->width,
+        m2d_copy_row_or(dst, 0u, src, 0u, c->width,
                                    0xFF000000u);
     }
     c->pixels_copied += c->width * c->height;
@@ -4336,7 +3828,7 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
                     ((uint8_t *)c->fb +
                      (uint64_t)((uint32_t)br.y + row) * c->pitch) +
                     (uint32_t)br.x;
-                meteorit_accel_fill_row(dst, 0u, br.w, raw);
+                m2d_fill_row(dst, 0u, br.w, raw);
             }
             c->pixels_cleared += br.w * br.h;
         }
@@ -4399,7 +3891,7 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
                                     pr.h > 4u ? pr.h - 4u : 1u},
                      0x000000u, r);
     }
-    if (c->shell_ui) {
+    if (c->shell_ui && !c->external_shell) {
         md_draw_taskbar(c, r);
         md_draw_start_menu(c, r);
     }

@@ -1,3 +1,6 @@
-# meteoritd service: WM/compositor вынесен в /system/bin/meteorit-wm.elf
+# meteoritd service: сервер отображения/композитор.
+# shell-UI (taskbar/меню Пуск/часы) — отдельный клиент meteorit-shell,
+# политика окон — отдельный клиент meteorit-wm.
 level=graphics
-exec=/system/bin/meteorit-wm.elf
+exec=/system/services/meteoritd/meteoritd.elf
+args=--external-shell

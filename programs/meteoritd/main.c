@@ -59,6 +59,7 @@ static int g_drm_active;
  * оконный менеджер (-wm) рисует панель/меню и управляет окнами;
  * -gui/-tui — клиентские роли (см. system/meteorit и meteorit_tui.c). */
 static int g_wm_enabled = 1;
+static int g_external_shell;
 static uint32_t g_input_mods;
 static uint32_t g_focus_notified;
 static uint32_t g_pointer_notified;
@@ -129,6 +130,7 @@ static uint32_t g_card_format;
 #define MD_MAX_CLIENTS 16u
 static int32_t g_clients[MD_MAX_CLIENTS];
 static uint32_t g_client_count;
+static int32_t g_wm_client_pid;
 static uint32_t g_drag_id;
 static int32_t g_drag_dx, g_drag_dy;
 static uint32_t g_resize_id;
@@ -3142,6 +3144,7 @@ static void md_wm_load_theme(void)
     md_set_theme(&g_comp, &t);
     md_set_background(&g_comp, t.desktop_bg);
     md_set_shell_ui(&g_comp, g_wm_enabled);
+    md_set_external_shell(&g_comp, g_external_shell);
     md_cursor_set_visible(&g_comp, 1);
     md_set_taskbar_text(&g_comp, "");
     md_wm_load_programs();
@@ -3158,6 +3161,8 @@ static void md_wm_update_taskbar(void)
     struct sys_proc_info pi;
     char text[48];
     unsigned pos = 0, i, procs = 0, used_mb = 0, total_mb = 0;
+    if (g_external_shell)
+        return;
     md_zero(text, (uint32_t)sizeof(text));
     md_zero(&ms, (uint32_t)sizeof(ms));
     if (delta_mem_stats(&ms) == 1) {
@@ -3321,6 +3326,8 @@ static void md_handle_client_exit(int32_t pid)
     uint32_t count = 0, i;
     if (pid <= 0)
         return;
+    if (g_wm_client_pid == pid)
+        g_wm_client_pid = 0;
     for (i = 0; i < MD_MAX_SURFACES; i++) {
         md_surface_t *s = &g_comp.surfaces[i];
         if (s->used && s->owner_pid == pid)
@@ -3673,6 +3680,105 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         md_fence_signal(&g_comp, req->v[0]);
         st = MD_OK;
         break;
+    case MD_OP_WM_ATTACH: {
+        char wline[96];
+        unsigned wpos = 0;
+        uint32_t count = 0, si;
+        for (si = 0; si < MD_MAX_SURFACES; si++)
+            if (g_comp.surfaces[si].used)
+                count++;
+        g_wm_client_pid = sender_pid;
+        out[0] = md_generation(&g_comp);
+        out[1] = g_comp.width;
+        out[2] = g_comp.height;
+        out[3] = count;
+        out[4] = g_comp.focus_surface;
+        out[5] = g_comp.order_count;
+        md_put_str(wline, &wpos, sizeof(wline), "METEORITD WM-ATTACH pid=");
+        md_put_uint(wline, &wpos, sizeof(wline), (unsigned)sender_pid);
+        md_put_str(wline, &wpos, sizeof(wline), "\n");
+        md_log(wline);
+        break;
+    }
+    case MD_OP_WM_COUNT: {
+        uint32_t count = 0, si;
+        for (si = 0; si < MD_MAX_SURFACES; si++)
+            if (g_comp.surfaces[si].used)
+                count++;
+        out[0] = count;
+        out[1] = g_comp.focus_surface;
+        out[2] = md_generation(&g_comp);
+        out[3] = g_comp.order_count;
+        break;
+    }
+    case MD_OP_WM_SURFACE: {
+        uint32_t idx = req->v[0];
+        md_surface_t *ws = 0;
+        if (idx < g_comp.order_count)
+            ws = md_surface_get(&g_comp, g_comp.order[idx]);
+        if (!ws) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        if (req->v[1] == 0u) {
+            out[0] = ws->id;
+            out[1] = (uint32_t)ws->owner_pid;
+            out[2] = (uint32_t)ws->x;
+            out[3] = (uint32_t)ws->y;
+            out[4] = ws->width;
+            out[5] = ws->height;
+        } else {
+            out[0] = ws->flags;
+            out[1] = ws->visible ? 1u : 0u;
+            out[2] = ws->minimized ? 1u : 0u;
+            out[3] = g_comp.focus_surface == ws->id ? 1u : 0u;
+            out[4] = ws->buttons;
+            out[5] = (uint32_t)ws->z;
+        }
+        break;
+    }
+    case MD_OP_WM_FOCUS:
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        st = md_focus(&g_comp, req->v[0]);
+        break;
+    case MD_OP_WM_MOVE:
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        st = md_surface_move(&g_comp, req->v[0], (int32_t)req->v[1],
+                             (int32_t)req->v[2]);
+        break;
+    case MD_OP_WM_RAISE:
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        st = md_surface_raise_to_top(&g_comp, req->v[0]);
+        break;
+    case MD_OP_WM_DECOR: {
+        md_surface_t *ds;
+        uint32_t flags;
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        ds = md_surface_get(&g_comp, req->v[0]);
+        if (!ds) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        flags = ds->flags;
+        if (req->v[1])
+            flags |= MD_SURF_DECORATED;
+        else
+            flags &= ~MD_SURF_DECORATED;
+        st = md_surface_set_flags(&g_comp, req->v[0], flags);
+        break;
+    }
     case MD_OP_SET_TITLE: {
         char title[21];
         uint32_t k;
@@ -4389,6 +4495,7 @@ int delta_main(unsigned drive)
     int mode_once, mode_scene, mode_selftest, mode_modeset, mode_serve;
     int mode_takeover;
     int mode_mem;
+    int mode_external_shell;
 
     (void)drive;
     args[0] = '\0';
@@ -4400,6 +4507,8 @@ int delta_main(unsigned drive)
     mode_serve = md_arg_has(args, "serve");
     mode_takeover = md_arg_has(args, "takeover");
     mode_mem = md_arg_has(args, "test-mem");
+    mode_external_shell = md_arg_has(args, "external-shell");
+    g_external_shell = mode_external_shell;
     /* Роли разделённой архитектуры Meteorit (сервер/клиент, Wayland-like):
      *   -d   — сервер отображения (DRM/KMS, композитор, IPC);
      *   -wm  — оконный менеджер (панель задач, меню Пуск, декор);
@@ -4426,6 +4535,8 @@ int delta_main(unsigned drive)
             md_put_str(rline, &rpos, sizeof(rline), "\n");
             md_log(rline);
         }
+        if (g_external_shell)
+            md_log("METEORITD SHELL: external (meteorit-shell)\n");
     }
 
     md_ipc_init();

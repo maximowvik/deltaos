@@ -6,7 +6,7 @@
 #include "libdelta.h"
 #include "GL/gl.h"
 #include "GL/glu.h"
-#include "GL/dgl.h"
+#include "meteorit_gl.h"
 #include "meteorit/meteorit.h"
 
 static void gsay(const char *s)
@@ -176,11 +176,12 @@ static void cube_scene(DGLContext *ctx, int w, int h, float angle)
 /* 9.3.5: DGL-контекст создаётся на поверхности окна; при swapchain-present
  * SDK переключает back-буфер, поэтому перед кадром переподключаем контекст
  * к актуальному пиксельному буферу окна. */
-static void glcube_sync_surface(MeteoritWindow *win, DGLContext *ctx,
+static void glcube_sync_surface(MeteoritWindow *win,
+                                meteorit_gl_context_t *gl,
                                 dgl_surface_t *ds)
 {
     MeteoritSurface *s;
-    if (!win || !ctx || !ds)
+    if (!win || !gl || !ds)
         return;
     s = meteorit_window_surface(win);
     if (!s || !s->pixels)
@@ -194,8 +195,8 @@ static void glcube_sync_surface(MeteoritWindow *win, DGLContext *ctx,
     ds->height = s->height;
     ds->pitch = s->pitch;
     ds->format = s->format;
-    (void)dglAttachSurface(ctx, ds, 0);
-    dglMakeCurrent(ctx);
+    (void)meteorit_gl_attach_surface(gl, ds);
+    meteorit_gl_make_current(gl);
 }
 
 /* L0.5: клиент коммитит только damage — область реально изменившихся
@@ -280,8 +281,8 @@ static int glcube_present_damage(MeteoritWindow *win, unsigned frame)
     if (rc == 0)
         return 0; /* кадр не изменился — не будим композитор */
     if (rc > 0)
-        return meteorit_window_present_damage(win, frame, &r, 1u) == 0 ? 1 : -1;
-    return meteorit_window_present(win, frame) == 0 ? 1 : -1;
+        return meteorit_gl_present_damage(win, frame, &r, 1u) == 0 ? 1 : -1;
+    return meteorit_gl_present(win, frame) == 0 ? 1 : -1;
 }
 
 static void glcube_present_and_wait(MeteoritWindow *win, unsigned frame)
@@ -302,6 +303,7 @@ int delta_main(unsigned drive)
     MeteoritWindow *win = 0;
     MeteoritSurface *ws;
     dgl_surface_t ds;
+    meteorit_gl_context_t gl;
     int OW, OH;
     (void)drive;
     args[0] = 0;
@@ -366,14 +368,25 @@ int delta_main(unsigned drive)
     ds.height = ws->height;
     ds.pitch = ws->pitch;
     ds.format = ws->format;
-    DGLContext *ctx = dglCreateContextSurface(&ds, 0, 24, 0);
-    if (!ctx) {
-        gsay("GLCUBE: FAIL window context\n");
-        meteorit_window_destroy(win);
-        meteorit_shutdown(dpy);
-        return 1;
+    {
+        meteorit_gl_config_t glcfg;
+        meteorit_gl_config_default(&glcfg);
+        glcfg.backend = virgl_scanout ? METEORIT_GL_BACKEND_VIRGL
+                                      : METEORIT_GL_BACKEND_DGL;
+        glcfg.allow_virgl = virgl_scanout ? 1 : 0;
+        if (meteorit_gl_create(&gl, &ds, &glcfg) != 0) {
+            gsay("GLCUBE: FAIL window context\n");
+            meteorit_window_destroy(win);
+            meteorit_shutdown(dpy);
+            return 1;
+        }
+        meteorit_gl_make_current(&gl);
+        if (gl.active_backend == METEORIT_GL_BACKEND_VIRGL)
+            gsay("GLCUBE: backend=virgl\n");
+        else
+            gsay("GLCUBE: backend=dgl\n");
     }
-    dglMakeCurrent(ctx);
+    DGLContext *ctx = meteorit_gl_native(&gl);
 
     GLuint tex = 0;
     glGenTextures(1, &tex);
@@ -413,12 +426,10 @@ int delta_main(unsigned drive)
         MeteoritEvent ev;
         int inflight = 0;
         for (unsigned f = 0; f < frames; f++) {
-            glcube_sync_surface(win, ctx, &ds);
+            glcube_sync_surface(win, &gl, &ds);
             cube_scene(ctx, OW, OH,
                        (float)f * 360.0f / (float)(frames ? frames : 1));
             glFinish();
-            if (virgl_scanout)
-                (void)dglVirglPresent(ctx);
             if (glcube_present_damage(win, f + 1u) == 1) {
                 inflight++;
                 /* 9.6.3: frame pacing — не более 2 кадров в полёте:
@@ -467,7 +478,7 @@ int delta_main(unsigned drive)
                             OW = ws->width;
                             OH = ws->height;
                             glcube_damage_reset();
-                            glcube_sync_surface(win, ctx, &ds);
+                            glcube_sync_surface(win, &gl, &ds);
                         }
                     }
                 }
@@ -482,11 +493,9 @@ int delta_main(unsigned drive)
                 if (angle >= 360.0f) angle -= 360.0f;
                 last_t = now;
             }
-            glcube_sync_surface(win, ctx, &ds);
+            glcube_sync_surface(win, &gl, &ds);
             cube_scene(ctx, OW, OH, angle);
             glFinish();
-            if (virgl_scanout)
-                (void)dglVirglPresent(ctx);
             frame_no++;
             glcube_present_and_wait(win, frame_no);
             total_frames++;
@@ -513,7 +522,6 @@ int delta_main(unsigned drive)
 
     meteorit_window_destroy(win);
     meteorit_shutdown(dpy);
-    dglDestroyContext(ctx);
-    dglMakeCurrent(NULL);
+    meteorit_gl_destroy(&gl);
     return 0;
 }

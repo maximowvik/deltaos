@@ -193,10 +193,10 @@ static int mt_read_pid_file(void)
 
 static int mt_find_pid_once(void)
 {
-    int pid = delta_find_process("meteorit-wm.elf");
+    int pid = delta_find_process("meteoritd.elf");
     if (pid > 0)
         return pid;
-    pid = delta_find_process("meteoritd.elf");
+    pid = delta_find_process("meteorit-wm.elf");
     if (pid > 0)
         return pid;
     return mt_read_pid_file();

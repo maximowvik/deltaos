@@ -1,0 +1,3 @@
+# meteorit-wm — клиент политики окон Meteorit (IPC к meteoritd).
+level=graphics
+exec=/system/bin/meteorit-wm.elf

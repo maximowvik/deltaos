@@ -603,6 +603,13 @@ int dglVirglPresent(DGLContext *c)
                             (uint32_t)s->height, s->format);
 }
 
+int dglVirglAvailable(DGLContext *c)
+{
+    if (!c)
+        c = dgl_current_ctx();
+    return c && c->virgl && c->virgl->hw ? 1 : 0;
+}
+
 void dglSetSwapHook(DGLContext *c, void (*hook)(void *), void *user)
 {
     if (!c) return;

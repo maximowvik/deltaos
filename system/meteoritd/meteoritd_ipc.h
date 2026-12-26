@@ -46,9 +46,22 @@
 #define MD_OP_REQUEST_FRAME   18u
 #define MD_OP_FENCE_SIGNAL    19u
 #define MD_OP_GET_STATS       20u
-#define MD_OP_SET_ICON        21u
-#define MD_OP_SET_BUTTONS     22u
-#define MD_OP_GET_STATS_EXT   23u /* v[0]=page -> 6 полей расширенной статистики */
+#define MD_OP_SET_ICON       21u
+#define MD_OP_SET_BUTTONS    22u
+#define MD_OP_GET_STATS_EXT  23u /* v[0]=page -> 6 полей расширенной статистики */
+
+/* 5.2: протокол клиента политики meteorit-wm <-> сервер meteoritd.
+ * ATTACH/COUNT/SURFACE — чтение состояния (SURFACE: v[0]=index,
+ * v[1]=0 -> id,owner,x,y,w,h; v[1]=1 -> flags,visible,minimized,focus,
+ * buttons,z). FOCUS/MOVE/RAISE/DECOR — мутации, разрешены только
+ * привязанному WM-клиенту. */
+#define MD_OP_WM_ATTACH      30u /* () -> generation,w,h,count,focus,0 */
+#define MD_OP_WM_COUNT       31u /* () -> count,focus,generation,order_count,0,0 */
+#define MD_OP_WM_SURFACE     32u /* (index, page) -> 6 полей */
+#define MD_OP_WM_FOCUS       33u /* (surface_id) -> 0 */
+#define MD_OP_WM_MOVE        34u /* (surface_id, x, y) -> 0 */
+#define MD_OP_WM_RAISE       35u /* (surface_id) -> 0 */
+#define MD_OP_WM_DECOR       36u /* (surface_id, enabled) -> 0 */
 /* 10.1.1: wire v2 ops (атрибуты вместо v[6]). */
 #define MD_OP_ABI_INFO        METEORIT_WIRE_OP_ABI_INFO
 #define MD_OP_STATS_V2        METEORIT_WIRE_OP_STATS

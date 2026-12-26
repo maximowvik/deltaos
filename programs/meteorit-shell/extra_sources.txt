@@ -1,0 +1,11 @@
+system/meteorit-gui/src/meteorit_gui.c
+system/meteorit/src/dgl.c
+system/meteorit/src/virgl.c
+system/meteorit/src/glu.c
+system/meteorit/src/meteorit.c
+system/meteorit/delta_mem.c
+system/meteorit/delta_mem_os.c
+system/meteorit/src/meteorit_client.c
+programs/common/resources.c
+programs/common/res_codecs.c
+programs/common/res_font.c

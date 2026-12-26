@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include "drivers/gpu/delta_fmt.h"
 #include "meteorit/memobj.h"
+#include "../meteorit2d/include/meteorit2d_region.h"
 
 /* meteoritd — системный композитор DeltaOS (этап 3 Meteorit).
  *
@@ -84,32 +85,13 @@
                              MD_SURF_OVERRIDE_REDIRECT | MD_SURF_MAXIMIZED | \
                              MD_SURF_MINIMIZED | MD_SURF_TRANSIENT)
 
-typedef struct md_rect {
-    int32_t x;
-    int32_t y;
-    uint32_t w;
-    uint32_t h;
-} md_rect_t;
-
-/* L1.2: region — pixman-подобный набор y-полос (bands) с отсортированными
- * непересекающимися x-интервалами. `rects/count` — уплощённый вид полос
- * (каждый прямоугольник несёт y/h своей полосы) для итерации и API.
- * При переполнении регион деградирует до bounding box (супермножество:
- * лишняя перерисовка безопасна). */
-#define MD_REGION_MAX 64u
-#define MD_REGION_MAX_BANDS 32u
-typedef struct md_region_band {
-    int32_t y;
-    uint32_t h;
-    uint16_t first;     /* индекс первого x-интервала в rects[] */
-    uint16_t count;     /* число x-интервалов в полосе */
-} md_region_band_t;
-typedef struct md_region {
-    md_rect_t rects[MD_REGION_MAX];
-    uint32_t count;
-    md_region_band_t bands[MD_REGION_MAX_BANDS];
-    uint32_t band_count;
-} md_region_t;
+/* L1.2 / 5.3: типы и API region вынесены в libmeteorit2d
+ * (system/meteorit2d); md_* — совместимые имена композитора. */
+typedef m2d_rect_t md_rect_t;
+typedef m2d_region_band_t md_region_band_t;
+typedef m2d_region_t md_region_t;
+#define MD_REGION_MAX M2D_REGION_MAX
+#define MD_REGION_MAX_BANDS M2D_REGION_MAX_BANDS
 
 typedef struct md_buffer {
     void *pixels;
@@ -403,6 +385,7 @@ typedef struct md_compositor {
 
     md_theme_t theme;
     int shell_ui;           /* рисовать декорации/панель задач (режим WM) */
+    int external_shell;     /* taskbar/start menu/clock вынесены в meteorit-shell */
     char taskbar_text[48];  /* системная сводка справа на панели задач */
     char taskbar_clock[32]; /* дата/время справа в панели задач */
 #define MD_START_MENU_MAX 16u
@@ -454,6 +437,7 @@ void md_set_allocator(md_compositor_t *c, const md_alloc_ops_t *ops);
 void md_theme_init(md_theme_t *t);
 void md_set_theme(md_compositor_t *c, const md_theme_t *t);
 void md_set_shell_ui(md_compositor_t *c, int enabled);
+void md_set_external_shell(md_compositor_t *c, int enabled);
 void md_set_taskbar_text(md_compositor_t *c, const char *text);
 void md_set_taskbar_clock(md_compositor_t *c, const char *text);
 void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
@@ -562,16 +546,17 @@ int md_damage_full(const md_compositor_t *c);
 int md_damage_get(const md_compositor_t *c, uint32_t index, md_rect_t *out);
 int md_damage_union(md_compositor_t *c);
 
-/* --- Regions (L1.2) ---------------------------------------------------- */
-void md_region_reset(md_region_t *reg);
-void md_region_add_rect(md_region_t *reg, md_rect_t rect);
-void md_region_subtract_rect(md_region_t *reg, md_rect_t rect);
-void md_region_intersect_rect(md_region_t *reg, md_rect_t clip);
-void md_region_translate(md_region_t *reg, int32_t dx, int32_t dy);
-uint32_t md_region_count(const md_region_t *reg);
-int md_region_get(const md_region_t *reg, uint32_t index, md_rect_t *out);
-uint32_t md_region_area(const md_region_t *reg);
-int md_region_empty(const md_region_t *reg);
+/* --- Regions (L1.2, вынесены в libmeteorit2d, пункт 5.3) -------------- */
+#define md_region_reset        m2d_region_reset
+#define md_region_add_rect     m2d_region_add_rect
+#define md_region_subtract_rect m2d_region_subtract_rect
+#define md_region_intersect_rect m2d_region_intersect_rect
+#define md_region_translate    m2d_region_translate
+#define md_region_merge        m2d_region_merge
+#define md_region_count        m2d_region_count
+#define md_region_get          m2d_region_get
+#define md_region_area         m2d_region_area
+#define md_region_empty        m2d_region_empty
 
 /* --- Курсор ------------------------------------------------------------ */
 

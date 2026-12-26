@@ -55,6 +55,8 @@ void dglSwapBuffers(DGLContext *ctx);
 /* Загрузить текущий буфер DGL в 3D-ресурс virtio-gpu и переключить scanout.
  * Возвращает 0 при успехе, -1 если virgl/драйвер недоступен (ПО-fallback). */
 int dglVirglPresent(DGLContext *ctx);
+/* 5.5: готов ли virgl HW-бэкенд у контекста (0 — используется только ПО). */
+int dglVirglAvailable(DGLContext *ctx);
 void dglSetSwapHook(DGLContext *ctx, void (*hook)(void *), void *user);
 void *dglGetBackBuffer(DGLContext *ctx);
 void *dglGetFrontBuffer(DGLContext *ctx);

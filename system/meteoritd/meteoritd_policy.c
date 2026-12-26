@@ -8,7 +8,8 @@ int md_policy_generation_allowed(uint16_t op, uint32_t req_gen,
     if (server_gen == 0u)
         return 0;
     if (op == MD_OP_PING || op == MD_OP_GET_INFO || op == MD_OP_GET_STATS ||
-        op == MD_OP_ABI_INFO || op == MD_OP_STATS_V2)
+        op == MD_OP_ABI_INFO || op == MD_OP_STATS_V2 ||
+        op == MD_OP_WM_ATTACH)
         return 1;
     return req_gen != 0u && req_gen == server_gen;
 }
@@ -56,6 +57,13 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_GET_STATS:
     case MD_OP_ABI_INFO:
     case MD_OP_STATS_V2:
+    case MD_OP_WM_ATTACH:
+    case MD_OP_WM_COUNT:
+    case MD_OP_WM_SURFACE:
+    case MD_OP_WM_FOCUS:
+    case MD_OP_WM_MOVE:
+    case MD_OP_WM_RAISE:
+    case MD_OP_WM_DECOR:
     case MD_OP_ACQUIRE_DISPLAY:
     case MD_OP_CREATE_SURFACE:
     case MD_OP_SET_RESOLUTION:
@@ -119,6 +127,24 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
         return MD_OK;
     case MD_OP_STATS_V2:
         return req->v[0] <= 2u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_WM_ATTACH:
+    case MD_OP_WM_COUNT:
+        return MD_OK;
+    case MD_OP_WM_SURFACE:
+        return req->v[1] <= 1u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_WM_FOCUS:
+    case MD_OP_WM_RAISE:
+        return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_WM_MOVE:
+        if (req->v[0] == 0u)
+            return MD_ERR_INVALID;
+        if ((int32_t)req->v[1] < -1048576 || (int32_t)req->v[1] > 1048576 ||
+            (int32_t)req->v[2] < -1048576 || (int32_t)req->v[2] > 1048576)
+            return MD_ERR_INVALID;
+        return MD_OK;
+    case MD_OP_WM_DECOR:
+        return (req->v[0] != 0u && req->v[1] <= 1u) ? MD_OK
+                                                     : MD_ERR_INVALID;
     case MD_OP_ACQUIRE_DISPLAY:
         return MD_OK;
     case MD_OP_CREATE_SURFACE:

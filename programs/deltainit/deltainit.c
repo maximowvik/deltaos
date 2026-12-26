@@ -10,11 +10,13 @@
 #define DI_NAME_MAX     24
 #define DI_PATH_MAX     96
 #define DI_LEVEL_MAX    16
+#define DI_ARGS_MAX     96
 
 typedef struct di_service {
     char name[DI_NAME_MAX];
     char path[DI_PATH_MAX];
     char level[DI_LEVEL_MAX];
+    char args[DI_ARGS_MAX];
     int pid;
     int started;
     int session;
@@ -71,7 +73,8 @@ static int di_file_exists(const char *path)
 }
 
 static void di_add_service(const char *name, const char *path,
-                           const char *level, int session, int builtin)
+                           const char *level, const char *args,
+                           int session, int builtin)
 {
     di_service_t *s;
     if (g_service_count >= DI_MAX_SERVICES)
@@ -80,6 +83,7 @@ static void di_add_service(const char *name, const char *path,
     di_set_text(s->name, sizeof(s->name), name);
     di_set_text(s->path, sizeof(s->path), path);
     di_set_text(s->level, sizeof(s->level), level);
+    di_set_text(s->args, sizeof(s->args), args ? args : "");
     s->pid = 0;
     s->started = 0;
     s->session = session;
@@ -128,12 +132,14 @@ static void di_parse_link(const char *filename, const char *data, unsigned len)
     char name[DI_NAME_MAX];
     char level[DI_LEVEL_MAX];
     char exec[DI_PATH_MAX];
+    char args[DI_ARGS_MAX];
     int session = 0, builtin = 0;
     unsigned n = 0, i, li = 0;
     char line[160];
 
     di_set_text(level, sizeof(level), "default");
     exec[0] = '\0';
+    args[0] = '\0';
     while (filename[n] && n + 1 < sizeof(name)) { name[n] = filename[n]; n++; }
     name[n] = '\0';
     if (n > 5 && di_ends_with(name, ".link")) name[n - 5] = '\0';
@@ -160,6 +166,8 @@ static void di_parse_link(const char *filename, const char *data, unsigned len)
                 else if (di_streq(key, "exec") || di_streq(key, "path") ||
                          di_streq(key, "program"))
                     di_set_text(exec, sizeof(exec), val);
+                else if (di_streq(key, "args") || di_streq(key, "argv"))
+                    di_set_text(args, sizeof(args), val);
                 else if (di_streq(key, "session"))
                     session = di_truthy(val);
                 else if (di_streq(key, "builtin"))
@@ -173,7 +181,7 @@ static void di_parse_link(const char *filename, const char *data, unsigned len)
     }
     if (!exec[0] && !builtin)
         return;
-    di_add_service(name, exec, level, session, builtin);
+    di_add_service(name, exec, level, args, session, builtin);
 }
 
 static void di_load_services(void)
@@ -252,7 +260,7 @@ static int di_start_service(di_service_t *s)
                   s->name);
         return -1;
     }
-    delta_set_prog_args("");
+    delta_set_prog_args(s->args);
     s->pid = delta_spawn(s->path, 0);
     if (s->pid <= 0) {
         s->pid = 0;
@@ -310,7 +318,7 @@ static int di_run_session(void)
     base = di_basename(s->path);
     {
         int status = 0;
-        delta_set_prog_args("");
+        delta_set_prog_args(s->args);
         int pid = delta_spawn(s->path, 0);
         if (pid <= 0) {
             di_say("[deltaInit] session failed to start\n");
