@@ -1,0 +1,4 @@
+# delta-debug — сервис отладки и управления вводом/выводом по командам.
+# Запускается deltaInit в runlevel sysinit и слушает DeltaIPC-команды.
+level=sysinit
+exec=/system/bin/delta-debug.elf

@@ -16,6 +16,8 @@
 #endif
 
 #define DTTY_HISTORY_MAX 10
+/* Период фонового обновления экрана при активном shell/TUI-приложении. */
+#define DTTY_FRAME_MS 16u
 
 static char cmd_line[DTTY_CMD_MAX];
 static int cmd_len;
@@ -1000,6 +1002,7 @@ static void dtty_gfx_loop(void)
             }
         }
         if (g_app_pid > 0) {
+            done = 0;
             if (delta_find_process(g_app_name) <= 0) {
                 int st = 0;
                 (void)delta_wait(g_app_pid, &st);
@@ -1007,8 +1010,8 @@ static void dtty_gfx_loop(void)
                 if (g_exec_mode)
                     break;
                 dtty_prompt();
+                done = 1;
             }
-            done = 0;
         } else {
             done = dtty_poll_shell_done();
             if (done == 1) {
@@ -1022,20 +1025,34 @@ static void dtty_gfx_loop(void)
                 dtty_prompt();
             }
         }
-        /* Ввод рендерим сразу; фоновый вывод shell обновляем не чаще
-         * 8 мс, чтобы не грузить композитор/снимок экрана каждый тик. */
+        /* Ввод рендерим сразу; фоновый вывод shell/TUI обновляем только
+         * пока идёт команда или запущено приложение. В простое на приглашении
+         * снимок экрана не копируем каждые 8 мс — именно это постоянно
+         * занимало CPU DeltaTerminal. */
         {
+            int view_active = (g_app_pid > 0) || shell_busy;
             uint32_t now_ms = delta_uptime_ms();
             if (handled || done != 0 ||
-                (uint32_t)(now_ms - last_sync_ms) >= 8u) {
+                (view_active &&
+                 (uint32_t)(now_ms - last_sync_ms) >= DTTY_FRAME_MS)) {
                 dtty_gfx_sync();
                 last_sync_ms = now_ms;
             }
         }
-        if (handled || done != 0)
+        if (handled || done != 0) {
             delta_yield();
-        else
-            delta_sleep_idle(1);
+        } else if (g_app_pid > 0 || shell_busy) {
+            uint32_t elapsed =
+                (uint32_t)(delta_uptime_ms() - last_sync_ms);
+            if (elapsed < DTTY_FRAME_MS)
+                delta_sleep_idle(DTTY_FRAME_MS - elapsed);
+            else
+                delta_yield();
+        } else {
+            /* Приглашение: событие ввода/IPC разбудит poll_key, а этот сон
+             * лишь ограничивает частоту холостых циклов. */
+            delta_sleep_idle(5u);
+        }
     }
     meteorit_tui_shutdown();
     g_gfx = 0;

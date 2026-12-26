@@ -1768,8 +1768,18 @@ int md_surface_resize(md_compositor_t *c, uint32_t id, uint32_t w, uint32_t h)
         return MD_ERR_NOT_FOUND;
     if (w == 0 || h == 0 || w > 4096u || h > 2160u)
         return MD_ERR_INVALID;
-    if (s->width == w && s->height == h)
-        return MD_OK;
+    if (s->width == w && s->height == h) {
+        uint32_t bi;
+        int stale = 0;
+        for (bi = 0; bi < s->buffer_count; bi++) {
+            if (s->buffers[bi].width != w || s->buffers[bi].height != h) {
+                stale = 1;
+                break;
+            }
+        }
+        if (!stale)
+            return MD_OK;
+    }
     md_surface_outer_rect(c, s, &oldr);
     if (s->visible && !s->minimized)
         md_damage_add(c, oldr);

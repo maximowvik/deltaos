@@ -934,6 +934,16 @@ int main(void)
     return 0;
 }
 
+static void kernel_idle_task(void *arg)
+{
+    (void)arg;
+    /* Задача-простой: её тики учитываются как idle, а HLT отпускает CPU
+     * (в т.ч. под TCG/VirtualBox), когда все остальные задачи заблокированы. */
+    sched_set_waiting(1);
+    for (;;)
+        __asm__ volatile("sti; hlt");
+}
+
 static void boot_runtime(boot_info_t *info)
 {
     vga_scrollback_init();
@@ -1067,6 +1077,13 @@ static void boot_runtime(boot_info_t *info)
     }
     drm_kms_init(); /* 4.1.1: card0, пул VRAM-буферов, modeset/page flip */
     drm_lease_boot_close(); /* ранняя консоль/загрузчик больше не владеют DRM */
+
+    /* Настоящая фоновая idle-задача: когда все пользовательские задачи
+     * спят/заблокированы, планировщик переключается сюда и CPU уходит в HLT.
+     * Без неё sched_block_wait() не находил готовую задачу, возвращал 0, а
+     * вызывающий код крутил sched_yield() до таймаута (100% CPU). */
+    if (sched_create_task_prio("idle", kernel_idle_task, 0, SCHED_PRIO_MAX) < 0)
+        klog_print(KLOG_WARNING, "[sched] failed to create idle task\n");
 
     /* User-space boot chain: deltaInit (pid 1) -> dtty -> shell.elf.
      * shell.elf is only a command handler; dtty owns the console UI and

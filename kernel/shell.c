@@ -35,6 +35,10 @@
 #include "timer.h"
 #include "drv_ipc.h"
 
+/* DeltaIPC-протокол delta-debug.elf (см. programs/common/delta_debug_proto.h). */
+#define SHELL_DEBUG_IPC_CMD  0x44424743u /* 'DBGC' */
+#define SHELL_DEBUG_IPC_RESP 0x44424752u /* 'DBGR' */
+
 /* The normal interactive shell is the user-space program
  * programs/shell/shell.elf; the kernel exposes its command implementations
  * via SYS_SHELL_INIT / SYS_SHELL_CMD. A compact in-kernel line editor and
@@ -284,6 +288,7 @@ static void shell_help(void) {
     dbg_print("  date [+FORMAT]  - Show formatted RTC date and time\n");
     dbg_print("  dmesg           - Print full boot/kernel/program log\n");
     dbg_print("  /system/bin/delta-driver.elf [list|info|load|unload|autoload|set-resolution] - manage drivers\n");
+    dbg_print("  delta-debug <cmd> - input/output debug service (delta-debug help)\n");
     dbg_print("  set-resolution WxH [bpp] - change screen resolution through DRM driver\n");
     dbg_print("  drmperf         - Print Meteorit performance report to COM1\n");
     dbg_print("  power off|reboot|sleep - Power management\n");
@@ -667,6 +672,12 @@ static int shell_is_delta_name(const char *token)
     return str_eq(b, "delta-driver") || str_eq(b, "delta-driver.elf");
 }
 
+static int shell_is_debug_name(const char *token)
+{
+    const char *b = shell_tok_base(token);
+    return str_eq(b, "delta-debug") || str_eq(b, "delta-debug.elf");
+}
+
 static int shell_is_bare_token(const char *token)
 {
     const char *p = token ? token : "";
@@ -777,6 +788,60 @@ static int shell_driver_alias_call(int pid, const char *args)
     return status == 0 ? 0 : -1;
 }
 
+/* Передать текстовую команду запущенному delta-debug.elf по DeltaIPC и
+ * напечатать его ответ (VGA + COM1). */
+static int shell_debug_alias_call(int pid, const char *args)
+{
+    ipc_msg_t msg;
+    static char cmd[IPC_MSG_MAX];
+    unsigned n = 0;
+    uint32_t start;
+
+    if (pid <= 0)
+        return -1;
+    while (args && (*args == ' ' || *args == '\t'))
+        args++;
+    if (args) {
+        while (*args && n + 1u < sizeof(cmd))
+            cmd[n++] = *args++;
+    }
+    if (n == 0u) {
+        const char *h = "help";
+        while (*h && n + 1u < sizeof(cmd))
+            cmd[n++] = *h++;
+    }
+    if (ipc_mail_send(pid, SHELL_DEBUG_IPC_CMD, cmd, n) != 0) {
+        out("delta-debug: cannot reach service\n", VGA_LIGHTRED);
+        return -1;
+    }
+    start = timer_get_ticks();
+    for (;;) {
+        int r = ipc_mail_recv(proc_current_pid(), SHELL_DEBUG_IPC_RESP, &msg);
+        if (r == 1) {
+            char tmp[IPC_MSG_MAX + 1];
+            unsigned k, len = msg.len;
+            if (len > IPC_MSG_MAX)
+                len = IPC_MSG_MAX;
+            for (k = 0; k < len; k++)
+                tmp[k] = (char)msg.data[k];
+            tmp[len] = '\0';
+            if (len > 0u)
+                out(tmp, VGA_LIGHTGRAY);
+            return 0;
+        }
+        {
+            uint32_t elapsed = (uint32_t)(timer_get_ticks() - start);
+            if (elapsed >= 3000u) {
+                out("delta-debug: timeout\n", VGA_LIGHTRED);
+                return -1;
+            }
+            if (!sched_block_wait(SCHED_WAIT_MAIL, proc_current_pid(),
+                                  SHELL_DEBUG_IPC_RESP, 3000u - elapsed))
+                sched_yield();
+        }
+    }
+}
+
 /* "<path>.elf [device] [args...]" / "./<name>.elf [device] [args...]":
  * run an ELF program given by path (relative to cwd, like cat), falling
  * back to /programs/<basename> on the current volume. The rest of the
@@ -803,6 +868,10 @@ static void run_elf_command(const char *cmd)
         if (alias_pid > 0 && shell_is_delta_name(base)) {
             while (*p == ' ' || *p == '\t') ++p;
             (void)shell_driver_alias_call(alias_pid, p);
+            return;
+        }
+        if (alias_pid > 0 && shell_is_debug_name(base)) {
+            (void)shell_debug_alias_call(alias_pid, p);
             return;
         }
         if (alias_pid > 0 && shell_is_system_path(path)) {
@@ -1529,6 +1598,10 @@ static void shell_execute(const char* cmd) {
             (void)shell_driver_alias_call(running_pid, rest);
             return;
         }
+        if (shell_is_debug_name(tok) || shell_is_debug_name(running_name)) {
+            (void)shell_debug_alias_call(running_pid, rest);
+            return;
+        }
         out("alias: already running: ", VGA_YELLOW);
         out(running_name, VGA_LIGHTGRAY);
         out("\n", VGA_YELLOW);
@@ -1536,6 +1609,10 @@ static void shell_execute(const char* cmd) {
     }
     if (running_pid > 0 && shell_is_delta_name(tok)) {
         (void)shell_driver_alias_call(running_pid, rest);
+        return;
+    }
+    if (running_pid > 0 && shell_is_debug_name(tok)) {
+        (void)shell_debug_alias_call(running_pid, rest);
         return;
     }
     if (running_pid > 0 && shell_is_bare_token(tok)) {
@@ -1555,6 +1632,17 @@ static void shell_execute(const char* cmd) {
     }
     if (str_eq(tok, "delta-driver") || str_eq(tok, "delta-driver.elf")) {
         const char *path = "/system/bin/delta-driver.elf";
+        unsigned n = 0;
+        while (path[n]) { alias_norm[n] = path[n]; n++; }
+        if (*rest) {
+            const char *r = rest;
+            alias_norm[n++] = ' ';
+            while (*r && n + 1 < sizeof(alias_norm)) alias_norm[n++] = *r++;
+        }
+        alias_norm[n] = '\0';
+        line = alias_norm;
+    } else if (str_eq(tok, "delta-debug") || str_eq(tok, "delta-debug.elf")) {
+        const char *path = "/system/bin/delta-debug.elf";
         unsigned n = 0;
         while (path[n]) { alias_norm[n] = path[n]; n++; }
         if (*rest) {

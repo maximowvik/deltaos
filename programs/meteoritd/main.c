@@ -3640,8 +3640,18 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         break;
     case MD_OP_RESIZE: {
         md_surface_t *rs = md_surface_get(&g_comp, req->v[0]);
-        if (rs && (rs->width != req->v[1] || rs->height != req->v[2]))
-            md_detach_surface_buffers(rs);
+        if (rs) {
+            uint32_t bi;
+            int stale = (rs->width != req->v[1] ||
+                         rs->height != req->v[2]);
+            for (bi = 0u; !stale && bi < rs->buffer_count; bi++) {
+                if (rs->buffers[bi].width != req->v[1] ||
+                    rs->buffers[bi].height != req->v[2])
+                    stale = 1;
+            }
+            if (stale)
+                md_detach_surface_buffers(rs);
+        }
         st = md_surface_resize(&g_comp, req->v[0], req->v[1], req->v[2]);
         break;
     }

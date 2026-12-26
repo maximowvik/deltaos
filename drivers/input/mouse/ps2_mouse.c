@@ -90,6 +90,7 @@ static int g_wheel;
 static unsigned g_buttons;
 static unsigned g_packets;
 static int g_x, g_y;
+static int g_delta_x, g_delta_y;
 
 static void mouse_process_packet(void)
 {
@@ -112,8 +113,11 @@ static void mouse_process_packet(void)
     }
 
     /* Overflow reports are discarded, but button changes still register. */
-    if (!(flags & 0x40) && !(flags & 0x80))
+    if (!(flags & 0x40) && !(flags & 0x80)) {
+        g_delta_x += dx;
+        g_delta_y += -dy;
         vga_mouse_move(dx, -dy);
+    }
     if (vga_mouse_supported())
         vga_mouse_get_pos(&g_x, &g_y);
 }
@@ -217,6 +221,8 @@ int mouse_init(void)
     g_packets = 0;
     g_x = 0;
     g_y = 0;
+    g_delta_x = 0;
+    g_delta_y = 0;
 
     if (!ps2_controller_command(0xA8)) /* enable auxiliary port */
         return 0;
@@ -261,8 +267,11 @@ void mouse_inject_usb(int dx, int dy, unsigned buttons, int wheel)
     g_buttons = buttons & 0x07u;
     g_wheel += wheel;
     g_packets++;
-    if (!(dx == 0 && dy == 0))
+    if (!(dx == 0 && dy == 0)) {
+        g_delta_x += dx;
+        g_delta_y += dy;
         vga_mouse_move(dx, dy);
+    }
     if (vga_mouse_supported()) {
         int px, py;
         vga_mouse_get_pos(&px, &py);
@@ -294,4 +303,15 @@ void mouse_get_state(int *x, int *y, unsigned *buttons)
     if (x) *x = g_x;
     if (y) *y = g_y;
     if (buttons) *buttons = g_buttons;
+}
+
+int mouse_take_delta(int *dx, int *dy)
+{
+    int x = g_delta_x;
+    int y = g_delta_y;
+    g_delta_x = 0;
+    g_delta_y = 0;
+    if (dx) *dx = x;
+    if (dy) *dy = y;
+    return (x != 0 || y != 0) ? 1 : 0;
 }

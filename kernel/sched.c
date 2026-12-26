@@ -1313,10 +1313,15 @@ void sched_yield(void)
  * проверяем готовность объекта (без потери пробуждения), затем переводим
  * задачу в SCHED_STATE_BLOCKED. Возврат после пробуждения/таймаута;
  * вызывающий повторно проверяет условие. */
+/* Внутренний бит ожидания только по таймауту: нужен, чтобы woken не
+ * путался с kinds==0 (у которого wait_kind изначально нулевой). */
+#define SCHED_WAIT_TIMEOUT_BIT 0x80000000u
+
 int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
                      uint32_t timeout_ticks)
 {
     uint32_t flags;
+    uint32_t wait_kinds;
     int slot;
     int woken;
 
@@ -1347,7 +1352,8 @@ int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
         return 1;
     }
 #endif
-    g_tasks[slot].wait_kind = kinds;
+    wait_kinds = kinds ? kinds : SCHED_WAIT_TIMEOUT_BIT;
+    g_tasks[slot].wait_kind = wait_kinds;
     g_tasks[slot].wait_pid = (uint32_t)id;
     g_tasks[slot].wait_type = aux;
     g_tasks[slot].wait_deadline = timeout_ticks ?

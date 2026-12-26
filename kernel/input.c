@@ -276,20 +276,21 @@ static void in_poll_pointer(input_device_t *d)
     int mx = 0, my = 0;
     unsigned buttons = 0;
     uint32_t packets;
-    int dx, dy, wheel;
+    int dx = 0, dy = 0, wheel;
     uint32_t changed;
 
     mouse_get_state(&mx, &my, &buttons);
     packets = mouse_packet_count();
+    (void)mouse_take_delta(&dx, &dy);
     if (!d->have_last) {
         d->last_x = mx;
         d->last_y = my;
         d->last_buttons = buttons;
         d->last_packets = packets;
         d->have_last = 1;
+        dx = 0;
+        dy = 0;
     }
-    dx = mx - d->last_x;
-    dy = my - d->last_y;
     if (dx != 0 || dy != 0) {
         if (dx != 0) {
             in_push(d, INPUT_EV_REL, INPUT_REL_X, dx);

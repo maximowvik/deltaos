@@ -17,6 +17,12 @@ int  mouse_present(void);
 unsigned mouse_packet_count(void);
 void mouse_get_state(int *x, int *y, unsigned *buttons);
 
+/* Return and clear accumulated relative movement since the last call.
+ * Unlike the absolute position from mouse_get_state(), deltas are not
+ * clamped by the legacy VGA framebuffer size, so the compositor can move
+ * the pointer across displays larger than the initial VBE mode. */
+int  mouse_take_delta(int *dx, int *dy);
+
 /* Return and clear the accumulated wheel delta since the last call.
  * Positive = wheel up (scroll older), negative = wheel down. Requires an
  * IntelliMouse-compatible device (4-byte packets); otherwise always 0. */

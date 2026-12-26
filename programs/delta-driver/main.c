@@ -12,7 +12,7 @@
 #define DRV_MATCH_CAP  64u
 #define DRV_OUT_CAP    320u
 #define DRV_PKG_MAX    64u
-#define DRV_HOTPLUG_YIELD_ITERS 20000u
+#define DRV_HOTPLUG_POLL_MS 500u
 
 typedef struct drv_policy {
     char name[DRV_NAME_CAP];
@@ -937,11 +937,10 @@ static int drv_cmd_hotplug(int once, int to_vga, int to_serial)
         }
         if (once)
             break;
-        for (i = 0; i < DRV_HOTPLUG_YIELD_ITERS; i++) {
-            delta_yield();
-            if ((i & 63u) == 63u)
-                drv_service_poll();
-        }
+        /* Не крутим delta_yield() в пустой петле: спим до IPC-запроса
+         * (alias `delta-driver ...`) или до следующего периода сканирования. */
+        if (delta_ipc_wait(DRV_IPC_REQ_TYPE, DRV_HOTPLUG_POLL_MS) > 0)
+            drv_service_poll();
     }
     if (once) {
         unsigned pos = 0;
