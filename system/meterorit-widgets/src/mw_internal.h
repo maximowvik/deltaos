@@ -22,9 +22,12 @@
 #define MW_MOD_ALT        8u
 #define MW_CAL_HDR_H      24
 #define MW_CAL_WD_H       24
-#define MW_WINDOW_TITLE_H 24
-#define MW_WINDOW_BTN_W   18
-#define MW_WINDOW_BORDER  3
+#define MW_WINDOW_TITLE_H   24
+#define MW_WINDOW_BTN_W     18
+#define MW_WINDOW_BTN_H     18
+#define MW_WINDOW_BTN_GAP   2
+#define MW_WINDOW_BTN_RIGHT 2
+#define MW_WINDOW_BORDER    3
 
 /* Декодированное изображение (0xAARRGGBB), принадлежит виджету. */
 typedef struct mw_bitmap {
@@ -333,24 +336,24 @@ static inline int mw_i_prev_pos(const char *s, int pos)
 /* Какая кнопка заголовка окна под точкой (x,y), 0 — не кнопка. */
 static inline int mw_window_btn_at(const mw_widget_t *w, int x, int y)
 {
-    int right;
-    int ty;
+    int bx, by, ty;
     if (!w || w->type != MW_WINDOW) return 0;
     ty = w->rect.y + MW_WINDOW_BORDER;
-    if (y < ty || y >= ty + MW_WINDOW_TITLE_H) return 0;
-    right = w->rect.x + w->rect.w;
+    by = ty + (MW_WINDOW_TITLE_H - MW_WINDOW_BTN_H) / 2;
+    if (y < by || y >= by + MW_WINDOW_BTN_H) return 0;
+    bx = w->rect.x + w->rect.w - MW_WINDOW_BORDER - MW_WINDOW_BTN_RIGHT -
+         MW_WINDOW_BTN_W;
     /* Кнопка закрытия видна и активна всегда. */
-    right -= MW_WINDOW_BTN_W;
-    if (x >= right && x < right + MW_WINDOW_BTN_W)
+    if (x >= bx && x < bx + MW_WINDOW_BTN_W)
         return MW_WINDOW_BTN_CLOSE;
     if (w->style & MW_WIN_MAX) {
-        right -= MW_WINDOW_BTN_W;
-        if (x >= right && x < right + MW_WINDOW_BTN_W)
+        bx -= MW_WINDOW_BTN_W + MW_WINDOW_BTN_GAP;
+        if (x >= bx && x < bx + MW_WINDOW_BTN_W)
             return MW_WINDOW_BTN_MAX;
     }
     if (w->style & MW_WIN_MIN) {
-        right -= MW_WINDOW_BTN_W;
-        if (x >= right && x < right + MW_WINDOW_BTN_W)
+        bx -= MW_WINDOW_BTN_W + MW_WINDOW_BTN_GAP;
+        if (x >= bx && x < bx + MW_WINDOW_BTN_W)
             return MW_WINDOW_BTN_MIN;
     }
     return 0;

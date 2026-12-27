@@ -1011,8 +1011,18 @@ static int32_t drm_op_fb_info(uint32_t id, struct sys_drm_fb_info *out)
     return 1;
 }
 
-static uint32_t g_pending_flip_id;
-static int g_pending_flip_valid;
+/* L0.7: очередь фоновых flip. Каждый запрос несёт fence, который драйвер
+ * сигналит через ядро только после фактического VBE page flip. */
+#define DRM_PENDING_FLIPS 8u
+typedef struct drm_pending_flip {
+    uint32_t id;
+    uint32_t flags;
+    uint32_t fence_id;
+    uint32_t generation;
+} drm_pending_flip_t;
+static drm_pending_flip_t g_pending_flips[DRM_PENDING_FLIPS];
+static uint32_t g_pending_flip_head;
+static uint32_t g_pending_flip_count;
 
 static int drm_flip_valid(uint32_t id, uint32_t flags)
 {
@@ -1082,24 +1092,35 @@ static int32_t drm_op_flip(uint32_t id, uint32_t flags)
 
 /* L0.7: асинхронная очередь flip. Клиент получает ответ сразу, а дорогой
  * VBE I/O выполняется после yield (уже параллельно подготовке следующего
- * кадра композитором). Несколько запросов подряд схлопываются в последний. */
-static int32_t drm_queue_flip(uint32_t id, uint32_t flags)
+ * кадра композитором). Очередь сохраняет fence каждого запроса. */
+static int32_t drm_queue_flip(uint32_t id, uint32_t flags,
+                              uint32_t fence_id, uint32_t generation)
 {
+    uint32_t idx;
+
     if (!drm_flip_valid(id, flags))
         return -1;
-    g_pending_flip_id = id;
-    g_pending_flip_valid = 1;
+    if (g_pending_flip_count >= DRM_PENDING_FLIPS)
+        return -1;
+    idx = (g_pending_flip_head + g_pending_flip_count) % DRM_PENDING_FLIPS;
+    g_pending_flips[idx].id = id;
+    g_pending_flips[idx].flags = flags;
+    g_pending_flips[idx].fence_id = fence_id;
+    g_pending_flips[idx].generation = generation;
+    g_pending_flip_count++;
     return 0;
 }
 
 static void drm_process_pending_flip(void)
 {
-    uint32_t id;
-    if (!g_pending_flip_valid)
-        return;
-    id = g_pending_flip_id;
-    g_pending_flip_valid = 0;
-    (void)drm_op_flip(id, 0);
+    while (g_pending_flip_count > 0u) {
+        drm_pending_flip_t f = g_pending_flips[g_pending_flip_head];
+        g_pending_flip_head = (g_pending_flip_head + 1u) % DRM_PENDING_FLIPS;
+        g_pending_flip_count--;
+        (void)drm_op_flip(f.id, f.flags);
+        if (f.fence_id != 0u)
+            (void)delta_drv_drm_flip_done(f.fence_id, f.generation);
+    }
 }
 
 static int32_t drm_op_plane_set(uint32_t plane, uint32_t fb_id,
@@ -1468,10 +1489,12 @@ static void drm_handle_request(const drm_rpc_request_t *req)
             plen = sizeof(struct sys_drm_fb_info);
         break;
     case DRM_RPC_OP_FLIP:
-        status = drm_queue_flip(req->args[1], req->args[2]);
+        status = drm_queue_flip(req->args[1], req->args[2],
+                                req->args[3], req->args[4]);
         break;
     case DRM_RPC_OP_FLIP_ASYNC:
-        status = drm_queue_flip(req->args[1], req->args[2]);
+        status = drm_queue_flip(req->args[1], req->args[2],
+                                req->args[3], req->args[4]);
         no_reply = 1;
         break;
     case DRM_RPC_OP_SYNC:
@@ -1502,15 +1525,19 @@ static void drm_handle_request(const drm_rpc_request_t *req)
         status = -1;
         break;
     }
+    if (req->op == DRM_RPC_OP_FLIP_ASYNC) {
+        if (status == 0) {
+            /* Даём композитору начать следующий кадр, затем выполняем
+             * дорогой VBE flip и сигналим fence его завершения. */
+            delta_yield();
+            drm_process_pending_flip();
+        }
+        return;
+    }
+    if (req->op == DRM_RPC_OP_FLIP && status == 0)
+        drm_process_pending_flip();
     if (!no_reply)
         drm_send_reply(req->pid, req->seq, status, plen ? payload : 0, plen);
-    if ((req->op == DRM_RPC_OP_FLIP ||
-         req->op == DRM_RPC_OP_FLIP_ASYNC) && status == 0) {
-        /* Даём композитору начать следующий кадр, затем выполняем дорогой
-         * VBE flip асинхронно (в очереди). */
-        delta_yield();
-        drm_process_pending_flip();
-    }
 }
 
 static int drm_kms_driver_init(unsigned arg)

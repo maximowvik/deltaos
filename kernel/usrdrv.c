@@ -493,6 +493,7 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_NET_TX_POP:
     case SYS_DRV_NET_RX_PUSH:
     case SYS_DRV_DISPLAY_EVENT:
+    case SYS_DRV_DRM_FLIP_DONE:
     case SYS_GET_UPTIME_MS:
     case SYS_DRM_INFO:
     case SYS_DRM_MODE_GET:

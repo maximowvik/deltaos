@@ -678,8 +678,11 @@ static void mw_measure_depth(const mw_context_t *ctx, const mw_widget_t *w,
         int nbtn = 1; /* закрыть всегда */
         if (w->style & MW_WIN_MAX) nbtn++;
         if (w->style & MW_WIN_MIN) nbtn++;
-        wd = (w->image_path[0] ? 24 : 8) + mw_pref_text_w(ctx, w->text) +
-             16 + nbtn * MW_WINDOW_BTN_W + 8;
+        wd = 2 * MW_WINDOW_BORDER +
+             (w->image_path[0] ? 4 + 16 + 4 : 6) +
+             mw_pref_text_w(ctx, w->text) + 8 +
+             nbtn * MW_WINDOW_BTN_W +
+             (nbtn - 1) * MW_WINDOW_BTN_GAP + MW_WINDOW_BTN_RIGHT;
         if (w->rect.w > wd) wd = w->rect.w;
         ht = w->rect.h > 0 ? w->rect.h : 100;
         break;

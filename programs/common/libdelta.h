@@ -413,6 +413,7 @@ void *delta_drm_fb_map(unsigned card, unsigned id);
 int delta_drm_fb_unmap(unsigned card, unsigned id, void *addr);
 int delta_drm_flip(unsigned card, unsigned id, unsigned flags);
 int delta_drm_flip_fence(struct sys_drm_flip_req *req);
+int delta_drm_fence_wait(unsigned id, unsigned timeout_ms);
 int delta_drm_plane_set(const struct sys_drm_plane_req *req);
 int delta_drm_plane_get(unsigned card, unsigned plane,
                         struct sys_drm_plane_info *out);
@@ -425,6 +426,7 @@ int delta_drm_lease_release(void);
 int delta_drm_lease_info(struct sys_drm_lease_info *out);
 int delta_drm_fence_info(unsigned id, struct sys_drm_fence_info *out);
 int delta_drv_event_poll(struct sys_driver_event *out);
+int delta_drv_drm_flip_done(unsigned fence_id, unsigned generation);
 
 /* Input / evdev (TODO 4.3.1): device table, event stream and virtual
  * devices. Events use struct sys_input_event from kernel/syscall.h. */

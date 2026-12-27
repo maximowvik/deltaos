@@ -136,6 +136,7 @@ static int rp_is_driver_syscall(uint32_t nr)
     case SYS_DRV_NET_TX_POP:
     case SYS_DRV_NET_RX_PUSH:
     case SYS_DRV_DISPLAY_EVENT:
+    case SYS_DRV_DRM_FLIP_DONE:
         return 1;
     default:
         return 0;

@@ -296,6 +296,9 @@
  * (bash-совместимый deltaos_comand_line_interpretator.elf). */
 #define SYS_DUP2                     246 /* (oldfd, newfd) -> newfd/-1; перенаправление fd 0/1/2 */
 #define SYS_CHDIR                    247 /* (path) -> 0/-1; сменить текущий каталог */
+/* L0.7: реальное завершение flip (fence) и ожидание fence в userspace. */
+#define SYS_DRM_FENCE_WAIT           248 /* (id, timeout_ms) -> 0/-1 */
+#define SYS_DRV_DRM_FLIP_DONE        249 /* (fence_id, generation) -> 0/-1 */
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */

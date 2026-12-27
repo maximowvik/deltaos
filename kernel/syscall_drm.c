@@ -258,22 +258,38 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             ret = (uint32_t)-1;
             break;
         }
-        rc = drm_kms_flip(req.card, req.fb_id, req.flags);
-        if (rc == 0) {
-            (void)drm_fence_signal(fence, gen);
-            if (drm_fence_wait(fence, gen,
-                               req.timeout_ms ? req.timeout_ms : 1000u) == 0) {
-                req.status = 0;
-                driver_event_emit("display", DRIVER_EVENT_FRAME_DONE,
-                                  fence, (int)fence);
-            }
-        }
         req.fence_id = fence;
         req.generation = gen;
+        /* Асинхронная отправка: драйвер выполнит flip в фоне и пришлёт
+         * SYS_DRV_DRM_FLIP_DONE, который просигналит fence. */
+        rc = drm_kms_flip_fence(req.card, req.fb_id, req.flags, fence, gen);
+        if (rc == 0) {
+            req.status = 0;
+            ret = 0u;
+        } else {
+            (void)drm_fence_signal(fence, gen);
+            ret = (uint32_t)-1;
+        }
         if (copy_to_user((uintptr_t)a1, &req, sizeof(req)) != 0)
             ret = (uint32_t)-1;
-        else
-            ret = req.status == 0 ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_DRM_FENCE_WAIT: {
+        struct sys_drm_fence_info fi;
+        uint32_t id = (uint32_t)a1;
+        uint32_t timeout = (uint32_t)a2;
+        if (!id || !drm_fence_info(id, &fi)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (cur_pid > 0 && fi.owner_pid != cur_pid) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (timeout == 0u)
+            timeout = 1000u;
+        ret = drm_fence_wait(id, fi.generation, timeout) == 0
+                  ? 0u : (uint32_t)-1;
         break;
     }
     case SYS_DRM_FENCE_INFO: {

@@ -491,7 +491,8 @@ static int drm_send_async(uint32_t op, const uint32_t args[DRM_RPC_MAX_ARGS])
                ? 0 : -1;
 }
 
-int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
+int drm_kms_flip_fence(uint32_t card, uint32_t id, uint32_t flags,
+                       uint32_t fence_id, uint32_t generation)
 {
     uint32_t args[DRM_RPC_MAX_ARGS] = { 0 };
 
@@ -500,6 +501,8 @@ int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
     args[0] = card;
     args[1] = id;
     args[2] = flags;
+    args[3] = fence_id;
+    args[4] = generation;
     {
         uint64_t perf_t0 = meteorit_perf_now_us();
         int rc = drm_send_async(DRM_RPC_OP_FLIP_ASYNC, args);
@@ -509,6 +512,11 @@ int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
     }
     drm_wm_invalidate_card();
     return 0;
+}
+
+int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags)
+{
+    return drm_kms_flip_fence(card, id, flags, 0u, 0u);
 }
 
 int drm_kms_plane_set(uint32_t card, const struct sys_drm_plane_req *req)

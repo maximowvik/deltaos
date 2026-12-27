@@ -687,6 +687,23 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         ret = 0u;
         break;
     }
+    case SYS_DRV_DRM_FLIP_DONE: {
+        uint32_t fence = (uint32_t)a1;
+        uint32_t gen = (uint32_t)a2;
+        if (drv_id <= 0 || !usrdrv_is_display_pid(cur_pid) ||
+            fence == 0u) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (drm_fence_signal(fence, gen) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        driver_event_emit("display", DRIVER_EVENT_FRAME_DONE,
+                          fence, (int)fence);
+        ret = 0u;
+        break;
+    }
     default:
         return 0;
     }

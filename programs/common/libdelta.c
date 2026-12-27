@@ -1462,6 +1462,12 @@ int delta_drv_display_event(unsigned width, unsigned height, unsigned bpp)
                ? 0 : -1;
 }
 
+int delta_drv_drm_flip_done(unsigned fence_id, unsigned generation)
+{
+    return sys_call2(SYS_DRV_DRM_FLIP_DONE, fence_id, generation) == 0
+               ? 0 : -1;
+}
+
 int delta_net_open(const char *name)
 {
     return sys_call1(SYS_NET_OPEN, (uint32_t)(uintptr_t)name) == 0 ? 0 : -1;
@@ -1650,6 +1656,11 @@ int delta_drm_flip_fence(struct sys_drm_flip_req *req)
 {
     return sys_call1(SYS_DRM_FLIP_FENCE, (uint32_t)(uintptr_t)req) == 0
                ? 0 : -1;
+}
+
+int delta_drm_fence_wait(unsigned id, unsigned timeout_ms)
+{
+    return sys_call2(SYS_DRM_FENCE_WAIT, id, timeout_ms) == 0 ? 0 : -1;
 }
 
 int delta_drm_plane_set(const struct sys_drm_plane_req *req)

@@ -1227,28 +1227,132 @@ static void draw_image_button(mw_context_t *ctx, mg_canvas_t *cv,
     }
 }
 
+static uint32_t mw_d_mix(uint32_t a, uint32_t b, int t)
+{
+    int ar = (int)((a >> 16) & 0xFFu);
+    int ag = (int)((a >> 8) & 0xFFu);
+    int ab = (int)(a & 0xFFu);
+    int br = (int)((b >> 16) & 0xFFu);
+    int bg = (int)((b >> 8) & 0xFFu);
+    int bb = (int)(b & 0xFFu);
+    int r = ar + ((br - ar) * t) / 256;
+    int g = ag + ((bg - ag) * t) / 256;
+    int bl = ab + ((bb - ab) * t) / 256;
+    return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) |
+           (uint32_t)bl;
+}
+
+/* Горизонтальный градиент заголовка как на эталоне: тёмно-синий слева
+ * переходит в светло-голубой справа. */
+static uint32_t mw_d_title_grad(int px, int x0, int wd, int focused)
+{
+    uint32_t c0 = focused ? 0xFF0542B5u : 0xFF6E6E6Eu;
+    uint32_t c1 = focused ? 0xFF4AA6DEu : 0xFFB0B0B0u;
+    int t;
+    if (wd <= 1) return c0;
+    t = ((px - x0) * 256) / (wd - 1);
+    if (t < 0) t = 0;
+    if (t > 256) t = 256;
+    return mw_d_mix(c0, c1, t);
+}
+
+static void mw_d_title_fill(mg_canvas_t *cv, int x, int y, int wd, int ht,
+                            int focused)
+{
+    int i;
+    if (wd <= 0 || ht <= 0) return;
+    for (i = 0; i < wd; i++)
+        mw_d_fill(cv, x + i, y, 1, ht,
+                  mw_d_title_grad(x + i, x, wd, focused));
+    if (ht >= 4) {
+        for (i = 0; i < wd; i++) {
+            uint32_t g = mw_d_title_grad(x + i, x, wd, focused);
+            mw_d_fill(cv, x + i, y, 1, 1,
+                      mw_d_mix(g, 0xFFFFFFFFu, 105));
+            mw_d_fill(cv, x + i, y + 1, 1, 1,
+                      mw_d_mix(g, 0xFFFFFFFFu, 45));
+            mw_d_fill(cv, x + i, y + ht - 2, 1, 1,
+                      mw_d_mix(g, 0xFFFFFFFFu, 70));
+            mw_d_fill(cv, x + i, y + ht - 1, 1, 1,
+                      focused ? 0xFFBECDD9u : 0xFFD0D0D0u);
+        }
+    }
+}
+
+/* Белый текст заголовка: фон каждой ячейки совпадает с градиентом под ней,
+ * чтобы не было прямоугольных пятен вокруг букв. */
+static void mw_d_title_text(mg_canvas_t *cv, const mw_context_t *ctx,
+                            int x, int y, int x0, int wd, int focused,
+                            const char *s, int maxw)
+{
+    dgl_cell_t cells[64];
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int maxc, n = 0;
+    const char *p = s ? s : "";
+    uint32_t fg = focused ? 0xFFFFFFFFu : 0xFFF0F0F0u;
+    if (!cv || !s || !*s || maxw <= 0) return;
+    maxc = maxw / cw;
+    if (maxc < 1) maxc = 1;
+    if (maxc > 64) maxc = 64;
+    while (*p && n < maxc) {
+        uint32_t cp = 0;
+        int step = 1;
+        unsigned char c0 = (unsigned char)p[0];
+        if (c0 < 0x80u) {
+            cp = c0;
+        } else if ((c0 & 0xE0u) == 0xC0u && p[1]) {
+            cp = ((uint32_t)(c0 & 0x1Fu) << 6) |
+                 (uint32_t)((unsigned char)p[1] & 0x3Fu);
+            step = 2;
+        } else if ((c0 & 0xF0u) == 0xE0u && p[1] && p[2]) {
+            cp = ((uint32_t)(c0 & 0x0Fu) << 12) |
+                 ((uint32_t)((unsigned char)p[1] & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)p[2] & 0x3Fu);
+            step = 3;
+        } else if ((c0 & 0xF8u) == 0xF0u && p[1] && p[2] && p[3]) {
+            cp = ((uint32_t)(c0 & 0x07u) << 18) |
+                 ((uint32_t)((unsigned char)p[1] & 0x3Fu) << 12) |
+                 ((uint32_t)((unsigned char)p[2] & 0x3Fu) << 6) |
+                 (uint32_t)((unsigned char)p[3] & 0x3Fu);
+            step = 4;
+        } else {
+            cp = '?';
+        }
+        p += step;
+        cells[n].ch = cp;
+        cells[n].fg = fg;
+        cells[n].bg = mw_d_title_grad(x + n * cw, x0, wd, focused);
+        cells[n].fg_idx = 0u;
+        cells[n].bg_idx = 0u;
+        n++;
+    }
+    if (n > 0)
+        mg_draw_cells(cv, x, y, n, 1, cells);
+}
+
 static void mw_d_win_button(mg_canvas_t *cv, const mw_context_t *ctx,
                             int bx, int by, int bw, int bh, int kind)
 {
     const mg_theme_t *t = &ctx->theme;
     uint32_t face = t->button_face;
-    uint32_t ink = t->button_fg;
+    uint32_t ink = 0xFF101010u;
     mw_d_bevel(cv, bx, by, bw, bh, face, 0);
     if (kind == MW_WINDOW_BTN_CLOSE) {
-        int k;
-        for (k = 0; k < 6; k++) {
-            mw_d_fill(cv, bx + 5 + k, by + 8 + k, 1, 1, ink);
-            mw_d_fill(cv, bx + 10 - k, by + 8 + k, 1, 1, ink);
-            mw_d_fill(cv, bx + 5 + k, by + 9 + k, 1, 1, ink);
-            mw_d_fill(cv, bx + 10 - k, by + 9 + k, 1, 1, ink);
+        int k, a = 5, b = bw - 6;
+        for (k = 0; k <= b - a; k++) {
+            mw_d_fill(cv, bx + a + k, by + a + k, 2, 1, ink);
+            mw_d_fill(cv, bx + a + k, by + a + k + 1, 2, 1, ink);
+            mw_d_fill(cv, bx + b - k, by + a + k, 2, 1, ink);
+            mw_d_fill(cv, bx + b - k, by + a + k + 1, 2, 1, ink);
         }
     } else if (kind == MW_WINDOW_BTN_MAX) {
-        mw_d_fill(cv, bx + 4, by + 7, 10, 2, ink);
-        mw_d_fill(cv, bx + 4, by + 15, 10, 2, ink);
-        mw_d_fill(cv, bx + 4, by + 7, 2, 10, ink);
-        mw_d_fill(cv, bx + 12, by + 7, 2, 10, ink);
+        int bx0 = bx + 4, by0 = by + 4;
+        mw_d_fill(cv, bx0, by0, 10, 2, ink);
+        mw_d_fill(cv, bx0, by0 + 8, 10, 2, ink);
+        mw_d_fill(cv, bx0, by0, 2, 10, ink);
+        mw_d_fill(cv, bx0 + 8, by0, 2, 10, ink);
     } else {
-        mw_d_fill(cv, bx + 4, by + 15, 10, 2, ink);
+        mw_d_fill(cv, bx + 4, by + bh - 6, 10, 2, ink);
     }
 }
 
@@ -1256,54 +1360,61 @@ static void draw_window(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
 {
     const mg_theme_t *t = &ctx->theme;
     int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
-    int right, ty, th, client_y, client_h, title_x, has_icon;
-    uint32_t title_bg = w->focused ? t->selection_bg : 0xFF808080u;
-    uint32_t title_fg = w->focused ? t->selection_fg : t->window_fg;
+    int border = MW_WINDOW_BORDER;
+    int ty, th, client_y, client_h, title_x, title_max;
+    int btn_x, btn_y, has_icon;
     mw_bitmap_t *bm;
     if (wd < 12 || ht < MW_WINDOW_TITLE_H + 8) return;
+    /* Классическая выпуклая рамка окна. */
     mw_d_bevel(cv, x, y, wd, ht, t->button_face, 0);
-    ty = y + MW_WINDOW_BORDER;
+    ty = y + border;
     th = MW_WINDOW_TITLE_H;
-    mw_d_fill(cv, x + MW_WINDOW_BORDER, ty,
-              wd - 2 * MW_WINDOW_BORDER, th, title_bg);
-    bm = w->image_path[0] ? mw_image_ensure(w) : 0;
-    has_icon = (bm != 0);
-    if (bm) {
-        mg_rect_t ia;
-        int dx, dy, dw, dh;
-        ia.x = x + MW_WINDOW_BORDER + 3;
-        ia.y = ty + 3;
-        ia.w = 18;
-        ia.h = 18;
-        mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
-        mw_d_blit(cv, bm, dx, dy, dw, dh, &ia);
+    if (wd > 2 * border && ht > 2 * border) {
+        int tw = wd - 2 * border;
+        /* Заголовок всегда активный синий, как в эталоне. */
+        mw_d_title_fill(cv, x + border, ty, tw, th, 1);
+        bm = w->image_path[0] ? mw_image_ensure(w) : 0;
+        has_icon = (bm != 0);
+        if (bm) {
+            mg_rect_t ia;
+            int dx, dy, dw, dh;
+            ia.x = x + border + 4;
+            ia.y = ty + (th - 16) / 2;
+            ia.w = 16;
+            ia.h = 16;
+            if (ia.y < ty) ia.y = ty;
+            mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+            mw_d_blit(cv, bm, dx, dy, dw, dh, &ia);
+        }
+        /* Кнопки справа: кнопка закрытия видна всегда, свернуть/развернуть —
+         * по битам MW_WIN_MIN / MW_WIN_MAX в поле style. */
+        btn_y = ty + (th - MW_WINDOW_BTN_H) / 2;
+        btn_x = x + wd - border - MW_WINDOW_BTN_RIGHT - MW_WINDOW_BTN_W;
+        mw_d_win_button(cv, ctx, btn_x, btn_y, MW_WINDOW_BTN_W,
+                        MW_WINDOW_BTN_H, MW_WINDOW_BTN_CLOSE);
+        if (w->style & MW_WIN_MAX) {
+            btn_x -= MW_WINDOW_BTN_W + MW_WINDOW_BTN_GAP;
+            mw_d_win_button(cv, ctx, btn_x, btn_y, MW_WINDOW_BTN_W,
+                            MW_WINDOW_BTN_H, MW_WINDOW_BTN_MAX);
+        }
+        if (w->style & MW_WIN_MIN) {
+            btn_x -= MW_WINDOW_BTN_W + MW_WINDOW_BTN_GAP;
+            mw_d_win_button(cv, ctx, btn_x, btn_y, MW_WINDOW_BTN_W,
+                            MW_WINDOW_BTN_H, MW_WINDOW_BTN_MIN);
+        }
+        title_x = x + border + (has_icon ? 4 + 16 + 4 : 6);
+        title_max = btn_x - 4 - title_x;
+        if (title_max < 0) title_max = 0;
+        mw_d_title_text(cv, ctx, title_x,
+                        ty + (th - ctx->cell_h) / 2,
+                        x + border, tw, 1, w->text, title_max);
     }
-    /* Кнопки справа: кнопка закрытия видна всегда, свернуть/развернуть —
-     * по битам MW_WIN_MIN / MW_WIN_MAX в поле style. */
-    right = x + wd - 1;
-    right -= MW_WINDOW_BTN_W;
-    mw_d_win_button(cv, ctx, right, ty, MW_WINDOW_BTN_W, th,
-                    MW_WINDOW_BTN_CLOSE);
-    if (w->style & MW_WIN_MAX) {
-        right -= MW_WINDOW_BTN_W;
-        mw_d_win_button(cv, ctx, right, ty, MW_WINDOW_BTN_W, th,
-                        MW_WINDOW_BTN_MAX);
-    }
-    if (w->style & MW_WIN_MIN) {
-        right -= MW_WINDOW_BTN_W;
-        mw_d_win_button(cv, ctx, right, ty, MW_WINDOW_BTN_W, th,
-                        MW_WINDOW_BTN_MIN);
-    }
-    title_x = x + MW_WINDOW_BORDER + (has_icon ? 24 : 6);
-    mw_d_txt(cv, ctx, title_x, ty + th / 2, w->text,
-             title_fg, title_bg, right - title_x - 2);
-    client_y = y + MW_WINDOW_TITLE_H + MW_WINDOW_BORDER;
-    client_h = ht - MW_WINDOW_TITLE_H - MW_WINDOW_BORDER;
-    if (client_h > 2 && wd > 2 * MW_WINDOW_BORDER) {
-        mw_d_field(cv, ctx, x + MW_WINDOW_BORDER - 1, client_y - 1,
-                   wd - 2 * MW_WINDOW_BORDER + 2, client_h + 1,
-                   t->window_bg);
-    }
+    /* Клиентская область — ровная серая, как в эталоне. */
+    client_y = y + border + MW_WINDOW_TITLE_H;
+    client_h = ht - 2 * border - MW_WINDOW_TITLE_H;
+    if (client_h > 0 && wd > 2 * border)
+        mw_d_fill(cv, x + border, client_y, wd - 2 * border, client_h,
+                  t->window_bg);
 }
 
 static void draw_layout(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)

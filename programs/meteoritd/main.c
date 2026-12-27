@@ -90,7 +90,13 @@ static uint32_t g_shadow_h;
 static int g_fb_double;
 static int g_fb_front;
 static int g_cursor_plane;
-static int g_vblank_sync;
+/* L0.7: асинхронный flip: fence завершения последнего отправленного flip и
+ * флаг «flip ещё в полёте». Композитор строит следующий кадр в RAM-тени,
+ * пока драйвер переключает scanout, и ждёт fence только перед записью в
+ * переиспользуемый VRAM-буфер или перед пересозданием FB. */
+static uint32_t g_flip_fence;
+static uint32_t g_flip_fence_gen;
+static int g_flip_pending;
 static int g_overlay_enabled;
 static int g_overlay_logged;
 typedef struct wm_overlay_slot {
@@ -1242,6 +1248,9 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
             goto fail;
     }
     g_fb_front = 0;
+    g_flip_pending = 0;
+    g_flip_fence = 0u;
+    g_flip_fence_gen = 0u;
     md_retained_reset();
     g_card_w = info.width;
     g_card_h = info.height;
@@ -1251,7 +1260,6 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
     *out_h = g_card_h;
     *out_pitch = g_card_pitch;
     *out_format = g_card_format;
-    g_vblank_sync = (info.caps & DRM_CAP_VBLANK) ? 1 : 0;
     g_overlay_enabled = ((info.caps & DRM_CAP_OVERLAY_PLANE) &&
                          (info.caps & DRM_CAP_PAGE_FLIP)) ? 1 : 0;
     g_overlay_logged = 0;
@@ -1280,6 +1288,9 @@ fail:
     return -1;
 }
 
+static int md_flip_wait_done(void);
+static int md_drm_flip_sync_to(uint32_t fb_id);
+
 static void md_drm_close(void)
 {
     uint32_t active_fb = g_fb_front ? g_fb_id_b : g_fb_id;
@@ -1288,10 +1299,12 @@ static void md_drm_close(void)
     g_overlay_enabled = 0;
     g_overlay_logged = 0;
     md_cursor_plane_close();
+    (void)md_flip_wait_done();
     if (g_drm_active && active_fb && g_prev_fb && g_prev_fb != active_fb) {
         /* Вернуть scanout на предыдущий FB, иначе активный FB нельзя
-         * уничтожить и VRAM утекает. */
-        (void)delta_drm_flip(0, g_prev_fb, 0);
+         * уничтожить и VRAM утекает. Ждём завершения flip, чтобы FB
+         * точно уже не сканировался. */
+        (void)md_drm_flip_sync_to(g_prev_fb);
     }
     if (g_fb_map) {
         (void)delta_drm_fb_unmap(0, g_fb_id, g_fb_map);
@@ -1311,54 +1324,90 @@ static void md_drm_close(void)
     }
     g_drm_active = 0;
     g_fb_front = 0;
-    g_vblank_sync = 0;
+    g_flip_pending = 0;
+    g_flip_fence = 0u;
+    g_flip_fence_gen = 0u;
     md_shadow_free();
     md_retained_reset();
 }
 
-/* L0.7: ждём vblank перед началом композита (а не между compose и flip),
- * чтобы flip ушёл в драйвер сразу после готовности кадра. */
-static void md_vblank_before_compose(void)
+/* L0.7: ждём завершения предыдущего асинхронного flip. Вызывается ПОСЛЕ
+ * композиции кадра в RAM-тени и ПЕРЕД записью в переиспользуемый VRAM-FB
+ * (или перед пересозданием/уничтожением FB): композиция следующего кадра
+ * перекрывается с flip в полёте, а сканируемый буфер не меняется раньше
+ * времени. */
+static int md_flip_wait_done(void)
 {
-    uint32_t v0;
+    uint32_t fence, gen;
+    int rc;
 
-    if (!g_vblank_sync)
-        return;
-    v0 = delta_perf_now_us();
-    if (delta_drm_vblank_wait(0u, 32u) == 0) {
-        delta_perf_record(METEORIT_PERF_VBLANK_WAIT,
-                          delta_perf_now_us() - v0, 0);
-    } else {
-        /* Драйвер не дал vblank за отведённое время — не тормозим
-         * каждый последующий кадр таймаутом. */
-        g_vblank_sync = 0;
+    if (!g_flip_pending)
+        return 0;
+    fence = g_flip_fence;
+    gen = g_flip_fence_gen;
+    g_flip_pending = 0;
+    g_flip_fence = 0u;
+    g_flip_fence_gen = 0u;
+    if (fence == 0u)
+        return 0;
+    {
+        uint32_t t0 = delta_perf_now_us();
+        rc = delta_drm_fence_wait(fence, 500u);
+        delta_perf_record(METEORIT_PERF_FENCE_WAIT,
+                          delta_perf_now_us() - t0, 0);
     }
+    return rc;
 }
 
 static int md_drm_flip_to(uint32_t fb_id)
 {
     struct sys_drm_flip_req req;
+    int rc;
 
     if (!g_drm_active || !fb_id)
         return -1;
+    /* Один fence-слот и один буфер в полёте: если остался незавершённый
+     * предыдущий flip (например, после прямой смены режима), дожидаемся. */
+    (void)md_flip_wait_done();
     for (unsigned i = 0; i < sizeof(req); i++)
         ((uint8_t *)&req)[i] = 0;
     req.card = 0;
     req.fb_id = fb_id;
     req.fence_id = 0;
-    req.timeout_ms = 500;
+    req.timeout_ms = 0u; /* неблокирующая отправка */
     {
         uint32_t perf_t0 = delta_perf_now_us();
-        if (delta_drm_flip_fence(&req) != 0)
-            (void)delta_drm_flip(0, fb_id, 0);
+        rc = delta_drm_flip_fence(&req);
         {
             uint32_t d = delta_perf_now_us() - perf_t0;
             delta_perf_record(METEORIT_PERF_FLIP_RPC, d, 0);
             md_note_flip_latency(&g_comp, d);
         }
     }
+    if (rc != 0) {
+        /* Совместимость: если fence-вариант недоступен, отдаём обычный
+         * асинхронный flip без отслеживания завершения. */
+        if (delta_drm_flip(0, fb_id, 0) != 0)
+            return -1;
+        g_flip_pending = 0;
+    } else {
+        g_flip_fence = req.fence_id;
+        g_flip_fence_gen = req.generation;
+        g_flip_pending = req.fence_id != 0u;
+    }
     g_frames++;
     return 0;
+}
+
+static int md_drm_flip_sync_to(uint32_t fb_id)
+{
+    int rc;
+
+    (void)md_flip_wait_done();
+    rc = md_drm_flip_to(fb_id);
+    if (rc == 0)
+        (void)md_flip_wait_done();
+    return rc;
 }
 
 static int md_drm_flip(void)
@@ -1735,23 +1784,31 @@ static int md_server_present(void)
     dcount = md_damage_count(&g_comp);
     if (!full && dcount == 0u)
         return 0;
-    md_vblank_before_compose();
     if (!g_fb_double || !g_fb_map_b) {
         uint32_t perf_c0 = delta_perf_now_us();
         int cr;
         target = use_shadow ? g_shadow_map : g_fb_map;
+        /* Без RAM-тени композит идёт прямо в VRAM: ждём прошлый flip,
+         * чтобы не менять сканируемый буфер. С тенью композиция
+         * перекрывается с flip, ожидание — только перед записью в VRAM. */
+        if (!use_shadow)
+            (void)md_flip_wait_done();
         md_set_target(&g_comp, target, g_card_pitch, g_card_format);
         flush_n = md_capture_damage(flush_r, MD_MAX_DAMAGE, &flush_full);
         if (md_can_direct_scanout(&g_comp, 0)) {
             cr = md_compose_direct(&g_comp);
-            if (cr == 1 && use_shadow)
+            if (cr == 1 && use_shadow) {
+                (void)md_flip_wait_done();
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
                                 g_shadow_pitch, 0, 0, 1);
+            }
         } else {
             cr = md_compose(&g_comp);
-            if (cr == 1 && use_shadow)
+            if (cr == 1 && use_shadow) {
+                (void)md_flip_wait_done();
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
                                 g_shadow_pitch, flush_r, flush_n, flush_full);
+            }
         }
         if (cr == 1) {
             uint32_t c_us = delta_perf_now_us() - perf_c0;
@@ -1781,6 +1838,10 @@ static int md_server_present(void)
         use_shadow = 0;
     target = use_shadow ? back_shadow : back_map;
 
+    /* С тенью: сначала композит в RAM (параллельно с flip в полёте),
+     * затем ожидание fence перед записью damage в VRAM. */
+    if (!use_shadow)
+        (void)md_flip_wait_done();
     md_set_target(&g_comp, target, g_card_pitch, g_card_format);
     if (md_can_direct_scanout(&g_comp, 0)) {
         uint32_t perf_c0 = delta_perf_now_us();
@@ -1788,9 +1849,11 @@ static int md_server_present(void)
         uint32_t d_us = delta_perf_now_us() - perf_c0;
         if (dr != 1)
             return 0;
-        if (use_shadow)
+        if (use_shadow) {
+            (void)md_flip_wait_done();
             md_shadow_flush(back_map, g_card_pitch, back_shadow,
                             g_shadow_pitch, 0, 0, 1);
+        }
         delta_perf_record(METEORIT_PERF_COMPOSE, d_us, 0);
         md_note_frame_time(&g_comp, d_us);
         md_drm_flip_to(back_id);
@@ -1828,9 +1891,11 @@ static int md_server_present(void)
         uint32_t perf_c0 = delta_perf_now_us();
         int cr = md_compose(&g_comp);
         uint32_t c_us = delta_perf_now_us() - perf_c0;
-        if (cr == 1 && use_shadow)
+        if (cr == 1 && use_shadow) {
+            (void)md_flip_wait_done();
             md_shadow_flush(back_map, g_card_pitch, back_shadow,
                             g_shadow_pitch, flush_r, flush_n, flush_full);
+        }
         delta_perf_record(METEORIT_PERF_COMPOSE, c_us, 0);
         md_note_frame_time(&g_comp, c_us);
         if (cr != 1)
@@ -2019,6 +2084,7 @@ static int md_run_scene(int with_drm, int verbose)
             return -1;
         }
         md_drm_flip();
+        (void)md_flip_wait_done();
         /* Переместим окно, соберём damage и отрисуем ещё кадр. */
         md_surface_move(&g_comp, 2u, 150, 104);
         md_damage_add(&g_comp, (md_rect_t){140, 100, 260, 180});
@@ -2026,6 +2092,7 @@ static int md_run_scene(int with_drm, int verbose)
         if (md_compose(&g_comp) != 1)
             md_log("METEORITD SCENE: FAIL compose2\n");
         md_drm_flip();
+        (void)md_flip_wait_done();
         md_frame_done(&g_comp, 2u, 1u, 0);
         if (verbose)
             md_log("METEORITD SCENE: PASS windows=3 zorder=ok damage=ok focus=ok grab=ok\n");
@@ -2070,6 +2137,7 @@ static int md_test_modeset(void)
     (void)md_apply_pending_commits(&g_comp);
     md_compose(&g_comp);
     md_drm_flip();
+    (void)md_flip_wait_done();
 
     for (i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
         uint32_t w = modes[i][0], h = modes[i][1];
@@ -2136,7 +2204,9 @@ static int md_test_modeset(void)
             req.card = 0;
             req.fb_id = new_id;
             req.timeout_ms = 500;
-            if (delta_drm_flip_fence(&req) != 0) {
+            if (delta_drm_flip_fence(&req) != 0 ||
+                (req.fence_id &&
+                 delta_drm_fence_wait(req.fence_id, 500u) != 0)) {
                 /* Переключение не удалось: возвращаем старый output. */
                 md_modeset_release(&g_comp);
                 md_set_output(&g_comp, g_card_w, g_card_h, g_card_pitch,
@@ -2185,7 +2255,9 @@ static int md_test_modeset(void)
                 req.card = 0;
                 req.fb_id = new_id;
                 req.timeout_ms = 500;
-                if (delta_drm_flip_fence(&req) == 0) {
+                if (delta_drm_flip_fence(&req) == 0 &&
+                    (!req.fence_id ||
+                     delta_drm_fence_wait(req.fence_id, 500u) == 0)) {
                     if (old_map)
                         delta_drm_fb_unmap(0, old_id, old_map);
                     if (old_id && old_id != new_id)
@@ -2320,6 +2392,7 @@ static int md_run_mem_test(void)
         return -1;
     }
     md_drm_flip();
+    (void)md_flip_wait_done();
     /* Zero-copy: буфер не скопирован и не испорчен. */
     {
         uint32_t *px = (uint32_t *)obj->pixels;
@@ -2413,6 +2486,7 @@ static void md_restore_mode(uint32_t w, uint32_t h, int was_double)
 
     if (!w || !h)
         goto fail;
+    (void)md_flip_wait_done();
     if (delta_drm_set_mode_auto(0, w, h, 32u) != 0)
         goto fail;
     if (delta_drm_info(0, &info) != 1 || info.width != w ||
@@ -2455,6 +2529,7 @@ static void md_restore_mode(uint32_t w, uint32_t h, int was_double)
                   map);
     (void)md_compose(&g_comp);
     (void)md_drm_flip_to(id);
+    (void)md_flip_wait_done();
     md_log("METEORITD MODE: restored old mode\n");
     return;
 fail:
@@ -2493,6 +2568,7 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
 
     if (!g_drm_active)
         return -1;
+    (void)md_flip_wait_done();
     if (call_set) {
         if (delta_drm_info(0, &pre) != 1 || !pre.width || !pre.height ||
             pre.bpp != 32u)
@@ -2585,6 +2661,7 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
         md_wm_relayout_after_mode(old_w, old_h);
     (void)md_compose(&g_comp);
     md_drm_flip_to(new_id);
+    (void)md_flip_wait_done();
     /* После set_mode драйвер сбросил пул FB, и старые id могли совпасть
      * с только что созданными. Уничтожаем старые FB только если режим
      * не менялся (call_set == 0) и id не совпадают с новыми. */

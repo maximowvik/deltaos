@@ -32,6 +32,8 @@ int drm_kms_fb_info(uint32_t card, uint32_t id, struct sys_drm_fb_info *out);
 int drm_kms_fb_map(uint32_t card, uint32_t id, uint32_t *virt_out);
 int drm_kms_fb_unmap(uint32_t card, uint32_t id, uint32_t virt);
 int drm_kms_flip(uint32_t card, uint32_t id, uint32_t flags);
+int drm_kms_flip_fence(uint32_t card, uint32_t id, uint32_t flags,
+                       uint32_t fence_id, uint32_t generation);
 int drm_kms_plane_set(uint32_t card, const struct sys_drm_plane_req *req);
 int drm_kms_plane_get(uint32_t card, uint32_t plane,
                       struct sys_drm_plane_info *out);

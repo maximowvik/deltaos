@@ -110,6 +110,7 @@
 #define ID_IMG_FOOTER2  87
 #define ID_TOGGLE_MIN   88
 #define ID_TOGGLE_MAX   89
+#define ID_TOGGLE_ICON  90
 
 static MeteoritWindow *g_win;
 static MeteoritDisplay *g_dpy;
@@ -702,7 +703,6 @@ static void gallery_create(void)
     if (w) {
         w->style = MW_WIN_ALL;
         mw_set_text(w, "Окно (Window)");
-        mw_set_image(w, "/system/resources/icons/folder.ico");
     }
     w = mk(3, MW_VLAYOUT, ID_VLAYOUT, 0, 0, 10, 10);
     if (w) { w->pad = 6; w->gap = 6; w->style = MW_LAYOUT_FRAME; }
@@ -740,13 +740,18 @@ static void gallery_create(void)
     if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Окно тащат за заголовок"); }
     w = mk(3, MW_CHECKBOX, ID_TOGGLE_MIN, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Кнопка «Свернуть»");
+        mw_set_text(w, "Свернуть");
         w->checked = 1;
     }
     w = mk(3, MW_CHECKBOX, ID_TOGGLE_MAX, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Кнопка «Развернуть»");
+        mw_set_text(w, "Развернуть");
         w->checked = 1;
+    }
+    w = mk(3, MW_CHECKBOX, ID_TOGGLE_ICON, 0, 0, 10, 10);
+    if (w) {
+        mw_set_text(w, "Иконка");
+        w->checked = 0;
     }
 
     if (g_w[ID_VLAYOUT]) {
@@ -786,16 +791,44 @@ static int gw_pref_h(int id)
     return ph;
 }
 
-/* Подпись/флажок получает высоту по своей подписи и отодвигает следующую
- * строку вниз; если w <= 0, ширина тоже берётся по тексту. */
+/* Подпись/флажок получает размер по своему содержимому и отодвигает
+ * следующие элементы; если w <= 0 или меньше природной ширины,
+ * берётся природная ширина текста. */
 static int gw_put_label(int id, int x, int y, int w)
 {
     int h = gw_pref_h(id);
+    int pw = gw_pref_w(id);
     if (h < 24) h = 24;
-    if (w <= 0) w = gw_pref_w(id);
+    if (w <= 0) w = pw;
+    if (w < pw) w = pw;
     if (w < 1) w = 1;
     setr(id, x, y, w, h);
     return y + h;
+}
+
+/* Ширины двух колонок по содержимому: колонка не уже самой широкой
+ * своей подписи/кнопки; если места хватает, остаток делится поровну. */
+static void gw_columns(int W, int left, int gap, int need_l, int need_r,
+                       int *col_l, int *col_r)
+{
+    int avail = W - left * 2;
+    int l = need_l, r = need_r;
+    if (l < 200) l = 200;
+    if (r < 200) r = 200;
+    if (l + gap + r <= avail) {
+        int extra = avail - gap - l - r;
+        l += extra / 2;
+        r += extra - extra / 2;
+    } else {
+        r = avail - gap - l;
+        if (r < 200) {
+            r = 200;
+            l = avail - gap - r;
+            if (l < 200) l = 200;
+        }
+    }
+    *col_l = l;
+    *col_r = r;
 }
 
 static void gallery_layout(void)
@@ -804,17 +837,14 @@ static void gallery_layout(void)
     int H = g_win_h;
     int left = 12;
     int gap = 12;
-    int col_w = (W - left * 2 - gap) / 2;
-    int col2;
+    int cl = 300, cr = 300, col2;
     int top = 58;
     int tab_y;
     int page_y;
     int sb_h = 24;
     int bottom;
-    int y, yl, yr, h;
+    int y, yl, yr, h, px;
 
-    if (col_w < 300) col_w = 300;
-    col2 = left + col_w + gap;
     tab_y = top + 4;
     page_y = tab_y + 26 + 4;
     bottom = H - sb_h - 4;
@@ -831,19 +861,33 @@ static void gallery_layout(void)
         if (sb->part_w[0] < 80) sb->part_w[0] = 80;
     }
 
-    /* Вкладка 0: Win32 Standard. Подписи занимают ширину по тексту,
-     * элементы отодвигаются на их высоту. */
+    /* Вкладка 0: Win32 Standard. Колонки — по ширине своих подписей. */
+    {
+        int nl = gw_pref_w(ID_LBL_EDIT), nr;
+        px = gw_pref_w(ID_BUTTON) + 8 + gw_pref_w(ID_COUNTER);
+        if (px > nl) nl = px;
+        px = gw_pref_w(ID_CHECK); if (px > nl) nl = px;
+        px = gw_pref_w(ID_GROUP); if (px > nl) nl = px;
+        px = 32 + gw_pref_w(ID_ICON_TEXT); if (px > nl) nl = px;
+        nr = gw_pref_w(ID_LBL_LIST);
+        px = gw_pref_w(ID_LBL_COMBO); if (px > nr) nr = px;
+        px = gw_pref_w(ID_LBL_SCROLL); if (px > nr) nr = px;
+        px = 26 + gw_pref_w(ID_SCROLLVAL); if (px > nr) nr = px;
+        gw_columns(W, left, gap, nl, nr, &cl, &cr);
+    }
+    col2 = left + cl + gap;
+
     gw_put_label(ID_HINT, left, page_y, 0);
     y = page_y + 28;
     setr(ID_ICON, left, y, 24, 24);
-    gw_put_label(ID_ICON_TEXT, left + 32, y, W - left * 2 - 32);
+    gw_put_label(ID_ICON_TEXT, left + 32, y, cl - 32);
     y += 28;
 
     yl = y;
-    yl = gw_put_label(ID_LBL_EDIT, left, yl, col_w) + 2;
+    yl = gw_put_label(ID_LBL_EDIT, left, yl, cl) + 2;
     h = gw_pref_h(ID_EDIT);
     if (h < 24) h = 24;
-    setr(ID_EDIT, left, yl, col_w, h);
+    setr(ID_EDIT, left, yl, cl, h);
     yl += h + 6;
     {
         int bw = gw_pref_w(ID_BUTTON);
@@ -851,30 +895,30 @@ static void gallery_layout(void)
         if (bw < 120) bw = 120;
         if (bh < 24) bh = 24;
         setr(ID_BUTTON, left, yl, bw, bh);
-        gw_put_label(ID_COUNTER, left + bw + 8, yl, col_w - (bw + 8));
+        gw_put_label(ID_COUNTER, left + bw + 8, yl, cl - (bw + 8));
         yl += bh + 6;
     }
-    yl = gw_put_label(ID_CHECK, left, yl, col_w) + 6;
+    yl = gw_put_label(ID_CHECK, left, yl, cl) + 6;
     {
         int gy = yl, i;
         int gyh = 120;
-        setr(ID_GROUP, left, gy, col_w, gyh);
+        setr(ID_GROUP, left, gy, cl, gyh);
         for (i = 0; i < 3; i++)
             gw_put_label(ID_RADIO1 + i, left + 14, gy + 24 + i * 26,
-                         col_w - 28);
+                         cl - 28);
         yl = gy + gyh + 8;
     }
 
     yr = page_y;
-    yr = gw_put_label(ID_LBL_LIST, col2, yr, col_w) + 2;
-    setr(ID_LISTBOX, col2, yr, col_w, 124);
+    yr = gw_put_label(ID_LBL_LIST, col2, yr, cr) + 2;
+    setr(ID_LISTBOX, col2, yr, cr, 124);
     yr += 124 + 6;
-    yr = gw_put_label(ID_LBL_COMBO, col2, yr, col_w) + 2;
-    setr(ID_COMBO, col2, yr, col_w, 24);
+    yr = gw_put_label(ID_LBL_COMBO, col2, yr, cr) + 2;
+    setr(ID_COMBO, col2, yr, cr, 24);
     yr += 24 + 6;
-    yr = gw_put_label(ID_LBL_SCROLL, col2, yr, col_w) + 2;
+    yr = gw_put_label(ID_LBL_SCROLL, col2, yr, cr) + 2;
     setr(ID_SCROLL, col2, yr, 18, 64);
-    gw_put_label(ID_SCROLLVAL, col2 + 26, yr, col_w - 26);
+    gw_put_label(ID_SCROLLVAL, col2 + 26, yr, cr - 26);
     yr += 64 + 8;
 
     y = (yl > yr ? yl : yr) + 6;
@@ -883,38 +927,51 @@ static void gallery_layout(void)
         g_w[ID_MDI]->rect.h = 100;
 
     /* Вкладка 1: Common Controls. */
+    {
+        int nl = gw_pref_w(ID_LBL_PROG), nr = gw_pref_w(ID_LBL_DATE);
+        px = gw_pref_w(ID_LBL_TREE); if (px > nl) nl = px;
+        px = gw_pref_w(ID_LBL_LV); if (px > nl) nl = px;
+        px = gw_pref_w(ID_LBL_UPDOWN); if (px > nr) nr = px;
+        px = gw_pref_w(ID_LBL_HOTKEY); if (px > nr) nr = px;
+        px = gw_pref_w(ID_LBL_IP); if (px > nr) nr = px;
+        if (nl < 260) nl = 260;
+        if (nr < 260) nr = 260;
+        gw_columns(W, left, gap, nl, nr, &cl, &cr);
+    }
+    col2 = left + cl + gap;
+
     yl = page_y;
-    yl = gw_put_label(ID_LBL_PROG, left, yl, col_w) + 4;
-    setr(ID_TRACK, left, yl, col_w, 24);
+    yl = gw_put_label(ID_LBL_PROG, left, yl, cl) + 4;
+    setr(ID_TRACK, left, yl, cl, 24);
     yl += 24 + 4;
-    setr(ID_PROGRESS, left, yl, col_w, 24);
+    setr(ID_PROGRESS, left, yl, cl, 24);
     yl += 24 + 6;
-    yl = gw_put_label(ID_LBL_TREE, left, yl, col_w) + 4;
-    setr(ID_TREE, left, yl, col_w, 124);
+    yl = gw_put_label(ID_LBL_TREE, left, yl, cl) + 4;
+    setr(ID_TREE, left, yl, cl, 124);
     yl += 124 + 6;
-    yl = gw_put_label(ID_LBL_LV, left, yl, col_w) + 4;
-    setr(ID_HEADER, left, yl, col_w, 24);
+    yl = gw_put_label(ID_LBL_LV, left, yl, cl) + 4;
+    setr(ID_HEADER, left, yl, cl, 24);
     yl += 24 + 4;
-    g_header_items[0].width = col_w * 3 / 5;
+    g_header_items[0].width = cl * 3 / 5;
     g_header_items[1].width = 0;
-    setr(ID_LISTVIEW, left, yl, col_w, bottom - yl);
+    setr(ID_LISTVIEW, left, yl, cl, bottom - yl);
     if (g_w[ID_LISTVIEW] && g_w[ID_LISTVIEW]->rect.h < 80)
         g_w[ID_LISTVIEW]->rect.h = 80;
 
     yr = page_y;
-    yr = gw_put_label(ID_LBL_DATE, col2, yr, col_w) + 4;
-    setr(ID_DATEPICKER, col2, yr, col_w, 24);
+    yr = gw_put_label(ID_LBL_DATE, col2, yr, cr) + 4;
+    setr(ID_DATEPICKER, col2, yr, cr, 24);
     yr += 24 + 4;
-    setr(ID_MONTHCAL, col2, yr, col_w, 192);
+    setr(ID_MONTHCAL, col2, yr, cr, 192);
     yr += 192 + 8;
-    yr = gw_put_label(ID_LBL_UPDOWN, col2, yr, col_w) + 4;
+    yr = gw_put_label(ID_LBL_UPDOWN, col2, yr, cr) + 4;
     setr(ID_EDIT_NUM, col2, yr, 130, 24);
     setr(ID_UPDOWN, col2 + 130, yr, 20, 24);
     yr += 24 + 6;
-    yr = gw_put_label(ID_LBL_HOTKEY, col2, yr, col_w) + 4;
-    setr(ID_HOTKEY, col2, yr, col_w, 24);
+    yr = gw_put_label(ID_LBL_HOTKEY, col2, yr, cr) + 4;
+    setr(ID_HOTKEY, col2, yr, cr, 24);
     yr += 24 + 6;
-    yr = gw_put_label(ID_LBL_IP, col2, yr, col_w) + 4;
+    yr = gw_put_label(ID_LBL_IP, col2, yr, cr) + 4;
     {
         int ipw = gw_pref_w(ID_IP);
         if (ipw < 190) ipw = 190;
@@ -922,25 +979,49 @@ static void gallery_layout(void)
     }
 
     /* Вкладка 2: Panels & Animation. */
+    {
+        int nl = gw_pref_w(ID_LBL_PAGER), nr;
+        px = gw_pref_w(ID_PAGER_VAL); if (px > nl) nl = px;
+        px = gw_pref_w(ID_LBL_ANIM); if (px > nl) nl = px;
+        px = 132 + gw_pref_w(ID_ANIM_VAL); if (px > nl) nl = px;
+        nr = gw_pref_w(ID_FRAME_DESC) + 24;
+        if (nl < 260) nl = 260;
+        if (nr < 240) nr = 240;
+        gw_columns(W, left, gap, nl, nr, &cl, &cr);
+    }
+    col2 = left + cl + gap;
+
     y = gw_put_label(ID_NOTE, left, page_y, W - left * 2) + 4;
     yl = y;
-    yl = gw_put_label(ID_LBL_PAGER, left, yl, col_w) + 4;
-    setr(ID_PAGER, left, yl, col_w, 96);
+    yl = gw_put_label(ID_LBL_PAGER, left, yl, cl) + 4;
+    setr(ID_PAGER, left, yl, cl, 96);
     yl += 96 + 6;
-    yl = gw_put_label(ID_PAGER_VAL, left, yl, col_w) + 6;
-    yl = gw_put_label(ID_LBL_ANIM, left, yl, col_w) + 4;
+    yl = gw_put_label(ID_PAGER_VAL, left, yl, cl) + 6;
+    yl = gw_put_label(ID_LBL_ANIM, left, yl, cl) + 4;
     setr(ID_ANIM, left, yl, 120, 80);
-    gw_put_label(ID_ANIM_VAL, left + 132, yl, col_w - 132);
+    gw_put_label(ID_ANIM_VAL, left + 132, yl, cl - 132);
     yl += 80;
     yr = y + 26;
-    setr(ID_FRAME, col2, yr, col_w, 200);
+    setr(ID_FRAME, col2, yr, cr, 200);
     {
         int fh = gw_pref_h(ID_FRAME_DESC);
         if (fh < 24) fh = 24;
-        setr(ID_FRAME_DESC, col2 + 12, yr + 14, col_w - 24, fh);
+        setr(ID_FRAME_DESC, col2 + 12, yr + 14, cr - 24, fh);
     }
 
     /* Вкладка 3: картинки, кнопки с картинкой, окно, layout и spacer. */
+    {
+        int nl = 340, nr = gw_pref_w(ID_HLBL);
+        px = gw_pref_w(ID_IMG_FOOTER); if (px > nr) nr = px;
+        px = gw_pref_w(ID_IMG_FOOTER2); if (px > nr) nr = px;
+        px = gw_pref_w(ID_TOGGLE_MIN); if (px > nr) nr = px;
+        px = gw_pref_w(ID_TOGGLE_MAX); if (px > nr) nr = px;
+        px = gw_pref_w(ID_TOGGLE_ICON); if (px > nr) nr = px;
+        if (nr < 300) nr = 300;
+        gw_columns(W, left, gap, nl, nr, &cl, &cr);
+    }
+    col2 = left + cl + gap;
+
     y = gw_put_label(ID_IMG_NOTE, left, page_y, W - left * 2) + 8;
     {
         int img_w = 104, img_h = 72, gap_img = 16;
@@ -975,13 +1056,13 @@ static void gallery_layout(void)
         y += bh + 18;
     }
     yl = y;
-    setr(ID_WIN, left, yl, col_w, bottom - yl);
+    setr(ID_WIN, left, yl, cl, bottom - yl);
     if (g_w[ID_WIN] && g_w[ID_WIN]->rect.h < 190)
         g_w[ID_WIN]->rect.h = 190;
     if (g_w[ID_WIN] && g_w[ID_VLAYOUT]) {
-        mg_rect_t cr;
-        mw_window_client_rect(g_w[ID_WIN], &cr);
-        setr(ID_VLAYOUT, cr.x, cr.y, cr.w, cr.h);
+        mg_rect_t crc;
+        mw_window_client_rect(g_w[ID_WIN], &crc);
+        setr(ID_VLAYOUT, crc.x, crc.y, crc.w, crc.h);
     }
     setr(ID_VLBL, 0, 0, 10, 24);
     setr(ID_VBTN1, 0, 0, 10, 28);
@@ -991,13 +1072,23 @@ static void gallery_layout(void)
     mw_layout_apply(&g_ctx, ID_VLAYOUT);
 
     yr = y;
-    yr = gw_put_label(ID_HLBL, col2, yr, col_w) + 6;
-    setr(ID_HLAYOUT, col2, yr, col_w, 56);
+    yr = gw_put_label(ID_HLBL, col2, yr, cr) + 6;
+    setr(ID_HLAYOUT, col2, yr, cr, 56);
     yr += 56 + 8;
-    yr = gw_put_label(ID_IMG_FOOTER, col2, yr, col_w) + 4;
-    yr = gw_put_label(ID_IMG_FOOTER2, col2, yr, col_w) + 8;
-    yr = gw_put_label(ID_TOGGLE_MIN, col2, yr, col_w) + 4;
-    gw_put_label(ID_TOGGLE_MAX, col2, yr, col_w);
+    yr = gw_put_label(ID_IMG_FOOTER, col2, yr, cr) + 4;
+    yr = gw_put_label(ID_IMG_FOOTER2, col2, yr, cr) + 8;
+    {
+        int tx = col2;
+        int tw;
+        tw = gw_pref_w(ID_TOGGLE_MIN);
+        gw_put_label(ID_TOGGLE_MIN, tx, yr, tw);
+        tx += tw + 10;
+        tw = gw_pref_w(ID_TOGGLE_MAX);
+        gw_put_label(ID_TOGGLE_MAX, tx, yr, tw);
+        tx += tw + 10;
+        tw = gw_pref_w(ID_TOGGLE_ICON);
+        gw_put_label(ID_TOGGLE_ICON, tx, yr, tw);
+    }
     setr(ID_HBTN1, 0, 0, 125, 32);
     setr(ID_HSPACER, 0, 0, 12, 24);
     setr(ID_HBTN2, 0, 0, 125, 32);
@@ -1143,6 +1234,19 @@ static void gallery_sync(mw_widget_t *w)
         break;
 
     case MW_CHECKBOX:
+        if (w->id == ID_TOGGLE_ICON) {
+            mw_widget_t *win = g_w[ID_WIN];
+            if (win) {
+                if (w->checked)
+                    mw_set_image(win, "/system/resources/icons/folder.ico");
+                else
+                    mw_set_image(win, "");
+                mw_clear_changed(win);
+            }
+            sb_set(0, w->checked ? "Иконка окна показана"
+                                 : "Иконка окна скрыта");
+            break;
+        }
         if (w->id == ID_TOGGLE_MIN || w->id == ID_TOGGLE_MAX) {
             mw_widget_t *win = g_w[ID_WIN];
             if (win) {
@@ -1593,9 +1697,12 @@ int delta_main(unsigned drive)
             if (ev.type == METEORIT_EVENT_CLOSE) {
                 g_running = 0;
             } else if (ev.type == METEORIT_EVENT_CONFIGURE) {
+                unsigned nw = ev.width, nh = ev.height;
+                if (nw < (unsigned)GW_MIN_W) nw = (unsigned)GW_MIN_W;
+                if (nh < (unsigned)GW_MIN_H) nh = (unsigned)GW_MIN_H;
                 if (ev.width > 0u && ev.height > 0u)
                     (void)meteorit_window_set_rect(g_win, ev.x, ev.y,
-                                                   ev.width, ev.height);
+                                                   nw, nh);
                 (void)gallery_sync_surface();
                 g_redraw = 1;
             } else {
