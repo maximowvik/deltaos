@@ -30,9 +30,6 @@
 #define MTRR_DEF_E          (1ULL << 11)
 #define MTRR_DEF_FE         (1ULL << 10)
 #define MTRR_PHYS_MASK_VALID (1ULL << 11)
-#define MTRR_ADDR_MASK      0x000FFFFFFFFFF000ULL
-#define MTRR_ADDR_LIMIT     (1ULL << 52)
-#define MTRR_MAX_RANGE      (1ULL << 51)
 #define MTRR_CAP_WC         (1ULL << 10)
 
 #define CACHE_PAGE_SIZE     4096ULL
@@ -58,6 +55,11 @@ static uint64_t g_fb_base;
 static uint64_t g_fb_size;
 static cache_hole_t g_holes[CACHE_MAX_HOLES];
 static uint32_t g_hole_count;
+/* Маска/предел физических адресов по CPUID.80000008H (MAXPHYADDR).
+ * Биты MTRR выше физической разрядности CPU дают #GP на wrmsr. */
+static uint64_t g_mtrr_addr_mask = 0x000FFFFFFFFFF000ULL;
+static uint64_t g_mtrr_addr_limit = (1ULL << 52);
+static uint64_t g_mtrr_max_range = (1ULL << 51);
 
 static inline uint64_t cache_rdmsr(uint32_t msr)
 {
@@ -133,21 +135,21 @@ static uint64_t mtrr_chunk_size(uint64_t start, uint64_t end)
     uint64_t len, size;
 
     start = mtrr_chunk_start(start);
-    if (start >= end || start >= MTRR_ADDR_LIMIT)
+    if (start >= end || start >= g_mtrr_addr_limit)
         return 0;
     len = end - start;
     if (len == 0)
         return 0;
     if (start == 0) {
         size = CACHE_PAGE_SIZE;
-        while (size <= (len >> 1) && size < MTRR_MAX_RANGE)
+        while (size <= (len >> 1) && size < g_mtrr_max_range)
             size <<= 1;
     } else {
         size = start & (0ULL - start); /* наибольшее выравнивание базы */
         while (size > len && size > CACHE_PAGE_SIZE)
             size >>= 1;
-        if (size > MTRR_MAX_RANGE)
-            size = MTRR_MAX_RANGE;
+        if (size > g_mtrr_max_range)
+            size = g_mtrr_max_range;
     }
     if (size < CACHE_PAGE_SIZE)
         size = CACHE_PAGE_SIZE;
@@ -177,14 +179,14 @@ static void add_hole(uint64_t start, uint64_t end)
 {
     if (start >= end || g_hole_count >= CACHE_MAX_HOLES)
         return;
-    if (end > MTRR_ADDR_LIMIT)
-        end = MTRR_ADDR_LIMIT;
+    if (end > g_mtrr_addr_limit)
+        end = g_mtrr_addr_limit;
     if (start >= end)
         return;
     start = page_down(start);
     end = page_up(end);
-    if (end > MTRR_ADDR_LIMIT)
-        end = MTRR_ADDR_LIMIT;
+    if (end > g_mtrr_addr_limit)
+        end = g_mtrr_addr_limit;
     if (start >= end)
         return;
     g_holes[g_hole_count].start = start;
@@ -198,18 +200,18 @@ static void add_reserved_hole(uint64_t start, uint64_t end)
 {
     uint64_t fb_start, fb_end;
 
-    if (start >= end || start >= MTRR_ADDR_LIMIT)
+    if (start >= end || start >= g_mtrr_addr_limit)
         return;
     if (end < start)
-        end = MTRR_ADDR_LIMIT;
-    if (end > MTRR_ADDR_LIMIT)
-        end = MTRR_ADDR_LIMIT;
+        end = g_mtrr_addr_limit;
+    if (end > g_mtrr_addr_limit)
+        end = g_mtrr_addr_limit;
 
     if (g_fb_size != 0) {
         fb_start = page_down(g_fb_base);
         fb_end = page_up(g_fb_base + g_fb_size);
         if (fb_end < g_fb_base)
-            fb_end = MTRR_ADDR_LIMIT;
+            fb_end = g_mtrr_addr_limit;
         if (fb_start < end && fb_end > start) {
             if (start < fb_start)
                 add_hole(start, fb_start < end ? fb_start : end);
@@ -263,10 +265,10 @@ static void cache_schedule_holes(void)
                 continue;
             start = g_regions[i].base;
             len = g_regions[i].length;
-            if (start >= MTRR_ADDR_LIMIT || len == 0)
+            if (start >= g_mtrr_addr_limit || len == 0)
                 continue;
-            if (len > MTRR_ADDR_LIMIT - start)
-                end = MTRR_ADDR_LIMIT;
+            if (len > g_mtrr_addr_limit - start)
+                end = g_mtrr_addr_limit;
             else
                 end = start + len;
             add_reserved_hole(start, end);
@@ -297,9 +299,9 @@ static uint32_t mtrr_emit_range(uint64_t start, uint64_t end, uint32_t type,
         }
         base_msr = MSR_MTRR_PHYSBASE0 + 2u * slot;
         mask_msr = MSR_MTRR_PHYSMASK0 + 2u * slot;
-        cache_wrmsr(base_msr, (s & MTRR_ADDR_MASK) | (uint64_t)type);
+        cache_wrmsr(base_msr, (s & g_mtrr_addr_mask) | (uint64_t)type);
         cache_wrmsr(mask_msr,
-                    (~(size - 1ULL) & MTRR_ADDR_MASK) |
+                    (~(size - 1ULL) & g_mtrr_addr_mask) |
                     MTRR_PHYS_MASK_VALID);
         start = s + size;
         slot++;
@@ -322,8 +324,8 @@ static void mtrr_reprogram(void)
     if (g_fb_size != 0) {
         fb_start = page_down(g_fb_base);
         fb_end = page_up(g_fb_base + g_fb_size);
-        if (fb_end < g_fb_base || fb_end > MTRR_ADDR_LIMIT)
-            fb_end = MTRR_ADDR_LIMIT;
+        if (fb_end < g_fb_base || fb_end > g_mtrr_addr_limit)
+            fb_end = g_mtrr_addr_limit;
     }
 
     __asm__ volatile("pushfq; popq %0" : "=r"(flags));
@@ -398,6 +400,17 @@ static void cache_mtrr_init(void)
 
     if (!cpu_has_mtrr())
         return;
+    {
+        uint32_t bits = cpu_phys_addr_bits();
+
+        if (bits < 32u)
+            bits = 32u;
+        if (bits > 52u)
+            bits = 52u;
+        g_mtrr_addr_mask = ((1ULL << bits) - 1ULL) & ~0xFFFULL;
+        g_mtrr_addr_limit = 1ULL << bits;
+        g_mtrr_max_range = 1ULL << (bits - 1u);
+    }
     cap = cache_rdmsr(MSR_MTRR_CAP);
     g_mtrr_vcnt = (uint32_t)(cap & 0xFFu);
     if (g_mtrr_vcnt > CACHE_MAX_VAR)

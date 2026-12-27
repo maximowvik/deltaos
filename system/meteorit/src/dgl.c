@@ -3663,6 +3663,11 @@ DGLFont *dglFontLoadTrueType(DGLFont *font, const char *path, int pixel_size)
     return font;
 }
 
+int dglFontIsTrueType(const DGLFont *font)
+{
+    return font && font->ttf != NULL;
+}
+
 DGLFont *dglFontLoadBuiltin(DGLFont *font)
 {
     int i;

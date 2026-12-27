@@ -29,6 +29,19 @@ DGLFont *mg_font_create_default(void)
     (void)dglFontLoadFile(font, "/system/fonts/symbols.dfnt");
     (void)dglFontLoadFile(font, "/system/resources/fonts/emoji.dfnt");
     (void)dglFontLoadFile(font, "/system/fonts/emoji.dfnt");
+    /* GUI-путь использует TrueType-растеризацию (чистая графика), если
+     * шрифт есть в образе; DFNT-атлас остаётся fallback для TUI/консоли. */
+    if (!dglFontIsTrueType(font)) {
+        (void)dglFontLoadTrueType(font,
+                                  "/system/resources/fonts/OpenSans-Regular.ttf",
+                                  16);
+        if (!dglFontIsTrueType(font))
+            (void)dglFontLoadTrueType(font, "/system/fonts/OpenSans-Regular.ttf", 16);
+        if (!dglFontIsTrueType(font))
+            (void)dglFontLoadTrueType(font,
+                                      "/system/resources/fonts/OpenSans-Regular.ttf",
+                                      16);
+    }
     dglBindFont(font);
     return font;
 }
@@ -158,6 +171,39 @@ int mg_draw_text(mg_canvas_t *cv, int x, int y, const char *text,
         return 0;
     if (max_cells <= 0 || max_cells > 64)
         max_cells = 64;
+    /* Графический путь: TrueType-глифы растеризуются в пиксели, без
+     * терминальной сетки/DFNT-ячеек. */
+    if (dglFontIsTrueType(cv->font)) {
+        char sub[257];
+        int sl = 0;
+        int w, h;
+        while (*p && n < max_cells) {
+            const char *start = p;
+            uint32_t cp = mg_utf8_next(&p);
+            int len;
+            if (!cp)
+                break;
+            len = (int)(p - start);
+            if (sl + len >= (int)sizeof(sub))
+                break;
+            for (; len > 0; len--)
+                sub[sl++] = *start++;
+            n++;
+        }
+        sub[sl] = '\0';
+        if (n > 0) {
+            w = dglTextWidth(cv->font, sub, &h);
+            if (w <= 0)
+                w = n * (dglFontCellW(cv->font) > 0 ? dglFontCellW(cv->font) : 12);
+            if (h <= 0)
+                h = dglFontCellH(cv->font) > 0 ? dglFontCellH(cv->font) : 24;
+            if (bg != 0u)
+                mg_fill_rect(cv, x, y, w, h, bg);
+            dglMakeCurrent(cv->ctx);
+            dglDrawStringGL(cv->font, x, y, sub, fg);
+        }
+        return n;
+    }
     while (*p && n < max_cells) {
         uint32_t cp = mg_utf8_next(&p);
         if (!cp)

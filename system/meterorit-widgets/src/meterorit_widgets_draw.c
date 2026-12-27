@@ -1095,6 +1095,42 @@ static void mw_d_image_dest(const mw_bitmap_t *bm, const mg_rect_t *area,
     *dy = area->y + (ah - *dh) / 2;
 }
 
+static void mw_d_blend_pixel(mg_canvas_t *cv, int x, int y, uint32_t px)
+{
+    uint32_t a, sr, sg, sb, old, dr, dg, db, nr, ng, nb;
+    uint8_t *row;
+    uint32_t *p;
+    if (!cv || !cv->pixels || x < 0 || y < 0 ||
+        x >= cv->width || y >= cv->height || cv->pitch < 4u)
+        return;
+    a = px >> 24;
+    if (a == 0u)
+        return;
+    row = (uint8_t *)cv->pixels + (uint64_t)(unsigned)y * cv->pitch;
+    p = (uint32_t *)row + (unsigned)x;
+    sr = (px >> 16) & 255u;
+    sg = (px >> 8) & 255u;
+    sb = px & 255u;
+    if (a >= 255u) {
+        nr = sr; ng = sg; nb = sb;
+    } else {
+        old = *p;
+        if (cv->format == DELTA_FMT_XBGR8888_LE) {
+            db = old & 255u;
+            dg = (old >> 8) & 255u;
+            dr = (old >> 16) & 255u;
+        } else {
+            dr = (old >> 16) & 255u;
+            dg = (old >> 8) & 255u;
+            db = old & 255u;
+        }
+        nr = (sr * a + dr * (255u - a)) / 255u;
+        ng = (sg * a + dg * (255u - a)) / 255u;
+        nb = (sb * a + db * (255u - a)) / 255u;
+    }
+    *p = mg_pack_rgb(cv->format, (nr << 16) | (ng << 8) | nb);
+}
+
 static void mw_d_blit(mg_canvas_t *cv, const mw_bitmap_t *bm,
                       int dx, int dy, int dw, int dh, const mg_rect_t *clip)
 {
@@ -1113,20 +1149,15 @@ static void mw_d_blit(mg_canvas_t *cv, const mw_bitmap_t *bm,
         int sy = (int)((int64_t)(y - dy) * bm->h / dh);
         if (sy < 0) sy = 0;
         if (sy >= bm->h) sy = bm->h - 1;
-        for (x = x0; x < x1; ) {
+        for (x = x0; x < x1; x++) {
             int sx = (int)((int64_t)(x - dx) * bm->w / dw);
-            int end;
-            uint32_t px, color;
+            uint32_t px;
             if (sx < 0) sx = 0;
             if (sx >= bm->w) sx = bm->w - 1;
             px = bm->pixels[sy * bm->w + sx];
-            if ((px >> 24) == 0) { x++; continue; }
-            color = 0xFF000000u | (px & 0xFFFFFFu);
-            end = dx + (int)(((int64_t)(sx + 1) * dw + bm->w - 1) / bm->w);
-            if (end > x1) end = x1;
-            if (end <= x) end = x + 1;
-            mw_d_fill(cv, x, y, end - x, 1, color);
-            x = end;
+            if ((px >> 24) == 0u)
+                continue;
+            mw_d_blend_pixel(cv, x, y, px);
         }
     }
 }
@@ -1294,6 +1325,27 @@ static void mw_d_title_text(mg_canvas_t *cv, const mw_context_t *ctx,
     maxc = maxw / cw;
     if (maxc < 1) maxc = 1;
     if (maxc > 64) maxc = 64;
+    if (dglFontIsTrueType(cv->font)) {
+        char sub[256];
+        int sl = 0;
+        while (*p && n < maxc) {
+            const char *start = p;
+            uint32_t cp = mg_utf8_next(&p);
+            int len;
+            if (!cp) break;
+            len = (int)(p - start);
+            if (sl + len >= (int)sizeof(sub)) break;
+            while (len-- > 0)
+                sub[sl++] = *start++;
+            n++;
+        }
+        sub[sl] = '\0';
+        if (n > 0) {
+            dglMakeCurrent(cv->ctx);
+            dglDrawStringGL(cv->font, x, y, sub, fg);
+        }
+        return;
+    }
     while (*p && n < maxc) {
         uint32_t cp = 0;
         int step = 1;

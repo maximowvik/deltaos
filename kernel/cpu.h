@@ -15,5 +15,7 @@ int cpu_has_pcid(void);
 /* Поддержка MTRR (CPUID.1:EDX[12]) и PAT (CPUID.1:EDX[16]). */
 int cpu_has_mtrr(void);
 int cpu_has_pat(void);
+/* Физическая разрядность адресов (CPUID.80000008H:EAX[7:0], 32..52). */
+uint32_t cpu_phys_addr_bits(void);
 
 #endif /* KERNEL_CPU_H */

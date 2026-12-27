@@ -101,6 +101,25 @@ int cpu_has_pat(void)
 #endif
 }
 
+uint32_t cpu_phys_addr_bits(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    uint32_t a, b, c, d;
+
+    if (!cpu_has_cpuid())
+        return 32u;
+    cpuid(0x80000000u, &a, &b, &c, &d);
+    if (a >= 0x80000008u) {
+        cpuid(0x80000008u, &a, &b, &c, &d);
+        if ((a & 0xFFu) >= 32u && (a & 0xFFu) <= 52u)
+            return a & 0xFFu;
+    }
+    return 36u;
+#else
+    return 32u;
+#endif
+}
+
 void cpu_name(char *buf, uint32_t size)
 {
     if (!buf || size == 0)

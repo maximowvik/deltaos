@@ -24,6 +24,15 @@
 - `DIAG: ...` — короткий автоматический диагноз, включая `#GP на IRET`
   по байтам инструкции `iretq` по адресу RIP;
 - `TASK: pid=... "имя" состояние CPU=... task=...`;
+- `#GP` на `wrmsr` MTRR (`kernel/cache.c:mtrr_emit_range()`): на экране
+  `WHAT FAILED: general-protection`, `CPU ERROR: 0x00000000` и
+  `DIAG: GP: privileged instruction or non-canonical address`; `RIP`
+  указывает на инструкцию `wrmsr` (`0f 30`). Причина — маска
+  `IA32_MTRR_PHYSMASK` содержит биты выше `MAXPHYADDR` CPU
+  (`CPUID.80000008H`), что на KVM/реальном железе даёт `#GP`, хотя на TCG
+  QEMU могло не проверяться. Исправление: использовать
+  `cpu_phys_addr_bits()` и обрезать base/mask/диапазоны по допустимым
+  физическим битам (`kernel/cache.c`, `kernel/cpu.c`).
 - для `#GP` на `iretq` из ring0 — строка `IRET-> RIP/CS/RFLAGS` и
   `RSP/SS` с содержимым возвратного кадра, который пытался применить CPU
   (читается с проверкой границ kernel-стека текущей задачи).

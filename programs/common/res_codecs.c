@@ -208,7 +208,7 @@ static int png_decode_mem(const unsigned char *data, unsigned size, res_image_t 
         } else if (type[0]=='I'&&type[1]=='E'&&type[2]=='N'&&type[3]=='D') break;
         pos += 12 + len;
     }
-    if (!idat || !w || !h || w > 2048 || h > 2048 || interlace != 0) { if (idat) delta_free(idat); return 0; }
+    if (!idat || !w || !h || w > 4096 || h > 4096 || interlace != 0) { if (idat) delta_free(idat); return 0; }
     if (depth != 8 && depth != 16 && depth != 1 && depth != 2 && depth != 4) { delta_free(idat); return 0; }
     if (ctype == 2) channels = 3; else if (ctype == 6) channels = 4; else if (ctype == 4) channels = 2;
     else if (ctype == 0) channels = 1; else if (ctype == 3) channels = 1; else { delta_free(idat); return 0; }
@@ -442,7 +442,7 @@ static int jpeg_decode_mem(const unsigned char *data, unsigned size, res_image_t
                     for (k = 0; k < ncomp; k++) if (comp[k].id == (int)sid) break;
                     if (k < ncomp && k != i) { jcomp_t t = comp[k]; comp[k] = comp[i]; comp[i] = t; }
                 }
-                if (!w || !h || w > 2048 || h > 2048) return 0;
+                if (!w || !h || w > 4096 || h > 4096) return 0;
                 mcu_cols = (int)((w + 8u*mx - 1u) / (8u*mx));
                 mcu_rows = (int)((h + 8u*my - 1u) / (8u*my));
                 for (i = 0; i < ncomp; i++) {
@@ -530,12 +530,21 @@ static int ico_decode_mem(const unsigned char *data, unsigned size, res_image_t 
     if (count < 1 || count > 64) return 0;
     for (i = 0; i < count; i++) {
         const unsigned char *e = data + 6 + i * 16;
-        unsigned ew, eh, area, score;
+        unsigned ew, eh, area, score, ebpp;
         if (6 + (i + 1) * 16 > size) return 0;
         ew = e[0] ? e[0] : 256; eh = e[1] ? e[1] : 256; area = ew * eh;
-        /* Для курсора WM берём ближайший размер к 32x32, иначе — наибольший. */
-        if (is_cur && ew <= 32 && eh <= 32) score = area + 1000000u;
-        else score = area;
+        ebpp = rd16(e + 6);
+        /* Картинка: наибольший размер, при равном размере — максимальная
+         * глубина цвета (32bpp вместо 4bpp/16-цветного варианта ICO).
+         * Курсор WM: ближайший к 32x32 размер, затем глубина цвета. */
+        if (is_cur) {
+            unsigned bonus = 0;
+            if (ew == 32 && eh == 32) bonus = 10000000u;
+            else if (ew <= 32 && eh <= 32) bonus = 5000000u;
+            score = bonus + area * 16u + ebpp;
+        } else {
+            score = area * 256u + ebpp;
+        }
         if (score > best_area) { best_area = score; best = i; }
     }
     {

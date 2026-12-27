@@ -82,6 +82,7 @@ DGLFont *dglFontLoadBuiltin(DGLFont *font); /* NULL -> allocate new font */
 /* Redox/orbfont-совместимый путь: TrueType/OpenType шрифт из файла,
  * растеризация глифа в 8-битную alpha-маску и кэширование. */
 DGLFont *dglFontLoadTrueType(DGLFont *font, const char *path, int pixel_size);
+int dglFontIsTrueType(const DGLFont *font);
 int dglTextWidth(DGLFont *font, const char *utf8, int *out_height);
 void dglDrawStringGL(DGLFont *font, int x, int y, const char *utf8,
                      uint32_t rgb);
