@@ -1,0 +1,1399 @@
+/* meterorit_widgets_draw.c — отрисовка виджетов через libmeteorit-gui. */
+#include "mw_internal.h"
+
+#define MW_WHITE 0xFFFFFFFFu
+#define MW_BLACK 0xFF000000u
+
+static int mw_d_isqrt(int n)
+{
+    int x = 0;
+    if (n <= 0) return 0;
+    while ((x + 1) * (x + 1) <= n) x++;
+    return x;
+}
+
+static void mw_d_fill(mg_canvas_t *cv, int x, int y, int w, int h,
+                      uint32_t argb)
+{
+    if (!cv || w <= 0 || h <= 0) return;
+    if (cv->width > 0 && cv->height > 0) {
+        int x1 = x + w, y1 = y + h;
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x1 > cv->width) x1 = cv->width;
+        if (y1 > cv->height) y1 = cv->height;
+        if (x1 <= x || y1 <= y) return;
+        w = x1 - x;
+        h = y1 - y;
+    }
+    mg_fill_rect(cv, x, y, w, h, argb);
+}
+
+static void mw_d_bevel(mg_canvas_t *cv, int x, int y, int w, int h,
+                       uint32_t face, int sunken)
+{
+    if (!cv || w <= 0 || h <= 0) return;
+    mg_draw_bevel(cv, x, y, w, h, face, sunken);
+}
+
+static void mw_d_frame(mg_canvas_t *cv, const mg_theme_t *t,
+                       int x, int y, int w, int h, int sunken)
+{
+    if (!cv || !t || w <= 0 || h <= 0) return;
+    mw_d_fill(cv, x, y, w, 1, sunken ? t->window_shadow : t->window_light);
+    mw_d_fill(cv, x, y, 1, h, sunken ? t->window_shadow : t->window_light);
+    mw_d_fill(cv, x, y + h - 1, w, 1, sunken ? t->window_light : t->window_dark);
+    mw_d_fill(cv, x + w - 1, y, 1, h, sunken ? t->window_light : t->window_dark);
+}
+
+static void mw_d_txt(mg_canvas_t *cv, const mw_context_t *ctx,
+                     int x, int ycenter, const char *s,
+                     uint32_t fg, uint32_t bg, int maxw)
+{
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
+    int maxc, total, y;
+    if (!cv || !s || !*s || maxw <= 0) return;
+    maxc = maxw / cw;
+    if (maxc < 1) maxc = 1;
+    if (maxc > 64) maxc = 64;
+    total = mw_utf8_cells(s);
+    if (total > maxc) total = maxc;
+    if (total <= 0) return;
+    y = ycenter - ch / 2;
+    mg_draw_text(cv, x, y, s, fg, bg, total);
+}
+
+static void mw_d_focus(mg_canvas_t *cv, const mw_context_t *ctx,
+                       const mg_rect_t *r)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x0, y0, x1, y1;
+    if (!cv || !r || r->w < 5 || r->h < 5) return;
+    x0 = r->x + 2;
+    y0 = r->y + 2;
+    x1 = r->x + r->w - 3;
+    y1 = r->y + r->h - 3;
+    if (x1 <= x0 || y1 <= y0) return;
+    mw_d_fill(cv, x0, y0, x1 - x0 + 1, 1, t->accent);
+    mw_d_fill(cv, x0, y1, x1 - x0 + 1, 1, t->accent);
+    mw_d_fill(cv, x0, y0, 1, y1 - y0 + 1, t->accent);
+    mw_d_fill(cv, x1, y0, 1, y1 - y0 + 1, t->accent);
+}
+
+static void mw_d_field(mg_canvas_t *cv, const mw_context_t *ctx,
+                       int x, int y, int w, int h, uint32_t inner_bg)
+{
+    const mg_theme_t *t = &ctx->theme;
+    mw_d_frame(cv, t, x, y, w, h, 1);
+    if (w > 2 && h > 2)
+        mw_d_fill(cv, x + 1, y + 1, w - 2, h - 2, inner_bg);
+}
+
+static void mw_d_tri(mg_canvas_t *cv, int cx, int cy, int size, int dir,
+                     uint32_t argb)
+{
+    int i;
+    if (size < 2) size = 2;
+    if (dir == 0) { /* вверх */
+        for (i = 0; i < size; i++) {
+            int wd = i * 2 + 1;
+            mw_d_fill(cv, cx - i, cy - size / 2 + i, wd, 1, argb);
+        }
+    } else if (dir == 1) { /* вниз */
+        for (i = 0; i < size; i++) {
+            int wd = (size - i) * 2 - 1;
+            mw_d_fill(cv, cx - (size - i - 1), cy - size / 2 + i, wd, 1, argb);
+        }
+    } else if (dir == 2) { /* влево */
+        for (i = 0; i < size; i++) {
+            int ht = i * 2 + 1;
+            mw_d_fill(cv, cx - size / 2 + i, cy - i, 1, ht, argb);
+        }
+    } else { /* вправо */
+        for (i = 0; i < size; i++) {
+            int ht = (size - i) * 2 - 1;
+            mw_d_fill(cv, cx - size / 2 + i, cy - (size - i - 1), 1, ht, argb);
+        }
+    }
+}
+
+static void mw_d_circle(mg_canvas_t *cv, int cx, int cy, int r, uint32_t argb)
+{
+    int dy;
+    if (r < 1) return;
+    for (dy = -r; dy <= r; dy++) {
+        int rem = r * r - dy * dy;
+        int half = mw_d_isqrt(rem);
+        mw_d_fill(cv, cx - half, cy + dy, half * 2 + 1, 1, argb);
+    }
+}
+
+static void mw_d_centered(mg_canvas_t *cv, const mw_context_t *ctx,
+                          const mg_rect_t *r, const char *s,
+                          int ycenter, uint32_t fg, uint32_t bg)
+{
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int cells = mw_utf8_cells(s);
+    int maxc = r->w / cw;
+    int x;
+    if (maxc < 1) return;
+    if (cells > maxc) cells = maxc;
+    x = r->x + (r->w - cells * cw) / 2;
+    if (x < r->x) x = r->x;
+    mw_d_txt(cv, ctx, x, ycenter, s, fg, bg, r->w - (x - r->x));
+}
+
+static void mw_d_button_face(mg_canvas_t *cv, const mw_context_t *ctx,
+                             const mg_rect_t *r, const char *label,
+                             int pressed, int disabled, int focused)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
+    int maxc = (r->w - 16) / cw;
+    if (maxc < 1) maxc = 1;
+    if (maxc > 64) maxc = 64;
+    mw_d_bevel(cv, r->x, r->y, r->w, r->h, t->button_face, pressed ? 1 : 0);
+    if (focused) mw_d_focus(cv, ctx, r);
+    if (label && *label) {
+        int off = pressed ? 1 : 0;
+        mw_d_centered(cv, ctx, r, label, r->y + r->h / 2 + off,
+                      disabled ? t->disabled_fg : t->button_fg,
+                      t->button_face);
+    }
+    (void)ch;
+}
+
+/* --- конкретные виджеты -------------------------------------------------- */
+
+static void draw_static(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    uint32_t bg = t->window_bg;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->window_fg;
+    if (w->style == MW_STATIC_FRAME) {
+        mg_draw_panel(cv, t, &w->rect, 1);
+    }
+    if (w->style == MW_STATIC_ICON) {
+        int s = 24;
+        int iy = w->rect.y + (w->rect.h - s) / 2;
+        if (iy < w->rect.y) iy = w->rect.y;
+        if (w->value == 1) {
+            mw_d_circle(cv, w->rect.x + 10, iy + 10, 9, 0xFF1E7E34u);
+            mw_d_txt(cv, ctx, w->rect.x + 7, iy + 10, "v", MW_WHITE,
+                     0xFF1E7E34u, 12);
+        } else if (w->value == 2) {
+            mw_d_circle(cv, w->rect.x + 10, iy + 10, 9, 0xFFB8860Bu);
+            mw_d_txt(cv, ctx, w->rect.x + 8, iy + 10, "!", MW_WHITE,
+                     0xFFB8860Bu, 12);
+        } else {
+            mw_d_circle(cv, w->rect.x + 10, iy + 10, 9, t->accent);
+            mw_d_txt(cv, ctx, w->rect.x + 9, iy + 10, "i", MW_WHITE,
+                     t->accent, 12);
+        }
+        if (w->text[0])
+            mw_d_txt(cv, ctx, w->rect.x + 26, w->rect.y + w->rect.h / 2,
+                     w->text, fg, bg, w->rect.w - 28);
+        return;
+    }
+    if (w->text[0])
+        mw_d_txt(cv, ctx, w->rect.x + 2, w->rect.y + w->rect.h / 2,
+                 w->text, fg, bg, w->rect.w - 4);
+}
+
+static void draw_edit(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int inner_x = x + 4;
+    int inner_y = y + 2;
+    int text_h = ht - 4;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    int maxw = wd - 8;
+    char mask[MW_TEXT_MAX];
+    const char *shown = w->text;
+    (void)text_h;
+    mw_d_field(cv, ctx, x, y, wd, ht, bg);
+    if (w->password && w->text_len > 0) {
+        int n = 0, pos = 0;
+        uint32_t cp;
+        while (pos < w->text_len && n < MW_TEXT_MAX - 1) {
+            int step = mw_i_utf8_decode(w->text, w->text_len, pos, &cp);
+            (void)cp;
+            if (step < 1) step = 1;
+            pos += step;
+            mask[n++] = '*';
+        }
+        mask[n] = '\0';
+        shown = mask;
+    }
+    mw_d_txt(cv, ctx, inner_x, y + ht / 2, shown, fg, bg, maxw);
+    if (w->focused && !(w->flags & MW_F_DISABLED) && !(w->flags & MW_F_READONLY)) {
+        int cells = 0, pos = 0;
+        while (pos < w->cursor && pos < w->text_len) {
+            int step = mw_i_utf8_decode(w->text, w->text_len, pos, 0);
+            if (step < 1) step = 1;
+            pos += step;
+            cells++;
+        }
+        {
+            int cx = inner_x + cells * cw;
+            if (cx > x + wd - 4) cx = x + wd - 4;
+            mw_d_fill(cv, cx, inner_y, 1, ht - 4, MW_BLACK);
+        }
+    }
+    (void)ch;
+}
+
+static void draw_checkbox(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int box = 16;
+    int by;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->window_fg;
+    if (box > w->rect.h) box = w->rect.h;
+    if (box < 8) box = 8;
+    by = w->rect.y + (w->rect.h - box) / 2;
+    mw_d_bevel(cv, w->rect.x, by, box, box, t->button_face, 1);
+    mw_d_fill(cv, w->rect.x + 2, by + 2, box - 4, box - 4, MW_WHITE);
+    if (w->checked && box >= 10) {
+        /* галочка ступеньками */
+        int c = t->accent;
+        int ox = w->rect.x + 3, oy = by + box / 2;
+        mw_d_fill(cv, ox, oy, 3, 2, c);
+        mw_d_fill(cv, ox + 2, oy + 2, 3, 2, c);
+        mw_d_fill(cv, ox + 4, oy + 4, 3, 2, c);
+        mw_d_fill(cv, ox + 6, oy + 2, 3, 2, c);
+        mw_d_fill(cv, ox + 8, oy, 3, 2, c);
+    }
+    if (w->text[0])
+        mw_d_txt(cv, ctx, w->rect.x + box + 8, w->rect.y + w->rect.h / 2,
+                 w->text, fg, t->window_bg,
+                 w->rect.w - box - 10);
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_radio(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int r = 8;
+    int cx = w->rect.x + 9;
+    int cy = w->rect.y + w->rect.h / 2;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->window_fg;
+    if (w->rect.h < 18) r = w->rect.h / 2;
+    if (r < 4) r = 4;
+    mw_d_circle(cv, cx, cy, r, t->window_shadow);
+    mw_d_circle(cv, cx, cy, r - 2, MW_WHITE);
+    if (w->checked)
+        mw_d_circle(cv, cx, cy, r - 4, t->accent);
+    if (w->text[0])
+        mw_d_txt(cv, ctx, w->rect.x + 2 * r + 8, cy,
+                 w->text, fg, t->window_bg, w->rect.w - 2 * r - 10);
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_groupbox(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
+    int lw;
+    if (wd < 2 || ht < 2) return;
+    /* рамка (вдавленная) */
+    mw_d_fill(cv, x, y, wd, 1, t->window_shadow);
+    mw_d_fill(cv, x, y, 1, ht, t->window_shadow);
+    mw_d_fill(cv, x, y + ht - 1, wd, 1, t->window_light);
+    mw_d_fill(cv, x + wd - 1, y, 1, ht, t->window_light);
+    if (w->text[0]) {
+        lw = mw_utf8_cells(w->text) * (ctx->cell_w > 0 ? ctx->cell_w : 12) + 8;
+        if (lw > wd - 8) lw = wd - 8;
+        mw_d_fill(cv, x + 6, y, lw, ch, t->window_bg);
+        mw_d_txt(cv, ctx, x + 10, y + ch / 2, w->text,
+                 t->window_fg, t->window_bg, lw - 2);
+    }
+}
+
+static void draw_listbox(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int rows, k, x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    mw_d_field(cv, ctx, x, y, wd, ht, bg);
+    if (!w->items) return;
+    rows = (ht - 4) / MW_ROW_H;
+    if (rows < 1) rows = 1;
+    for (k = 0; k < rows; k++) {
+        int idx = w->top + k;
+        int ry = y + 2 + k * MW_ROW_H;
+        if (idx < 0 || idx >= w->count) break;
+        if (idx == w->selected) {
+            mw_d_fill(cv, x + 2, ry, wd - 4, MW_ROW_H, t->selection_bg);
+            mw_d_txt(cv, ctx, x + 6, ry + MW_ROW_H / 2, w->items[idx].label,
+                     t->selection_fg, t->selection_bg, wd - 12);
+        } else {
+            mw_d_txt(cv, ctx, x + 6, ry + MW_ROW_H / 2, w->items[idx].label,
+                     fg, bg, wd - 12);
+        }
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_combobox_base(mw_context_t *ctx, mg_canvas_t *cv,
+                               mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int aw = MW_COMBO_ARROW_W;
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    int field_w = wd - aw;
+    if (field_w < 4) field_w = 4;
+    mw_d_field(cv, ctx, x, y, field_w, ht, bg);
+    if (w->text[0])
+        mw_d_txt(cv, ctx, x + 4, y + ht / 2, w->text, fg, bg, field_w - 8);
+    if (w->focused && !(w->flags & MW_F_READONLY)) {
+        int pos = w->cursor, cells = 0;
+        while (pos > 0) {
+            uint32_t cp;
+            int step;
+            if (w->text_len <= 0) break;
+            pos = mw_i_prev_pos(w->text, pos);
+            step = mw_i_utf8_decode(w->text, w->text_len, pos, &cp);
+            (void)cp; (void)step;
+            cells++;
+        }
+        {
+            int cx = x + 4 + cells * cw;
+            if (cx > x + field_w - 4) cx = x + field_w - 4;
+            mw_d_fill(cv, cx, y + 3, 1, ht - 6, MW_BLACK);
+        }
+    }
+    (void)ch;
+    /* стрелка */
+    mw_d_bevel(cv, x + field_w, y, aw, ht, t->button_face, 0);
+    mw_d_tri(cv, x + field_w + aw / 2, y + ht / 2, 5, 1, t->button_fg);
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_combobox_drop(mw_context_t *ctx, mg_canvas_t *cv,
+                               mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    mg_rect_t dr;
+    int rows, k;
+    mw_combo_drop_rect(w, &dr);
+    mw_d_bevel(cv, dr.x, dr.y, dr.w, dr.h, t->button_face, 0);
+    mw_d_fill(cv, dr.x + 2, dr.y + 2, dr.w - 4, dr.h - 4, MW_WHITE);
+    rows = mw_combo_rows(w);
+    for (k = 0; k < rows; k++) {
+        int idx = w->top + k;
+        int ry = dr.y + 2 + k * MW_ROW_H;
+        if (idx < 0 || idx >= w->count) break;
+        if (idx == w->selected) {
+            mw_d_fill(cv, dr.x + 2, ry, dr.w - 4, MW_ROW_H, t->selection_bg);
+            mw_d_txt(cv, ctx, dr.x + 6, ry + MW_ROW_H / 2,
+                     w->items[idx].label, t->selection_fg, t->selection_bg,
+                     dr.w - 12);
+        } else {
+            mw_d_txt(cv, ctx, dr.x + 6, ry + MW_ROW_H / 2,
+                     w->items[idx].label, MW_BLACK, MW_WHITE, dr.w - 12);
+        }
+    }
+}
+
+static void draw_scrollbar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int arrow, track_pos, track_len, thumb_pos, thumb_len;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    uint32_t face = (w->flags & MW_F_DISABLED) ? t->window_bg : t->button_face;
+    mw_sb_geometry(w, &arrow, &track_pos, &track_len, &thumb_pos, &thumb_len);
+    mw_d_fill(cv, x, y, wd, ht, t->window_bg);
+    if (w->vertical) {
+        int ax = x + (wd - arrow) / 2;
+        mw_d_bevel(cv, x, y, wd, arrow, face, 0);
+        mw_d_tri(cv, x + wd / 2, y + arrow / 2, 5, 0,
+                 (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->button_fg);
+        mw_d_bevel(cv, x, y + ht - arrow, wd, arrow, face, 0);
+        mw_d_tri(cv, x + wd / 2, y + ht - arrow / 2, 5, 1,
+                 (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->button_fg);
+        (void)ax;
+        if (track_len > 0)
+            mw_d_fill(cv, x + 2, track_pos, wd - 4, track_len,
+                      (w->flags & MW_F_DISABLED) ? t->window_bg : 0xFFDFDFDFu);
+        if (thumb_len > 0)
+            mw_d_bevel(cv, x + 1, thumb_pos, wd - 2, thumb_len, face, 0);
+    } else {
+        mw_d_bevel(cv, x, y, arrow, ht, face, 0);
+        mw_d_tri(cv, x + arrow / 2, y + ht / 2, 5, 2,
+                 (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->button_fg);
+        mw_d_bevel(cv, x + wd - arrow, y, arrow, ht, face, 0);
+        mw_d_tri(cv, x + wd - arrow / 2, y + ht / 2, 5, 3,
+                 (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->button_fg);
+        if (track_len > 0)
+            mw_d_fill(cv, track_pos, y + 2, track_len, ht - 4,
+                      (w->flags & MW_F_DISABLED) ? t->window_bg : 0xFFDFDFDFu);
+        if (thumb_len > 0)
+            mw_d_bevel(cv, thumb_pos, y + 1, thumb_len, ht - 2, face, 0);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_mdi(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int pass, i;
+    mw_d_field(cv, ctx, x, y, wd, ht, 0xFF808080u);
+    if (!w->items || w->count <= 0) {
+        if (w->text[0])
+            mw_d_txt(cv, ctx, x + 6, y + ht / 2, w->text,
+                     t->disabled_fg, 0xFF808080u, wd - 12);
+        return;
+    }
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < w->count; i++) {
+            mw_item_t *it = &w->items[i];
+            int cx, cy, cw, ch, active;
+            if (it->flags & MW_ITEM_HIDDEN) continue;
+            active = (i == w->selected);
+            if ((pass == 0 && active) || (pass == 1 && !active)) continue;
+            if (it->w < 60 || it->h < MW_MDI_TITLE_H + 4) continue;
+            cx = x + it->x;
+            cy = y + it->y;
+            cw = it->w;
+            ch = it->h;
+            mw_d_frame(cv, t, cx, cy, cw, ch, 0);
+            mw_d_fill(cv, cx + 1, cy + 1, cw - 2, MW_MDI_TITLE_H - 1,
+                      active ? t->selection_bg : t->window_shadow);
+            mw_d_txt(cv, ctx, cx + 5, cy + MW_MDI_TITLE_H / 2, it->label,
+                     active ? t->selection_fg : t->window_fg, 
+                     active ? t->selection_bg : t->window_shadow,
+                     cw - MW_MDI_CLOSE_W - 8);
+            /* кнопка закрытия */
+            {
+                int bx = cx + cw - MW_MDI_CLOSE_W;
+                int by = cy + 3;
+                int bs = MW_MDI_CLOSE_W - 6;
+                int k;
+                mw_d_bevel(cv, bx, by, bs, bs, t->button_face, 0);
+                for (k = 2; k < bs - 2; k++) {
+                    mw_d_fill(cv, bx + k, by + k, 1, 1, MW_BLACK);
+                    mw_d_fill(cv, bx + bs - 1 - k, by + k, 1, 1, MW_BLACK);
+                }
+            }
+            /* содержимое */
+            mw_d_field(cv, ctx, cx + 1, cy + MW_MDI_TITLE_H, cw - 2,
+                       ch - MW_MDI_TITLE_H - 1, MW_WHITE);
+            if (it->detail[0])
+                mw_d_txt(cv, ctx, cx + 6, cy + MW_MDI_TITLE_H + 4 + ctx->cell_h / 2,
+                         it->detail, MW_BLACK, MW_WHITE, cw - 12);
+        }
+    }
+}
+
+static void draw_progress(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int range = w->maxv - w->minv;
+    int permille = 0;
+    if (range > 0)
+        permille = (mw_i_clamp(w->value, w->minv, w->maxv) - w->minv) * 1000 / range;
+    if (w->vertical) {
+        int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+        mw_d_bevel(cv, x, y, wd, ht, t->button_face, 1);
+        if (wd > 4 && ht > 4) {
+            int fill_h = (ht - 4) * permille / 1000;
+            mw_d_fill(cv, x + 2, y + ht - 2 - fill_h, wd - 4, fill_h, t->accent);
+        }
+    } else {
+        mg_draw_progress(cv, t, &w->rect, permille);
+    }
+}
+
+static void draw_trackbar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int tx, ty, tw, th;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    uint32_t face = (w->flags & MW_F_DISABLED) ? t->window_bg : t->button_face;
+    mw_track_thumb_rect(w, &tx, &ty, &tw, &th);
+    if (w->vertical) {
+        int gx = x + wd / 2 - 2;
+        mw_d_fill(cv, gx, y + 4, 4, ht - 8, t->window_shadow);
+        mw_d_fill(cv, gx + 3, y + 4, 1, ht - 8, t->window_light);
+    } else {
+        int gy = y + ht / 2 - 2;
+        mw_d_fill(cv, x + 4, gy, wd - 8, 4, t->window_shadow);
+        mw_d_fill(cv, x + 4, gy + 3, wd - 8, 1, t->window_light);
+    }
+    mw_d_bevel(cv, tx, ty, tw, th, face, 0);
+    if (w->focused) {
+        mg_rect_t fr;
+        fr.x = tx - 2; fr.y = ty - 2; fr.w = tw + 4; fr.h = th + 4;
+        mw_d_focus(cv, ctx, &fr);
+    }
+}
+
+static int mw_d_tree_children(const mw_widget_t *w, int idx)
+{
+    if (!w->items || idx < 0 || idx + 1 >= w->count) return 0;
+    return w->items[idx + 1].level > w->items[idx].level;
+}
+
+static void draw_treeview(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int vis[MW_MAX_WIDGETS];
+    int n, k, rows;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    mw_d_field(cv, ctx, x, y, wd, ht, bg);
+    if (!w->items) return;
+    n = mw_tree_visible(w, vis, MW_MAX_WIDGETS);
+    rows = (ht - 4) / MW_ROW_H;
+    if (rows < 1) rows = 1;
+    for (k = 0; k < rows; k++) {
+        int pos = w->top + k;
+        int idx, ry, lx, ex;
+        mw_item_t *it;
+        if (pos < 0 || pos >= n) break;
+        idx = vis[pos];
+        it = &w->items[idx];
+        ry = y + 2 + k * MW_ROW_H;
+        lx = x + 4 + it->level * 12;
+        if (idx == w->selected) {
+            mw_d_fill(cv, x + 2, ry, wd - 4, MW_ROW_H, t->selection_bg);
+        }
+        /* раскрывающий квадрат */
+        if (mw_d_tree_children(w, idx)) {
+            ex = lx;
+            mw_d_fill(cv, ex, ry + 5, 9, 9, MW_WHITE);
+            mw_d_frame(cv, t, ex, ry + 5, 9, 9, 0);
+            mw_d_fill(cv, ex + 2, ry + 9, 5, 1, MW_BLACK);
+            if (!it->expanded)
+                mw_d_fill(cv, ex + 4, ry + 7, 1, 5, MW_BLACK);
+            lx += 13;
+        } else {
+            lx += 13;
+        }
+        mw_d_txt(cv, ctx, lx, ry + MW_ROW_H / 2, it->label,
+                 idx == w->selected ? t->selection_fg : fg,
+                 idx == w->selected ? t->selection_bg : bg,
+                 x + wd - lx - 4);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_listview(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int rows, k, col1;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    mw_d_field(cv, ctx, x, y, wd, ht, bg);
+    if (!w->items) return;
+    col1 = wd * 3 / 5;
+    rows = (ht - 4) / MW_ROW_H;
+    if (rows < 1) rows = 1;
+    mw_d_fill(cv, x + 2 + col1, y + 2, 1, ht - 4, t->window_shadow);
+    for (k = 0; k < rows; k++) {
+        int idx = w->top + k;
+        int ry = y + 2 + k * MW_ROW_H;
+        uint32_t rfg = fg, rbg = bg;
+        if (idx < 0 || idx >= w->count) break;
+        if (idx == w->selected) {
+            mw_d_fill(cv, x + 2, ry, wd - 4, MW_ROW_H, t->selection_bg);
+            rfg = t->selection_fg;
+            rbg = t->selection_bg;
+        }
+        mw_d_txt(cv, ctx, x + 6, ry + MW_ROW_H / 2, w->items[idx].label,
+                 rfg, rbg, col1 - 10);
+        if (w->items[idx].detail[0])
+            mw_d_txt(cv, ctx, x + col1 + 6, ry + MW_ROW_H / 2,
+                     w->items[idx].detail, rfg, rbg, wd - col1 - 12);
+        if (k + 1 < rows)
+            mw_d_fill(cv, x + 2, ry + MW_ROW_H - 1, wd - 4, 1, 0xFFE8E8E8u);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_tabcontrol(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int i, cur = x + 2;
+    if (ht < 4) return;
+    mw_d_fill(cv, x, y, wd, ht, t->window_bg);
+    /* нижняя линия */
+    mw_d_fill(cv, x, y + ht - 1, wd, 1, t->window_shadow);
+    if (!w->items) return;
+    for (i = 0; i < w->count; i++) {
+        int tw = mw_tab_width(ctx, w, i);
+        int sel = (i == w->selected);
+        int th = sel ? ht : ht - 3;
+        int ty = y + (sel ? 0 : 3);
+        if (cur + tw > x + wd) tw = x + wd - cur;
+        if (tw < 8) break;
+        mw_d_bevel(cv, cur, ty, tw, th, t->button_face, 0);
+        if (sel) {
+            mw_d_fill(cv, cur + 2, y + th - 2, tw - 4, 2, t->window_bg);
+            mw_d_fill(cv, cur, y + ht - 1, tw, 1, t->window_bg);
+        }
+        mw_d_txt(cv, ctx, cur + 8, ty + th / 2, w->items[i].label,
+                 (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->button_fg,
+                 t->button_face, tw - 12);
+        if (sel && w->focused) {
+            mg_rect_t fr;
+            fr.x = cur + 2; fr.y = ty + 2; fr.w = tw - 4; fr.h = th - 5;
+            mw_d_focus(cv, ctx, &fr);
+        }
+        cur += tw;
+    }
+}
+
+static void draw_statusbar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int i, cur, parts, fixed = 0, used = 0;
+    mw_d_fill(cv, x, y, wd, ht, t->button_face);
+    mw_d_fill(cv, x, y, wd, 1, t->window_light);
+    mw_d_fill(cv, x, y + ht - 1, wd, 1, t->window_shadow);
+    parts = (w->items && w->count > 0) ? w->count : 0;
+    if (parts == 0) {
+        if (w->text[0])
+            mw_d_txt(cv, ctx, x + 6, y + ht / 2, w->text,
+                     t->window_fg, t->button_face, wd - 12);
+        return;
+    }
+    for (i = 0; i < parts && i < MW_MAX_PARTS; i++) {
+        if (w->part_w[i] > 0) fixed += w->part_w[i];
+    }
+    cur = x + 2;
+    used = 0;
+    for (i = 0; i < parts && i < MW_MAX_PARTS; i++) {
+        int pw;
+        if (w->part_w[i] > 0)
+            pw = w->part_w[i];
+        else {
+            int flex_parts = 0, j;
+            for (j = i; j < parts && j < MW_MAX_PARTS; j++)
+                if (w->part_w[j] <= 0) flex_parts++;
+            pw = flex_parts > 0 ? (wd - 4 - fixed - used) / flex_parts : 0;
+            if (pw < 20) pw = 20;
+        }
+        if (cur + pw > x + wd - 2) pw = x + wd - 2 - cur;
+        if (pw <= 0) break;
+        mw_d_fill(cv, cur, y + 3, pw - 2, ht - 6, t->button_face);
+        mw_d_fill(cv, cur, y + 3, pw - 2, 1, t->window_shadow);
+        mw_d_fill(cv, cur, y + 3, 1, ht - 6, t->window_shadow);
+        mw_d_fill(cv, cur, y + ht - 4, pw - 2, 1, t->window_light);
+        mw_d_fill(cv, cur + pw - 3, y + 3, 1, ht - 6, t->window_light);
+        mw_d_txt(cv, ctx, cur + 5, y + ht / 2, w->items[i].label,
+                 t->window_fg, t->button_face, pw - 10);
+        cur += pw;
+        used += (w->part_w[i] > 0 ? w->part_w[i] : pw);
+    }
+    /* ручка изменения размера */
+    {
+        int gx = x + wd - 12, gy = y + ht - 12;
+        int k;
+        for (k = 0; k < 4; k++) {
+            mw_d_fill(cv, gx + 8 - k * 2, gy + 2 + k * 2, 1, 1, t->window_shadow);
+            mw_d_fill(cv, gx + 2 + k * 2, gy + 8 - k * 2, 1, 1, t->window_light);
+        }
+    }
+}
+
+static void draw_toolbar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int cur = x + 2, i;
+    mw_d_fill(cv, x, y, wd, ht, t->button_face);
+    mw_d_fill(cv, x, y, wd, 1, t->window_light);
+    mw_d_fill(cv, x, y + ht - 1, wd, 1, t->window_shadow);
+    if (!w->items) return;
+    for (i = 0; i < w->count; i++) {
+        mw_item_t *it = &w->items[i];
+        int iw = mw_toolbar_item_w(ctx, it);
+        int bh = ht - 6;
+        if (cur + iw > x + wd - 2) break;
+        if (mw_toolbar_is_sep(it)) {
+            mw_d_fill(cv, cur + 3, y + 5, 1, ht - 10, t->window_shadow);
+            mw_d_fill(cv, cur + 4, y + 5, 1, ht - 10, t->window_light);
+            cur += iw + 2;
+            continue;
+        }
+        if (bh < 8) bh = ht - 2;
+        {
+            int pressed = (w->pressed && w->drag_active && w->selected == i);
+            mg_rect_t br;
+            br.x = cur; br.y = y + 3; br.w = iw; br.h = bh;
+            mw_d_button_face(cv, ctx, &br, it->label, pressed,
+                             (w->flags & MW_F_DISABLED) != 0, 0);
+        }
+        cur += iw + 2;
+    }
+}
+
+static void draw_datepicker(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int spin_x = x + wd - MW_DP_SPIN_W;
+    int field_w = wd - MW_DP_SPIN_W;
+    char buf[16];
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    int iy = y + ht / 2;
+    if (field_w < 8) field_w = 8;
+    mw_d_field(cv, ctx, x, y, field_w, ht, bg);
+    mw_i_format_date(w, buf, sizeof(buf));
+    mw_d_txt(cv, ctx, x + 4, iy, buf, fg, bg, field_w - 8);
+    if (w->focused && !(w->flags & MW_F_DISABLED)) {
+        int start[3] = {0, 3, 6};
+        int lens[3] = {2, 2, 4};
+        int seg = mw_i_clamp(w->sel_part, 0, 2);
+        int sx = x + 4 + start[seg] * cw;
+        int sw = lens[seg] * cw;
+        if (sx + sw > x + field_w - 3) sw = x + field_w - 3 - sx;
+        if (sw > 0) {
+            mw_d_fill(cv, sx, y + 2, sw, ht - 4, t->selection_bg);
+            mg_draw_text(cv, sx, iy - (ctx->cell_h > 0 ? ctx->cell_h : 24) / 2,
+                         buf + start[seg], t->selection_fg, t->selection_bg,
+                         lens[seg]);
+        }
+    }
+    /* спиннер вправо */
+    {
+        int half = ht / 2;
+        mw_d_bevel(cv, spin_x, y, MW_DP_SPIN_W, half, t->button_face, 0);
+        mw_d_tri(cv, spin_x + MW_DP_SPIN_W / 2, y + half / 2, 4, 0,
+                 (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->button_fg);
+        mw_d_bevel(cv, spin_x, y + half, MW_DP_SPIN_W, ht - half,
+                   t->button_face, 0);
+        mw_d_tri(cv, spin_x + MW_DP_SPIN_W / 2, y + half + (ht - half) / 2,
+                 4, 1, (w->flags & MW_F_DISABLED) ? t->disabled_fg :
+                 t->button_fg);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static const char *const mw_month_names[12] = {
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"
+};
+
+static const char *const mw_weekday_names[7] = {
+    "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"
+};
+
+static void draw_monthcal(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int hdr_h, wd_h, row_h, col_w;
+    int i, col, row, off, dom, days;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    char title[32];
+    int pos = 0, m;
+    mw_d_field(cv, ctx, x, y, wd, ht, bg);
+    mw_cal_geom(w, &hdr_h, &wd_h, &row_h, &col_w);
+    /* заголовок: месяц год */
+    m = mw_i_clamp(w->month, 1, 12);
+    {
+        const char *s = mw_month_names[m - 1];
+        while (*s && pos < 30) title[pos++] = *s++;
+        title[pos++] = ' ';
+        mw_i_fmt_int(title + pos, 12, w->year);
+        title[31] = '\0';
+    }
+    {
+        mg_rect_t hr;
+        hr.x = x + 22; hr.y = y + 2; hr.w = wd - 44; hr.h = hdr_h - 2;
+        mw_d_centered(cv, ctx, &hr, title, y + hdr_h / 2,
+                      (w->flags & MW_F_DISABLED) ? t->disabled_fg :
+                      t->selection_bg, bg);
+    }
+    /* стрелки переключения месяца */
+    mw_d_tri(cv, x + 12, y + hdr_h / 2, 5, 2, t->button_fg);
+    mw_d_tri(cv, x + wd - 12, y + hdr_h / 2, 5, 3, t->button_fg);
+    /* дни недели */
+    for (i = 0; i < 7; i++) {
+        mg_rect_t cr;
+        cr.x = x + i * col_w;
+        cr.y = y + hdr_h;
+        cr.w = col_w;
+        cr.h = wd_h;
+        mw_d_centered(cv, ctx, &cr, mw_weekday_names[i],
+                      y + hdr_h + wd_h / 2,
+                      (i >= 5) ? 0xFF800000u : t->window_fg, bg);
+    }
+    off = mw_date_weekday(w->year, m, 1);
+    days = mw_date_days_in_month(w->year, m);
+    for (row = 0; row < 6; row++) {
+        for (col = 0; col < 7; col++) {
+            char num[8];
+            mg_rect_t cr;
+            int cx, cy;
+            dom = row * 7 + col - off + 1;
+            if (dom < 1 || dom > days) continue;
+            cx = x + col * col_w;
+            cy = y + hdr_h + wd_h + row * row_h;
+            cr.x = cx; cr.y = cy; cr.w = col_w; cr.h = row_h;
+            if (dom == w->day && !(w->flags & MW_F_DISABLED)) {
+                mw_d_fill(cv, cx + 1, cy, col_w - 2, row_h, t->selection_bg);
+                mw_i_fmt_int(num, sizeof(num), dom);
+                mw_d_centered(cv, ctx, &cr, num, cy + row_h / 2,
+                              t->selection_fg, t->selection_bg);
+            } else {
+                mw_d_fill(cv, cx + 1, cy, col_w - 2, row_h, bg);
+                mw_i_fmt_int(num, sizeof(num), dom);
+                mw_d_centered(cv, ctx, &cr, num, cy + row_h / 2, fg, bg);
+            }
+        }
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_hotkey(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    char buf[64];
+    mw_d_field(cv, ctx, w->rect.x, w->rect.y, w->rect.w, w->rect.h, bg);
+    mw_hotkey_format(w->mods, w->key, buf, sizeof(buf));
+    if (buf[0]) {
+        mw_d_txt(cv, ctx, w->rect.x + 5, w->rect.y + w->rect.h / 2,
+                 buf, fg, bg, w->rect.w - 10);
+    } else {
+        const char *ph = w->focused ? "Нажмите..." : "(не задано)";
+        mw_d_txt(cv, ctx, w->rect.x + 5, w->rect.y + w->rect.h / 2,
+                 ph, t->disabled_fg, bg, w->rect.w - 10);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_updown(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int half = ht / 2;
+    uint32_t face = (w->flags & MW_F_DISABLED) ? t->window_bg : t->button_face;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->button_fg;
+    mw_d_bevel(cv, x, y, wd, half, face, 0);
+    mw_d_tri(cv, x + wd / 2, y + half / 2, 4, 0, fg);
+    mw_d_bevel(cv, x, y + half, wd, ht - half, face, 0);
+    mw_d_tri(cv, x + wd / 2, y + half + (ht - half) / 2, 4, 1, fg);
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_header(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int i;
+    mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h,
+              t->button_face);
+    if (!w->items || w->count <= 0) {
+        if (w->text[0])
+            mw_d_txt(cv, ctx, w->rect.x + 4, w->rect.y + w->rect.h / 2,
+                     w->text, t->window_fg, t->button_face, w->rect.w - 8);
+        return;
+    }
+    for (i = 0; i < w->count; i++) {
+        int cx, cw;
+        int sel = (i == w->selected);
+        mw_header_col(w, i, &cx, &cw);
+        if (cw < 2) continue;
+        mw_d_bevel(cv, cx, w->rect.y, cw, w->rect.h, t->button_face,
+                   sel ? 1 : 0);
+        mw_d_txt(cv, ctx, cx + 5, w->rect.y + w->rect.h / 2,
+                 w->items[i].label, t->button_fg, t->button_face,
+                 cw - (sel ? 22 : 10));
+        if (sel) {
+            int ax = cx + cw - 12;
+            int ay = w->rect.y + w->rect.h / 2;
+            mw_d_tri(cv, ax, ay, 4, w->sort_dir ? 1 : 0, t->accent);
+        }
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_rebar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int i;
+    mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h,
+              t->button_face);
+    mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, 1, t->window_light);
+    mw_d_fill(cv, w->rect.x, w->rect.y + w->rect.h - 1, w->rect.w, 1,
+              t->window_shadow);
+    if (!w->items) return;
+    for (i = 0; i < w->count; i++) {
+        int bx = mw_rebar_band_x(w, i);
+        int bw = mw_rebar_band_w(&w->items[i]);
+        int sel = (i == w->selected);
+        int dragging = (w->drag_active && w->drag_index == i);
+        if (bx + bw > w->rect.x + w->rect.w - 2) bw = w->rect.x + w->rect.w - 2 - bx;
+        if (bw < 8) break;
+        if (dragging)
+            mw_d_bevel(cv, bx, w->rect.y + 2, bw, w->rect.h - 4,
+                       t->button_face, 1);
+        else if (sel)
+            mw_d_bevel(cv, bx, w->rect.y + 2, bw, w->rect.h - 4,
+                       t->button_face, 1);
+        /* ручка-гриппер */
+        mw_d_fill(cv, bx + 2, w->rect.y + 6, 2, w->rect.h - 12,
+                  t->window_shadow);
+        mw_d_fill(cv, bx + 5, w->rect.y + 6, 2, w->rect.h - 12,
+                  t->window_light);
+        mw_d_txt(cv, ctx, bx + 10, w->rect.y + w->rect.h / 2,
+                 w->items[i].label, sel ? t->accent : t->button_fg,
+                 t->button_face, bw - 14);
+        if (i + 1 < w->count)
+            mw_d_fill(cv, bx + bw - 1, w->rect.y + 3, 1, w->rect.h - 6,
+                      t->window_shadow);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_pager(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int aw = 20;
+    int maxp = w->count > 0 ? w->count - 1 : 0;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    mw_d_field(cv, ctx, x, y, wd, ht, bg);
+    /* стрелки */
+    mw_d_bevel(cv, x, y, aw, ht, t->button_face, 0);
+    mw_d_tri(cv, x + aw / 2, y + ht / 2, 4, 2,
+             (w->value <= 0 || (w->flags & MW_F_DISABLED)) ?
+             t->disabled_fg : t->button_fg);
+    mw_d_bevel(cv, x + wd - aw, y, aw, ht, t->button_face, 0);
+    mw_d_tri(cv, x + wd - aw / 2, y + ht / 2, 4, 3,
+             (w->value >= maxp || (w->flags & MW_F_DISABLED)) ?
+             t->disabled_fg : t->button_fg);
+    if (w->items && w->count > 0) {
+        int p = mw_i_clamp(w->value, 0, w->count - 1);
+        mw_d_txt(cv, ctx, x + aw + 6, y + ht / 2, w->items[p].label,
+                 (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK,
+                 bg, wd - 2 * aw - 12);
+    } else if (w->text[0]) {
+        mw_d_txt(cv, ctx, x + aw + 6, y + ht / 2, w->text, MW_BLACK,
+                 bg, wd - 2 * aw - 12);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_animation(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int ix = x + 4, iy = y + 4, iw = wd - 8, ih = ht - 8;
+    int f = mw_i_clamp(w->frame, 0, 7);
+    static const int bounce[8] = { 0, -2, -4, -5, -4, -2, 0, 2 };
+    int r = 5, cx, cy;
+    mw_d_field(cv, ctx, x, y, wd, ht, MW_WHITE);
+    if (iw < 16) iw = 16;
+    if (ih < 16) ih = 16;
+    cx = ix + 8 + f * (iw - 16 - 2 * r - 4) / 7 + r;
+    if (cx > ix + iw - r - 2) cx = ix + iw - r - 2;
+    if (cx < ix + r + 2) cx = ix + r + 2;
+    cy = iy + ih / 2 + bounce[f];
+    if (cy < iy + r + 2) cy = iy + r + 2;
+    if (cy > iy + ih - r - 2) cy = iy + ih - r - 2;
+    /* дорожка */
+    mw_d_fill(cv, ix + 4, iy + ih / 2 + r + 2, iw - 8, 1, 0xFFC0C0C0u);
+    mw_d_circle(cv, cx, cy, r, t->accent);
+    mw_d_circle(cv, cx - 2, cy - 2, 2, 0xFF8080FFu);
+    /* индикатор play/pause в левом верхнем углу */
+    if (w->playing) {
+        mw_d_fill(cv, ix + 3, iy + 3, 2, 8, t->selection_bg);
+        mw_d_fill(cv, ix + 7, iy + 3, 2, 8, t->selection_bg);
+    } else {
+        mw_d_tri(cv, ix + 6, iy + 7, 4, 3, t->selection_bg);
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+static void draw_ipaddress(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int i;
+    int bw = mw_ip_box_w(ctx, w);
+    int ht = w->rect.h;
+    int y = w->rect.y;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    for (i = 0; i < 4; i++) {
+        int bx = mw_ip_box_x(ctx, w, i);
+        char num[8];
+        int active = (w->focused && w->sel_part == i &&
+                      !(w->flags & MW_F_DISABLED));
+        uint32_t cbg = active ? t->selection_bg : bg;
+        uint32_t cfg = active ? t->selection_fg : fg;
+        mw_d_field(cv, ctx, bx, y, bw, ht, cbg);
+        mw_i_fmt_int(num, sizeof(num), w->ip[i]);
+        mw_d_centered(cv, ctx, &(mg_rect_t){ bx, y, bw, ht }, num,
+                      y + ht / 2, cfg, cbg);
+        if (i < 3) {
+            int gx = bx + bw + ctx->cell_w / 2 - (ctx->cell_w > 0 ? 2 : 0);
+            mw_d_txt(cv, ctx, gx, y + ht / 2, ".", fg, t->window_bg, 12);
+        }
+    }
+    if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+/* --- изображения, окно и контейнеры -------------------------------------- */
+
+static void mw_d_image_dest(const mw_bitmap_t *bm, const mg_rect_t *area,
+                            int mode, int *dx, int *dy, int *dw, int *dh)
+{
+    int bw = bm->w > 0 ? bm->w : 1;
+    int bh = bm->h > 0 ? bm->h : 1;
+    int aw = area->w > 0 ? area->w : 1;
+    int ah = area->h > 0 ? area->h : 1;
+    if (mode == MW_IMAGE_STRETCH) {
+        *dx = area->x;
+        *dy = area->y;
+        *dw = aw;
+        *dh = ah;
+        return;
+    }
+    if (mode == MW_IMAGE_CENTER) {
+        *dw = bw;
+        *dh = bh;
+        *dx = area->x + (aw - bw) / 2;
+        *dy = area->y + (ah - bh) / 2;
+        return;
+    }
+    if ((int64_t)bw * ah <= (int64_t)bh * aw) {
+        *dh = ah;
+        *dw = (int)((int64_t)bw * ah / bh);
+        if (*dw < 1) *dw = 1;
+    } else {
+        *dw = aw;
+        *dh = (int)((int64_t)bh * aw / bw);
+        if (*dh < 1) *dh = 1;
+    }
+    *dx = area->x + (aw - *dw) / 2;
+    *dy = area->y + (ah - *dh) / 2;
+}
+
+static void mw_d_blit(mg_canvas_t *cv, const mw_bitmap_t *bm,
+                      int dx, int dy, int dw, int dh, const mg_rect_t *clip)
+{
+    int x0 = dx, y0 = dy, x1 = dx + dw, y1 = dy + dh;
+    int x, y;
+    if (!bm || !bm->pixels || bm->w <= 0 || bm->h <= 0 || dw <= 0 || dh <= 0)
+        return;
+    if (clip) {
+        if (x0 < clip->x) x0 = clip->x;
+        if (y0 < clip->y) y0 = clip->y;
+        if (x1 > clip->x + clip->w) x1 = clip->x + clip->w;
+        if (y1 > clip->y + clip->h) y1 = clip->y + clip->h;
+    }
+    if (x1 <= x0 || y1 <= y0) return;
+    for (y = y0; y < y1; y++) {
+        int sy = (int)((int64_t)(y - dy) * bm->h / dh);
+        if (sy < 0) sy = 0;
+        if (sy >= bm->h) sy = bm->h - 1;
+        for (x = x0; x < x1; ) {
+            int sx = (int)((int64_t)(x - dx) * bm->w / dw);
+            int end;
+            uint32_t px, color;
+            if (sx < 0) sx = 0;
+            if (sx >= bm->w) sx = bm->w - 1;
+            px = bm->pixels[sy * bm->w + sx];
+            if ((px >> 24) == 0) { x++; continue; }
+            color = 0xFF000000u | (px & 0xFFFFFFu);
+            end = dx + (int)(((int64_t)(sx + 1) * dw + bm->w - 1) / bm->w);
+            if (end > x1) end = x1;
+            if (end <= x) end = x + 1;
+            mw_d_fill(cv, x, y, end - x, 1, color);
+            x = end;
+        }
+    }
+}
+
+static void mw_d_image_placeholder(mg_canvas_t *cv, const mw_context_t *ctx,
+                                   const mg_rect_t *r, int with_text)
+{
+    int x = r->x, y = r->y, wd = r->w, ht = r->h;
+    int k;
+    if (wd <= 2 || ht <= 2) return;
+    mw_d_field(cv, ctx, x, y, wd, ht, 0xFFDFDFDFu);
+    for (k = 0; k < 8; k++) {
+        int cx = x + wd / 2 - 4 + k;
+        int cy = y + ht / 2 - 4 + k;
+        mw_d_fill(cv, cx, cy, 1, 1, ctx->theme.window_shadow);
+        mw_d_fill(cv, x + wd / 2 + 4 - k, cy, 1, 1,
+                  ctx->theme.window_shadow);
+    }
+    if (with_text && wd >= 96) {
+        mw_d_centered(cv, ctx, r, "Нет картинки", y + ht - 14,
+                      ctx->theme.disabled_fg, 0xFFDFDFDFu);
+    }
+}
+
+static void draw_image(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    mw_bitmap_t *bm = mw_image_ensure(w);
+    mg_rect_t area = w->rect;
+    int dx, dy, dw, dh, mode;
+    if (!bm) {
+        mw_d_image_placeholder(cv, ctx, &area, 1);
+        return;
+    }
+    mode = w->style;
+    if (mode != MW_IMAGE_CENTER && mode != MW_IMAGE_FIT &&
+        mode != MW_IMAGE_STRETCH)
+        mode = MW_IMAGE_FIT;
+    mw_d_image_dest(bm, &area, mode, &dx, &dy, &dw, &dh);
+    mw_d_blit(cv, bm, dx, dy, dw, dh, &area);
+}
+
+static void draw_image_button(mw_context_t *ctx, mg_canvas_t *cv,
+                              mw_widget_t *w, int with_text)
+{
+    const mg_theme_t *t = &ctx->theme;
+    mw_bitmap_t *bm = mw_image_ensure(w);
+    int disabled = (w->flags & MW_F_DISABLED) != 0;
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    const char *label = (with_text && w->text[0]) ? w->text : 0;
+
+    mw_d_button_face(cv, ctx, &w->rect, 0, w->pressed, disabled, w->focused);
+    if (!label) {
+        mg_rect_t area;
+        int dx, dy, dw, dh;
+        area.x = w->rect.x + 5;
+        area.y = w->rect.y + 5;
+        area.w = w->rect.w - 10;
+        area.h = w->rect.h - 10;
+        if (area.w < 1) area.w = 1;
+        if (area.h < 1) area.h = 1;
+        if (!bm) {
+            mw_d_image_placeholder(cv, ctx, &area, 0);
+            return;
+        }
+        mw_d_image_dest(bm, &area, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+        mw_d_blit(cv, bm, dx, dy, dw, dh, &area);
+        return;
+    }
+    {
+        int isz = w->rect.h - 10;
+        int tx, max_label_w;
+        mg_rect_t area;
+        int dx, dy, dw, dh;
+        int label_cells;
+        if (isz < 10) isz = 10;
+        if (isz > 28) isz = 28;
+        area.x = w->rect.x + 6;
+        area.y = w->rect.y + (w->rect.h - isz) / 2;
+        area.w = isz;
+        area.h = isz;
+        if (bm) {
+            mw_d_image_dest(bm, &area, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+            mw_d_blit(cv, bm, dx, dy, dw, dh, &area);
+        } else {
+            mw_d_image_placeholder(cv, ctx, &area, 0);
+        }
+        tx = w->rect.x + 6 + isz + 6;
+        max_label_w = w->rect.x + w->rect.w - 6 - tx;
+        label_cells = mw_utf8_cells(label) * cw;
+        if (label_cells < max_label_w && w->rect.w >= label_cells + isz + 18) {
+            int lx = w->rect.x + (w->rect.w - (isz + 6 + label_cells)) / 2;
+            tx = lx + isz + 6;
+            if (tx < w->rect.x + 6) tx = w->rect.x + 6;
+        }
+        mw_d_txt(cv, ctx, tx, w->rect.y + w->rect.h / 2 + (w->pressed ? 1 : 0),
+                 label, disabled ? t->disabled_fg : t->button_fg,
+                 t->button_face, max_label_w);
+    }
+}
+
+static void mw_d_win_button(mg_canvas_t *cv, const mw_context_t *ctx,
+                            int bx, int by, int bw, int bh, int kind)
+{
+    const mg_theme_t *t = &ctx->theme;
+    uint32_t face = t->button_face;
+    uint32_t ink = t->button_fg;
+    mw_d_bevel(cv, bx, by, bw, bh, face, 0);
+    if (kind == MW_WINDOW_BTN_CLOSE) {
+        int k;
+        for (k = 0; k < 6; k++) {
+            mw_d_fill(cv, bx + 5 + k, by + 8 + k, 1, 1, ink);
+            mw_d_fill(cv, bx + 10 - k, by + 8 + k, 1, 1, ink);
+            mw_d_fill(cv, bx + 5 + k, by + 9 + k, 1, 1, ink);
+            mw_d_fill(cv, bx + 10 - k, by + 9 + k, 1, 1, ink);
+        }
+    } else if (kind == MW_WINDOW_BTN_MAX) {
+        mw_d_fill(cv, bx + 4, by + 7, 10, 2, ink);
+        mw_d_fill(cv, bx + 4, by + 15, 10, 2, ink);
+        mw_d_fill(cv, bx + 4, by + 7, 2, 10, ink);
+        mw_d_fill(cv, bx + 12, by + 7, 2, 10, ink);
+    } else {
+        mw_d_fill(cv, bx + 4, by + 15, 10, 2, ink);
+    }
+}
+
+static void draw_window(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int right, ty, th, client_y, client_h, title_x, has_icon;
+    uint32_t title_bg = w->focused ? t->selection_bg : 0xFF808080u;
+    uint32_t title_fg = w->focused ? t->selection_fg : t->window_fg;
+    mw_bitmap_t *bm;
+    if (wd < 12 || ht < MW_WINDOW_TITLE_H + 8) return;
+    mw_d_bevel(cv, x, y, wd, ht, t->button_face, 0);
+    ty = y + MW_WINDOW_BORDER;
+    th = MW_WINDOW_TITLE_H;
+    mw_d_fill(cv, x + MW_WINDOW_BORDER, ty,
+              wd - 2 * MW_WINDOW_BORDER, th, title_bg);
+    bm = w->image_path[0] ? mw_image_ensure(w) : 0;
+    has_icon = (bm != 0);
+    if (bm) {
+        mg_rect_t ia;
+        int dx, dy, dw, dh;
+        ia.x = x + MW_WINDOW_BORDER + 3;
+        ia.y = ty + 3;
+        ia.w = 18;
+        ia.h = 18;
+        mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+        mw_d_blit(cv, bm, dx, dy, dw, dh, &ia);
+    }
+    /* Кнопки справа: кнопка закрытия видна всегда, свернуть/развернуть —
+     * по битам MW_WIN_MIN / MW_WIN_MAX в поле style. */
+    right = x + wd - 1;
+    right -= MW_WINDOW_BTN_W;
+    mw_d_win_button(cv, ctx, right, ty, MW_WINDOW_BTN_W, th,
+                    MW_WINDOW_BTN_CLOSE);
+    if (w->style & MW_WIN_MAX) {
+        right -= MW_WINDOW_BTN_W;
+        mw_d_win_button(cv, ctx, right, ty, MW_WINDOW_BTN_W, th,
+                        MW_WINDOW_BTN_MAX);
+    }
+    if (w->style & MW_WIN_MIN) {
+        right -= MW_WINDOW_BTN_W;
+        mw_d_win_button(cv, ctx, right, ty, MW_WINDOW_BTN_W, th,
+                        MW_WINDOW_BTN_MIN);
+    }
+    title_x = x + MW_WINDOW_BORDER + (has_icon ? 24 : 6);
+    mw_d_txt(cv, ctx, title_x, ty + th / 2, w->text,
+             title_fg, title_bg, right - title_x - 2);
+    client_y = y + MW_WINDOW_TITLE_H + MW_WINDOW_BORDER;
+    client_h = ht - MW_WINDOW_TITLE_H - MW_WINDOW_BORDER;
+    if (client_h > 2 && wd > 2 * MW_WINDOW_BORDER) {
+        mw_d_field(cv, ctx, x + MW_WINDOW_BORDER - 1, client_y - 1,
+                   wd - 2 * MW_WINDOW_BORDER + 2, client_h + 1,
+                   t->window_bg);
+    }
+}
+
+static void draw_layout(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int i;
+    if (!(w->style & MW_LAYOUT_FRAME)) return;
+    if (wd < 2 || ht < 2) return;
+    for (i = 0; i < wd; i += 4) {
+        mw_d_fill(cv, x + i, y, 2, 1, ctx->theme.window_shadow);
+        mw_d_fill(cv, x + i, y + ht - 1, 2, 1, ctx->theme.window_shadow);
+    }
+    for (i = 0; i < ht; i += 4) {
+        mw_d_fill(cv, x, y + i, 1, 2, ctx->theme.window_shadow);
+        mw_d_fill(cv, x + wd - 1, y + i, 1, 2, ctx->theme.window_shadow);
+    }
+}
+
+static void draw_spacer(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int i;
+    if (!(w->style & MW_SPACER_VISIBLE)) return;
+    if (wd >= ht) {
+        for (i = x + 3; i < x + wd - 3; i += 6)
+            mw_d_fill(cv, i, y + ht / 2, 2, 1, ctx->theme.window_shadow);
+    } else {
+        for (i = y + 3; i < y + ht - 3; i += 6)
+            mw_d_fill(cv, x + wd / 2, i, 1, 2, ctx->theme.window_shadow);
+    }
+}
+
+/* --- диспетчер ----------------------------------------------------------- */
+
+void mw_widget_draw(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    if (!ctx || !cv || !w) return;
+    if (!(w->flags & MW_F_VISIBLE)) return;
+    switch (w->type) {
+    case MW_STATIC: draw_static(ctx, cv, w); break;
+    case MW_EDIT: draw_edit(ctx, cv, w); break;
+    case MW_BUTTON:
+        mw_d_button_face(cv, ctx, &w->rect, w->text, w->pressed,
+                         (w->flags & MW_F_DISABLED) != 0, w->focused);
+        break;
+    case MW_CHECKBOX: draw_checkbox(ctx, cv, w); break;
+    case MW_RADIO: draw_radio(ctx, cv, w); break;
+    case MW_GROUPBOX: draw_groupbox(ctx, cv, w); break;
+    case MW_LISTBOX: draw_listbox(ctx, cv, w); break;
+    case MW_COMBOBOX: draw_combobox_base(ctx, cv, w); break;
+    case MW_SCROLLBAR: draw_scrollbar(ctx, cv, w); break;
+    case MW_MDI_CLIENT: draw_mdi(ctx, cv, w); break;
+    case MW_PROGRESS: draw_progress(ctx, cv, w); break;
+    case MW_TRACKBAR: draw_trackbar(ctx, cv, w); break;
+    case MW_TREEVIEW: draw_treeview(ctx, cv, w); break;
+    case MW_LISTVIEW: draw_listview(ctx, cv, w); break;
+    case MW_TABCONTROL: draw_tabcontrol(ctx, cv, w); break;
+    case MW_STATUSBAR: draw_statusbar(ctx, cv, w); break;
+    case MW_TOOLBAR: draw_toolbar(ctx, cv, w); break;
+    case MW_DATEPICKER: draw_datepicker(ctx, cv, w); break;
+    case MW_MONTHCAL: draw_monthcal(ctx, cv, w); break;
+    case MW_HOTKEY: draw_hotkey(ctx, cv, w); break;
+    case MW_UPDOWN: draw_updown(ctx, cv, w); break;
+    case MW_HEADER: draw_header(ctx, cv, w); break;
+    case MW_REBAR: draw_rebar(ctx, cv, w); break;
+    case MW_PAGER: draw_pager(ctx, cv, w); break;
+    case MW_ANIMATION: draw_animation(ctx, cv, w); break;
+    case MW_IPADDRESS: draw_ipaddress(ctx, cv, w); break;
+    case MW_IMAGE: draw_image(ctx, cv, w); break;
+    case MW_ICONBUTTON: draw_image_button(ctx, cv, w, 0); break;
+    case MW_ICONTEXTBUTTON: draw_image_button(ctx, cv, w, 1); break;
+    case MW_WINDOW: draw_window(ctx, cv, w); break;
+    case MW_VLAYOUT:
+    case MW_HLAYOUT: draw_layout(ctx, cv, w); break;
+    case MW_SPACER: draw_spacer(ctx, cv, w); break;
+    default: break;
+    }
+}
+
+void mw_ctx_draw(mw_context_t *ctx, mg_canvas_t *cv)
+{
+    int i;
+    if (!ctx || !cv) return;
+    for (i = 0; i < ctx->count; i++)
+        mw_widget_draw(ctx, cv, &ctx->widgets[i]);
+    /* Открытый список combobox рисуется поверх остальных виджетов. */
+    for (i = 0; i < ctx->count; i++) {
+        mw_widget_t *w = &ctx->widgets[i];
+        if (w->type == MW_COMBOBOX && w->pressed &&
+            (w->flags & MW_F_VISIBLE))
+            draw_combobox_drop(ctx, cv, w);
+    }
+}

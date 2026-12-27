@@ -1,0 +1,4 @@
+group=utils
+exec=/programs/widgets-gallery.elf
+icon=/system/resources/icons/xp/239.ico
+tips="window gallery widgets"

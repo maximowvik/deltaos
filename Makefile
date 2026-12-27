@@ -160,7 +160,7 @@ PROG_CFLAGS  := -m64 -ffreestanding -nostdlib -Os \
                 -Wall -Wextra \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/drivers/filesystem \
                 -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(SRC_DIR)/drivers/filesystem/ntfs/shim \
-                -I$(SRC_DIR)/drivers/common -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit-gl/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meteorit-tui/include -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER
+                -I$(SRC_DIR)/drivers/common -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit-gl/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meteorit-tui/include -I$(SRC_DIR)/system/meterorit-widgets/include -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER
 
 # Дополнительный образ данных: make run DATA_IMAGE=/path/to/disk.img
 # Запятые внутри -drive нельзя помещать непосредственно в функцию $(if ...).
@@ -621,7 +621,7 @@ test-host: \
 	test-smp test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-meteorit-sdk \
-	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meteorit-gl test-meteorit-vulkan test-dgl-host test-client-damage test-meteorit-registry test-delta-fmt
+	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-client-damage test-meteorit-registry test-delta-fmt
 
 test-qemu: \
 	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
@@ -1469,6 +1469,11 @@ test-meteorit-gui: $(BUILD_DIR)/meteorit-gui-test
 $(BUILD_DIR)/meteorit-gui-test: $(SRC_DIR)/tests/test_meteorit_gui.c $(SRC_DIR)/system/meteorit-gui/include/meteorit_gui.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include $(SRC_DIR)/tests/test_meteorit_gui.c -o $@
 
+test-meterorit-widgets: $(BUILD_DIR)/meterorit-widgets-test
+	$<
+$(BUILD_DIR)/meterorit-widgets-test: $(SRC_DIR)/tests/test_meterorit_widgets.c $(SRC_DIR)/system/meterorit-widgets/src/meterorit_widgets.c $(SRC_DIR)/system/meterorit-widgets/src/mw_internal.h $(SRC_DIR)/system/meterorit-widgets/include/meterorit_widgets.h $(SRC_DIR)/system/meteorit-gui/include/meteorit_gui.h $(SRC_DIR)/system/meteorit/include/GL/dgl.h $(SRC_DIR)/drivers/gpu/delta_fmt.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meterorit-widgets/include $(SRC_DIR)/tests/test_meterorit_widgets.c $(SRC_DIR)/system/meterorit-widgets/src/meterorit_widgets.c -o $@
+
 test-meteorit-gl: $(BUILD_DIR)/meteorit-gl-test
 	$<
 $(BUILD_DIR)/meteorit-gl-test: $(SRC_DIR)/tests/test_meteorit_gl.c $(SRC_DIR)/system/meteorit-gl/include/meteorit_gl.h $(SRC_DIR)/system/meteorit/include/GL/dgl.h $(SRC_DIR)/system/meteorit/include/meteorit/meteorit.h | $(BUILD_DIR)
@@ -1523,7 +1528,7 @@ graphics meteorit: $(SYSTEM_METEORIT_STAMP)
 # ассемблером gcc. Базовое имя объекта должно быть уникально в пределах
 # программы (объект: distr/programs/$(1)/<basename>.o).
 define OBJECT_RULE
-$(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(PROG_COMMON_DIR)/meteorit_tui.h $(SRC_DIR)/system/meteorit-gl/include/meteorit_gl.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h $(SRC_DIR)/system/meteorit-gui/include/meteorit_gui.h $(SRC_DIR)/system/meteorit-tui/include/meteorit_tui.h $(SRC_DIR)/kernel/syscall.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h | $(PROG_BUILD_DIR)/$(1)
+$(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(PROG_COMMON_DIR)/meteorit_tui.h $(SRC_DIR)/system/meteorit-gl/include/meteorit_gl.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h $(SRC_DIR)/system/meteorit-gui/include/meteorit_gui.h $(SRC_DIR)/system/meteorit-tui/include/meteorit_tui.h $(SRC_DIR)/system/meterorit-widgets/include/meterorit_widgets.h $(SRC_DIR)/system/meterorit-widgets/src/mw_internal.h $(SRC_DIR)/kernel/syscall.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h | $(PROG_BUILD_DIR)/$(1)
 	$(if $(filter %.c,$(2)),$(CC) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m64 -fno-pie -fno-pic -c $$< -o $$@)
 endef
 
@@ -1665,6 +1670,7 @@ help:
 	@echo "  test-blitter      - Host-тест 9.3.6/9.6.1: общие CPU-примитивы (fill/copy/swap/swap_rb_or/blend/scale)"
 	@echo "  test-meteorit2d   - Host-тест 5.3: libmeteorit2d (m2d_region_* и m2d_* blitter-примитивы)"
 	@echo "  test-meteorit-gui - Host-тест 5.4: libmeteorit-gui (UTF-8/упаковка/геометрия виджетов)"
+	@echo "  test-meterorit-widgets - Host-тест библиотеки meterorit-widgets (логика 26 виджетов)"
 	@echo "  test-meteorit-gl  - Host-тест 5.5: libmeteorit-gl (выбор бэкенда DGL/virgl по умолчанию)"
 	@echo "  test-meteorit-vulkan - Host-тест 5.6: libmeteorit-vulkan (software-бэкенд, venus fallback, fill/copy)"
 	@echo "  test-dgl-host     - Host-тест 9.3: математика/MVP, растеризатор, 2D и текстуры DGL"

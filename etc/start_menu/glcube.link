@@ -1,4 +1,4 @@
 group=
 exec=/programs/windows_gl_cube.elf
-icon=/programs/windows_gl_cube.elf
+icon=/system/resources/icons/glcube.ico
 tips="OpenGL 3D куб"

@@ -132,7 +132,7 @@ int delta_main(unsigned drive)
         wd.height = hh;
     }
     copy_str(wd.title, sizeof(wd.title), "DeltaOS Desktop");
-    copy_str(wd.icon, sizeof(wd.icon), "apps.svg");
+    copy_str(wd.icon, sizeof(wd.icon), "my_computer.ico");
     wd.buttons = METEORIT_WINDOW_BUTTON_MIN | METEORIT_WINDOW_BUTTON_MAX |
                  METEORIT_WINDOW_BUTTON_CLOSE;
     if (meteorit_window_create(dpy, &wd, &win) != 0 || !win) {
@@ -141,7 +141,7 @@ int delta_main(unsigned drive)
         return 1;
     }
     (void)meteorit_window_set_title(win, "DeltaOS Desktop");
-    (void)meteorit_window_set_icon(win, "terminal.svg");
+    (void)meteorit_window_set_icon(win, "my_computer.ico");
     (void)meteorit_window_set_buttons(win, METEORIT_WINDOW_BUTTON_MIN |
                                            METEORIT_WINDOW_BUTTON_MAX |
                                            METEORIT_WINDOW_BUTTON_CLOSE);
@@ -199,14 +199,21 @@ int delta_main(unsigned drive)
             "My Computer", "Recycle Bin", "Network", "Terminal",
             "Files", "Settings", "Mail", "Apps"
         };
+        static const char *icon_paths[] = {
+            "/system/resources/icons/my_computer.ico",
+            "/system/resources/icons/recycle_bin.ico",
+            "/system/resources/icons/network.ico",
+            "/system/resources/icons/terminal.ico",
+            "/system/resources/icons/files.ico",
+            "/system/resources/icons/settings.ico",
+            "/system/resources/icons/mail.ico",
+            "/system/resources/icons/apps.ico"
+        };
         int cols = (w > 900) ? 2 : 1;
-        res_entry_t ic[8];
-        int nic = res_list(RES_KIND_ICON, ic, 8);
         for (i = 0; i < 8; i++) {
             int cx = 16 + (i % cols) * 130;
             int cy = 16 + (i / cols) * 88;
-            draw_icon(ctx, font, cx, cy, icons[i], labels[i],
-                      i < nic ? ic[i].path : 0);
+            draw_icon(ctx, font, cx, cy, icons[i], labels[i], icon_paths[i]);
         }
         /* Логотип/надпись в центре рабочего стола */
         draw_text(ctx, font, w / 2 - 150, h / 2 - 60,

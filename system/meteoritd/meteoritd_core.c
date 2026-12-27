@@ -78,8 +78,8 @@ void md_theme_init(md_theme_t *t)
     t->start_hover_bg = 0x00000080u;
     t->start_hover_fg = 0x00FFFFFFu;
     t->start_border = 0x00000000u;
-    t->start_item_h = 22u;
-    t->start_w = 232u;
+    t->start_item_h = 36u;
+    t->start_w = 264u;
     t->clock_bg = 0x00C0C0C0u;
     t->clock_fg = 0x00000000u;
     t->clock_font_px = 11u;
@@ -181,6 +181,7 @@ void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
     if (count > MD_START_MENU_MAX)
         count = MD_START_MENU_MAX;
     md_zero(c->start_menu_items, (uint32_t)sizeof(c->start_menu_items));
+    md_zero(c->start_menu_icons, (uint32_t)sizeof(c->start_menu_icons));
     c->start_menu_count = 0u;
     for (i = 0u; i < count; i++) {
         if (!items || !items[i] || !items[i][0])
@@ -211,6 +212,25 @@ void md_set_start_menu_tips(md_compositor_t *c, const char *const *tips,
         if (!tips || !tips[i] || !tips[i][0])
             continue;
         md_copy_str(c->start_menu_tips[i], MD_START_MENU_TIP_MAX, tips[i]);
+    }
+    if (c->start_menu_open && md_start_menu_rect(c, &r))
+        md_damage_add(c, r);
+    c->damage_serial++;
+}
+
+void md_set_start_menu_icons(md_compositor_t *c, const char *const *icons,
+                             uint32_t count)
+{
+    uint32_t i;
+    md_rect_t r;
+    if (!c)
+        return;
+    md_zero(c->start_menu_icons, (uint32_t)sizeof(c->start_menu_icons));
+    for (i = 0u; i < count && i < MD_START_MENU_MAX; i++) {
+        if (!icons || !icons[i] || !icons[i][0])
+            continue;
+        md_copy_str(c->start_menu_icons[i], (uint32_t)sizeof(c->start_menu_icons[i]),
+                    icons[i]);
     }
     if (c->start_menu_open && md_start_menu_rect(c, &r))
         md_damage_add(c, r);
@@ -261,7 +281,7 @@ void md_set_start_menu_hover(md_compositor_t *c, int hover)
         return;
     if (md_start_menu_rect(c, &r)) {
         md_rect_t strip;
-        item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+        item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
         md_damage_add(c, r);
         strip = (md_rect_t){ r.x + (int32_t)r.w, r.y,
                              240u, r.h };
@@ -301,8 +321,8 @@ int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out)
     if (!c || !out || c->external_shell || !c->start_menu_open ||
         !c->start_menu_count || !c->theme.taskbar_h || !c->width || !c->height)
         return 0;
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
-    w = c->theme.start_w ? c->theme.start_w : 232u;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
+    w = c->theme.start_w ? c->theme.start_w : 264u;
     if (w > c->width)
         w = c->width;
     h = c->start_menu_count * item_h + 8u;
@@ -326,7 +346,7 @@ int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
         *index_out = 0u;
     if (!md_start_menu_rect(c, &r) || !md_rect_contains(&r, x, y))
         return 0;
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 28u;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
     rel_y = y - (r.y + 4);
     if (rel_y < 0)
         return 0;
@@ -354,8 +374,8 @@ int md_start_submenu_rect(const md_compositor_t *c, int level, md_rect_t *out)
     } else if (!md_start_submenu_rect(c, level - 1, &base)) {
         return 0;
     }
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
-    w = c->theme.start_w ? c->theme.start_w : 232u;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
+    w = c->theme.start_w ? c->theme.start_w : 264u;
     if (w < 120u)
         w = 120u;
     if (w > c->width)
@@ -397,7 +417,7 @@ int md_start_submenu_hit(const md_compositor_t *c, int level,
     if (!md_start_submenu_rect(c, level, &r) ||
         !md_rect_contains(&r, x, y))
         return 0;
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
     rel_y = y - (r.y + 4);
     if (rel_y < 0)
         return 0;
@@ -436,6 +456,8 @@ void md_set_start_submenu(md_compositor_t *c, int level, int open,
     c->start_submenu_count[level] = 0u;
     md_zero(c->start_submenu_items[level],
             (uint32_t)sizeof(c->start_submenu_items[level]));
+    md_zero(c->start_submenu_icons[level],
+            (uint32_t)sizeof(c->start_submenu_icons[level]));
     if (open && items && count) {
         if (count > MD_START_MENU_MAX)
             count = MD_START_MENU_MAX;
@@ -454,6 +476,26 @@ void md_set_start_submenu(md_compositor_t *c, int level, int open,
         md_damage_add(c, newr);
     else if (had_old)
         md_damage_add(c, oldr);
+    c->damage_serial++;
+}
+
+void md_set_start_submenu_icons(md_compositor_t *c, int level,
+                                 const char *const *icons, uint32_t count)
+{
+    uint32_t i;
+    md_rect_t r;
+    if (!c || level < 0 || (uint32_t)level >= MD_START_SUB_MAX)
+        return;
+    md_zero(c->start_submenu_icons[level],
+            (uint32_t)sizeof(c->start_submenu_icons[level]));
+    for (i = 0u; i < count && i < MD_START_MENU_MAX; i++) {
+        if (!icons || !icons[i] || !icons[i][0])
+            continue;
+        md_copy_str(c->start_submenu_icons[level][i],
+                    (uint32_t)sizeof(c->start_submenu_icons[level][i]), icons[i]);
+    }
+    if (c->start_submenu_open[level] && md_start_submenu_rect(c, level, &r))
+        md_damage_add(c, r);
     c->damage_serial++;
 }
 
@@ -2927,7 +2969,7 @@ static void md_draw_icon_clip(md_compositor_t *c, const char *name,
     int w = 0, h = 0, ix, iy;
     md_rect_t ir;
     uint32_t bw, bh;
-    if (!c || !c->fb || !c->icon_ops.resolve || !c->icon_ctx ||
+    if (!c || !c->fb || !c->icon_ops.resolve ||
         !name || !name[0] || size <= 0)
         return;
     if (c->draw_off_x || c->draw_off_y) {
@@ -3951,7 +3993,7 @@ static void md_draw_start_menu_direct(md_compositor_t *c, md_rect_t clip)
             by -= step;
         }
     }
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
     fpx = c->theme.taskbar_font_px ? c->theme.taskbar_font_px : 12u;
     pad = 6;
     item_x = r.x + 2 + stripe_w + 4;
@@ -3966,11 +4008,21 @@ static void md_draw_start_menu_direct(md_compositor_t *c, md_rect_t clip)
         row.h = item_h;
         if (hovered)
             md_fill_clip(c, row, c->theme.start_hover_bg, clip);
-        ty = row.y + ((int32_t)item_h - md_font_h_px(c, fpx)) / 2;
-        md_draw_text_clip_px(c, row.x + pad, ty, c->start_menu_items[i],
-                             hovered ? c->theme.start_hover_fg :
-                                       c->theme.start_fg,
-                             clip, (int32_t)row.w - pad - 4, fpx);
+        {
+            int32_t isz = item_h >= 32u ? 24 : 16;
+            int32_t text_x = row.x + pad;
+            if (c->start_menu_icons[i][0]) {
+                md_draw_icon_clip(c, c->start_menu_icons[i], row.x + 4,
+                                  row.y + ((int32_t)item_h - isz) / 2,
+                                  (uint32_t)isz, clip);
+                text_x = row.x + 4 + isz + 8;
+            }
+            ty = row.y + ((int32_t)item_h - md_font_h_px(c, fpx)) / 2;
+            md_draw_text_clip_px(c, text_x, ty, c->start_menu_items[i],
+                                 hovered ? c->theme.start_hover_fg :
+                                           c->theme.start_fg,
+                                 clip, row.x + (int32_t)row.w - text_x - 4, fpx);
+        }
     }
 }
 
@@ -3982,7 +4034,7 @@ static void md_draw_start_menu_tip(md_compositor_t *c, md_rect_t r,
         c->start_submenu_open[1] || c->start_menu_hover < 0 ||
         (uint32_t)c->start_menu_hover >= c->start_menu_count)
         return;
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
     fpx = c->theme.taskbar_font_px ? c->theme.taskbar_font_px : 12u;
     {
         const char *tip = c->start_menu_tips[c->start_menu_hover];
@@ -4035,6 +4087,7 @@ static uint64_t md_menu_stamp(const md_compositor_t *c, md_rect_t r)
     for (i = 0u; i < c->start_menu_count && i < MD_START_MENU_MAX; i++) {
         h = md_hash_str(h, c->start_menu_items[i]);
         h = md_hash_str(h, c->start_menu_tips[i]);
+        h = md_hash_str(h, c->start_menu_icons[i]);
     }
     return h;
 }
@@ -4111,7 +4164,7 @@ static void md_draw_start_submenu_direct(md_compositor_t *c, int level,
                                     2, in.h},
                      c->theme.button_shadow, clip);
     }
-    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 36u;
     fpx = c->theme.taskbar_font_px ? c->theme.taskbar_font_px : 12u;
     pad = 8;
     item_x = r.x + 6;
@@ -4126,12 +4179,22 @@ static void md_draw_start_submenu_direct(md_compositor_t *c, int level,
         row.h = item_h;
         if (hovered)
             md_fill_clip(c, row, c->theme.start_hover_bg, clip);
-        ty = row.y + ((int32_t)item_h - md_font_h_px(c, fpx)) / 2;
-        md_draw_text_clip_px(c, row.x + pad, ty,
-                             c->start_submenu_items[level][i],
-                             hovered ? c->theme.start_hover_fg :
-                                       c->theme.start_fg,
-                             clip, (int32_t)row.w - pad - 4, fpx);
+        {
+            int32_t isz = item_h >= 32u ? 24 : 16;
+            int32_t text_x = row.x + pad;
+            if (c->start_submenu_icons[level][i][0]) {
+                md_draw_icon_clip(c, c->start_submenu_icons[level][i], row.x + 4,
+                                  row.y + ((int32_t)item_h - isz) / 2,
+                                  (uint32_t)isz, clip);
+                text_x = row.x + 4 + isz + 8;
+            }
+            ty = row.y + ((int32_t)item_h - md_font_h_px(c, fpx)) / 2;
+            md_draw_text_clip_px(c, text_x, ty,
+                                 c->start_submenu_items[level][i],
+                                 hovered ? c->theme.start_hover_fg :
+                                           c->theme.start_fg,
+                                 clip, row.x + (int32_t)row.w - text_x - 4, fpx);
+        }
     }
 }
 

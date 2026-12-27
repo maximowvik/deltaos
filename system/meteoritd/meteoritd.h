@@ -396,6 +396,7 @@ typedef struct md_compositor {
     uint32_t start_menu_count;
     char start_menu_items[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
     char start_menu_tips[MD_START_MENU_MAX][MD_START_MENU_TIP_MAX];
+    char start_menu_icons[MD_START_MENU_MAX][64];
 #define MD_START_SUB_MAX 2u
     /* Каскадные подменю «Пуск»: [0] — Programs/Power, [1] — группа Programs.
      * Основное меню при открытии подменю остаётся на экране. */
@@ -404,6 +405,7 @@ typedef struct md_compositor {
     int start_submenu_hover[MD_START_SUB_MAX];
     uint32_t start_submenu_count[MD_START_SUB_MAX];
     char start_submenu_items[MD_START_SUB_MAX][MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
+    char start_submenu_icons[MD_START_SUB_MAX][MD_START_MENU_MAX][64];
 #define MD_POWER_DIALOG_HIT_NONE 0
 #define MD_POWER_DIALOG_HIT_SHUTDOWN 1
 #define MD_POWER_DIALOG_HIT_RESTART 2
@@ -462,6 +464,8 @@ void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
                              uint32_t count);
 void md_set_start_menu_tips(md_compositor_t *c, const char *const *tips,
                             uint32_t count);
+void md_set_start_menu_icons(md_compositor_t *c, const char *const *icons,
+                             uint32_t count);
 void md_set_start_menu_open(md_compositor_t *c, int open);
 int md_start_menu_open(const md_compositor_t *c);
 int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out);
@@ -470,6 +474,8 @@ int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
 void md_set_start_menu_hover(md_compositor_t *c, int hover);
 void md_set_start_submenu(md_compositor_t *c, int level, int open,
                           int parent, const char *const *items, uint32_t count);
+void md_set_start_submenu_icons(md_compositor_t *c, int level,
+                                 const char *const *icons, uint32_t count);
 void md_set_start_submenu_hover(md_compositor_t *c, int level, int hover);
 int md_start_submenu_rect(const md_compositor_t *c, int level, md_rect_t *out);
 int md_start_submenu_hit(const md_compositor_t *c, int level,

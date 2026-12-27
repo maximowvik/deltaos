@@ -146,11 +146,15 @@ static char g_start_labels[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
 static char g_start_tips[MD_START_MENU_MAX][MD_START_MENU_TIP_MAX];
 static const char *g_start_ptr[MD_START_MENU_MAX];
 static const char *g_start_tip_ptr[MD_START_MENU_MAX];
+static char g_start_icons[MD_START_MENU_MAX][64];
+static const char *g_start_icon_ptr[MD_START_MENU_MAX];
 static uint32_t g_start_count;
 #define WM_SUB_MAX 2u
 static char g_sub_paths[WM_SUB_MAX][MD_START_MENU_MAX][128];
 static char g_sub_labels[WM_SUB_MAX][MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
 static const char *g_sub_ptr[WM_SUB_MAX][MD_START_MENU_MAX];
+static char g_sub_icons[WM_SUB_MAX][MD_START_MENU_MAX][64];
+static const char *g_sub_icon_ptr[WM_SUB_MAX][MD_START_MENU_MAX];
 static uint32_t g_sub_count[WM_SUB_MAX];
 #define WM_LINK_MAX 24u
 #define WM_LINK_EXEC_MAX 112u
@@ -199,8 +203,8 @@ static char g_wm_cursor_files[MD_CURSOR_COUNT][32] = {
     "help.cur", "cross.cur", "size_we.cur", "size_ns.cur",
     "size_nwse.cur", "size_nesw.cur", "move.cur", "unavailable.cur"
 };
-static res_image_t g_wm_icon_cache[16];
-static char g_wm_icon_names[16][32];
+static res_image_t g_wm_icon_cache[32];
+static char g_wm_icon_names[32][32];
 static int g_wm_icon_count;
 
 /* Кэш ClearType-глифов с хеш-таблицей: заголовки/панель задач рисуются
@@ -585,7 +589,7 @@ static int wm_icon_resolve_cb(void *ctx, const char *name,
         } else wm_append(path, sizeof(path), exts[i]);
         memset(&img, 0, sizeof(img));
         if (!res_load_image(path, &img) || !img.pixels) continue;
-        if (g_wm_icon_count >= 16) { res_free_image(&img); return 0; }
+        if (g_wm_icon_count >= 32) { res_free_image(&img); return 0; }
         g_wm_icon_cache[g_wm_icon_count] = img;
         wm_copy(g_wm_icon_names[g_wm_icon_count], 32, name);
         *pixels = img.pixels; *w = img.width; *h = img.height;
@@ -2956,7 +2960,7 @@ static void wm_link_parse_file(const char *path, const char *label)
 }
 
 static void wm_start_add(uint32_t *count, const char *label, const char *path,
-                         const char *tips)
+                         const char *tips, const char *icon)
 {
     uint32_t idx;
     if (!count || *count >= MD_START_MENU_MAX) return;
@@ -2967,15 +2971,20 @@ static void wm_start_add(uint32_t *count, const char *label, const char *path,
         wm_copy(g_start_tips[idx], sizeof(g_start_tips[idx]), tips);
     else
         g_start_tips[idx][0] = '\0';
+    if (icon && icon[0])
+        wm_copy(g_start_icons[idx], sizeof(g_start_icons[idx]), icon);
+    else
+        g_start_icons[idx][0] = '\0';
     g_start_ptr[idx] = g_start_labels[idx];
     g_start_tip_ptr[idx] = g_start_tips[idx];
+    g_start_icon_ptr[idx] = g_start_icons[idx];
     (*count)++;
 }
 
 static void md_wm_launch_path(const char *line);
 
 static void wm_sub_add(int level, uint32_t *count, const char *label,
-                       const char *path)
+                       const char *path, const char *icon)
 {
     uint32_t idx;
     if (!count || level < 0 || (uint32_t)level >= WM_SUB_MAX ||
@@ -2986,7 +2995,12 @@ static void wm_sub_add(int level, uint32_t *count, const char *label,
             label ? label : "");
     wm_copy(g_sub_paths[level][idx], sizeof(g_sub_paths[level][idx]),
             path ? path : "");
+    if (icon && icon[0])
+        wm_copy(g_sub_icons[level][idx], sizeof(g_sub_icons[level][idx]), icon);
+    else
+        g_sub_icons[level][idx][0] = '\0';
     g_sub_ptr[level][idx] = g_sub_labels[level][idx];
+    g_sub_icon_ptr[level][idx] = g_sub_icons[level][idx];
     (*count)++;
 }
 
@@ -3001,11 +3015,14 @@ static void wm_start_close_submenus(void)
 static void wm_start_build_main(void)
 {
     uint32_t count = 0u;
-    wm_start_add(&count, "Programs >", "@programs", "Программы");
-    wm_start_add(&count, "Power >", "@power", "Завершение работы");
+    wm_start_add(&count, "Programs >", "@programs", "Программы",
+                 "/system/resources/icons/apps.ico");
+    wm_start_add(&count, "Power >", "@power", "Завершение работы",
+                 "/system/resources/icons/settings.ico");
     g_start_count = count;
     md_set_start_menu_items(&g_comp, g_start_ptr, count);
     md_set_start_menu_tips(&g_comp, g_start_tip_ptr, count);
+    md_set_start_menu_icons(&g_comp, g_start_icon_ptr, count);
     wm_start_close_submenus();
 }
 
@@ -3014,7 +3031,7 @@ static void wm_start_show_programs(int parent)
     uint32_t count = 0u, i;
     for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
         if (!g_links[i].group[0])
-            wm_sub_add(0, &count, g_links[i].label, g_links[i].exec);
+            wm_sub_add(0, &count, g_links[i].label, g_links[i].exec, g_links[i].icon);
     }
     for (i = 0u; i < g_group_count && count < MD_START_MENU_MAX; i++) {
         char glab[MD_START_MENU_ITEM_MAX];
@@ -3023,12 +3040,14 @@ static void wm_start_show_programs(int parent)
         wm_append(glab, sizeof(glab), " >");
         wm_copy(gpath, sizeof(gpath), "@group:");
         wm_append(gpath, sizeof(gpath), g_groups[i]);
-        wm_sub_add(0, &count, glab, gpath);
+        wm_sub_add(0, &count, glab, gpath, "/system/resources/icons/folder.ico");
     }
     g_sub_count[0] = count;
     g_sub_count[1] = 0u;
     md_set_start_submenu(&g_comp, 0, 1, parent, g_sub_ptr[0], count);
+    md_set_start_submenu_icons(&g_comp, 0, g_sub_icon_ptr[0], count);
     md_set_start_submenu(&g_comp, 1, 0, 0, 0, 0);
+    md_set_start_submenu_icons(&g_comp, 1, g_sub_icon_ptr[1], 0);
 }
 
 static void wm_start_show_group(int parent, int gi)
@@ -3038,21 +3057,24 @@ static void wm_start_show_group(int parent, int gi)
         return;
     for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
         if (wm_key_eq(g_links[i].group, g_groups[gi]))
-            wm_sub_add(1, &count, g_links[i].label, g_links[i].exec);
+            wm_sub_add(1, &count, g_links[i].label, g_links[i].exec, g_links[i].icon);
     }
     g_sub_count[1] = count;
     md_set_start_submenu(&g_comp, 1, 1, parent, g_sub_ptr[1], count);
+    md_set_start_submenu_icons(&g_comp, 1, g_sub_icon_ptr[1], count);
 }
 
 static void wm_start_show_power(int parent)
 {
     uint32_t count = 0u;
-    wm_sub_add(0, &count, "Shut down", "@poweroff");
-    wm_sub_add(0, &count, "Reboot", "@reboot");
+    wm_sub_add(0, &count, "Shut down", "@poweroff", "/system/resources/icons/poweroff.ico");
+    wm_sub_add(0, &count, "Reboot", "@reboot", "/system/resources/icons/reboot.ico");
     g_sub_count[0] = count;
     g_sub_count[1] = 0u;
     md_set_start_submenu(&g_comp, 0, 1, parent, g_sub_ptr[0], count);
+    md_set_start_submenu_icons(&g_comp, 0, g_sub_icon_ptr[0], count);
     md_set_start_submenu(&g_comp, 1, 0, 0, 0, 0);
+    md_set_start_submenu_icons(&g_comp, 1, g_sub_icon_ptr[1], 0);
 }
 
 static void wm_start_hover_main(int row)
@@ -3142,7 +3164,7 @@ static void md_wm_load_programs(void)
     }
     if (g_link_count == 0u) {
         /* Fallback, если .link-файлов ещё нет. */
-        wm_link_add("DeltaTerminal", "/system/bin/cmd.elf", "", "", "Терминал DeltaOS");
+        wm_link_add("DeltaTerminal", "/system/bin/cmd.elf", "", "/system/resources/icons/terminal.ico", "Терминал DeltaOS");
         n = delta_read_dir("/programs", ents, 64);
         if (n < 0) n = 0;
         for (i = 0; i < n && g_link_count < WM_LINK_MAX; i++) {
