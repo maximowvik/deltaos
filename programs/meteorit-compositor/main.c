@@ -1,4 +1,5 @@
-/* programs/meteoritd/main.c — системный композитор meteoritd (этап 3).
+/* programs/meteorit-compositor/main.c — системный композитор Meteorit
+ * (meteorit-compositor; совместимый алиас процесса meteoritd.elf).
  *
  * Режимы запуска (аргументы в строке delta_prog_args):
  *   (пусто)     — сервис deltaInit: постоянный владелец DRM-lease и
@@ -850,6 +851,7 @@ static void md_write_pid_file(void)
     unsigned pos = 0;
     md_put_uint(line, &pos, sizeof(line), (unsigned)delta_getpid());
     md_put_str(line, &pos, sizeof(line), "\n");
+    (void)fs_file_write("/system/services/meteorit-compositor/pid", line, pos);
     (void)fs_file_write("/system/services/meteoritd/pid", line, pos);
 }
 
@@ -2037,9 +2039,10 @@ static int md_run_scene(int with_drm, int verbose)
                 char line[64];
                 unsigned pos = 0;
                 md_put_uint(line, &pos, sizeof(line), (unsigned)(-scene));
-                md_put_str(line, &pos, sizeof(line), "\n");
-                md_log(line);
-            }
+    md_put_str(line, &pos, sizeof(line), "\n");
+    md_log(line);
+    md_log("METEORIT-COMPOSITOR READY\n");
+}
             if (with_drm)
                 md_drm_close();
             return scene;
@@ -3275,6 +3278,7 @@ static int wm_path_is_gui_or_tui(const char *path)
            wm_ends_with(path, "compositor.elf") ||
            wm_ends_with(path, "notepad.elf") ||
            wm_ends_with(path, "meteorit-wm.elf") ||
+           wm_ends_with(path, "meteorit-compositor.elf") ||
            wm_ends_with(path, "meteoritd.elf");
 }
 
@@ -3436,6 +3440,67 @@ static void md_wm_send_event(uint32_t sid, uint32_t type, uint32_t code,
         g_comp.dropped_events++;
 }
 
+/* --- Протокол композитор -> meteorit-wm (Wayland-разделение ролей) ---- */
+static void md_wm_send_input(uint32_t kind, uint32_t a, uint32_t b,
+                             uint32_t c, uint32_t d, uint32_t e)
+{
+    md_ipc_msg_t msg;
+    if (g_wm_client_pid <= 0)
+        return;
+    md_zero(&msg, (uint32_t)sizeof(msg));
+    msg.magic = MD_IPC_MAGIC;
+    msg.kind = MD_IPC_KIND_EVENT;
+    msg.generation = md_generation(&g_comp);
+    msg.op = MD_EVENT_WM_INPUT;
+    msg.pid = delta_getpid();
+    msg.v[0] = kind;
+    msg.v[1] = a;
+    msg.v[2] = b;
+    msg.v[3] = c;
+    msg.v[4] = d;
+    msg.v[5] = e;
+    if (md_ipc_send_msg(g_wm_client_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
+        g_comp.dropped_events++;
+}
+
+static void md_wm_send_window(uint32_t subtype, uint32_t sid, uint32_t owner)
+{
+    md_ipc_msg_t msg;
+    if (g_wm_client_pid <= 0)
+        return;
+    md_zero(&msg, (uint32_t)sizeof(msg));
+    msg.magic = MD_IPC_MAGIC;
+    msg.kind = MD_IPC_KIND_EVENT;
+    msg.generation = md_generation(&g_comp);
+    msg.op = MD_EVENT_WM_WINDOW;
+    msg.pid = delta_getpid();
+    msg.v[0] = subtype;
+    msg.v[1] = sid;
+    msg.v[2] = owner;
+    if (md_ipc_send_msg(g_wm_client_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
+        g_comp.dropped_events++;
+}
+
+static void md_wm_send_output(void)
+{
+    md_ipc_msg_t msg;
+    if (g_wm_client_pid <= 0)
+        return;
+    md_zero(&msg, (uint32_t)sizeof(msg));
+    msg.magic = MD_IPC_MAGIC;
+    msg.kind = MD_IPC_KIND_EVENT;
+    msg.generation = md_generation(&g_comp);
+    msg.op = MD_EVENT_WM_OUTPUT;
+    msg.pid = delta_getpid();
+    msg.v[1] = g_comp.width;
+    msg.v[2] = g_comp.height;
+    msg.v[3] = g_comp.theme.taskbar_h;
+    msg.v[4] = g_comp.theme.border_w;
+    msg.v[5] = g_comp.theme.titlebar_h;
+    if (md_ipc_send_msg(g_wm_client_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
+        g_comp.dropped_events++;
+}
+
 /* После смены разрешения возвращаем окна в видимую область нового экрана:
  * maximized/fullscreen растягиваем на новый рабочий стол, обычные окна
  * сдвигаем и при необходимости уменьшаем, чтобы они не оказались за
@@ -3452,6 +3517,10 @@ static void md_wm_relayout_after_mode(uint32_t old_w, uint32_t old_h)
 
     (void)old_w;
     (void)old_h;
+    if (g_wm_client_pid > 0) {
+        md_wm_send_output();
+        return;
+    }
     if (g_comp.shell_ui && g_comp.theme.taskbar_h &&
         work_h > (int32_t)g_comp.theme.taskbar_h)
         work_h -= (int32_t)g_comp.theme.taskbar_h;
@@ -3551,6 +3620,8 @@ static void md_handle_client_exit(int32_t pid)
         int wait_status = 0;
         (void)delta_wait(pid, &wait_status);
     }
+    for (i = 0; i < count; i++)
+        md_wm_send_window(2u, lost[i], (uint32_t)pid);
     for (i = 0; i < count; i++) {
         uint32_t c;
         for (c = 0; c < g_client_count; c++)
@@ -3682,13 +3753,19 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         out[0] = id;
         out[1] = md_generation(&g_comp);
         out[2] = id; /* channel/mem id для stage 2 контракта */
+        if (st == MD_OK && id)
+            md_wm_send_window(1u, id, (uint32_t)req->pid);
         break;
     }
     case MD_OP_DESTROY_SURFACE: {
         md_surface_t *ds = md_surface_get(&g_comp, req->v[0]);
+        uint32_t did = req->v[0];
+        uint32_t downer = ds ? (uint32_t)ds->owner_pid : 0u;
         if (ds)
             md_detach_surface_buffers(ds);
-        st = md_surface_destroy(&g_comp, req->v[0]);
+        st = md_surface_destroy(&g_comp, did);
+        if (st == MD_OK)
+            md_wm_send_window(2u, did, downer);
         break;
     }
     case MD_OP_ATTACH_MEM: {
@@ -3989,6 +4066,153 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         st = md_surface_set_flags(&g_comp, req->v[0], flags);
         break;
     }
+    case MD_OP_WM_MINIMIZE:
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        st = md_surface_minimize(&g_comp, req->v[0], req->v[1] ? 1 : 0);
+        break;
+    case MD_OP_WM_MAXIMIZE: {
+        md_surface_t *ms;
+        uint32_t mode = req->v[1];
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        ms = md_surface_get(&g_comp, req->v[0]);
+        if (!ms) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        if (mode == 2u || (ms->maximized && mode == 0u) ||
+            (!ms->maximized && mode == 1u)) {
+            st = md_surface_toggle_maximize(&g_comp, req->v[0]);
+            if (st == MD_OK) {
+                md_surface_t *ms2 = md_surface_get(&g_comp, req->v[0]);
+                if (ms2)
+                    md_wm_send_event(req->v[0], MD_EVENT_CONFIGURE,
+                                     (uint32_t)ms2->x, ms2->y,
+                                     (int32_t)ms2->width, (int32_t)ms2->height);
+            }
+        } else {
+            st = MD_OK;
+        }
+        break;
+    }
+    case MD_OP_WM_CLOSE: {
+        md_surface_t *ms;
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        ms = md_surface_get(&g_comp, req->v[0]);
+        if (!ms) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        md_wm_send_event(req->v[0], MD_EVENT_CLOSE, 0u, 0, 0, 0);
+        st = MD_OK;
+        break;
+    }
+    case MD_OP_WM_CONFIGURE: {
+        md_surface_t *ms;
+        int32_t nx = (int32_t)req->v[1], ny = (int32_t)req->v[2];
+        uint32_t nw = req->v[3], nh = req->v[4];
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        ms = md_surface_get(&g_comp, req->v[0]);
+        if (!ms) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        if (nx != ms->x || ny != ms->y)
+            st = md_surface_move(&g_comp, req->v[0], nx, ny);
+        if (st == MD_OK && (nw != ms->width || nh != ms->height))
+            st = md_surface_resize_keep_buffers(&g_comp, req->v[0], nw, nh);
+        if (st == MD_OK) {
+            ms = md_surface_get(&g_comp, req->v[0]);
+            if (ms)
+                md_wm_send_event(req->v[0], MD_EVENT_CONFIGURE,
+                                 (uint32_t)ms->x, ms->y,
+                                 (int32_t)ms->width, (int32_t)ms->height);
+        }
+        break;
+    }
+    case MD_OP_WM_LOWER:
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        st = md_surface_lower_to_bottom(&g_comp, req->v[0]);
+        break;
+    case MD_OP_WM_BEGIN_MOVE: {
+        md_surface_t *ms;
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        ms = md_surface_get(&g_comp, req->v[0]);
+        if (!ms) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        if (!(g_comp.buttons & 1u)) {
+            st = MD_OK;
+            break;
+        }
+        g_drag_id = req->v[0];
+        g_drag_dx = g_comp.pointer_x - ms->x;
+        g_drag_dy = g_comp.pointer_y - ms->y;
+        md_set_move_preview(&g_comp, 1, ms->x, ms->y, ms->width, ms->height);
+        st = MD_OK;
+        break;
+    }
+    case MD_OP_WM_BEGIN_RESIZE: {
+        md_surface_t *ms;
+        if (g_wm_client_pid != sender_pid) {
+            st = MD_ERR_DENIED;
+            break;
+        }
+        ms = md_surface_get(&g_comp, req->v[0]);
+        if (!ms) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        if (!(g_comp.buttons & 1u)) {
+            st = MD_OK;
+            break;
+        }
+        g_resize_id = req->v[0];
+        g_resize_edge = (int)req->v[1];
+        g_resize_mx = g_comp.pointer_x;
+        g_resize_my = g_comp.pointer_y;
+        g_resize_x = ms->x;
+        g_resize_y = ms->y;
+        g_resize_w = ms->width;
+        g_resize_h = ms->height;
+        md_set_move_preview(&g_comp, 1, ms->x, ms->y, ms->width, ms->height);
+        st = MD_OK;
+        break;
+    }
+    case MD_OP_WM_CANCEL_GRAB:
+        g_drag_id = 0u;
+        g_resize_id = 0u;
+        if (g_comp.preview_active)
+            md_set_move_preview(&g_comp, 0, 0, 0, 0u, 0u);
+        st = MD_OK;
+        break;
+    case MD_OP_WM_METRICS:
+        out[0] = g_comp.width;
+        out[1] = g_comp.height;
+        out[2] = g_comp.theme.taskbar_h;
+        out[3] = g_comp.theme.border_w;
+        out[4] = g_comp.theme.titlebar_h;
+        out[5] = g_comp.theme.title_gap;
+        st = MD_OK;
+        break;
     case MD_OP_SET_TITLE: {
         char title[21];
         uint32_t k;
@@ -4206,6 +4430,20 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
     int part = 0;
     md_zero(&out, (uint32_t)sizeof(out));
     md_zero(&out2, (uint32_t)sizeof(out2));
+    if (g_wm_client_pid > 0) {
+        uint32_t hsid = 0u;
+        int hpart = MD_HIT_NONE, tkind = 0;
+        if (!md_window_hit(&g_comp, x, y, &hsid, &hpart)) {
+            if (md_taskbar_hit(&g_comp, x, y, &hsid, &tkind))
+                hpart = 0x100 + tkind;
+            else {
+                hsid = 0u;
+                hpart = MD_HIT_NONE;
+            }
+        }
+        md_wm_send_input(0u, (uint32_t)x, (uint32_t)y,
+                         g_comp.buttons, hsid, (uint32_t)hpart);
+    }
     if (is_abs) {
         if (md_pointer_move_abs(&g_comp, x, y, g_comp.buttons, &out) != MD_OK)
             return;
@@ -4349,6 +4587,23 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
     (void)md_button_damage_at(&g_comp, g_comp.pointer_x, g_comp.pointer_y);
     if (!pressed) {
         uint32_t moved = g_drag_id ? g_drag_id : g_resize_id;
+        if (g_wm_client_pid > 0) {
+            uint32_t rsid = 0u;
+            int rpart = MD_HIT_NONE, rtk = 0;
+            if (!md_window_hit(&g_comp, g_comp.pointer_x,
+                               g_comp.pointer_y, &rsid, &rpart)) {
+                if (md_taskbar_hit(&g_comp, g_comp.pointer_x,
+                                   g_comp.pointer_y, &rsid, &rtk))
+                    rpart = 0x100 + rtk;
+                else {
+                    rsid = 0u;
+                    rpart = MD_HIT_NONE;
+                }
+            }
+            md_wm_send_input(2u, btn, (uint32_t)g_comp.pointer_x,
+                             (uint32_t)g_comp.pointer_y,
+                             rsid, (uint32_t)rpart);
+        }
         int32_t px = g_comp.preview_x, py = g_comp.preview_y;
         uint32_t pw = g_comp.preview_w, ph = g_comp.preview_h;
         int had_preview = g_comp.preview_active;
@@ -4460,6 +4715,26 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                 md_set_start_menu_open(&g_comp, 0);
             }
             g_comp.buttons |= bit;
+            return;
+        }
+        if (g_wm_client_pid > 0 && btn == 1u) {
+            uint32_t hsid = 0u;
+            int hpart = MD_HIT_NONE, hkind = 0, hit;
+            hit = md_window_hit(&g_comp, g_comp.pointer_x,
+                                g_comp.pointer_y, &hsid, &hpart);
+            if (!hit && md_taskbar_hit(&g_comp, g_comp.pointer_x,
+                                       g_comp.pointer_y, &hsid, &hkind))
+                hpart = 0x100 + hkind;
+            md_wm_send_input(1u, btn, (uint32_t)g_comp.pointer_x,
+                             (uint32_t)g_comp.pointer_y,
+                             hsid, (uint32_t)hpart);
+            if (hit && hpart == MD_HIT_CONTENT) {
+                md_pointer_button(&g_comp, btn, 1, &out);
+                if (out.target_surface_id)
+                    md_dispatch_input_client(&out);
+            } else {
+                g_comp.buttons |= bit;
+            }
             return;
         }
         if (md_taskbar_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
@@ -4658,14 +4933,18 @@ static void md_poll_input(void)
                         if (down) g_input_mods ^= MD_MOD_CAPS;
                         continue;
                     }
-                    if (down && (g_input_mods & MD_MOD_ALT) && code == 15u) {
-                        md_cycle_focus(!(g_input_mods & MD_MOD_SHIFT));
-                        continue;
-                    }
-                    if (down && (g_input_mods & MD_MOD_ALT) && code == 62u) {
-                        uint32_t f = md_focused(&g_comp);
-                        if (f)
-                            md_wm_send_event(f, MD_EVENT_CLOSE, 0, 0, 0, 0);
+                    if (down && (g_input_mods & MD_MOD_ALT) &&
+                        (code == 15u || code == 62u)) {
+                        if (g_wm_client_pid > 0) {
+                            md_wm_send_input(3u, code, g_input_mods,
+                                             0u, 0u, 0u);
+                        } else if (code == 15u) {
+                            md_cycle_focus(!(g_input_mods & MD_MOD_SHIFT));
+                        } else {
+                            uint32_t f = md_focused(&g_comp);
+                            if (f)
+                                md_wm_send_event(f, MD_EVENT_CLOSE, 0, 0, 0, 0);
+                        }
                         continue;
                     }
                     if (code < 256u) {

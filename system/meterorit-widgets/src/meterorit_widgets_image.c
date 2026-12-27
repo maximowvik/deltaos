@@ -15,9 +15,6 @@ mw_bitmap_t *mw_image_ensure(mw_widget_t *w)
 {
     res_image_t img;
     mw_bitmap_t *bm;
-    uint32_t *px;
-    unsigned n;
-    unsigned i;
 
     if (!w) return 0;
     if (w->image_data) return (mw_bitmap_t *)w->image_data;
@@ -32,24 +29,26 @@ mw_bitmap_t *mw_image_ensure(mw_widget_t *w)
         w->image_state = -1;
         return 0;
     }
-    n = (unsigned)img.width * (unsigned)img.height;
+    /* Пиксели декодера уже выделены через delta_alloc — забираем владение
+     * без второй копии, чтобы не тратить лишний блок кучи процесса. */
+    if (img.is_animated || img.anim_pixels) {
+        res_free_image(&img);
+        w->image_state = -1;
+        return 0;
+    }
     bm = (mw_bitmap_t *)delta_alloc((unsigned)sizeof(mw_bitmap_t));
-    px = (uint32_t *)delta_alloc(n * 4u);
-    if (!bm || !px) {
-        if (bm) delta_free(bm);
-        if (px) delta_free(px);
+    if (!bm) {
         res_free_image(&img);
         w->image_state = -1;
         return 0;
     }
     bm->w = img.width;
     bm->h = img.height;
-    bm->pixels = px;
-    for (i = 0; i < n; i++)
-        px[i] = img.pixels[i];
+    bm->pixels = img.pixels;
+    img.pixels = 0;
+    res_free_image(&img);
     w->image_w = bm->w;
     w->image_h = bm->h;
-    res_free_image(&img);
     w->image_data = bm;
     w->image_state = 1;
     return bm;

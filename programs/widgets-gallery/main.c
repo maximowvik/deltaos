@@ -666,7 +666,7 @@ static void gallery_create(void)
     w = mk(3, MW_IMAGE, ID_IMG_JPG, 0, 0, 10, 10);
     if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/demo.jpg"); }
     w = mk(3, MW_IMAGE, ID_IMG_SVG, 0, 0, 10, 10);
-    if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/my_computer.svg"); }
+    if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/apps.svg"); }
     w = mk(3, MW_IMAGE, ID_IMG_ICO, 0, 0, 10, 10);
     if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/demo.ico"); }
 

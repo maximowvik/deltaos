@@ -3487,11 +3487,18 @@ void glCopyPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum type)
 #define DGL_ATLAS_H (DGL_ATLAS_ROWS * DGL_FONT_CH)
 
 #define DGL_TTF_CACHE_MAX 128
+/* Один общий буфер под маски глифов: 128 слотов по 48x48. Иначе каждый
+ * glyф занимал отдельный блок SYS_MEM_ALLOC и быстро исчерпывал лимит
+ * блоков пользовательской кучи (из-за чего пропадали буквы и картинки). */
+#define DGL_TTF_GLYPH_W 48
+#define DGL_TTF_GLYPH_H 48
+#define DGL_TTF_GLYPH_BYTES (DGL_TTF_GLYPH_W * DGL_TTF_GLYPH_H)
 
 typedef struct dgl_ttf_glyph {
     uint32_t cp;
     int w, h, adv, bx, by;
     unsigned char *alpha;
+    int pooled;
 } dgl_ttf_glyph_t;
 
 struct DGLFont {
@@ -3511,6 +3518,7 @@ struct DGLFont {
     int ttf_ascent;
     int ttf_descent;
     int ttf_cache_slot;
+    unsigned char *ttf_pool;
     dgl_ttf_glyph_t ttf_cache[DGL_TTF_CACHE_MAX];
 };
 
@@ -3612,19 +3620,33 @@ static dgl_ttf_glyph_t *dgl_ttf_glyph(DGLFont *font, uint32_t cp)
     if (!res_font_glyph(font->ttf, cp, font->ttf_px,
                         g_dgl_ttf_tmp, &w, &h, &adv, &bx, &by))
         return NULL;
-    e = &font->ttf_cache[font->ttf_cache_slot % DGL_TTF_CACHE_MAX];
-    font->ttf_cache_slot = (font->ttf_cache_slot + 1) % DGL_TTF_CACHE_MAX;
-    if (e->alpha) {
-        delta_free(e->alpha);
+    {
+        int slot = font->ttf_cache_slot % DGL_TTF_CACHE_MAX;
+        font->ttf_cache_slot = (slot + 1) % DGL_TTF_CACHE_MAX;
+        e = &font->ttf_cache[slot];
+        if (e->alpha && !e->pooled) delta_free(e->alpha);
         e->alpha = NULL;
-    }
-    e->cp = cp;
-    e->w = w; e->h = h; e->adv = adv; e->bx = bx; e->by = by;
-    if (w > 0 && h > 0 && w <= 128 && h <= 128) {
-        unsigned n = (unsigned)w * (unsigned)h;
-        e->alpha = (unsigned char *)delta_alloc(n);
-        if (!e->alpha) return NULL;
-        memcpy(e->alpha, g_dgl_ttf_tmp, n);
+        e->pooled = 0;
+        e->cp = cp;
+        e->w = w; e->h = h; e->adv = adv; e->bx = bx; e->by = by;
+        if (w > 0 && h > 0 && w <= 128 && h <= 128) {
+            unsigned n = (unsigned)w * (unsigned)h;
+            if (w <= DGL_TTF_GLYPH_W && h <= DGL_TTF_GLYPH_H) {
+                if (!font->ttf_pool)
+                    font->ttf_pool = (unsigned char *)delta_alloc(
+                        (unsigned)(DGL_TTF_CACHE_MAX * DGL_TTF_GLYPH_BYTES));
+                if (font->ttf_pool) {
+                    e->alpha = font->ttf_pool +
+                               (unsigned)slot * DGL_TTF_GLYPH_BYTES;
+                    e->pooled = 1;
+                }
+            }
+            if (!e->alpha) {
+                e->alpha = (unsigned char *)delta_alloc(n);
+                if (!e->alpha) return NULL;
+            }
+            memcpy(e->alpha, g_dgl_ttf_tmp, n);
+        }
     }
     return e;
 }
@@ -3646,11 +3668,15 @@ DGLFont *dglFontLoadTrueType(DGLFont *font, const char *path, int pixel_size)
     if (!f) return font;
     if (font->ttf) res_font_free(font->ttf);
     for (i = 0; i < DGL_TTF_CACHE_MAX; i++) {
-        if (font->ttf_cache[i].alpha) {
+        if (font->ttf_cache[i].alpha && !font->ttf_cache[i].pooled)
             delta_free(font->ttf_cache[i].alpha);
-            font->ttf_cache[i].alpha = NULL;
-        }
+        font->ttf_cache[i].alpha = NULL;
+        font->ttf_cache[i].pooled = 0;
         font->ttf_cache[i].cp = 0;
+    }
+    if (font->ttf_pool) {
+        delta_free(font->ttf_pool);
+        font->ttf_pool = NULL;
     }
     font->ttf = f;
     font->ttf_px = (pixel_size >= 6 && pixel_size <= 64) ? pixel_size : 16;
@@ -3756,9 +3782,10 @@ void dglFontFree(DGLFont *font)
     if (font->alpha) delta_free(font->alpha);
     if (font->ttf) res_font_free(font->ttf);
     for (i = 0; i < DGL_TTF_CACHE_MAX; i++) {
-        if (font->ttf_cache[i].alpha)
+        if (font->ttf_cache[i].alpha && !font->ttf_cache[i].pooled)
             delta_free(font->ttf_cache[i].alpha);
     }
+    if (font->ttf_pool) delta_free(font->ttf_pool);
     if (g_dgl_font == font) g_dgl_font = NULL;
     delta_free(font);
 }

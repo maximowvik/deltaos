@@ -48,11 +48,12 @@ static void draw_text(DGLContext *ctx, DGLFont *font, int x, int y,
         if (!cp) break;
         cells[n].ch = cp;
         cells[n].fg = fg;
-        cells[n].bg = bg;
+        cells[n].bg = 0u;
         cells[n].fg_idx = 0;
         cells[n].bg_idx = 0;
         n++;
     }
+    (void)bg;
     if (n > 0) {
         dglMakeCurrent(ctx);
         dglDrawCellsGL(font, x, y, n, 1, cells);

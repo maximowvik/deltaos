@@ -84,6 +84,8 @@ static int lease_process_allowed(int pid)
     if (!p)
         return 0;
     return lease_streq(p->name, "meteorit-wm.elf") ||
+           lease_streq(p->name, "meteorit-compositor.elf") ||
+           lease_streq(p->name, "meteorit-compositor") ||
            lease_streq(p->name, "meteoritd.elf") ||
            lease_streq(p->name, "meteoritd");
 }

@@ -985,9 +985,13 @@ cmdline). Подробности и результаты тестов — в
 
 ## WM, видео-ускорение, шрифты и пример desktop
 
-- WM/compositor вынесен в отдельный бинарник `/system/bin/meteorit-wm.elf`
-  (`programs/meteorit-wm/`); сервис `/etc/services/meteoritd.link` запускает
-  его, `meteoritd`/`meteoritd.elf` сохранены как совместимый пакет.
+- Композитор вынесен в `/system/services/meteorit-compositor/meteorit-compositor.elf`
+  (`programs/meteorit-compositor/`), совместимый алиас — `meteoritd.elf` в
+  `/system/services/meteoritd/`; сервис `/etc/services/meteoritd.link`
+  запускает `meteorit-compositor.elf`.
+- Оконный менеджер `meteorit-wm` — отдельный бинарник `/system/bin/meteorit-wm.elf`
+  (`programs/meteorit-wm/`): получает события композитора и управляет фокусом,
+  стеком, move/resize/maximize/minimize/close и taskbar через `MD_OP_WM_*`.
 - 2D-видео-ускорение Meteorit: заголовок `system/meteorit/include/meteorit/accel.h`
   (SSE2 128-bit fill/copy строк 32bpp) используется в DGL (`dgl2dFillRect`,
   `dgl2dBlit`) и композиторе (`md_fill_clip`); GPU-драйверы объявляют

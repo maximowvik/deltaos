@@ -18,7 +18,7 @@
 #define PROC_NAME_MAX   64
 #define PROC_PID_INIT   1
 #define PROC_MMAP_MAX   16
-#define PROC_USER_HEAP_MAX 16
+#define PROC_USER_HEAP_MAX 64
 #define PROC_EXT_MAP_MAX 32
 #define PROC_DMA_MAX    16
 

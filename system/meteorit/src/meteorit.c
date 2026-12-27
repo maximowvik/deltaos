@@ -174,12 +174,12 @@ static int mt_from_mcl(int st)
     return METEORIT_ERR_SERVER;
 }
 
-static int mt_read_pid_file(void)
+static int mt_read_pid_path(const char *path)
 {
     char buf[32];
     unsigned len = 0, i;
     int pid = 0;
-    if (!fs_file_read("/system/services/meteoritd/pid", buf, sizeof(buf) - 1u, &len))
+    if (!path || !fs_file_read(path, buf, sizeof(buf) - 1u, &len))
         return 0;
     buf[len] = '\0';
     for (i = 0; i < len; i++) {
@@ -191,9 +191,20 @@ static int mt_read_pid_file(void)
     return pid;
 }
 
+static int mt_read_pid_file(void)
+{
+    int pid = mt_read_pid_path("/system/services/meteorit-compositor/pid");
+    if (pid > 0)
+        return pid;
+    return mt_read_pid_path("/system/services/meteoritd/pid");
+}
+
 static int mt_find_pid_once(void)
 {
-    int pid = delta_find_process("meteoritd.elf");
+    int pid = delta_find_process("meteorit-compositor.elf");
+    if (pid > 0)
+        return pid;
+    pid = delta_find_process("meteoritd.elf");
     if (pid > 0)
         return pid;
     pid = delta_find_process("meteorit-wm.elf");

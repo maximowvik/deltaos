@@ -1145,7 +1145,8 @@ int delta_main(unsigned drive)
         (void)delta_set_process_name(g_title);
     g_gfx = 0;
     if (delta_find_process("meteorit-wm.elf") > 0 ||
-        delta_find_process("meteoritd.elf") > 0) {
+        (delta_find_process("meteorit-compositor.elf") > 0 ||
+         delta_find_process("meteoritd.elf") > 0)) {
         unsigned ww = cfg.width, hh = cfg.height;
         if (ww < 320u) ww = 320u;
         if (hh < 200u) hh = 200u;

@@ -1,3 +1,4 @@
-# meteorit-wm — клиент политики окон Meteorit (IPC к meteoritd).
+# meteorit-wm — отдельный оконный менеджер (Wayland-роль WM): политика окон
+# по MD_IPC к meteorit-compositor (фокус, стек, move/resize, состояние окон).
 level=graphics
 exec=/system/bin/meteorit-wm.elf

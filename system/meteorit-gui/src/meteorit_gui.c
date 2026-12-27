@@ -197,8 +197,9 @@ int mg_draw_text(mg_canvas_t *cv, int x, int y, const char *text,
                 w = n * (dglFontCellW(cv->font) > 0 ? dglFontCellW(cv->font) : 12);
             if (h <= 0)
                 h = dglFontCellH(cv->font) > 0 ? dglFontCellH(cv->font) : 24;
-            if (bg != 0u)
-                mg_fill_rect(cv, x, y, w, h, bg);
+            /* Только глифы: фон под буквами не заливается и остаётся
+             * полностью прозрачным (виден ранее нарисованный фон). */
+            (void)bg;
             dglMakeCurrent(cv->ctx);
             dglDrawStringGL(cv->font, x, y, sub, fg);
         }
@@ -210,7 +211,7 @@ int mg_draw_text(mg_canvas_t *cv, int x, int y, const char *text,
             break;
         cells[n].ch = cp;
         cells[n].fg = fg;
-        cells[n].bg = bg;
+        cells[n].bg = 0u;
         cells[n].fg_idx = 0u;
         cells[n].bg_idx = 0u;
         n++;

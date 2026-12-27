@@ -62,6 +62,22 @@
 #define MD_OP_WM_MOVE        34u /* (surface_id, x, y) -> 0 */
 #define MD_OP_WM_RAISE       35u /* (surface_id) -> 0 */
 #define MD_OP_WM_DECOR       36u /* (surface_id, enabled) -> 0 */
+/* Разделение Wayland-ролей: композитор владеет поверхностью/буфером/
+ * композитингом (содержимое окна), meteorit-wm — политикой окон. */
+#define MD_OP_WM_MINIMIZE    37u /* (surface_id, minimized) -> 0 */
+#define MD_OP_WM_MAXIMIZE    38u /* (surface_id, mode: 0 restore, 1 max, 2 toggle) -> 0 */
+#define MD_OP_WM_CLOSE       39u /* (surface_id) -> 0, клиенту уходит CLOSE */
+#define MD_OP_WM_CONFIGURE   40u /* (surface_id, x, y, w, h) -> 0 */
+#define MD_OP_WM_LOWER       41u /* (surface_id) -> 0 */
+#define MD_OP_WM_BEGIN_MOVE  42u /* (surface_id) -> 0: начать интерактивный move */
+#define MD_OP_WM_BEGIN_RESIZE 43u /* (surface_id, edge) -> 0: начать resize */
+#define MD_OP_WM_CANCEL_GRAB 44u /* () -> 0 */
+#define MD_OP_WM_METRICS     45u /* () -> w,h,taskbar_h,border_w,titlebar_h,title_gap */
+
+/* События композитор -> WM (MD_IPC_EVENT_TYPE, kind=EVENT). */
+#define MD_EVENT_WM_INPUT    0x0200u /* v[0]=kind(0 move,1 down,2 up,3 key,4 keyup), ... */
+#define MD_EVENT_WM_WINDOW   0x0201u /* v[0]=1 created / 2 destroyed, v[1]=sid, v[2]=owner */
+#define MD_EVENT_WM_OUTPUT   0x0202u /* v[1]=w,v[2]=h,v[3]=taskbar_h,v[4]=border,v[5]=title_h */
 /* 10.1.1: wire v2 ops (атрибуты вместо v[6]). */
 #define MD_OP_ABI_INFO        METEORIT_WIRE_OP_ABI_INFO
 #define MD_OP_STATS_V2        METEORIT_WIRE_OP_STATS

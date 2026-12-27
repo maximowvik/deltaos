@@ -12,28 +12,129 @@ static int mw_d_isqrt(int n)
     return x;
 }
 
+/* Clipping как в user32/win32k: каждый контрол рисует только в своём
+ * прямоугольнике и в клиентской области родителя (окно/layout). */
+static mg_rect_t g_mw_clip;
+static int g_mw_clip_on;
+
+typedef struct mw_d_clip_save {
+    mg_rect_t rect;
+    int active;
+} mw_d_clip_save_t;
+
+static void mw_d_clip_bounds(const mg_canvas_t *cv,
+                             int *x0, int *y0, int *x1, int *y1)
+{
+    int cx0 = 0, cy0 = 0;
+    int cx1 = cv ? cv->width : 0;
+    int cy1 = cv ? cv->height : 0;
+    if (cx1 < 0) cx1 = 0;
+    if (cy1 < 0) cy1 = 0;
+    if (g_mw_clip_on) {
+        if (g_mw_clip.x > cx0) cx0 = g_mw_clip.x;
+        if (g_mw_clip.y > cy0) cy0 = g_mw_clip.y;
+        if (g_mw_clip.x + g_mw_clip.w < cx1)
+            cx1 = g_mw_clip.x + g_mw_clip.w;
+        if (g_mw_clip.y + g_mw_clip.h < cy1)
+            cy1 = g_mw_clip.y + g_mw_clip.h;
+    }
+    *x0 = cx0;
+    *y0 = cy0;
+    *x1 = cx1;
+    *y1 = cy1;
+}
+
+static void mw_d_clip_enter(const mg_canvas_t *cv, const mg_rect_t *r,
+                            mw_d_clip_save_t *save)
+{
+    int x0, y0, x1, y1;
+    if (!save) return;
+    save->active = g_mw_clip_on;
+    save->rect = g_mw_clip;
+    if (!r || r->w <= 0 || r->h <= 0) {
+        g_mw_clip_on = 1;
+        g_mw_clip.x = g_mw_clip.y = g_mw_clip.w = g_mw_clip.h = 0;
+        return;
+    }
+    x0 = r->x; y0 = r->y;
+    x1 = r->x + r->w; y1 = r->y + r->h;
+    if (save->active) {
+        if (save->rect.x > x0) x0 = save->rect.x;
+        if (save->rect.y > y0) y0 = save->rect.y;
+        if (save->rect.x + save->rect.w < x1)
+            x1 = save->rect.x + save->rect.w;
+        if (save->rect.y + save->rect.h < y1)
+            y1 = save->rect.y + save->rect.h;
+    }
+    if (cv) {
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > cv->width) x1 = cv->width;
+        if (y1 > cv->height) y1 = cv->height;
+    }
+    g_mw_clip_on = 1;
+    g_mw_clip.x = x0;
+    g_mw_clip.y = y0;
+    g_mw_clip.w = x1 > x0 ? x1 - x0 : 0;
+    g_mw_clip.h = y1 > y0 ? y1 - y0 : 0;
+}
+
+static void mw_d_clip_leave(const mw_d_clip_save_t *save)
+{
+    if (!save) return;
+    g_mw_clip_on = save->active;
+    g_mw_clip = save->rect;
+}
+
 static void mw_d_fill(mg_canvas_t *cv, int x, int y, int w, int h,
                       uint32_t argb)
 {
+    int cx0, cy0, cx1, cy1;
+    int x0, y0, x1, y1;
     if (!cv || w <= 0 || h <= 0) return;
-    if (cv->width > 0 && cv->height > 0) {
-        int x1 = x + w, y1 = y + h;
-        if (x < 0) x = 0;
-        if (y < 0) y = 0;
-        if (x1 > cv->width) x1 = cv->width;
-        if (y1 > cv->height) y1 = cv->height;
-        if (x1 <= x || y1 <= y) return;
-        w = x1 - x;
-        h = y1 - y;
-    }
-    mg_fill_rect(cv, x, y, w, h, argb);
+    mw_d_clip_bounds(cv, &cx0, &cy0, &cx1, &cy1);
+    x0 = x; y0 = y; x1 = x + w; y1 = y + h;
+    if (x0 < cx0) x0 = cx0;
+    if (y0 < cy0) y0 = cy0;
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
+    if (x1 <= x0 || y1 <= y0) return;
+    mg_fill_rect(cv, x0, y0, x1 - x0, y1 - y0, argb);
 }
 
 static void mw_d_bevel(mg_canvas_t *cv, int x, int y, int w, int h,
                        uint32_t face, int sunken)
 {
     if (!cv || w <= 0 || h <= 0) return;
-    mg_draw_bevel(cv, x, y, w, h, face, sunken);
+    mw_d_fill(cv, x, y, w, h, face);
+    if (!sunken) {
+        mw_d_fill(cv, x, y, w, 2, 0xFFFFFFFFu);
+        mw_d_fill(cv, x, y, 2, h, 0xFFFFFFFFu);
+        mw_d_fill(cv, x, y + h - 2, w, 2, 0xFF808080u);
+        mw_d_fill(cv, x + w - 2, y, 2, h, 0xFF000000u);
+    } else {
+        mw_d_fill(cv, x, y, w, 2, 0xFF808080u);
+        mw_d_fill(cv, x, y, 2, h, 0xFF808080u);
+        mw_d_fill(cv, x, y + h - 2, w, 2, 0xFFFFFFFFu);
+        mw_d_fill(cv, x + w - 2, y, 2, h, 0xFFFFFFFFu);
+    }
+}
+
+static void mw_d_panel(mg_canvas_t *cv, const mg_theme_t *t,
+                       const mg_rect_t *r, int sunken)
+{
+    if (!cv || !t || !r || r->w <= 0 || r->h <= 0) return;
+    mw_d_fill(cv, r->x, r->y, r->w, r->h, t->panel_bg);
+    if (t->border_w > 0) {
+        mw_d_fill(cv, r->x, r->y, r->w, t->border_w,
+                  sunken ? t->window_shadow : t->border_dark);
+        mw_d_fill(cv, r->x, r->y, t->border_w, r->h,
+                  sunken ? t->window_shadow : t->border_dark);
+        mw_d_fill(cv, r->x, r->y + r->h - t->border_w, r->w,
+                  t->border_w, sunken ? t->window_light : t->border_dark);
+        mw_d_fill(cv, r->x + r->w - t->border_w, r->y,
+                  t->border_w, r->h, sunken ? t->window_light : t->border_dark);
+    }
 }
 
 static void mw_d_frame(mg_canvas_t *cv, const mg_theme_t *t,
@@ -46,6 +147,18 @@ static void mw_d_frame(mg_canvas_t *cv, const mg_theme_t *t,
     mw_d_fill(cv, x + w - 1, y, 1, h, sunken ? t->window_light : t->window_dark);
 }
 
+static const char *mw_d_skip_cells(const char *s, int cells)
+{
+    const char *p = s;
+    while (p && *p && cells > 0) {
+        const char *start = p;
+        (void)mg_utf8_next(&p);
+        if (p == start) break;
+        cells--;
+    }
+    return p;
+}
+
 static void mw_d_txt(mg_canvas_t *cv, const mw_context_t *ctx,
                      int x, int ycenter, const char *s,
                      uint32_t fg, uint32_t bg, int maxw)
@@ -53,15 +166,32 @@ static void mw_d_txt(mg_canvas_t *cv, const mw_context_t *ctx,
     int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
     int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
     int maxc, total, y;
+    int cx0, cy0, cx1, cy1;
+    const char *shown = s;
     if (!cv || !s || !*s || maxw <= 0) return;
+    mw_d_clip_bounds(cv, &cx0, &cy0, &cx1, &cy1);
+    y = ycenter - ch / 2;
+    if (y + ch <= cy0 || y >= cy1) return;
+    if (x < cx0) {
+        int skip = (cx0 - x + cw - 1) / cw;
+        if (skip > 0) {
+            shown = mw_d_skip_cells(shown, skip);
+            x += skip * cw;
+        }
+    }
+    if (!shown || !*shown || x >= cx1) return;
+    if (maxw > cx1 - x) maxw = cx1 - x;
+    if (maxw <= 0) return;
     maxc = maxw / cw;
     if (maxc < 1) maxc = 1;
     if (maxc > 64) maxc = 64;
-    total = mw_utf8_cells(s);
+    total = mw_utf8_cells(shown);
     if (total > maxc) total = maxc;
     if (total <= 0) return;
-    y = ycenter - ch / 2;
-    mg_draw_text(cv, x, y, s, fg, bg, total);
+    (void)bg;
+    /* Только буквы: подложка под текстом прозрачная, фон уже нарисован
+     * родительским виджетом/панелью. */
+    mg_draw_text(cv, x, y, shown, fg, 0u, total);
 }
 
 static void mw_d_focus(mg_canvas_t *cv, const mw_context_t *ctx,
@@ -173,7 +303,7 @@ static void draw_static(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
     uint32_t bg = t->window_bg;
     uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->window_fg;
     if (w->style == MW_STATIC_FRAME) {
-        mg_draw_panel(cv, t, &w->rect, 1);
+        mw_d_panel(cv, t, &w->rect, 1);
     }
     if (w->style == MW_STATIC_ICON) {
         int s = 24;
@@ -514,7 +644,12 @@ static void draw_progress(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
             mw_d_fill(cv, x + 2, y + ht - 2 - fill_h, wd - 4, fill_h, t->accent);
         }
     } else {
-        mg_draw_progress(cv, t, &w->rect, permille);
+        int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+        mw_d_bevel(cv, x, y, wd, ht, t->button_face, 1);
+        if (wd > 4 && ht > 4) {
+            int fill_w = (wd - 4) * permille / 1000;
+            mw_d_fill(cv, x + 2, y + 2, fill_w, ht - 4, t->accent);
+        }
     }
 }
 
@@ -771,9 +906,8 @@ static void draw_datepicker(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
         if (sx + sw > x + field_w - 3) sw = x + field_w - 3 - sx;
         if (sw > 0) {
             mw_d_fill(cv, sx, y + 2, sw, ht - 4, t->selection_bg);
-            mg_draw_text(cv, sx, iy - (ctx->cell_h > 0 ? ctx->cell_h : 24) / 2,
-                         buf + start[seg], t->selection_fg, t->selection_bg,
-                         lens[seg]);
+            mw_d_txt(cv, ctx, sx, iy, buf + start[seg],
+                     t->selection_fg, t->selection_bg, sw);
         }
     }
     /* спиннер вправо */
@@ -1100,8 +1234,11 @@ static void mw_d_blend_pixel(mg_canvas_t *cv, int x, int y, uint32_t px)
     uint32_t a, sr, sg, sb, old, dr, dg, db, nr, ng, nb;
     uint8_t *row;
     uint32_t *p;
-    if (!cv || !cv->pixels || x < 0 || y < 0 ||
-        x >= cv->width || y >= cv->height || cv->pitch < 4u)
+    int cx0, cy0, cx1, cy1;
+    if (!cv || !cv->pixels || cv->pitch < 4u)
+        return;
+    mw_d_clip_bounds(cv, &cx0, &cy0, &cx1, &cy1);
+    if (x < cx0 || y < cy0 || x >= cx1 || y >= cy1)
         return;
     a = px >> 24;
     if (a == 0u)
@@ -1136,6 +1273,7 @@ static void mw_d_blit(mg_canvas_t *cv, const mw_bitmap_t *bm,
 {
     int x0 = dx, y0 = dy, x1 = dx + dw, y1 = dy + dh;
     int x, y;
+    int cx0, cy0, cx1, cy1;
     if (!bm || !bm->pixels || bm->w <= 0 || bm->h <= 0 || dw <= 0 || dh <= 0)
         return;
     if (clip) {
@@ -1144,6 +1282,11 @@ static void mw_d_blit(mg_canvas_t *cv, const mw_bitmap_t *bm,
         if (x1 > clip->x + clip->w) x1 = clip->x + clip->w;
         if (y1 > clip->y + clip->h) y1 = clip->y + clip->h;
     }
+    mw_d_clip_bounds(cv, &cx0, &cy0, &cx1, &cy1);
+    if (x0 < cx0) x0 = cx0;
+    if (y0 < cy0) y0 = cy0;
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
     if (x1 <= x0 || y1 <= y0) return;
     for (y = y0; y < y1; y++) {
         int sy = (int)((int64_t)(y - dy) * bm->h / dh);
@@ -1310,18 +1453,32 @@ static void mw_d_title_fill(mg_canvas_t *cv, int x, int y, int wd, int ht,
     }
 }
 
-/* Белый текст заголовка: фон каждой ячейки совпадает с градиентом под ней,
- * чтобы не было прямоугольных пятен вокруг букв. */
+/* Белый текст заголовка рисуется только глифами: подложка под буквами
+ * полностью прозрачная, градиент заголовка остаётся видимым между буквами. */
 static void mw_d_title_text(mg_canvas_t *cv, const mw_context_t *ctx,
                             int x, int y, int x0, int wd, int focused,
                             const char *s, int maxw)
 {
     dgl_cell_t cells[64];
     int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
     int maxc, n = 0;
     const char *p = s ? s : "";
     uint32_t fg = focused ? 0xFFFFFFFFu : 0xFFF0F0F0u;
+    int cx0, cy0, cx1, cy1;
     if (!cv || !s || !*s || maxw <= 0) return;
+    mw_d_clip_bounds(cv, &cx0, &cy0, &cx1, &cy1);
+    if (y + ch <= cy0 || y >= cy1) return;
+    if (x < cx0) {
+        int skip = (cx0 - x + cw - 1) / cw;
+        if (skip > 0) {
+            p = mw_d_skip_cells(p, skip);
+            x += skip * cw;
+        }
+    }
+    if (!p || !*p || x >= cx1) return;
+    if (maxw > cx1 - x) maxw = cx1 - x;
+    if (maxw <= 0) return;
     maxc = maxw / cw;
     if (maxc < 1) maxc = 1;
     if (maxc > 64) maxc = 64;
@@ -1340,46 +1497,63 @@ static void mw_d_title_text(mg_canvas_t *cv, const mw_context_t *ctx,
             n++;
         }
         sub[sl] = '\0';
-        if (n > 0) {
+        while (sl > 0) {
+            int th = 0;
+            int tw = dglTextWidth(cv->font, sub, &th);
+            if (tw <= maxw) break;
+            sl = mw_i_prev_pos(sub, sl);
+            sub[sl] = '\0';
+        }
+        if (sl > 0) {
             dglMakeCurrent(cv->ctx);
             dglDrawStringGL(cv->font, x, y, sub, fg);
         }
         return;
     }
-    while (*p && n < maxc) {
-        uint32_t cp = 0;
-        int step = 1;
-        unsigned char c0 = (unsigned char)p[0];
-        if (c0 < 0x80u) {
-            cp = c0;
-        } else if ((c0 & 0xE0u) == 0xC0u && p[1]) {
-            cp = ((uint32_t)(c0 & 0x1Fu) << 6) |
-                 (uint32_t)((unsigned char)p[1] & 0x3Fu);
-            step = 2;
-        } else if ((c0 & 0xF0u) == 0xE0u && p[1] && p[2]) {
-            cp = ((uint32_t)(c0 & 0x0Fu) << 12) |
-                 ((uint32_t)((unsigned char)p[1] & 0x3Fu) << 6) |
-                 (uint32_t)((unsigned char)p[2] & 0x3Fu);
-            step = 3;
-        } else if ((c0 & 0xF8u) == 0xF0u && p[1] && p[2] && p[3]) {
-            cp = ((uint32_t)(c0 & 0x07u) << 18) |
-                 ((uint32_t)((unsigned char)p[1] & 0x3Fu) << 12) |
-                 ((uint32_t)((unsigned char)p[2] & 0x3Fu) << 6) |
-                 (uint32_t)((unsigned char)p[3] & 0x3Fu);
-            step = 4;
-        } else {
-            cp = '?';
+    {
+        int out_n = 0, start_cell = -1;
+        while (*p && n < maxc) {
+            uint32_t cp = 0;
+            int step = 1;
+            unsigned char c0 = (unsigned char)p[0];
+            if (c0 < 0x80u) {
+                cp = c0;
+            } else if ((c0 & 0xE0u) == 0xC0u && p[1]) {
+                cp = ((uint32_t)(c0 & 0x1Fu) << 6) |
+                     (uint32_t)((unsigned char)p[1] & 0x3Fu);
+                step = 2;
+            } else if ((c0 & 0xF0u) == 0xE0u && p[1] && p[2]) {
+                cp = ((uint32_t)(c0 & 0x0Fu) << 12) |
+                     ((uint32_t)((unsigned char)p[1] & 0x3Fu) << 6) |
+                     (uint32_t)((unsigned char)p[2] & 0x3Fu);
+                step = 3;
+            } else if ((c0 & 0xF8u) == 0xF0u && p[1] && p[2] && p[3]) {
+                cp = ((uint32_t)(c0 & 0x07u) << 18) |
+                     ((uint32_t)((unsigned char)p[1] & 0x3Fu) << 12) |
+                     ((uint32_t)((unsigned char)p[2] & 0x3Fu) << 6) |
+                     (uint32_t)((unsigned char)p[3] & 0x3Fu);
+                step = 4;
+            } else {
+                cp = '?';
+            }
+            p += step;
+            {
+                int px = x + n * cw;
+                if (px + cw > cx0 && px < cx1) {
+                    if (start_cell < 0) start_cell = n;
+                    cells[out_n].ch = cp;
+                    cells[out_n].fg = fg;
+                    cells[out_n].bg = 0u;
+                    cells[out_n].fg_idx = 0u;
+                    cells[out_n].bg_idx = 0u;
+                    out_n++;
+                }
+            }
+            n++;
         }
-        p += step;
-        cells[n].ch = cp;
-        cells[n].fg = fg;
-        cells[n].bg = mw_d_title_grad(x + n * cw, x0, wd, focused);
-        cells[n].fg_idx = 0u;
-        cells[n].bg_idx = 0u;
-        n++;
+        if (out_n > 0)
+            mg_draw_cells(cv, x + start_cell * cw, y, out_n, 1, cells);
     }
-    if (n > 0)
-        mg_draw_cells(cv, x, y, n, 1, cells);
 }
 
 static void mw_d_win_button(mg_canvas_t *cv, const mw_context_t *ctx,
@@ -1501,10 +1675,69 @@ static void draw_spacer(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
 
 /* --- диспетчер ----------------------------------------------------------- */
 
+static int mw_d_rect_intersect(mg_rect_t *a, const mg_rect_t *b)
+{
+    int x0, y0, x1, y1;
+    if (!a || !b) return 0;
+    x0 = a->x > b->x ? a->x : b->x;
+    y0 = a->y > b->y ? a->y : b->y;
+    x1 = a->x + a->w < b->x + b->w ? a->x + a->w : b->x + b->w;
+    y1 = a->y + a->h < b->y + b->h ? a->y + a->h : b->y + b->h;
+    if (x1 <= x0 || y1 <= y0) {
+        a->w = a->h = 0;
+        return 0;
+    }
+    a->x = x0;
+    a->y = y0;
+    a->w = x1 - x0;
+    a->h = y1 - y0;
+    return 1;
+}
+
+/* Клиппинг дочернего виджета по клиентской области окна/контейнера и
+ * всем его предкам (аналог clip region/IntersectClipRect в user32). */
+static int mw_d_parent_clip(const mw_context_t *ctx, const mw_widget_t *w,
+                            mg_rect_t *clip, int depth)
+{
+    int i, j;
+    if (!ctx || !w || !clip || depth > 8) return 1;
+    for (i = 0; i < ctx->count && i < MW_MAX_WIDGETS; i++) {
+        const mw_widget_t *c = &ctx->widgets[i];
+        if (c == w) continue;
+        if (c->type != MW_WINDOW && c->type != MW_VLAYOUT &&
+            c->type != MW_HLAYOUT)
+            continue;
+        for (j = 0; j < c->child_count && j < MW_MAX_CHILDREN; j++) {
+            mg_rect_t pc;
+            if (c->child_ids[j] != w->id) continue;
+            if (c->type == MW_WINDOW) {
+                pc.x = c->rect.x + MW_WINDOW_BORDER;
+                pc.y = c->rect.y + MW_WINDOW_BORDER + MW_WINDOW_TITLE_H;
+                pc.w = c->rect.w - 2 * MW_WINDOW_BORDER;
+                pc.h = c->rect.h - 2 * MW_WINDOW_BORDER - MW_WINDOW_TITLE_H;
+            } else {
+                pc = c->rect;
+            }
+            if (!mw_d_rect_intersect(clip, &pc)) return 0;
+            return mw_d_parent_clip(ctx, c, clip, depth + 1);
+        }
+    }
+    return 1;
+}
+
 void mw_widget_draw(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
 {
+    mg_rect_t clip;
+    mw_d_clip_save_t save;
     if (!ctx || !cv || !w) return;
     if (!(w->flags & MW_F_VISIBLE)) return;
+    clip.x = 0;
+    clip.y = 0;
+    clip.w = cv->width;
+    clip.h = cv->height;
+    if (!mw_d_parent_clip(ctx, w, &clip, 0)) return;
+    if (!mw_d_rect_intersect(&clip, &w->rect)) return;
+    mw_d_clip_enter(cv, &clip, &save);
     switch (w->type) {
     case MW_STATIC: draw_static(ctx, cv, w); break;
     case MW_EDIT: draw_edit(ctx, cv, w); break;
@@ -1544,6 +1777,7 @@ void mw_widget_draw(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
     case MW_SPACER: draw_spacer(ctx, cv, w); break;
     default: break;
     }
+    mw_d_clip_leave(&save);
 }
 
 void mw_ctx_draw(mw_context_t *ctx, mg_canvas_t *cv)
@@ -1552,11 +1786,18 @@ void mw_ctx_draw(mw_context_t *ctx, mg_canvas_t *cv)
     if (!ctx || !cv) return;
     for (i = 0; i < ctx->count; i++)
         mw_widget_draw(ctx, cv, &ctx->widgets[i]);
-    /* Открытый список combobox рисуется поверх остальных виджетов. */
+    /* Открытый список combobox — отдельный popup поверх всех виджетов;
+     * клип только по канвасу, а не по rect самого combobox. */
     for (i = 0; i < ctx->count; i++) {
         mw_widget_t *w = &ctx->widgets[i];
         if (w->type == MW_COMBOBOX && w->pressed &&
-            (w->flags & MW_F_VISIBLE))
+            (w->flags & MW_F_VISIBLE)) {
+            mg_rect_t area;
+            mw_d_clip_save_t save;
+            area.x = 0; area.y = 0; area.w = cv->width; area.h = cv->height;
+            mw_d_clip_enter(cv, &area, &save);
             draw_combobox_drop(ctx, cv, w);
+            mw_d_clip_leave(&save);
+        }
     }
 }

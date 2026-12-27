@@ -480,6 +480,58 @@ static int test_policy_rights_and_validation(void)
             CHECK(md_surface_destroy(&c, ids[k]) == MD_OK,
                   "quota cleanup");
     }
+
+    /* Разделение Wayland-ролей: новые WM-операции и их валидация. */
+    memset(&m, 0, sizeof(m));
+    m.magic = MD_IPC_MAGIC;
+    m.kind = MD_IPC_KIND_REQ;
+    m.pid = 21;
+    m.generation = 0xABC00002u;
+    m.op = MD_OP_WM_MINIMIZE;
+    m.v[0] = id;
+    m.v[1] = 1u;
+    CHECK(md_policy_validate_request(&m) == MD_OK,
+          "wm minimize validate");
+    m.v[1] = 2u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "wm minimize mode reject");
+    m.op = MD_OP_WM_MAXIMIZE;
+    m.v[1] = 2u;
+    CHECK(md_policy_validate_request(&m) == MD_OK,
+          "wm maximize validate");
+    m.v[1] = 3u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "wm maximize mode reject");
+    m.op = MD_OP_WM_CONFIGURE;
+    m.v[0] = id;
+    m.v[1] = 10u;
+    m.v[2] = 20u;
+    m.v[3] = 32u;
+    m.v[4] = 32u;
+    CHECK(md_policy_validate_request(&m) == MD_OK,
+          "wm configure validate");
+    m.v[3] = 0u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "wm configure size reject");
+    m.v[3] = 32u;
+    m.v[4] = 8193u;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "wm configure too high reject");
+    m.op = MD_OP_WM_BEGIN_RESIZE;
+    m.v[0] = id;
+    m.v[1] = MD_HIT_RESIZE_E;
+    CHECK(md_policy_validate_request(&m) == MD_OK,
+          "wm begin resize validate");
+    m.v[1] = MD_HIT_CONTENT;
+    CHECK(md_policy_validate_request(&m) == MD_ERR_INVALID,
+          "wm resize edge reject");
+    m.op = MD_OP_WM_METRICS;
+    CHECK(md_policy_validate_request(&m) == MD_OK,
+          "wm metrics validate");
+    CHECK(md_policy_authorize(&c, 30, MD_OP_WM_ATTACH, 0, 30) == MD_OK &&
+          md_policy_authorize(&c, 30, MD_OP_WM_CONFIGURE, 0, 30) == MD_OK &&
+          md_policy_authorize(&c, 30, MD_OP_WM_BEGIN_MOVE, 0, 30) == MD_OK,
+          "wm protocol ops authorized");
     return 0;
 }
 

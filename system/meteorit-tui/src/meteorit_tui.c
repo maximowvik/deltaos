@@ -514,7 +514,8 @@ static int tui_init_common(const char *title, int x, int y,
     /* Без запущенного композитора не ждём meteorit_init() десятки секунд:
      * сразу возвращаем 0, и клиент остаётся на legacy VGA/PS2-пути. */
     if (delta_find_process("meteorit-wm.elf") <= 0 &&
-        delta_find_process("meteoritd.elf") <= 0) {
+        (delta_find_process("meteorit-compositor.elf") <= 0 &&
+         delta_find_process("meteoritd.elf") <= 0)) {
         delta_serial_print("TUI: server process not found\n");
         return 0;
     }

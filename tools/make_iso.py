@@ -829,6 +829,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     bin_dir_blocks = []
     services_files = [("compositor/" + n, d) for n, d in comp_files_in]
     services_files += [("meteoritd/" + rel, d) for rel, d in md_files_in]
+    services_files += [("meteorit-compositor/" + rel, d) for rel, d in md_files_in]
     services_root = init_tree_root(services_files)
     services_dir_blocks = []
     include_files = []

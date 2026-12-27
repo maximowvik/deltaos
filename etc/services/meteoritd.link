@@ -1,6 +1,5 @@
-# meteoritd service: сервер отображения/композитор.
-# Встроенный shell-UI meteoritd рисует taskbar/меню Пуск/часы;
-# меню «Пуск» читает конфигурацию /etc/start_menu/*.link.
-# Политика окон — отдельный клиент meteorit-wm.
+# meteorit-compositor service (алиас сервиса meteoritd для совместимости):
+# сервер отображения/композитор. Встроенный shell-UI рисует taskbar/меню/
+# часы; политика окон вынесена в отдельный клиент meteorit-wm.
 level=graphics
-exec=/system/services/meteoritd/meteoritd.elf
+exec=/system/services/meteorit-compositor/meteorit-compositor.elf

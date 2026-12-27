@@ -54,10 +54,10 @@ SYSTEM_BIN_OUT := $(SYSTEM_OUT_DIR)/bin
 SYSTEM_SERVICES_OUT := $(SYSTEM_OUT_DIR)/services
 SYSTEM_LIB_OUT := $(SYSTEM_OUT_DIR)/lib
 define program_elf_path
-$(if $(filter deltaos_comand_line_interpretator cmd env-desktop meteorit-wm deltainit delta-driver log_system delta-debug,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf)))
+$(if $(filter deltaos_comand_line_interpretator cmd env-desktop meteorit-wm deltainit delta-driver log_system delta-debug,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteorit-compositor,$(1)),$(SYSTEM_SERVICES_OUT)/meteorit-compositor/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf))))
 endef
 BUILT_PROGRAM_ELFS    := $(foreach p,$(PROGRAM_NAMES),$(call program_elf_path,$(p)))
-PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteoritd.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
+PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteorit-compositor.elf $(PROGRAMS_DIR)/meteoritd.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 SYSTEM_INTERPRETER_ELF := $(call program_elf_path,deltaos_comand_line_interpretator)
 SYSTEM_CMD_ELF := $(call program_elf_path,cmd)
@@ -102,10 +102,11 @@ SYSTEM_METEORIT_GL_LIB := $(SYSTEM_LIB_OUT)/libmeteorit-gl.dlib
 SYSTEM_METEORIT_VULKAN_LIB := $(SYSTEM_LIB_OUT)/libmeteorit-vulkan.dlib
 SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/.meteorit.stamp
 SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/virgl.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o $(SYSTEM_METEORIT_BUILD)/backend.o
-SYSTEM_METEORITD_ELF := $(call program_elf_path,meteoritd)
+SYSTEM_METEORIT_COMPOSITOR_ELF := $(call program_elf_path,meteorit-compositor)
+SYSTEM_METEORITD_ELF := $(SYSTEM_METEORIT_COMPOSITOR_ELF)
 SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/services/meteoritd
 SYSTEM_METEORITD_STAMP := $(SYSTEM_METEORITD_DIR)/package.stamp
-USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_METEORITD_ELF),$(ALL_PROGRAM_ELFS))
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_METEORIT_COMPOSITOR_ELF),$(ALL_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -1416,11 +1417,14 @@ $(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM
 	@touch $@
 
 
-# meteoritd: /system/services/meteoritd/meteoritd.elf (через PROGRAM_TEMPLATE).
-$(SYSTEM_METEORITD_ELF): $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.h $(SRC_DIR)/system/meteoritd/meteoritd_theme.h $(SRC_DIR)/system/meteoritd/meteoritd_font5x12.h $(MAKEFILE_DIR)/Makefile
-$(SYSTEM_METEORITD_DIR) $(SYSTEM_METEORITD_STAMP): $(SYSTEM_METEORITD_ELF) | $(BUILD_DIR)
+# meteorit-compositor: /system/services/meteorit-compositor/meteorit-compositor.elf
+# (через PROGRAM_TEMPLATE); метеоритd-каталог содержит совместимый алиас
+# meteoritd.elf и метеорит-compositor.elf для старых путей/тестов.
+$(SYSTEM_METEORIT_COMPOSITOR_ELF): $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.h $(SRC_DIR)/system/meteoritd/meteoritd_theme.h $(SRC_DIR)/system/meteoritd/meteoritd_font5x12.h $(MAKEFILE_DIR)/Makefile
+$(SYSTEM_METEORITD_DIR) $(SYSTEM_METEORITD_STAMP): $(SYSTEM_METEORIT_COMPOSITOR_ELF) | $(BUILD_DIR)
 	@mkdir -p $(SYSTEM_METEORITD_DIR)
-	@cp $(SYSTEM_METEORITD_ELF) $(SYSTEM_METEORITD_DIR)/meteoritd.elf
+	@cp $(SYSTEM_METEORIT_COMPOSITOR_ELF) $(SYSTEM_METEORITD_DIR)/meteorit-compositor.elf
+	@cp $(SYSTEM_METEORIT_COMPOSITOR_ELF) $(SYSTEM_METEORITD_DIR)/meteoritd.elf
 	@touch $(SYSTEM_METEORITD_STAMP)
 
 .PHONY: meteoritd-test test-meteorit-memory
