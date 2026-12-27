@@ -4,7 +4,7 @@
 /* User-space shim for DeltaOS programs (shared programs/common/,
  * linked into every program built by the top-level Makefile unless
  * the program provides its own libdelta.c): exposes VGA, keyboard,
- * block-device and shell-state services on top of the int 0x80
+ * block-device and shell-state services on top of syscall/sysret
  * syscall interface (kernel/syscall.h). The authoritative list of
  * syscall numbers is kernel/syscall.h; see Documents/PROGRAMS.md.
  * Implementations live in libdelta.c. */
@@ -325,6 +325,35 @@ int delta_ipc_recv_from(unsigned type, void *data, unsigned capacity,
  * Возвращает 1, если сообщение есть, и 0 при истечении таймаута. */
 int delta_ipc_wait(unsigned type, unsigned timeout_ms);
 int delta_ipc_watch_exit(int enable);
+/* 1.6.3: zero-copy IPC (payload в shared memory, ядро не копирует 512 Б). */
+int delta_ipc_send_zc(int dst_pid, unsigned type, int shm_id,
+                      unsigned offset, unsigned len);
+int delta_ipc_recv_zc(unsigned type, struct sys_ipc_zc_msg *out);
+
+/* 1.6.3: асинхронное SQ/CQ-кольцо IPC в стиле io_uring. Пользователь
+ * пишет SQE и читает CQE в разделяемой памяти (без syscall-копий). */
+typedef struct delta_ipc_ring {
+    int id;
+    ipc_ring_hdr_t *hdr;
+    ipc_ring_sqe_t *sq;
+    ipc_ring_cqe_t *cq;
+    uint32_t entries;
+    uint32_t cq_entries;
+    uint32_t mask;
+    uint32_t cq_mask;
+} delta_ipc_ring_t;
+
+int delta_ipc_ring_setup(delta_ipc_ring_t *ring, unsigned entries);
+int delta_ipc_ring_destroy(delta_ipc_ring_t *ring);
+int delta_ipc_ring_send_zc(delta_ipc_ring_t *ring, int dst_pid,
+                           unsigned type, int shm_id, unsigned offset,
+                           unsigned len, uint64_t user_data);
+int delta_ipc_ring_recv_zc(delta_ipc_ring_t *ring, unsigned type,
+                           uint64_t user_data);
+int delta_ipc_ring_enter(delta_ipc_ring_t *ring, unsigned to_submit,
+                         unsigned min_complete, unsigned timeout_ms);
+const ipc_ring_cqe_t *delta_ipc_ring_cqe(delta_ipc_ring_t *ring);
+void delta_ipc_ring_advance(delta_ipc_ring_t *ring, unsigned count);
 int delta_create_file(const char *path, unsigned mode);
 int delta_create_directory(const char *path, unsigned mode);
 int delta_create_device(const char *path, unsigned dev, unsigned mode);

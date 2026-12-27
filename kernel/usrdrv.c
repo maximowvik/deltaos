@@ -462,6 +462,11 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DELTA_IPC_RECV:
     case SYS_DELTA_IPC_RECV_FROM:
     case SYS_DELTA_IPC_WAIT:
+    case SYS_IPC_SEND_ZC:
+    case SYS_IPC_RECV_ZC:
+    case SYS_IPC_RING_SETUP:
+    case SYS_IPC_RING_ENTER:
+    case SYS_IPC_RING_DESTROY:
     case SYS_DRV_PCI_FIND:
     case SYS_DRV_PCI_FIND_CLASS:
     case SYS_DRV_PCI_READ:

@@ -42,8 +42,18 @@ int main(void)
     check(gdt_host_entry(4) == 0x00CFB2000000FFFFULL, "ring1 data descriptor");
     check(gdt_host_entry(5) == 0x00AFDA000000FFFFULL, "ring2 code descriptor");
     check(gdt_host_entry(6) == 0x00CFD2000000FFFFULL, "ring2 data descriptor");
-    check(gdt_host_entry(7) == 0x00AFFA000000FFFFULL, "ring3 code descriptor");
-    check(gdt_host_entry(8) == 0x00CFF2000000FFFFULL, "ring3 data descriptor");
+    check(gdt_host_entry(7) == 0x00CFF2000000FFFFULL, "ring3 data descriptor (SYSRET SS)");
+    check(gdt_host_entry(8) == 0x00AFFA000000FFFFULL, "ring3 code descriptor (SYSRET CS)");
+    check(GDT_SEL_RING3_DATA == 0x38u && GDT_SEL_RING3_CODE == 0x40u,
+          "ring3 selectors match STAR/SYSRET order");
+    check(GDT_SEL_USER_SS == (GDT_SEL_RING3_DATA | 3u) &&
+          GDT_SEL_USER_CS == (GDT_SEL_RING3_CODE | 3u),
+          "user CS/SS include RPL3");
+    check((GDT_STAR_USER_BASE & 3u) == 3u &&
+          GDT_STAR_USER_BASE + 8u == GDT_SEL_USER_SS &&
+          GDT_STAR_USER_BASE + 16u == GDT_SEL_USER_CS &&
+          GDT_STAR_KERNEL_BASE == GDT_SEL_RING0_CODE,
+          "STAR bases match GDT layout");
 
     check(gdt_tss_selector(0) == 0x48u, "TSS selector CPU0");
     check(gdt_tss_selector(1) == 0x58u, "TSS selector CPU1");

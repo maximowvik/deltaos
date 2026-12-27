@@ -2,7 +2,7 @@
 #define _PTHREAD_H
 
 /* Minimal pthreads-совместимый API DeltaOS (TODO 1.5.2).
- * Реализация — programs/common/libdelta.c поверх int 0x80; потоки
+ * Реализация — programs/common/libdelta.c поверх syscall/sysret; потоки
  * разделяют адресное пространство процесса, но имеют собственный стек,
  * TLS-слоты и задачу планировщика. */
 

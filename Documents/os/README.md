@@ -15,7 +15,7 @@
 пул; исключения: guard-страница и canary; interrupts: IDT-шлюзы 0/14/32 и
 PIC IRQ0; SMP, планировщик, процессы, потоки с mutex/sem и kernel-thread;
 IPC: запись/чтение через pipe; таймер; RTC; ACPI; клавиатура, мышь, USB;
-syscall: шлюз int 0x80; блочное устройство: чтение сектора 0; VFS + проверка
+syscall: MSR STAR/LSTAR/FMASK (syscall/sysret); блочное устройство: чтение сектора 0; VFS + проверка
 тома; devfs: `/dev/null` и `/dev/zero` через devfs и HAL-мост; драйверы:
 load/unload, готовность `usrdrv`, `lcompat` и реестров типов
 `lcompat_types` (встроенные `sndnull`/`lo`)). Формат строк
@@ -166,10 +166,13 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `kernel/ipc.{h,c}`: pipes (16 объектов, буфер 512 байт), signals
   (pending-маска, синхронная доставка на возврате syscall), shared
   memory (сегменты до 16 страниц, attach-таблица, `VM_PAGE_NO_REF`),
-  message queues (16 очередей по 8 сообщений до 64 байт);
+  message queues (16 очередей по 8 сообщений до 64 байт), zero-copy
+  сообщения через shm-дескрипторы (`SYS_IPC_SEND_ZC`/`SYS_IPC_RECV_ZC`)
+  и асинхронные SQ/CQ-кольца в стиле io_uring (`kernel/ipc_ring.h`,
+  syscall 250–254, `delta_ipc_ring_*`);
   `kernel/process.c` — map/unmap shared-страниц в PDE1 и очистка
   `ipc_process_exit()` при reap; `kernel/vmem.c` — сохранение
-  `NO_REF`-страниц при fork; syscall 82–92; `libdelta` API;
+  `NO_REF`-страниц при fork; syscall 82–92, 250–254; `libdelta` API;
   тест `./testmenu.elf iptest` (`programs/testmenu/suites/iptest.c`); тесты `test-ipc` и
   `test-ipc-qemu`.
 
@@ -558,7 +561,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
 
 - [PROGRAMS.md](../PROGRAMS.md) — руководство разработчика программ:
   контракт ELF-загрузки (`kernel/elf.c`, точка входа `delta_main`),
-  системные вызовы `int 0x80` (`kernel/syscall.h`), библиотека
+  системные вызовы `syscall`/`sysret` (`kernel/syscall.h`), библиотека
   `programs/common/libdelta.*` и унифицированная сборка каталогов
   `programs/<имя>/` верхним Makefile (включая готовые ELF без исходников).
 
@@ -627,7 +630,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-userfork-qemu` | `tests/test_userfork_qemu.py` | QEMU: изоляция ELF (глобалы после fork), user `fork`/`exec`/`wait`, очистка процессов и `./testmenu.elf schedtest` |
 | `make test-threads` | `tests/test_threads.c` | host: таблица потоков, kernel threads, TLS, mutex/semaphore и handle-API |
 | `make test-threads-qemu` | `tests/test_threads_qemu.py` | QEMU: `./testmenu.elf kthreadtest` + `./testmenu.elf threads` (pthreads/TLS/mutex/semaphore), `proc` и `./testmenu.elf schedtest` |
-| `make test-ipc` | `tests/test_ipc.c` | host: pipes/EOF, signals, shared memory, message queues и очистка процесса |
+| `make test-ipc` | `tests/test_ipc.c` | host: pipes/EOF, signals, shared memory, message queues, zero-copy IPC-сообщения (shm-дескрипторы, hold/detach), SQ/CQ-кольцо (pending RECV_ZC, async CQE) и очистка процесса |
 | `make test-ipc-qemu` | `tests/test_ipc_qemu.py` | QEMU: `./testmenu.elf iptest` (pipes/signals/shm/mq), очистка `proc` и `./testmenu.elf schedtest` |
 | `make test-deltaipc` | `tests/test_deltaipc.c` | host: протокол DeltaIPC, сериализация, D-Bus адаптер и реестр имён |
 | `make test-deltaipc-qemu` | `tests/test_deltaipc_qemu.py` | QEMU: `./testmenu.elf deltaipctest` (inline, SHM, D-Bus, fork-сценарий), `proc` и `./testmenu.elf schedtest` |
@@ -661,7 +664,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-meteorit-memory` | `tests/test_meteorit_memory.c` | host: DeltaMemObject — pitch/выравнивание, жизненный цикл, домены/права, fence/sync, cmd_queue и backpressure |
 | `make test-meteorit-compute` | `tests/test_compute_skeleton.c` | host: Vulkan/OpenCL-заделы на DeltaMemObject, очереди/fence, `org.deltaos.Compute` |
 | `make test-gpu-contract` | `tests/test_gpu_contract.c` | host: общий ABI/caps GPU-драйверов, DRM lease/fence caps, 2D fill/copy/blit, software cursor plane (BO 64x64 ARGB/hotspot), vblank-пейсер |
-| `make test-meteoritd-qemu` | `tests/test_meteoritd_qemu.py` | QEMU: автозапуск meteoritd/WM, pid-файл, DRM page flips, cursor plane (`METEORITD CURSOR: plane=1 hw=0 sw=1`) и vblank, центрированное окно dtty с заголовком/кнопками и работа deltaos_comand_line_interpretator.elf; perf-гейт `drmperf` и счётчик `scroll_us` после `help` + PageUp/PageDown (damage только по строкам); 9.6.3: p95 COMMIT < 1 мс, `copy_back_us=0` и `glcube 256x192` FPS >= 2x baseline после прогрева TCG JIT |
+| `make test-meteoritd-qemu` | `tests/test_meteoritd_qemu.py` | QEMU: автозапуск meteoritd/WM, pid-файл, DRM page flips, отсутствие software-cursor plane (`DRM-KMS: ... cursor=0 ...`, курсор рисует композитор) и vblank, центрированное окно dtty с заголовком/кнопками и работа deltaos_comand_line_interpretator.elf; perf-гейт `drmperf` и счётчик `scroll_us` после `help` + PageUp/PageDown (damage только по строкам); 9.6.3: p95 COMMIT < 1 мс, `copy_back_us=0` и `glcube 256x192` FPS >= 2x baseline после прогрева TCG JIT |
 | `make test-meteorit-ipc` | `tests/test_meteorit_ipc.c` | host: конверт DeltaIPC, fast-path сообщения, ACL/generation, очередь коммитов и SurfaceLost |
 | `make test-meteorit-ipc-qemu` | `tests/test_meteorit_ipc_qemu.py` | QEMU: `org.deltaos.*`, control/data plane, `SurfaceLost` при завершении клиента |
 | `make test-drm-qemu` | `tests/test_drm_qemu.py` | QEMU: DRM/KMS card0 — режимы и caps, пул VRAM-буферов, прямой map-доступ, modeset 800x600→1280x1024 по screendump, page flip зелёного VRAM-буфера и возврат консоли |

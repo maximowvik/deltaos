@@ -1,8 +1,49 @@
-/* kernel/syscall_asm.S — 64-битный вход int 0x80 и запуск user ELF. */
+/* kernel/syscall_asm.S — 64-битный вход syscall/sysret и запуск user ELF.
+ *
+ * SYSCALL (x86-64): RAX=номер, RDI=arg1, RSI=arg2, RDX=arg3,
+ * R10=arg4, R8=arg5. CPU сохраняет RIP в RCX, RFLAGS в R11 и НЕ
+ * переключает стек, поэтому syscall_entry сам загружает kernel-стек
+ * из зеркала TSS.RSP0 (syscall_kernel_rsp0) и строит кадр, совместимый
+ * с syscall_dispatch()/fork. Возврат — SYSRETQ (с fallback на IRETQ).
+ */
 	.text
+
+	.equ	SC_RDI,     0
+	.equ	SC_RSI,     8
+	.equ	SC_RBP,     16
+	.equ	SC_RBX,     32
+	.equ	SC_RDX,     40
+	.equ	SC_RCX,     48
+	.equ	SC_RAX,     56
+	.equ	SC_R8,      64
+	.equ	SC_R9,      72
+	.equ	SC_R10,     80
+	.equ	SC_R11,     88
+	.equ	SC_R12,     96
+	.equ	SC_R13,     104
+	.equ	SC_R14,     112
+	.equ	SC_R15,     120
+	.equ	SC_RIP,     128
+	.equ	SC_CS,      136
+	.equ	SC_RFLAGS,  144
+	.equ	SC_RSP,     152
+	.equ	SC_SS,      160
 
 	.globl	syscall_entry
 syscall_entry:
+	/* RCX = user RIP, R11 = user RFLAGS (IF уже снят IA32_FMASK). */
+	movq	%rsp, syscall_saved_user_rsp(%rip)
+	movq	syscall_kernel_rsp0(%rip), %rsp
+
+	/* Синтетический iret-кадр: SS, RSP, RFLAGS, CS, RIP
+	 * (в памяти — от RIP к SS, как после аппаратного входа). */
+	pushq	$0x3B			/* GDT_SEL_USER_SS */
+	pushq	syscall_saved_user_rsp(%rip)
+	pushq	%r11			/* user RFLAGS */
+	pushq	$0x43			/* GDT_SEL_USER_CS */
+	pushq	%rcx			/* user RIP */
+
+	/* Общий регистровый кадр: rdi..r15 в порядке struct syscall_regs. */
 	pushq	%r15
 	pushq	%r14
 	pushq	%r13
@@ -15,22 +56,65 @@ syscall_entry:
 	pushq	%rcx
 	pushq	%rdx
 	pushq	%rbx
-	pushq	$0			/* dummy saved rsp */
+	pushq	syscall_saved_user_rsp(%rip) /* dummy saved RSP (реальный user RSP) */
 	pushq	%rbp
 	pushq	%rsi
 	pushq	%rdi
 
 	movq	%rsp, %rdi		/* struct syscall_regs * */
+	/* Выровнять стек под SysV ABI перед вызовом C (кадр уже 8 mod 16
+	 * из-за нечётного числа pushq). */
+	subq	$8, %rsp
 	call	syscall_dispatch
+	addq	$8, %rsp
 
 	cmpq	$0, syscall_redirect_esp(%rip)
 	jne	.Lsyscall_redirect
-	cmpl	$0, syscall_exit_requested(%rip)
-	je	.Lsyscall_return
-	movl	$0, syscall_exit_requested(%rip)
-	jmp	elf_kernel_resume
 
 .Lsyscall_return:
+	/* SYSRETQ безопасен только для канонического lower-half адреса
+	 * возврата и стека; иначе — IRETQ по исходному кадру. */
+	movq	SC_RIP(%rsp), %rax
+	testq	%rax, %rax
+	js	.Lsyscall_iret
+	movq	%rax, %rdx
+	shlq	$16, %rdx
+	sarq	$16, %rdx
+	cmpq	%rdx, %rax
+	jne	.Lsyscall_iret
+	movq	SC_RSP(%rsp), %rax
+	testq	%rax, %rax
+	js	.Lsyscall_iret
+	movq	%rax, %rdx
+	shlq	$16, %rdx
+	sarq	$16, %rdx
+	cmpq	%rdx, %rax
+	jne	.Lsyscall_iret
+	cmpq	$0x43, SC_CS(%rsp)
+	jne	.Lsyscall_iret
+	cmpq	$0x3B, SC_SS(%rsp)
+	jne	.Lsyscall_iret
+
+	/* Восстановить пользовательские регистры; RCX/R11 нужны SYSRET. */
+	movq	SC_RDI(%rsp), %rdi
+	movq	SC_RSI(%rsp), %rsi
+	movq	SC_RBP(%rsp), %rbp
+	movq	SC_RBX(%rsp), %rbx
+	movq	SC_RDX(%rsp), %rdx
+	movq	SC_RAX(%rsp), %rax
+	movq	SC_R8(%rsp), %r8
+	movq	SC_R9(%rsp), %r9
+	movq	SC_R10(%rsp), %r10
+	movq	SC_R12(%rsp), %r12
+	movq	SC_R13(%rsp), %r13
+	movq	SC_R14(%rsp), %r14
+	movq	SC_R15(%rsp), %r15
+	movq	SC_RIP(%rsp), %rcx
+	movq	SC_RFLAGS(%rsp), %r11
+	movq	SC_RSP(%rsp), %rsp
+	sysretq
+
+.Lsyscall_iret:
 	popq	%rdi
 	popq	%rsi
 	popq	%rbp
@@ -77,23 +161,6 @@ syscall_entry:
 	addq	$16, %rsp
 	iretq
 
-	.globl	elf_run_entry
-elf_run_entry:
-	/* rdi=entry, rsi=stack_top, rdx=arg */
-	movq	%rsp, elf_saved_esp(%rip)
-	movq	%rbp, elf_saved_ebp(%rip)
-	movq	%rsi, %rsp
-	pushq	$0			/* fake return address */
-	movq	%rdx, %rdi
-	call	*%rdi
-	jmp	elf_kernel_resume
-
-	.globl	elf_kernel_resume
-elf_kernel_resume:
-	movq	elf_saved_esp(%rip), %rsp
-	movq	elf_saved_ebp(%rip), %rbp
-	ret
-
 	.globl	elf_enter_user_frame
 elf_enter_user_frame:
 	/* rdi=frame_esp, rsi=cr3, rdx=vm_space */
@@ -120,7 +187,5 @@ elf_enter_user_frame:
 	iretq
 
 	.data
-	.globl	elf_saved_esp
-elf_saved_esp:	.quad	0
-	.globl	elf_saved_ebp
-elf_saved_ebp:	.quad	0
+	.globl	syscall_saved_user_rsp
+syscall_saved_user_rsp:	.quad	0

@@ -46,7 +46,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-extern volatile int syscall_exit_requested;
 extern volatile uint64_t syscall_redirect_esp;
 extern volatile uint64_t syscall_redirect_cr3;
 extern volatile void *syscall_redirect_space;

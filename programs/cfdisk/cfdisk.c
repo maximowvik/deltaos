@@ -18,7 +18,7 @@
  * This is the full util-linux-style cfdisk TUI, moved out of the kernel:
  * the same screen layout, dialogs and key handling that used to live in
  * kernel/cfdisk.c. All hardware access goes through the libdelta syscall
- * shim (libdelta.h/libdelta.c) over int 0x80: VGA cells, keyboard,
+ * shim (libdelta.h/libdelta.c) over syscall/sysret: VGA cells, keyboard,
  * block devices and cache invalidation. Partition-table parsing helpers
  * (part_mbr_*) are linked in from drivers/filesystem/part.c, which talks
  * to the shim's block_read()/block_write() like it does in the kernel.

@@ -7,15 +7,9 @@ int syscall_proc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
     (void)cur_pid; (void)drv_id; (void)regs;
     switch (nr) {
     case SYS_EXIT: {
-        const uint64_t *raw = (const uint64_t *)(const void *)regs;
-        int cpl = regs ? (int)(raw[17] & 3u) : 0;
-        int is_user = proc_current_is_user() || cpl == 3;
         thread_mark_current_exit((int)a1);
         proc_exit_current((int)a1);
-        if (is_user) {
-            sched_exit_current(); /* switch away; never returns */
-        }
-        syscall_exit_requested = 1;
+        sched_exit_current(); /* switch away; never returns */
         ret = 0;
         break;
     }

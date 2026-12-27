@@ -51,10 +51,23 @@ CD/DVD (`sr0:`) доступен только для чтения. Раньше 
   `vga_put_cell` (работает в VGA text и framebuffer): заголовок
   `DeltaOS ... | Kernel ...`, дату/время RTC, `DeltaOS :(`, STOP CODE,
   имя и описание ошибки, при наличии — регистры (`EIP/CS/EFLAGS/EAX/EBX/
-  ECX/EDX/ESI/EDI/EBP/ESP/CR2`), pid/CPU/версию, подсказку о перезагрузке.
+  ECX/EDX/ESI/EDI/EBP/ESP/CR2`), pid/имя/состояние процесса и
+  CPU/задачу планировщика (`TASK: pid=... "имя" состояние CPU=... task=...`),
+  подсказку о перезагрузке.
+- `EIP` печатается вместе с кольцом (`[ring0]`/`[ring3]`), `ESP` — реальный
+  RSP исключения (для ring3 из кадра `frame[21]`, для ring0 — из
+  сохранённого стабом `frame[3]`), `CR2` — только осмыслен для `#PF`.
+- `CPU ERROR: 0x...` — аппаратный error code (`frame[17]`) с расшифровкой:
+  для `#GP/#SS/#NP/#TS` — `sel/index/GDT|LDT/idt/ext` (0 — привилегированная
+  инструкция или неканонический адрес), для `#PF` — `present/not-present`,
+  `read/write`, `kernel/user`, `instr`, `reserved`.
+- `DIAG: ...` — короткий автоматический диагноз, в том числе распознавание
+  `#GP` на `IRET` (`GP on IRET: bad return frame (CS/SS/RFLAGS/RSP)`) по
+  байтам инструкции по `EIP`.
 - Отчёт дублируется в COM1 строками:
   `DELTAOS_BSOD: code=0x%08X name=%s`, `STOP CODE: ...`,
-  `WHAT FAILED: ...`, `DETAIL: ...`.
+  `WHAT FAILED: ...`, `DETAIL: ...`, а также строками `TASK`, `CPU ERROR`,
+  `DIAG`.
 - После отрисовки CPU остаётся в цикле опроса (с `cli`), а не в
   безусловном `hlt`: это позволяет выйти из BSOD без сброса питания:
   * **Ctrl+Alt+Del** — PS/2-скан-коды set 1 и set 2 (`Ctrl`, `Alt`,

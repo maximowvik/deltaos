@@ -4,10 +4,10 @@
 #include "kernel/acpi_bridge.h"
 
 /* System-call interface between the kernel and user ELF programs
- * (the ELF programs in programs/, loaded by kernel/elf.c). Invocation: int $0x80 with
- * the call number in EAX and arguments in EBX, ECX, EDX, ESI, EDI;
- * the result comes back in EAX. The kernel is still a single flat
- * ring-0 image (no paging), so pointers pass straight through.
+ * (the ELF programs in programs/, loaded by kernel/elf.c). Invocation:
+ * syscall with the call number in RAX and arguments in RDI, RSI, RDX,
+ * R10, R8; the result comes back in RAX (RCX/R11 are clobbered by the
+ * instruction). Return path is SYSRETQ with IRETQ fallback.
  *
  * This header is shared: the kernel implements the calls in
  * kernel/syscall.c and user programs include it via the libdelta shim.
@@ -299,6 +299,30 @@
 /* L0.7: реальное завершение flip (fence) и ожидание fence в userspace. */
 #define SYS_DRM_FENCE_WAIT           248 /* (id, timeout_ms) -> 0/-1 */
 #define SYS_DRV_DRM_FLIP_DONE        249 /* (fence_id, generation) -> 0/-1 */
+/* 1.6.3: zero-copy IPC-сообщения и асинхронные SQ/CQ-кольца (io_uring). */
+#define SYS_IPC_SEND_ZC              250 /* (const struct sys_ipc_zc_msg *) -> 0/-1 */
+#define SYS_IPC_RECV_ZC              251 /* (type, struct sys_ipc_zc_msg *) -> 1/0/-1 */
+#define SYS_IPC_RING_SETUP           252 /* (entries, flags, uint32_t *virt_out) -> ring_id/-1 */
+#define SYS_IPC_RING_ENTER           253 /* (ring_id, to_submit, min_complete, timeout_ms) -> ready/-1 */
+#define SYS_IPC_RING_DESTROY         254 /* (ring_id) -> 0/-1 */
+
+/* Zero-copy дескриптор сообщения (SYS_IPC_SEND_ZC / SYS_IPC_RECV_ZC).
+ * Payload лежит в shm_id[offset..offset+length); для RECV_ZC ядро
+ * маппит сегмент в вызывающий процесс: payload = virt + offset, а
+ * detach выполняется по адресу virt (SYS_SHM_DETACH). */
+struct sys_ipc_zc_msg {
+    uint32_t size;
+    uint32_t flags;
+    int32_t dst_pid;
+    uint32_t type;
+    uint32_t shm_id;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t virt;
+    uint32_t pages;
+    int32_t sender_pid;
+    uint32_t reserved[2];
+};
 
 #define SYS_PROC_MAX                 32u  /* совпадает с PROC_MAX */
 #define SYS_THREAD_MAX               64u  /* совпадает с THREAD_MAX */
@@ -1095,9 +1119,10 @@ struct sys_drm_win_info {
     char title[DRM_WIN_TITLE_MAX];
 };
 
-/* Saved registers at the int 0x80 entry, in stack order (pushal).
- * syscall_dispatch() reads arguments from arg1..arg5 and writes the
- * result into eax. */
+/* Saved registers at the syscall entry, in stack order (built by
+ * kernel/syscall_asm.S). syscall_dispatch() reads arguments from
+ * edi/esi/edx/raw[10]/raw[8] and writes the result into eax; raw[16..20]
+ * hold RIP, CS, RFLAGS, RSP, SS of the interrupted ring3 context. */
 struct sys_drm_rect {
     int32_t x;
     int32_t y;
@@ -1116,10 +1141,13 @@ struct syscall_regs {
     uint64_t eax;
 };
 
-/* Install the (single) IDT gate for int 0x80. Called once from main()
- * before the shell starts; interrupts stay disabled otherwise, the
- * vector is only taken by the explicit int instruction. */
+/* Program IA32_EFER.SCE, IA32_STAR/LSTAR/FMASK for syscall/sysret.
+ * Called once from main() before user programs start. */
 void syscall_init(void);
+
+/* Verify EFER.SCE/STAR/LSTAR/FMASK are configured for syscall/sysret.
+ * Returns 0 when the MSR entry is usable. */
+int syscall_selftest(void);
 
 /* Common handler invoked by the asm stub in kernel/syscall_asm.S. */
 void syscall_dispatch(struct syscall_regs *regs);

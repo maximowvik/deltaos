@@ -1,10 +1,8 @@
 /* kernel/idt.c — инициализация IDT (пункт 1.1.2 TODO).
  *
- * До этого проекта таблица прерываний жила только в syscall.c и
- * содержала единственный gate 0x80; остальные записи были нулевыми,
- * поэтому любое исключение или IRQ до syscall_init() вело к triple
- * fault. Теперь idt_init() ставит все 256 векторов: исключения
- * уходят в общий обработчик ниже, 0x80 — в syscall_entry.
+ * Все 256 векторов заполнены: исключения 0..31 и IRQ 32..47 уходят
+ * в общий обработчик ниже. Системные вызовы идут через MSR_LSTAR
+ * (syscall/sysret), отдельный пользовательский IDT-гейт не ставится.
  *
  * Обработчик исключений не зависит от VGA: векторы 0..31 уходят в
  * kernel/exceptions.c (TODO 1.3.2) — дамп в ранний printk (пункт 1.1.4
@@ -21,9 +19,7 @@
 #include "gdt.h"
 
 #define IDT_GATE_INT  0x8Eu /* present, DPL0, 64-bit interrupt gate */
-#define IDT_GATE_USER 0xEEu /* present, DPL3, 64-bit interrupt gate */
 
-extern void syscall_entry(void);
 
 extern void idt_vec_0(void);
 extern void idt_vec_1(void);
@@ -576,8 +572,8 @@ void idt_init(void)
     unsigned i;
     for (i = 0; i < 256; i++)
         idt_set_gate_type(i, (void *)idt_stubs[i], IDT_GATE_INT);
-    /* int 0x80: системные вызовы из ring3 требуют DPL3. */
-    idt_set_gate_type(0x80, (void *)syscall_entry, IDT_GATE_USER);
+    /* Вектор 0x80 — обычный DPL0-стаб, как и остальные неиспользуемые
+     * векторы; системные вызовы обслуживает MSR_LSTAR -> syscall_entry. */
     idtr.limit = (uint16_t)(sizeof(idt) - 1);
     idtr.base = (uint64_t)(uintptr_t)idt;
     __asm__ volatile("lidt %0" : : "m"(idtr));

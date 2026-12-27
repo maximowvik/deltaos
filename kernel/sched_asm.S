@@ -18,10 +18,10 @@ user_resume_ctx:
 	/* RDI = user_fork_ctx_t*, R13 = kernel stack top (patched by sched.c). */
 	movq	%rdi, %r11
 	movq	%r13, %rsp
-	pushq	$0x43			/* ss: ring3 data */
+	pushq	$0x3B			/* ss: ring3 data (GDT_SEL_USER_SS) */
 	pushq	136(%r11)		/* rsp */
 	pushq	128(%r11)		/* rflags */
-	pushq	$0x3B			/* cs: ring3 code */
+	pushq	$0x43			/* cs: ring3 code (GDT_SEL_USER_CS) */
 	pushq	120(%r11)		/* rip */
 	movq	0(%r11), %rdi
 	movq	8(%r11), %rsi

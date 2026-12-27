@@ -15,7 +15,11 @@ idt_common_stub:
 	pushq %rcx
 	pushq %rdx
 	pushq %rbx
-	pushq $0
+	/* Слот pushal-ESP (frame[3]): реальный RSP на момент исключения
+	 * (до кадра CPU). После 12 pushq (96 байт) и двух слов стаба
+	 * (vector/errcode) entry_rsp = R - 40, т.е. R = rsp + 96 + 40. */
+	leaq 136(%rsp), %rax
+	pushq %rax
 	pushq %rbp
 	pushq %rsi
 	pushq %rdi

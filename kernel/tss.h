@@ -31,6 +31,9 @@ void tss_init_cpu(unsigned cpu, uint64_t rsp0);
 
 /* Обновить TSS.RSP0 (верх kernel-стека текущей задачи). */
 int tss_set_rsp0(unsigned cpu, uint64_t rsp0);
+
+/* Зеркало TSS.RSP0 CPU0 для asm-входа syscall (kernel/syscall_asm.S). */
+extern volatile uint64_t syscall_kernel_rsp0;
 uint64_t tss_get_rsp0(unsigned cpu);
 /* IST1..IST7 (ist=1..7) — верх стека для IDT-гейта с тем же IST-индексом. */
 int tss_set_ist(unsigned cpu, unsigned ist, uint64_t top);

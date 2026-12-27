@@ -1,8 +1,8 @@
 /* libdelta: user-space implementations of the kernel service names
- * used by DeltaOS programs, each a thin wrapper over int 0x80
- * (see kernel/syscall.h). The same-named block_* functions satisfy
- * reused kernel sources (e.g. drivers/filesystem/part.c) linked
- * into a program unchanged. See Documents/PROGRAMS.md. */
+ * used by DeltaOS programs, each a thin wrapper over syscall/sysret
+ * (see kernel/syscall.h and kernel/syscall_asm.S). The same-named
+ * block_* functions satisfy reused kernel sources (e.g. drivers/
+ * filesystem/part.c) linked into a program unchanged. See Documents/PROGRAMS.md. */
 #include "libdelta.h"
 #include "pthread.h"
 #include "semaphore.h"
@@ -12,30 +12,32 @@ extern void __delta_thread_start(void);
 static inline int sys_call1(int nr, uint32_t a1)
 {
     int ret;
-    __asm__ volatile("int $0x80"
+    __asm__ volatile("syscall"
                      : "=a"(ret)
-                     : "a"(nr), "b"(a1)
-                     : "memory", "cc");
+                     : "a"((uint64_t)(uint32_t)nr), "D"((uint64_t)a1)
+                     : "rcx", "r11", "memory", "cc");
     return ret;
 }
 
 static inline int sys_call2(int nr, uint32_t a1, uint32_t a2)
 {
     int ret;
-    __asm__ volatile("int $0x80"
+    __asm__ volatile("syscall"
                      : "=a"(ret)
-                     : "a"(nr), "b"(a1), "c"(a2)
-                     : "memory", "cc");
+                     : "a"((uint64_t)(uint32_t)nr), "D"((uint64_t)a1),
+                       "S"((uint64_t)a2)
+                     : "rcx", "r11", "memory", "cc");
     return ret;
 }
 
 static inline int sys_call3(int nr, uint32_t a1, uint32_t a2, uint32_t a3)
 {
     int ret;
-    __asm__ volatile("int $0x80"
+    __asm__ volatile("syscall"
                      : "=a"(ret)
-                     : "a"(nr), "b"(a1), "c"(a2), "d"(a3)
-                     : "memory", "cc");
+                     : "a"((uint64_t)(uint32_t)nr), "D"((uint64_t)a1),
+                       "S"((uint64_t)a2), "d"((uint64_t)a3)
+                     : "rcx", "r11", "memory", "cc");
     return ret;
 }
 
@@ -43,10 +45,12 @@ static inline int sys_call4(int nr, uint32_t a1, uint32_t a2, uint32_t a3,
                             uint32_t a4)
 {
     int ret;
-    __asm__ volatile("int $0x80"
+    register uint64_t r10 __asm__("r10") = (uint64_t)a4;
+    __asm__ volatile("syscall"
                      : "=a"(ret)
-                     : "a"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4)
-                     : "memory", "cc");
+                     : "a"((uint64_t)(uint32_t)nr), "D"((uint64_t)a1),
+                       "S"((uint64_t)a2), "d"((uint64_t)a3), "r"(r10)
+                     : "rcx", "r11", "memory", "cc");
     return ret;
 }
 
@@ -54,10 +58,14 @@ static inline int sys_call5(int nr, uint32_t a1, uint32_t a2, uint32_t a3,
                             uint32_t a4, uint32_t a5)
 {
     int ret;
-    __asm__ volatile("int $0x80"
+    register uint64_t r10 __asm__("r10") = (uint64_t)a4;
+    register uint64_t r8 __asm__("r8") = (uint64_t)a5;
+    __asm__ volatile("syscall"
                      : "=a"(ret)
-                     : "a"(nr), "b"(a1), "c"(a2), "d"(a3), "S"(a4), "D"(a5)
-                     : "memory", "cc");
+                     : "a"((uint64_t)(uint32_t)nr), "D"((uint64_t)a1),
+                       "S"((uint64_t)a2), "d"((uint64_t)a3), "r"(r10),
+                       "r"(r8)
+                     : "rcx", "r11", "memory", "cc");
     return ret;
 }
 
@@ -65,20 +73,21 @@ static inline int sys_call5(int nr, uint32_t a1, uint32_t a2, uint32_t a3,
 static inline uintptr_t sys_call_ptr1(int nr, uint32_t a1)
 {
     uintptr_t ret;
-    __asm__ volatile("int $0x80"
+    __asm__ volatile("syscall"
                      : "=a"(ret)
-                     : "a"(nr), "b"(a1)
-                     : "memory", "cc");
+                     : "a"((uint64_t)(uint32_t)nr), "D"((uint64_t)a1)
+                     : "rcx", "r11", "memory", "cc");
     return ret;
 }
 
 static inline uintptr_t sys_call_ptr2(int nr, uint32_t a1, uint32_t a2)
 {
     uintptr_t ret;
-    __asm__ volatile("int $0x80"
+    __asm__ volatile("syscall"
                      : "=a"(ret)
-                     : "a"(nr), "b"(a1), "c"(a2)
-                     : "memory", "cc");
+                     : "a"((uint64_t)(uint32_t)nr), "D"((uint64_t)a1),
+                       "S"((uint64_t)a2)
+                     : "rcx", "r11", "memory", "cc");
     return ret;
 }
 
@@ -1094,6 +1103,170 @@ int delta_ipc_wait(unsigned type, unsigned timeout_ms)
 int delta_ipc_watch_exit(int enable)
 {
     return sys_call1(SYS_DELTA_IPC_WATCH_EXIT, enable ? 1u : 0u) == 0 ? 0 : -1;
+}
+
+int delta_ipc_send_zc(int dst_pid, unsigned type, int shm_id,
+                      unsigned offset, unsigned len)
+{
+    struct sys_ipc_zc_msg z;
+    unsigned i;
+
+    for (i = 0u; i < (unsigned)sizeof(z); i++)
+        ((uint8_t *)&z)[i] = 0;
+    z.size = (uint32_t)sizeof(z);
+    z.flags = 0u;
+    z.dst_pid = dst_pid;
+    z.type = type;
+    z.shm_id = (uint32_t)shm_id;
+    z.offset = offset;
+    z.length = len;
+    return sys_call1(SYS_IPC_SEND_ZC, (uint32_t)(uintptr_t)&z) == 0 ? 0 : -1;
+}
+
+int delta_ipc_recv_zc(unsigned type, struct sys_ipc_zc_msg *out)
+{
+    if (!out)
+        return -1;
+    return sys_call2(SYS_IPC_RECV_ZC, type, (uint32_t)(uintptr_t)out);
+}
+
+static void delta_sqe_zero(ipc_ring_sqe_t *s)
+{
+    uint8_t *p = (uint8_t *)s;
+    unsigned i;
+
+    for (i = 0u; i < (unsigned)sizeof(*s); i++)
+        p[i] = 0u;
+}
+
+static int delta_ring_submit(delta_ipc_ring_t *ring,
+                             const ipc_ring_sqe_t *sqe)
+{
+    uint32_t head, tail, idx;
+
+    if (!ring || !ring->hdr || !ring->sq || !sqe)
+        return -1;
+    head = ipc_ring_load32(&ring->hdr->sq_head);
+    tail = ipc_ring_load32(&ring->hdr->sq_tail);
+    if (tail - head >= ring->entries)
+        return -1;
+    idx = tail & ring->mask;
+    ring->sq[idx] = *sqe;
+    ipc_ring_barrier();
+    ipc_ring_store32(&ring->hdr->sq_tail, tail + 1u);
+    return 0;
+}
+
+int delta_ipc_ring_setup(delta_ipc_ring_t *ring, unsigned entries)
+{
+    uint32_t virt = 0u;
+    int rid;
+    unsigned i;
+
+    if (!ring || entries == 0u)
+        return -1;
+    for (i = 0u; i < (unsigned)sizeof(*ring); i++)
+        ((uint8_t *)ring)[i] = 0;
+    rid = sys_call3(SYS_IPC_RING_SETUP, entries, 0u,
+                    (uint32_t)(uintptr_t)&virt);
+    if (rid <= 0 || virt == 0u)
+        return -1;
+    ring->id = rid;
+    ring->hdr = (ipc_ring_hdr_t *)(uintptr_t)virt;
+    if (ring->hdr->magic != IPC_RING_MAGIC ||
+        ring->hdr->version != IPC_RING_VERSION ||
+        ring->hdr->entries == 0u || ring->hdr->cq_entries == 0u) {
+        (void)sys_call1(SYS_IPC_RING_DESTROY, (uint32_t)rid);
+        for (i = 0u; i < (unsigned)sizeof(*ring); i++)
+            ((uint8_t *)ring)[i] = 0;
+        return -1;
+    }
+    ring->entries = ring->hdr->entries;
+    ring->cq_entries = ring->hdr->cq_entries;
+    ring->mask = ring->entries - 1u;
+    ring->cq_mask = ring->cq_entries - 1u;
+    ring->sq = ipc_ring_sq(ring->hdr);
+    ring->cq = ipc_ring_cq(ring->hdr);
+    return 0;
+}
+
+int delta_ipc_ring_destroy(delta_ipc_ring_t *ring)
+{
+    int rc;
+    unsigned i;
+
+    if (!ring || ring->id <= 0)
+        return -1;
+    rc = sys_call1(SYS_IPC_RING_DESTROY, (uint32_t)ring->id) == 0 ? 0 : -1;
+    for (i = 0u; i < (unsigned)sizeof(*ring); i++)
+        ((uint8_t *)ring)[i] = 0;
+    return rc;
+}
+
+int delta_ipc_ring_send_zc(delta_ipc_ring_t *ring, int dst_pid,
+                           unsigned type, int shm_id, unsigned offset,
+                           unsigned len, uint64_t user_data)
+{
+    ipc_ring_sqe_t sqe;
+
+    delta_sqe_zero(&sqe);
+    sqe.op = IPC_RING_OP_SEND_ZC;
+    sqe.dst_pid = dst_pid;
+    sqe.type = type;
+    sqe.shm_id = (uint32_t)shm_id;
+    sqe.offset = offset;
+    sqe.length = len;
+    sqe.user_data = user_data;
+    return delta_ring_submit(ring, &sqe);
+}
+
+int delta_ipc_ring_recv_zc(delta_ipc_ring_t *ring, unsigned type,
+                           uint64_t user_data)
+{
+    ipc_ring_sqe_t sqe;
+
+    delta_sqe_zero(&sqe);
+    sqe.op = IPC_RING_OP_RECV_ZC;
+    sqe.type = type;
+    sqe.user_data = user_data;
+    return delta_ring_submit(ring, &sqe);
+}
+
+int delta_ipc_ring_enter(delta_ipc_ring_t *ring, unsigned to_submit,
+                         unsigned min_complete, unsigned timeout_ms)
+{
+    if (!ring || ring->id <= 0)
+        return -1;
+    return sys_call4(SYS_IPC_RING_ENTER, (uint32_t)ring->id, to_submit,
+                     min_complete, timeout_ms);
+}
+
+const ipc_ring_cqe_t *delta_ipc_ring_cqe(delta_ipc_ring_t *ring)
+{
+    uint32_t head, tail;
+
+    if (!ring || !ring->hdr || !ring->cq)
+        return 0;
+    head = ipc_ring_load32(&ring->hdr->cq_head);
+    tail = ipc_ring_load32(&ring->hdr->cq_tail);
+    if (head == tail)
+        return 0;
+    return &ring->cq[head & ring->cq_mask];
+}
+
+void delta_ipc_ring_advance(delta_ipc_ring_t *ring, unsigned count)
+{
+    uint32_t head, tail;
+
+    if (!ring || !ring->hdr || count == 0u)
+        return;
+    head = ipc_ring_load32(&ring->hdr->cq_head);
+    tail = ipc_ring_load32(&ring->hdr->cq_tail);
+    if ((uint32_t)count > tail - head)
+        count = tail - head;
+    ipc_ring_barrier();
+    ipc_ring_store32(&ring->hdr->cq_head, head + (uint32_t)count);
+    ipc_ring_barrier();
 }
 
 int delta_create_file(const char *path, unsigned mode)

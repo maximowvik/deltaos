@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "ipc_ring.h"
+
 /* kernel/ipc.h — IPC (TODO 1.6.1): pipes, signals, shared memory,
  * message queues. Модуль не зависит от железа и тестируется на хосте
  * (tests/test_ipc.c, -DIPC_HOST_TEST), кроме выделения физических
@@ -29,10 +31,16 @@
 #define IPC_SIG_DFL         0u
 #define IPC_SIG_IGN         1u
 
+#define IPC_MSG_F_ZC        1u /* payload в shared memory (zero-copy) */
+
 typedef struct ipc_msg {
     uint32_t type;
     uint32_t len;
     int32_t sender_pid;   /* verified sender for mailbox messages, 0 for MQ */
+    uint32_t flags;       /* IPC_MSG_F_ZC */
+    uint32_t shm_id;      /* ZC: сегмент shared memory */
+    uint32_t offset;      /* ZC: смещение payload в сегменте */
+    uint32_t reserved;
     uint8_t data[IPC_MSG_MAX];
 } ipc_msg_t;
 
@@ -64,6 +72,9 @@ int ipc_shm_remove_attach(int pid, uint32_t virt, int *id_out,
                           uint32_t *pages_out);
 int ipc_shm_destroy(int id);
 int ipc_shm_set_owner(int id, int pid);
+/* Удерживать сегмент до получения zero-copy сообщения (destroy отложен). */
+int ipc_shm_hold(int id);
+int ipc_shm_release(int id);
 void ipc_shm_process_exit(int pid);
 
 /* --- Message queues ---------------------------------------------------- */
@@ -80,11 +91,42 @@ void ipc_mq_process_exit(int pid);
 int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len);
 int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
                      uint32_t len, int32_t sender_pid);
+/* Zero-copy сообщение: payload лежит в shm_id[offset..offset+len), ядро
+ * не копирует его; сегмент удерживается до получения получателем. */
+int ipc_mail_send_zc(int dst_pid, uint32_t type, int shm_id,
+                     uint32_t offset, uint32_t len, int32_t sender_pid);
 int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out);
 int ipc_mail_recv_from(int pid, uint32_t type, ipc_msg_t *out,
                        int32_t *sender_pid_out);
 /* 1 если в ящике pid есть подходящее сообщение, не извлекая его. */
 int ipc_mail_has(int pid, uint32_t type);
+
+/* Приём zero-copy сообщения: сегмент маппится в процесс получателя
+ * (zero-copy), deскриптор возвращается в ipc_zc_delivery_t. */
+typedef struct ipc_zc_delivery {
+    uint32_t type;
+    uint32_t length;
+    int32_t sender_pid;
+    uint32_t shm_id;
+    uint32_t offset;
+    uint32_t virt;      /* база маппинга в получателе */
+    uint32_t pages;     /* число страниц для detach */
+    uint32_t flags;
+} ipc_zc_delivery_t;
+
+int ipc_zc_recv_map(int pid, uint32_t type, ipc_zc_delivery_t *out);
+
+/* Асинхронное SQ/CQ-кольцо IPC (io_uring-стиль, 1.6.3). */
+int ipc_ring_setup(int pid, uint32_t entries, uint32_t *ring_id_out,
+                   uint32_t *virt_out);
+int ipc_ring_enter(int pid, int ring_id, uint32_t to_submit,
+                   uint32_t min_complete, uint32_t timeout_ms);
+int ipc_ring_destroy(int pid, int ring_id);
+void ipc_ring_process_exit(int pid);
+#ifdef IPC_HOST_TEST
+void *ipc_shm_host_ptr(int id);
+void *ipc_ring_host_base(int ring_id);
+#endif
 /* Single kernel watcher receives IPC_MAIL_TYPE_PROC_EXIT for every process
  * exit (except its own); watcher_pid <= 0 clears registration. */
 int ipc_mail_watch_exit(int watcher_pid);

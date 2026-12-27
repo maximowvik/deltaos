@@ -249,6 +249,83 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         ret = ipc_mail_watch_exit(a1 ? proc_current_pid() : 0) == 0
                   ? 0u : (uint32_t)-1;
         break;
+    case SYS_IPC_SEND_ZC: {
+        struct sys_ipc_zc_msg z;
+        if (!a1 ||
+            copy_from_user(&z, (uintptr_t)a1, (uint32_t)sizeof(z)) != 0 ||
+            z.size != (uint32_t)sizeof(z) || z.flags != 0u ||
+            z.dst_pid <= 0 || !proc_find(z.dst_pid)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = ipc_mail_send_zc(z.dst_pid, z.type, (int)z.shm_id,
+                               z.offset, z.length, cur_pid) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
+    case SYS_IPC_RECV_ZC: {
+        struct sys_ipc_zc_msg z;
+        ipc_zc_delivery_t d;
+        int rc;
+        if (!a2 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                  (uint32_t)sizeof(z))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        sys_memzero(&z, (uint32_t)sizeof(z));
+        rc = ipc_zc_recv_map(proc_current_pid(), (uint32_t)a1, &d);
+        if (rc == 1) {
+            z.size = (uint32_t)sizeof(z);
+            z.flags = d.flags;
+            z.type = d.type;
+            z.shm_id = d.shm_id;
+            z.offset = d.offset;
+            z.length = d.length;
+            z.virt = d.virt;
+            z.pages = d.pages;
+            z.sender_pid = d.sender_pid;
+            ret = copy_to_user((uintptr_t)a2, &z,
+                               (uint32_t)sizeof(z)) == 0
+                      ? 1u : (uint32_t)-1;
+        } else if (rc == 0) {
+            ret = 0u;
+        } else {
+            ret = (uint32_t)-1;
+        }
+        break;
+    }
+    case SYS_IPC_RING_SETUP: {
+        uint32_t rid = 0u, virt = 0u;
+        if (a2 != 0u || !a3 ||
+            !is_user_ptr_writable((void *)(uintptr_t)a3,
+                                  (uint32_t)sizeof(virt))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (ipc_ring_setup(proc_current_pid(), (uint32_t)a1, &rid,
+                           &virt) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (copy_to_user((uintptr_t)a3, &virt,
+                         (uint32_t)sizeof(virt)) != 0) {
+            (void)ipc_ring_destroy(proc_current_pid(), (int)rid);
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = rid;
+        break;
+    }
+    case SYS_IPC_RING_ENTER:
+        ret = (uint32_t)ipc_ring_enter(proc_current_pid(), (int)a1,
+                                       (uint32_t)a2, (uint32_t)a3,
+                                       (uint32_t)a4);
+        break;
+    case SYS_IPC_RING_DESTROY:
+        ret = ipc_ring_destroy(proc_current_pid(), (int)a1) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
     default:
         return 0;
     }

@@ -6,6 +6,10 @@
 
 static tss64_t g_tss[TSS_MAX_CPUS] __attribute__((aligned(16)));
 
+/* Зеркало TSS.RSP0 CPU0 для asm-входа syscall: SYSCALL не переключает
+ * стек, поэтому syscall_entry загружает этот верх kernel-стека вручную. */
+volatile uint64_t syscall_kernel_rsp0;
+
 typedef char tss_gdt_max_check[(TSS_MAX_CPUS <= GDT_TSS_MAX) ? 1 : -1];
 
 static void tss_zero(tss64_t *t)
@@ -24,6 +28,8 @@ void tss_init_cpu(unsigned cpu, uint64_t rsp0)
     tss_zero(&g_tss[cpu]);
     g_tss[cpu].iomap_base = (uint16_t)sizeof(tss64_t);
     g_tss[cpu].rsp0 = rsp0;
+    if (cpu == 0)
+        syscall_kernel_rsp0 = rsp0;
     gdt_set_tss_descriptor(cpu, (uint64_t)(uintptr_t)&g_tss[cpu],
                            (uint32_t)(sizeof(tss64_t) - 1u));
 #ifndef TSS_HOST_TEST
@@ -46,6 +52,8 @@ int tss_set_rsp0(unsigned cpu, uint64_t rsp0)
     if (cpu >= TSS_MAX_CPUS)
         return -1;
     g_tss[cpu].rsp0 = rsp0;
+    if (cpu == 0)
+        syscall_kernel_rsp0 = rsp0;
     return 0;
 }
 

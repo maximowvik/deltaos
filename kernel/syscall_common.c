@@ -2,6 +2,7 @@
  * user-память/copy_*_user, консольный и serial-вывод, PCI/HW helpers,
  * RTC, per-process таблица файловых дескрипторов (sys_fd_*). */
 #include "syscall_internal.h"
+#include "gdt.h"
 
 /* COM1 output for SYS_WRITE_SERIAL (the shell's serial helpers are
  * file-static in kernel/shell.c, so programs get their own copy here). */
@@ -336,11 +337,67 @@ int sys_drv_io_write(unsigned port, unsigned width, uint32_t value)
     return 0;
 }
 
-/* Gate 0x80 устанавливает idt_init() (kernel/idt.c). Функция оставлена
- * для совместимости вызова из main(): отдельная инициализация не нужна,
- * главное — вызвать idt_init() до запуска пользовательских программ. */
+/* Включить SYSCALL/SYSRET и запрограммировать MSR входа.
+ * Пользовательские программы входят только через syscall
+ * (MSR_LSTAR -> kernel/syscall_asm.S), отдельный IDT-гейт не нужен. */
+#define MSR_EFER   0xC0000080u
+#define MSR_STAR   0xC0000081u
+#define MSR_LSTAR  0xC0000082u
+#define MSR_FMASK  0xC0000084u
+#define EFER_SCE   (1u << 0)
+/* TF|IF|DF|IOPL|NT|AC — как в Linux: на входе ядра прерывания и
+ * строковые операции в безопасном состоянии. */
+#define SYSCALL_FMASK 0x00047700u
+
+extern char syscall_entry[];
+
+static inline uint64_t syscall_rdmsr(uint32_t msr)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr) : "memory");
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static inline void syscall_wrmsr(uint32_t msr, uint64_t value)
+{
+    uint32_t lo = (uint32_t)value;
+    uint32_t hi = (uint32_t)(value >> 32);
+    __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi) : "memory");
+}
+
 void syscall_init(void)
 {
+    uint64_t efer = syscall_rdmsr(MSR_EFER);
+    uint64_t star = ((uint64_t)GDT_STAR_USER_BASE << 48) |
+                    ((uint64_t)GDT_STAR_KERNEL_BASE << 32);
+
+    syscall_wrmsr(MSR_EFER, efer | EFER_SCE);
+    syscall_wrmsr(MSR_STAR, star);
+    syscall_wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
+    syscall_wrmsr(MSR_FMASK, (uint64_t)SYSCALL_FMASK);
+}
+
+/* Проверка, что syscall/sysret действительно включены (boot self-test).
+ * Возвращает 0 при успехе. Проверяет EFER.SCE, STAR, LSTAR и снятие IF
+ * на входе ядра через FMASK. */
+int syscall_selftest(void)
+{
+    uint64_t efer = syscall_rdmsr(MSR_EFER);
+    uint64_t star = syscall_rdmsr(MSR_STAR);
+    uint64_t lstar = syscall_rdmsr(MSR_LSTAR);
+    uint64_t fmask = syscall_rdmsr(MSR_FMASK);
+    uint64_t want_star = ((uint64_t)GDT_STAR_USER_BASE << 48) |
+                         ((uint64_t)GDT_STAR_KERNEL_BASE << 32);
+
+    if (!(efer & EFER_SCE))
+        return 1;
+    if (star != want_star)
+        return 1;
+    if (lstar == 0 || lstar != (uint64_t)(uintptr_t)syscall_entry)
+        return 1;
+    if ((fmask & 0x200u) == 0u)
+        return 1;
+    return 0;
 }
 
 

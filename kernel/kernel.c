@@ -413,7 +413,20 @@ static int boot_probe_interrupts(void)
 
 static int boot_probe_syscall(void)
 {
-    return boot_idt_gate_valid(0x80u) ? 0 : 1;
+    boot_idtr_t idtr;
+    const boot_idt_gate_t *gate;
+
+    if (syscall_selftest() != 0)
+        return 1;
+    /* Вектор 0x80 больше не точка входа из ring3: он должен оставаться
+     * DPL0-стабом, чтобы старые программы не обходили syscall-ABI. */
+    __asm__ volatile("sidt %0" : "=m"(idtr));
+    if ((uint32_t)idtr.limit < 0x80u * 16u + 15u)
+        return 1;
+    gate = (const boot_idt_gate_t *)(uintptr_t)(idtr.base + 0x80u * 16u);
+    if ((gate->type & 0x60u) != 0u)
+        return 1;
+    return 0;
 }
 
 static int boot_probe_block(void)
@@ -704,7 +717,7 @@ int main(void)
     gdt_init();
     tss_init((uint64_t)(uintptr_t)&_bootstrap_stack_end);
 
-    /* Полная IDT (исключения + int 0x80) — до любого кода, который
+    /* Полная IDT (исключения + IRQ) — до любого кода, который
      * может сгенерировать исключение. Прерывания при этом не включаем (sti): poll-ядро обходится без IRQ. */
     idt_init();
 
@@ -997,7 +1010,7 @@ static void boot_runtime(boot_info_t *info)
     input_init(); /* 4.3.1: evdev-устройства /dev/input/event* */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'U'), "Nd"((uint16_t)0xE9));
 
-    syscall_init(); /* int 0x80 для пользовательских ELF-программ */
+    syscall_init(); /* MSR STAR/LSTAR/FMASK: syscall/sysret для ELF-программ */
     {
         /* Загрузочный носитель из boot_info: при загрузке с CD и
          * подключённом HDD томом по умолчанию должен быть CD. Если

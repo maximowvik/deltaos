@@ -15,12 +15,19 @@
 #define GDT_SEL_RING1_DATA   0x20u
 #define GDT_SEL_RING2_CODE   0x28u
 #define GDT_SEL_RING2_DATA   0x30u
-#define GDT_SEL_RING3_CODE   0x38u
-#define GDT_SEL_RING3_DATA   0x40u
+/* Для SYSRET нужен порядок data=base+8, code=base+16:
+ * STAR[63:48]=0x33 (RPL3) -> SS=0x33+8=0x3B, CS=0x33+16=0x43. */
+#define GDT_SEL_RING3_DATA   0x38u
+#define GDT_SEL_RING3_CODE   0x40u
 
 /* Пользовательские селекторы ring3 с RPL=3 (CS/SS в iret-кадрах). */
-#define GDT_SEL_USER_CS      0x3Bu
-#define GDT_SEL_USER_SS      0x43u
+#define GDT_SEL_USER_CS      0x43u
+#define GDT_SEL_USER_SS      0x3Bu
+
+/* Базы селекторов для IA32_STAR: kernel CS=0x08/SS=0x10,
+ * user base=0x33 (уже с RPL3): SS=0x3B, CS=0x43. */
+#define GDT_STAR_KERNEL_BASE 0x08u
+#define GDT_STAR_USER_BASE   0x33u
 
 #define GDT_TSSABLE_INDEX    9u
 #define GDT_SEL_TSS_BASE     0x48u

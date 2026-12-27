@@ -196,12 +196,14 @@ deltaos> ./nano.elf /notes.txt
 
 ---
 
-## 4. Системные вызовы (`int 0x80`)
+## 4. Системные вызовы (`syscall`/`sysret`)
 
 Источник истины по номерам — `kernel/syscall.h`, реализация —
-`kernel/syscall.c` (+ `kernel/syscall_asm.S`). Вызов: номер в RAX/EAX,
-аргументы RBX, RCX, RDX, RSI, RDI (EBX, ECX, EDX, ESI, EDI), результат в
-RAX/EAX; неизвестный номер возвращает `-1`. Номера только добавляются в конец, старые не переиспользуются.
+`kernel/syscall.c` (+ `kernel/syscall_asm.S`). Вызов:
+`syscall`, номер в RAX, аргументы RDI, RSI, RDX, R10, R8, результат в
+RAX; инструкция затирает RCX и R11. Возврат выполняется через `sysretq`
+(с fallback на `iretq` для нестандартных состояний); неизвестный номер
+возвращает `-1`. Номера только добавляются в конец, старые не переиспользуются.
 
 | № | Имя | Аргументы → результат | Смысл |
 |---|---|---|---|
@@ -399,12 +401,12 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
   проверяет демон WM, pid-файл, page flip, сводку системы/приложений на
   панели задач и окно на экране.
 
-Писать `int 0x80` руками не нужно: используйте обёртки из `libdelta` (§5).
+Писать `syscall` руками не нужно: используйте обёртки из `libdelta` (§5).
 Kernel-API процессов (`proc_fork`/`proc_exec`/`proc_start`/`proc_wait`/
 `proc_exit`, `proc_spawn_elf`/`proc_user_fork_current`/`proc_user_exec_current`,
 `proc_user_thread_create`) находится в `kernel/process.h`; пользовательские
 ELF работают в изолированных адресных пространствах с `pid >= 2` и
-общаются с ядром через `int 0x80` (см. `Documents/os/1.5.1-processes.md`).
+общаются с ядром через `syscall`/`sysret` (см. `Documents/os/1.5.1-processes.md`).
 Потоки, TLS и синхронизация: `programs/common/pthread.h` и
 `programs/common/semaphore.h` (`pthread_create/join/detach`, `pthread_mutex_*`,
 `pthread_getspecific/setspecific`, `sem_*`), kernel-API —
@@ -748,7 +750,7 @@ programs/
 ├── common/                 # общее для всех программ, программой НЕ является
 │   ├── crt0.S              # _start -> delta_main(drive) -> SYS_EXIT
 │   ├── program.ld          # 64-битный линкер-скрипт (addr 0x400000, text/data)
-│   ├── libdelta.h/.c       # обёртки над int 0x80 (§5)
+│   ├── libdelta.h/.c       # обёртки над syscall/sysret (§5)
 │   ├── deltaipc.h/.c       # DeltaIPC: протокол, сериализация, D-Bus (§5)
 │   ├── deltaway.h/.c       # Wayland-протокол: wire, wl_display/registry/surface/shm/xdg_shell
 │   ├── deltaway_drm.c      # Wayland backend: DRM WM, SHM→FB, клавиатура/мышь
@@ -901,7 +903,7 @@ make run-headless   # без окна; вывод в debugcon — в stdio
   `0x400000`..`0x7EE000`), `nm`/`objdump -d` — обычным хостовым `binutils`,
   файл не stripped по умолчанию;
 - на хост-Linux программа не запускается: она говорит с ядром DeltaOS
-  через `int 0x80` с нашими номерами сисколлов, а не с Linux;
+  через `syscall`/`sysret` с нашими номерами сисколлов, а не с Linux;
 - краш программы выглядит как зависание системы (ring 0, §1): сужай
   проблему ранними serial-сообщениями и проверяй указатели/границы
   на совесть, особенно в `block_read`/`block_write`.

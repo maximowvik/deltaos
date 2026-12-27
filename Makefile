@@ -375,7 +375,7 @@ $(KERNEL_DIR)/grub_shim.o: $(SRC_DIR)/drivers/filesystem/ntfs/shim/grub_shim.c $
 $(KERNEL_DIR)/syscall.o: $(SRC_DIR)/kernel/syscall.c $(SRC_DIR)/kernel/syscall_internal.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/syscall_%.o: $(SRC_DIR)/kernel/syscall_%.c $(SRC_DIR)/kernel/syscall_internal.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sys_fd.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/syscall_%.o: $(SRC_DIR)/kernel/syscall_%.c $(SRC_DIR)/kernel/syscall_internal.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/sys_fd.h $(SRC_DIR)/kernel/gdt.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(VFS_O): $(VFS_C) $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
@@ -479,7 +479,7 @@ $(RINGPOLICY_O): $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $
 $(SMP_O): $(SMP_C) $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sys_fd.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h | $(KERNEL_DIR)
+$(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sys_fd.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/gdt.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(THREAD_O): $(THREAD_C) $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/sched.h | $(KERNEL_DIR)
@@ -736,7 +736,7 @@ $(BUILD_DIR)/threads-test: $(SRC_DIR)/tests/test_threads.c $(SRC_DIR)/kernel/thr
 test-ipc: $(BUILD_DIR)/ipc-test
 	$<
 
-$(BUILD_DIR)/ipc-test: $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c $(SRC_DIR)/kernel/ipc.h | $(BUILD_DIR)
+$(BUILD_DIR)/ipc-test: $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/ipc_ring.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DIPC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c -o $@
 
 test-deltaipc: $(BUILD_DIR)/deltaipc-test
@@ -1513,13 +1513,13 @@ graphics meteorit: $(SYSTEM_METEORIT_STAMP)
 #                      репозитория, напр. переиспользовать drivers/.../part.c),
 #                      program.ld/crt0.S/libdelta.c — свои замены общих.
 #   programs/common/   общие crt0.S (вызывает delta_main), program.ld (@0x400000),
-#                      libdelta.* (обёртки над int 0x80) и string.c — линкуются
+#                      libdelta.* (обёртки над syscall/sysret) и string.c — линкуются
 #                      в каждую программу, если она не заменила их своими.
 #   programs/<name>.elf  результат сборки; сюда же можно просто положить
 #                      готовый ELF — Makefile скопирует его на диск в
 #                      /programs/<name>.elf без пересборки (правило $(DISK_IMG)).
 # Внутри DeltaOS программа запускается загрузчиком kernel/elf.c, общается
-# с ядром через int 0x80 (kernel/syscall.h) и завершается возвратом из
+# с ядром через syscall/sysret (kernel/syscall.h) и завершается возвратом из
 # delta_main() или delta_exit(). Запуск из shell: ./<name>.elf [устройство]
 # в каталоге programs или /programs/<name>.elf [устройство] (см. shell.c).
 

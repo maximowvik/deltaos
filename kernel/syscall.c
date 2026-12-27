@@ -1,4 +1,4 @@
-/* kernel/syscall.c — диспетчер системных вызовов int 0x80.
+/* kernel/syscall.c — диспетчер системных вызовов (syscall/sysret).
  *
  * Здесь остаются только sandbox/ringpolicy-проверки, вызов модульных
  * диспетчеров (syscall_fs/proc/thread/ipc/mem/drv/drm.c) и постобработка
@@ -8,23 +8,21 @@
 
 extern void syscall_entry(void);
 
-/* Set by the SYS_EXIT case; consumed by the asm stub after popal. */
-volatile int syscall_exit_requested;
 /* SYS_EXEC redirect: consumed by syscall_entry before it touches the old
- * user stack again. esp points at a 13-dword scheduler frame in the new
- * address space, cr3 is its page directory and space is its vm_space_t. */
+ * user stack again. esp points at a scheduler frame in the new address
+ * space, cr3 is its page directory and space is its vm_space_t. */
 volatile uint64_t syscall_redirect_esp;
 volatile uint64_t syscall_redirect_cr3;
 volatile void *syscall_redirect_space;
 
-/* Таблица IDT живёт в kernel/idt.c: idt_init() ставит все векторы,
- * включая 0x80 -> syscall_entry. Здесь приватной таблицы больше нет,
- * чтобы два lidt не перезаписывали друг друга. */
+/* Таблица IDT живёт в kernel/idt.c; системные вызовы идут через
+ * MSR_LSTAR -> syscall_entry (syscall/sysret), отдельный IDT-гейт не нужен. */
 
 void syscall_dispatch(struct syscall_regs *regs)
 {
-    uint64_t a1 = regs->ebx, a2 = regs->ecx, a3 = regs->edx;
-    uint64_t a4 = regs->esi, a5 = regs->edi;
+    const uint64_t *raw = (const uint64_t *)(const void *)regs;
+    uint64_t a1 = regs->edi, a2 = regs->esi, a3 = regs->edx;
+    uint64_t a4 = raw[10], a5 = raw[8];
     uint64_t ret = (uint64_t)-1; /* -ENOSYS for unknown numbers */
     int cur_pid = proc_current_pid();
     int drv_id;
@@ -33,7 +31,6 @@ void syscall_dispatch(struct syscall_regs *regs)
      * в горячем пути syscall их больше нет. */
     drv_id = proc_driver_id(cur_pid);
     {
-        const uint64_t *raw = (const uint64_t *)(const void *)regs;
         int cpl = regs ? (int)(raw[17] & 3u) : 0;
         int caller_ring = cpl == 0
             ? RING_CLASS_KERNEL

@@ -96,8 +96,9 @@ void gdt_init(void)
     g_gdt[4] = gdt_make_data_desc(1); /* 0x20 ring1 data */
     g_gdt[5] = gdt_make_code_desc(2); /* 0x28 ring2 code */
     g_gdt[6] = gdt_make_data_desc(2); /* 0x30 ring2 data */
-    g_gdt[7] = gdt_make_code_desc(3); /* 0x38 ring3 code */
-    g_gdt[8] = gdt_make_data_desc(3); /* 0x40 ring3 data */
+    /* SYSRET: SS=base+8 (0x38), CS=base+16 (0x40). */
+    g_gdt[7] = gdt_make_data_desc(3); /* 0x38 ring3 data */
+    g_gdt[8] = gdt_make_code_desc(3); /* 0x40 ring3 code */
     for (unsigned i = GDT_TSSABLE_INDEX; i < GDT_ENTRY_COUNT; i++)
         g_gdt[i] = 0;
     gdt_load();

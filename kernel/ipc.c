@@ -18,6 +18,14 @@ static void ipc_shm_free_phys(uint64_t *phys)
 }
 
 static uint32_t g_host_next_phys = 0x100000u;
+static uint32_t g_host_next_virt = 0x60000000u;
+
+static uint32_t ipc_host_virt_alloc(uint32_t pages)
+{
+    uint32_t v = g_host_next_virt;
+    g_host_next_virt += (pages ? pages : 1u) * 4096u;
+    return v;
+}
 
 static uint64_t ipc_alloc_page(void)
 {
@@ -39,6 +47,7 @@ static void ipc_yield(void)
 #include "sched.h"
 #include "physmem.h"
 #include "process.h"
+#include "timer.h"
 
 static uint64_t *ipc_shm_alloc_phys(uint32_t pages)
 {
@@ -96,6 +105,8 @@ static void ipc_msg_array_free(ipc_msg_t *arr)
     kfree(arr);
 #endif
 }
+
+static void ipc_ring_flush_pid(int pid);
 
 /* --- Pipes ------------------------------------------------------------- */
 
@@ -366,6 +377,10 @@ typedef struct ipc_shm {
     uint32_t pages;
     int32_t owner_pid;
     int32_t attach_count;
+    uint32_t holds;       /* zero-copy сообщения держат сегмент до приёма */
+#ifdef IPC_HOST_TEST
+    uint8_t *host_mem;
+#endif
     uint8_t used;
     uint8_t deleted;
     uint16_t reserved;
@@ -382,13 +397,31 @@ typedef struct ipc_shm_attach {
 static ipc_shm_t g_shms[IPC_SHM_MAX];
 static ipc_shm_attach_t g_shm_attaches[IPC_SHM_ATTACH_MAX];
 
-static ipc_shm_t *shm_lookup(int id)
+static ipc_shm_t *shm_lookup_raw(int id)
 {
     if (id < 1 || id > IPC_SHM_MAX)
         return 0;
-    if (!g_shms[id - 1].used || g_shms[id - 1].deleted)
+    if (!g_shms[id - 1].used)
         return 0;
     return &g_shms[id - 1];
+}
+
+static ipc_shm_t *shm_lookup(int id)
+{
+    ipc_shm_t *s = shm_lookup_raw(id);
+    if (!s || s->deleted)
+        return 0;
+    return s;
+}
+
+/* Сегмент доступен для attach/get_info, пока он не удалён или пока его
+ * удерживает недоставленное zero-copy сообщение (holds > 0). */
+static ipc_shm_t *shm_lookup_live(int id)
+{
+    ipc_shm_t *s = shm_lookup_raw(id);
+    if (!s || (s->deleted && s->holds == 0u))
+        return 0;
+    return s;
 }
 
 static void shm_free_segment(ipc_shm_t *s)
@@ -402,12 +435,18 @@ static void shm_free_segment(ipc_shm_t *s)
                 ipc_free_page(s->phys[i]);
         ipc_shm_free_phys(s->phys);
     }
+#ifdef IPC_HOST_TEST
+    if (s->host_mem)
+        free(s->host_mem);
+    s->host_mem = 0;
+#endif
     s->phys = 0;
     s->used = 0;
     s->deleted = 0;
     s->pages = 0;
     s->size = 0;
     s->attach_count = 0;
+    s->holds = 0;
     s->owner_pid = 0;
     s->key = 0;
 }
@@ -450,9 +489,13 @@ int ipc_shm_create(uint32_t key, uint32_t size)
     s->size = size;
     s->pages = pages;
     s->attach_count = 0;
+    s->holds = 0;
     s->deleted = 0;
     s->owner_pid = 0;
     s->reserved = 0;
+#ifdef IPC_HOST_TEST
+    s->host_mem = 0;
+#endif
     for (i = 0; i < pages; i++) {
         s->phys[i] = ipc_alloc_page();
         if (!s->phys[i]) {
@@ -460,13 +503,20 @@ int ipc_shm_create(uint32_t key, uint32_t size)
             return -1;
         }
     }
+#ifdef IPC_HOST_TEST
+    s->host_mem = (uint8_t *)calloc(pages, 4096u);
+    if (!s->host_mem) {
+        shm_free_segment(s);
+        return -1;
+    }
+#endif
     return slot + 1;
 }
 
 int ipc_shm_get_info(int id, uint32_t *size_out, uint32_t *pages_out,
                      uint64_t *phys_out)
 {
-    ipc_shm_t *s = shm_lookup(id);
+    ipc_shm_t *s = shm_lookup_live(id);
     uint32_t i;
 
     if (!s)
@@ -484,7 +534,7 @@ int ipc_shm_get_info(int id, uint32_t *size_out, uint32_t *pages_out,
 
 int ipc_shm_get_page(int id, uint32_t index, uint64_t *phys_out)
 {
-    ipc_shm_t *s = shm_lookup(id);
+    ipc_shm_t *s = shm_lookup_live(id);
     if (!s || !phys_out || index >= s->pages || !s->phys)
         return -1;
     *phys_out = s->phys[index];
@@ -503,7 +553,7 @@ static ipc_shm_attach_t *shm_find_attach_mut(int pid, uint32_t virt)
 
 int ipc_shm_add_attach(int id, int pid, uint32_t virt)
 {
-    ipc_shm_t *s = shm_lookup(id);
+    ipc_shm_t *s = shm_lookup_live(id);
     int slot = -1;
 
     if (!s || pid <= 0)
@@ -559,7 +609,7 @@ int ipc_shm_remove_attach(int pid, uint32_t virt, int *id_out,
         if (s->used) {
             if (s->attach_count > 0)
                 s->attach_count--;
-            if (s->deleted && s->attach_count == 0)
+            if (s->deleted && s->attach_count == 0 && s->holds == 0)
                 shm_free_segment(s);
         }
     }
@@ -574,7 +624,7 @@ int ipc_shm_destroy(int id)
     s = &g_shms[id - 1];
     if (!s->used || s->deleted)
         return -1;
-    if (s->attach_count == 0) {
+    if (s->attach_count == 0 && s->holds == 0) {
         shm_free_segment(s);
         return 0;
     }
@@ -594,6 +644,36 @@ int ipc_shm_set_owner(int id, int pid)
     return 0;
 }
 
+int ipc_shm_hold(int id)
+{
+    ipc_shm_t *s = shm_lookup(id);
+    if (!s)
+        return -1;
+    if (s->holds == 0xFFFFFFFFu)
+        return -1;
+    s->holds++;
+    return 0;
+}
+
+int ipc_shm_release(int id)
+{
+    ipc_shm_t *s = shm_lookup_raw(id);
+    if (!s || s->holds == 0u)
+        return -1;
+    s->holds--;
+    if (s->deleted && s->attach_count == 0 && s->holds == 0u)
+        shm_free_segment(s);
+    return 0;
+}
+
+#ifdef IPC_HOST_TEST
+void *ipc_shm_host_ptr(int id)
+{
+    ipc_shm_t *s = shm_lookup_live(id);
+    return s ? (void *)s->host_mem : 0;
+}
+#endif
+
 void ipc_shm_process_exit(int pid)
 {
     for (int i = 0; i < IPC_SHM_ATTACH_MAX; i++) {
@@ -605,21 +685,22 @@ void ipc_shm_process_exit(int pid)
                 if (s->used) {
                     if (s->attach_count > 0)
                         s->attach_count--;
-                    if (s->deleted && s->attach_count == 0)
+                    if (s->deleted && s->attach_count == 0 && s->holds == 0)
                         shm_free_segment(s);
                 }
             }
         }
     }
     /* Сегменты, созданные завершившимся процессом, освобождаются:
-     * если остались чужие attach (сервер/композитор), помечаем deleted
-     * и освобождаем после последнего detach. */
+     * если остались чужие attach (сервер/композитор) или удержание
+     * zero-copy сообщения, помечаем deleted и освобождаем после
+     * последнего detach/получения. */
     for (int i = 0; i < IPC_SHM_MAX; i++) {
         ipc_shm_t *s = &g_shms[i];
         if (!s->used || s->deleted || s->owner_pid != pid)
             continue;
         s->owner_pid = 0;
-        if (s->attach_count == 0) {
+        if (s->attach_count == 0 && s->holds == 0) {
             shm_free_segment(s);
         } else {
             s->deleted = 1;
@@ -691,6 +772,10 @@ int ipc_mq_send(int id, uint32_t type, const void *data, uint32_t len)
     m->type = type;
     m->len = len;
     m->sender_pid = 0;
+    m->flags = 0;
+    m->shm_id = 0;
+    m->offset = 0;
+    m->reserved = 0;
     for (i = 0; i < len; i++)
         m->data[i] = src[i];
     for (; i < IPC_MSG_MAX; i++)
@@ -799,6 +884,10 @@ int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
     slot->type = type;
     slot->len = len;
     slot->sender_pid = sender_pid;
+    slot->flags = 0;
+    slot->shm_id = 0;
+    slot->offset = 0;
+    slot->reserved = 0;
     for (i = 0; i < len; i++)
         slot->data[i] = src[i];
     for (; i < IPC_MSG_MAX; i++)
@@ -826,7 +915,8 @@ int ipc_mail_recv_from(int pid, uint32_t type, ipc_msg_t *out,
     if (!m || !m->msgs || !out)
         return -1;
     for (i = 0; i < m->count; i++) {
-        if (type == 0 || m->msgs[i].type == type) {
+        if ((type == 0u || m->msgs[i].type == type) &&
+            (m->msgs[i].flags & IPC_MSG_F_ZC) == 0u) {
             found = (int)i;
             break;
         }
@@ -859,6 +949,122 @@ int ipc_mail_has(int pid, uint32_t type)
             return 1;
     }
     return 0;
+}
+
+/* Zero-copy отправка: payload уже лежит в shared-сегменте; ядро только
+ * удерживает сегмент и кладёт дескриптор в mailbox получателя. */
+int ipc_mail_send_zc(int dst_pid, uint32_t type, int shm_id,
+                     uint32_t offset, uint32_t len, int32_t sender_pid)
+{
+    ipc_mail_t *m;
+    ipc_msg_t *slot;
+    ipc_shm_t *s;
+    uint32_t i;
+
+    if (dst_pid <= 0 || shm_id <= 0)
+        return -1;
+    s = shm_lookup(shm_id);
+    if (!s || offset > s->size || len > s->size - offset)
+        return -1;
+    m = mail_find(dst_pid, 1);
+    if (!m || !m->msgs || m->count >= IPC_MAIL_SLOTS)
+        return -1;
+    if (s->holds == 0xFFFFFFFFu)
+        return -1;
+    slot = &m->msgs[m->count];
+    slot->type = type;
+    slot->len = len;
+    slot->sender_pid = sender_pid;
+    slot->flags = IPC_MSG_F_ZC;
+    slot->shm_id = (uint32_t)shm_id;
+    slot->offset = offset;
+    slot->reserved = 0;
+    for (i = 0; i < IPC_MSG_MAX; i++)
+        slot->data[i] = 0;
+    s->holds++;
+    m->count++;
+#ifndef IPC_HOST_TEST
+    sched_wake_mail(dst_pid, type);
+#endif
+    /* Если у получателя уже есть ожидающие RECV_ZC в SQ/CQ-кольце,
+     * сразу завершаем их zero-copy дескриптором. */
+    ipc_ring_flush_pid(dst_pid);
+    return 0;
+}
+
+/* Приём zero-copy сообщения с маппингом сегмента в адресное пространство
+ * получателя: payload не копируется, attach удерживает страницы до detach. */
+int ipc_zc_recv_map(int pid, uint32_t type, ipc_zc_delivery_t *out)
+{
+    ipc_mail_t *m = mail_find(pid, 0);
+    uint32_t i, j;
+    int found = -1;
+    ipc_msg_t msg;
+    ipc_shm_t *s;
+    uint32_t virt = 0u, pages = 0u;
+
+    if (!out)
+        return -1;
+    if (!m || !m->msgs)
+        return 0;
+    for (i = 0; i < m->count; i++) {
+        if ((type == 0u || m->msgs[i].type == type) &&
+            (m->msgs[i].flags & IPC_MSG_F_ZC) != 0u) {
+            found = (int)i;
+            break;
+        }
+    }
+    if (found < 0)
+        return 0;
+    msg = m->msgs[found];
+    for (j = (uint32_t)found; j + 1u < m->count; j++)
+        m->msgs[j] = m->msgs[j + 1u];
+    m->count--;
+    s = shm_lookup_raw((int)msg.shm_id);
+    if (!s || !s->used || s->holds == 0u)
+        return -1;
+    if (msg.offset > s->size || msg.len > s->size - msg.offset) {
+        (void)ipc_shm_release((int)msg.shm_id);
+        return -1;
+    }
+    pages = s->pages;
+#ifndef IPC_HOST_TEST
+    {
+        uint64_t *phys = (uint64_t *)kmalloc(pages * (uint32_t)sizeof(uint64_t));
+        uint32_t k;
+        if (!phys) {
+            (void)ipc_shm_release((int)msg.shm_id);
+            return -1;
+        }
+        for (k = 0u; k < pages; k++)
+            phys[k] = s->phys[k];
+        if (proc_user_map_shared(pid, phys, pages, &virt) != 0) {
+            kfree(phys);
+            (void)ipc_shm_release((int)msg.shm_id);
+            return -1;
+        }
+        kfree(phys);
+    }
+#else
+    virt = ipc_host_virt_alloc(pages);
+#endif
+    if (ipc_shm_add_attach((int)msg.shm_id, pid, virt) != 0) {
+#ifndef IPC_HOST_TEST
+        (void)proc_user_unmap_shared(pid, virt, pages);
+#endif
+        (void)ipc_shm_release((int)msg.shm_id);
+        return -1;
+    }
+    (void)ipc_shm_release((int)msg.shm_id);
+    out->type = msg.type;
+    out->length = msg.len;
+    out->sender_pid = msg.sender_pid;
+    out->shm_id = msg.shm_id;
+    out->offset = msg.offset;
+    out->virt = virt;
+    out->pages = pages;
+    out->flags = msg.flags;
+    return 1;
 }
 
 int ipc_mail_watch_exit(int watcher_pid)
@@ -895,6 +1101,13 @@ void ipc_mail_process_exit(int pid)
 {
     ipc_mail_t *m = mail_find(pid, 0);
     if (m) {
+        uint32_t i;
+        if (m->msgs) {
+            for (i = 0u; i < m->count; i++) {
+                if (m->msgs[i].flags & IPC_MSG_F_ZC)
+                    (void)ipc_shm_release((int)m->msgs[i].shm_id);
+            }
+        }
         ipc_msg_array_free(m->msgs);
         m->msgs = 0;
         m->used = 0;
@@ -904,6 +1117,394 @@ void ipc_mail_process_exit(int pid)
     if (g_mail_exit_watcher == pid)
         g_mail_exit_watcher = 0;
 }
+
+/* --- Асинхронные SQ/CQ-кольца IPC (1.6.3, io_uring-стиль) -------------- */
+
+typedef struct ipc_ring_pending {
+    int used;
+    uint32_t type;
+    uint64_t user_data;
+} ipc_ring_pending_t;
+
+typedef struct ipc_ring_obj {
+    int used;
+    int owner_pid;
+    uint32_t entries;
+    uint32_t pages;
+    uint64_t base_phys;
+    ipc_ring_hdr_t *hdr;
+    uint32_t virt;
+    ipc_ring_pending_t pending[IPC_RING_MAX_ENTRIES];
+    uint32_t pending_count;
+} ipc_ring_obj_t;
+
+static ipc_ring_obj_t g_ipc_rings[IPC_RING_MAX];
+
+static void ring_zero(void *p, uint32_t n)
+{
+    uint8_t *b = (uint8_t *)p;
+    while (n--)
+        *b++ = 0;
+}
+
+static int ring_entries_ok(uint32_t entries)
+{
+    if (entries < IPC_RING_MIN_ENTRIES || entries > IPC_RING_MAX_ENTRIES)
+        return 0;
+    return (entries & (entries - 1u)) == 0u;
+}
+
+static uint32_t ring_pages_for(uint32_t entries)
+{
+    uint32_t bytes = ipc_ring_bytes(entries);
+    return (bytes + 4095u) / 4096u;
+}
+
+static ipc_ring_obj_t *ring_lookup(int ring_id)
+{
+    if (ring_id < 1 || ring_id > (int)IPC_RING_MAX)
+        return 0;
+    if (!g_ipc_rings[ring_id - 1].used)
+        return 0;
+    return &g_ipc_rings[ring_id - 1];
+}
+
+static void ring_free_obj(ipc_ring_obj_t *r, int unmap_owner)
+{
+    if (!r || !r->used)
+        return;
+#ifndef IPC_HOST_TEST
+    if (unmap_owner && r->virt && r->owner_pid > 0)
+        (void)proc_user_unmap_shared(r->owner_pid, r->virt, r->pages);
+#else
+    (void)unmap_owner;
+#endif
+    if (r->hdr) {
+#ifdef IPC_HOST_TEST
+        free(r->hdr);
+#else
+        if (r->base_phys)
+            free_pages(r->base_phys, r->pages);
+#endif
+    }
+    ring_zero(r, (uint32_t)sizeof(*r));
+}
+
+static int ring_cq_has_space(const ipc_ring_obj_t *r)
+{
+    uint32_t head, tail, cap;
+    if (!r || !r->hdr)
+        return 0;
+    head = ipc_ring_load32(&r->hdr->cq_head);
+    tail = ipc_ring_load32(&r->hdr->cq_tail);
+    cap = r->hdr->cq_entries;
+    return cap != 0u && (tail - head) < cap;
+}
+
+static int ring_post_cqe(ipc_ring_obj_t *r, const ipc_ring_cqe_t *cqe)
+{
+    uint32_t head, tail, cap, idx;
+    ipc_ring_cqe_t *cq;
+
+    if (!r || !r->hdr || !cqe)
+        return -1;
+    head = ipc_ring_load32(&r->hdr->cq_head);
+    tail = ipc_ring_load32(&r->hdr->cq_tail);
+    cap = r->hdr->cq_entries;
+    if (cap == 0u || (tail - head) >= cap)
+        return -1;
+    cq = ipc_ring_cq(r->hdr);
+    idx = tail & (cap - 1u);
+    cq[idx] = *cqe;
+    ipc_ring_barrier();
+    ipc_ring_store32(&r->hdr->cq_tail, tail + 1u);
+    return 0;
+}
+
+static int ring_add_pending(ipc_ring_obj_t *r, uint32_t type,
+                            uint64_t user_data)
+{
+    uint32_t i;
+    if (!r)
+        return -1;
+    for (i = 0u; i < IPC_RING_MAX_ENTRIES; i++) {
+        if (!r->pending[i].used) {
+            r->pending[i].used = 1;
+            r->pending[i].type = type;
+            r->pending[i].user_data = user_data;
+            r->pending_count++;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void ring_flush_obj(ipc_ring_obj_t *r)
+{
+    if (!r || !r->hdr)
+        return;
+    for (;;) {
+        uint32_t i;
+        int did = 0;
+        if (!ring_cq_has_space(r))
+            break;
+        for (i = 0u; i < IPC_RING_MAX_ENTRIES; i++) {
+            ipc_ring_pending_t *p = &r->pending[i];
+            ipc_zc_delivery_t d;
+            ipc_ring_cqe_t cqe;
+            int rc;
+
+            if (!p->used)
+                continue;
+            rc = ipc_zc_recv_map(r->owner_pid, p->type, &d);
+            if (rc == 0)
+                continue;
+            ring_zero(&cqe, (uint32_t)sizeof(cqe));
+            cqe.user_data = p->user_data;
+            if (rc == 1) {
+                cqe.result = (int32_t)d.length;
+                cqe.flags = d.flags;
+                cqe.type = d.type;
+                cqe.sender_pid = d.sender_pid;
+                cqe.length = d.length;
+                cqe.shm_id = d.shm_id;
+                cqe.offset = d.offset;
+                cqe.virt = d.virt;
+                cqe.pages = d.pages;
+            } else {
+                cqe.result = -1;
+            }
+            (void)ring_post_cqe(r, &cqe);
+            p->used = 0;
+            if (r->pending_count > 0u)
+                r->pending_count--;
+            did = 1;
+            break;
+        }
+        if (!did)
+            break;
+    }
+}
+
+static void ipc_ring_flush_pid(int pid)
+{
+    uint32_t i;
+    if (pid <= 0)
+        return;
+    for (i = 0u; i < IPC_RING_MAX; i++) {
+        if (g_ipc_rings[i].used && g_ipc_rings[i].owner_pid == pid)
+            ring_flush_obj(&g_ipc_rings[i]);
+    }
+}
+
+int ipc_ring_setup(int pid, uint32_t entries, uint32_t *ring_id_out,
+                   uint32_t *virt_out)
+{
+    uint32_t i, pages, bytes;
+    ipc_ring_obj_t *r = 0;
+    ipc_ring_hdr_t *h;
+
+    if (pid <= 0 || !ring_id_out || !virt_out || !ring_entries_ok(entries))
+        return -1;
+    for (i = 0u; i < IPC_RING_MAX; i++) {
+        if (!g_ipc_rings[i].used) {
+            r = &g_ipc_rings[i];
+            break;
+        }
+    }
+    if (!r)
+        return -1;
+    pages = ring_pages_for(entries);
+    if (pages == 0u || pages > 16u)
+        return -1;
+    bytes = pages * 4096u;
+#ifdef IPC_HOST_TEST
+    h = (ipc_ring_hdr_t *)calloc(1, bytes);
+    if (!h)
+        return -1;
+    r->base_phys = (uint64_t)(uintptr_t)h;
+#else
+    {
+        uint64_t phys_base = alloc_pages(pages);
+        if (!phys_base)
+            return -1;
+        h = (ipc_ring_hdr_t *)(uintptr_t)phys_base;
+        r->base_phys = phys_base;
+    }
+    ring_zero(h, bytes);
+#endif
+    h->magic = IPC_RING_MAGIC;
+    h->version = IPC_RING_VERSION;
+    h->entries = entries;
+    h->cq_entries = entries * 2u;
+    h->sq_head = 0;
+    h->sq_tail = 0;
+    h->cq_head = 0;
+    h->cq_tail = 0;
+    h->flags = 0;
+    r->used = 1;
+    r->owner_pid = pid;
+    r->entries = entries;
+    r->pages = pages;
+    r->hdr = h;
+    r->pending_count = 0;
+    ring_zero(r->pending, (uint32_t)sizeof(r->pending));
+#ifdef IPC_HOST_TEST
+    r->virt = ipc_host_virt_alloc(pages);
+    *virt_out = r->virt;
+#else
+    {
+        uint64_t phys[16];
+        uint32_t virt = 0;
+        for (i = 0u; i < pages; i++)
+            phys[i] = r->base_phys + (uint64_t)i * 4096u;
+        if (proc_user_map_shared(pid, phys, pages, &virt) != 0) {
+            free_pages(r->base_phys, pages);
+            ring_zero(r, (uint32_t)sizeof(*r));
+            return -1;
+        }
+        r->virt = virt;
+        *virt_out = virt;
+    }
+#endif
+    *ring_id_out = (uint32_t)(r - g_ipc_rings) + 1u;
+    return 0;
+}
+
+int ipc_ring_destroy(int pid, int ring_id)
+{
+    ipc_ring_obj_t *r = ring_lookup(ring_id);
+    if (!r || r->owner_pid != pid)
+        return -1;
+    ring_free_obj(r, 1);
+    return 0;
+}
+
+void ipc_ring_process_exit(int pid)
+{
+    uint32_t i;
+    if (pid <= 0)
+        return;
+    for (i = 0u; i < IPC_RING_MAX; i++) {
+        if (g_ipc_rings[i].used && g_ipc_rings[i].owner_pid == pid)
+            ring_free_obj(&g_ipc_rings[i], 0);
+    }
+}
+
+int ipc_ring_enter(int pid, int ring_id, uint32_t to_submit,
+                   uint32_t min_complete, uint32_t timeout_ms)
+{
+    ipc_ring_obj_t *r = ring_lookup(ring_id);
+    ipc_ring_hdr_t *h;
+    ipc_ring_sqe_t *sq;
+    uint32_t sq_head, sq_tail, avail, processed;
+#ifndef IPC_HOST_TEST
+    uint32_t start_ticks = timer_get_ticks();
+#else
+    (void)timeout_ms;
+#endif
+
+    if (!r || r->owner_pid != pid || !r->hdr)
+        return -1;
+    h = r->hdr;
+    ipc_ring_barrier();
+    sq_head = ipc_ring_load32(&h->sq_head);
+    sq_tail = ipc_ring_load32(&h->sq_tail);
+    avail = sq_tail - sq_head;
+    if (avail > h->entries)
+        avail = h->entries;
+    if (to_submit == 0u || to_submit > avail)
+        to_submit = avail;
+    sq = ipc_ring_sq(h);
+    for (processed = 0u; processed < to_submit; processed++) {
+        ipc_ring_sqe_t sqe;
+        ipc_ring_cqe_t cqe;
+        uint32_t idx;
+
+        if (!ring_cq_has_space(r))
+            break;
+        idx = (sq_head + processed) & (h->entries - 1u);
+        sqe = sq[idx];
+        ring_zero(&cqe, (uint32_t)sizeof(cqe));
+        cqe.user_data = sqe.user_data;
+        if (sqe.op == IPC_RING_OP_SEND_ZC) {
+            int rc = ipc_mail_send_zc(sqe.dst_pid, sqe.type,
+                                      (int)sqe.shm_id, sqe.offset,
+                                      sqe.length, r->owner_pid);
+            cqe.result = rc == 0 ? (int32_t)sqe.length : -1;
+            cqe.type = sqe.type;
+            cqe.length = sqe.length;
+            cqe.shm_id = sqe.shm_id;
+            cqe.offset = sqe.offset;
+            (void)ring_post_cqe(r, &cqe);
+        } else if (sqe.op == IPC_RING_OP_RECV_ZC) {
+            ipc_zc_delivery_t d;
+            int rc = ipc_zc_recv_map(pid, sqe.type, &d);
+            if (rc == 1) {
+                cqe.result = (int32_t)d.length;
+                cqe.flags = d.flags;
+                cqe.type = d.type;
+                cqe.sender_pid = d.sender_pid;
+                cqe.length = d.length;
+                cqe.shm_id = d.shm_id;
+                cqe.offset = d.offset;
+                cqe.virt = d.virt;
+                cqe.pages = d.pages;
+                (void)ring_post_cqe(r, &cqe);
+            } else if (rc == 0) {
+                if (ring_add_pending(r, sqe.type, sqe.user_data) != 0) {
+                    cqe.result = -1;
+                    (void)ring_post_cqe(r, &cqe);
+                }
+            } else {
+                cqe.result = -1;
+                (void)ring_post_cqe(r, &cqe);
+            }
+        } else {
+            cqe.result = -1;
+            (void)ring_post_cqe(r, &cqe);
+        }
+        ipc_ring_store32(&h->sq_head, sq_head + processed + 1u);
+    }
+    for (;;) {
+        uint32_t cq_head, cq_tail, ready;
+
+        ring_flush_obj(r);
+        cq_head = ipc_ring_load32(&h->cq_head);
+        cq_tail = ipc_ring_load32(&h->cq_tail);
+        ready = cq_tail - cq_head;
+        if (ready >= min_complete)
+            return (int)ready;
+#ifdef IPC_HOST_TEST
+        return (int)ready;
+#else
+        if (timeout_ms != 0u) {
+            uint32_t elapsed = (uint32_t)(timer_get_ticks() - start_ticks);
+            if (elapsed >= timeout_ms)
+                return (int)ready;
+        }
+        {
+            uint32_t rem = 0u;
+            if (timeout_ms != 0u) {
+                uint32_t elapsed = (uint32_t)(timer_get_ticks() - start_ticks);
+                if (elapsed >= timeout_ms)
+                    return (int)ready;
+                rem = timeout_ms - elapsed;
+            }
+            if (!sched_block_wait(SCHED_WAIT_MAIL, pid, 0u, rem))
+                sched_yield();
+        }
+#endif
+    }
+}
+
+#ifdef IPC_HOST_TEST
+void *ipc_ring_host_base(int ring_id)
+{
+    ipc_ring_obj_t *r = ring_lookup(ring_id);
+    return r ? (void *)r->hdr : 0;
+}
+#endif
 
 /* --- Общая инициализация/очистка --------------------------------------- */
 
@@ -921,10 +1522,6 @@ void ipc_init(void)
         g_sig_procs[i].pid = 0;
         g_sig_procs[i].pending = 0;
     }
-    for (i = 0; i < IPC_SHM_MAX; i++)
-        g_shms[i].used = 0;
-    for (i = 0; i < IPC_SHM_ATTACH_MAX; i++)
-        g_shm_attaches[i].used = 0;
     for (i = 0; i < IPC_MQ_MAX; i++) {
         if (g_mqs[i].msgs)
             ipc_msg_array_free(g_mqs[i].msgs);
@@ -933,12 +1530,28 @@ void ipc_init(void)
         g_mqs[i].count = 0;
     }
     for (i = 0; i < IPC_MAX_PROCS; i++) {
-        if (g_mails[i].msgs)
+        if (g_mails[i].msgs) {
+            uint32_t k;
+            for (k = 0u; k < g_mails[i].count; k++) {
+                if (g_mails[i].msgs[k].flags & IPC_MSG_F_ZC)
+                    (void)ipc_shm_release((int)g_mails[i].msgs[k].shm_id);
+            }
             ipc_msg_array_free(g_mails[i].msgs);
+        }
         g_mails[i].msgs = 0;
         g_mails[i].used = 0;
         g_mails[i].pid = 0;
         g_mails[i].count = 0;
+    }
+    for (i = 0; i < IPC_SHM_MAX; i++) {
+        if (g_shms[i].used)
+            shm_free_segment(&g_shms[i]);
+    }
+    for (i = 0; i < IPC_SHM_ATTACH_MAX; i++)
+        g_shm_attaches[i].used = 0;
+    for (i = 0; i < (int)IPC_RING_MAX; i++) {
+        if (g_ipc_rings[i].used)
+            ring_free_obj(&g_ipc_rings[i], 0);
     }
     g_mail_exit_watcher = 0;
 }
@@ -956,7 +1569,8 @@ void ipc_process_exit(int pid)
             sp->pending = 0;
         }
     }
+    ipc_ring_process_exit(pid);
+    ipc_mail_process_exit(pid);
     ipc_shm_process_exit(pid);
     ipc_mq_process_exit(pid);
-    ipc_mail_process_exit(pid);
 }

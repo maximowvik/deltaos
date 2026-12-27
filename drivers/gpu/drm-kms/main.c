@@ -41,8 +41,6 @@ static int drm_kms_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
 static int drm_kms_ops_blit_locked(uint32_t dx, uint32_t dy,
                                    const uint32_t *src, uint32_t w,
                                    uint32_t h);
-static int drm_kms_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
-                                  uint32_t h, const uint32_t *argb);
 static int drm_kms_ops_vblank_wait(uint32_t timeout_ms);
 
 static const gpu_driver_ops_t g_drm_kms_ops = {
@@ -56,7 +54,7 @@ static const gpu_driver_ops_t g_drm_kms_ops = {
     drm_kms_ops_copy,
     0,
     drm_kms_ops_blit_locked,
-    drm_kms_ops_cursor_set,
+    0, /* cursor_set: только аппаратный cursor plane, у VBE его нет */
     drm_kms_ops_vblank_wait
 };
 
@@ -138,17 +136,15 @@ typedef struct drm_state {
 
 static drm_state_t g_drm;
 
-/* 9.5.4: planes/2D/cursor/vblank state. VRAM mapped once for direct 2D
- * fill/copy/blit, cursor BO and software cursor composition. */
+/* 9.5.4: planes/2D/vblank state. VRAM mapped once for direct 2D
+ * fill/copy/blit. Курсор не сохраняется/восстанавливается драйвером в
+ * scanout FB: курсорная плоскость объявляется только при наличии
+ * аппаратного cursor plane, иначе курсор рисует композитор в RAM-тени. */
 static unsigned char *g_drm_vram;
-static gpu_sw_cursor_t g_cursor_sw;
-static uint32_t g_cursor_pixels[GPU_PLANE_CURSOR_PIXELS];
-static uint32_t g_cursor_fb_id;
 static struct sys_drm_plane_info g_planes[DRM_PLANE_COUNT];
 static gpu_vblank_pacer_t g_vblank;
 static uint32_t g_vblank_waits;
 static uint32_t g_2d_ops;
-static uint32_t g_cursor_updates;
 
 static void drm_zero(void *ptr, unsigned len)
 {
@@ -284,9 +280,12 @@ static drm_fb_slot_t *drm_fb_find(uint32_t id)
 
 static int drm_cursor_available(void)
 {
-    /* На bochs-vbe/VBoxVGA нет аппаратного курсора. Программный курсор
-     * драйвера требовал save/restore пикселей в VRAM (чтение VRAM) на
-     * каждом flip. Курсор рисует композитор последним в RAM-тени. */
+    /* Курсорная плоскость drm-kms должна быть настоящей аппаратной.
+     * У Bochs VBE (QEMU stdvga) и VBoxVGA/VBE регистров/команд курсора
+     * нет, поэтому плоскость не объявляется: driver не сохраняет и не
+     * восстанавливает пиксели курсора в scanout FB ни на flip, ни при
+     * движении. Курсор в этом случае рисует композитор в RAM-тени
+     * (программный слой композитора, без работы драйвера на каждом flip). */
     return 0;
 }
 
@@ -362,47 +361,7 @@ static void drm_planes_init(void)
         drm_cursor_available() ? 1u : 0u;
     for (i = DRM_PLANE_OVERLAY; i < DRM_PLANE_COUNT; i++)
         g_planes[i].supported = drm_overlay_available() ? 1u : 0u;
-    gpu_sw_cursor_reset(&g_cursor_sw);
-    g_cursor_fb_id = 0u;
-    drm_zero(g_cursor_pixels, sizeof(g_cursor_pixels));
     gpu_vblank_init(&g_vblank, GPU_PLANE_REFRESH_DEFAULT_HZ);
-}
-
-static int drm_cursor_restore(void)
-{
-    drm_fb_slot_t *slot;
-
-    if (!g_cursor_sw.saved && !g_cursor_sw.visible)
-        return 0;
-    slot = drm_fb_find(g_cursor_fb_id);
-    if (slot && g_drm_vram) {
-        (void)gpu_sw_cursor_restore(g_drm_vram + slot->offset,
-                                    g_drm.width, g_drm.height, g_drm.pitch,
-                                    &g_cursor_sw);
-    } else {
-        gpu_sw_cursor_reset(&g_cursor_sw);
-    }
-    g_cursor_sw.visible = 0;
-    return 0;
-}
-
-static int drm_cursor_draw(void)
-{
-    drm_fb_slot_t *slot = drm_fb_find(g_drm.current_fb);
-
-    if (!slot || !g_drm_vram || !gpu_plane_format_valid(g_drm.format))
-        return -1;
-    g_cursor_fb_id = g_drm.current_fb;
-    return gpu_sw_cursor_update(g_drm_vram + slot->offset,
-                                g_drm.width, g_drm.height, g_drm.pitch,
-                                g_drm.format, &g_cursor_sw,
-                                g_planes[DRM_PLANE_CURSOR].x,
-                                g_planes[DRM_PLANE_CURSOR].y,
-                                GPU_PLANE_CURSOR_MAX,
-                                GPU_PLANE_CURSOR_MAX,
-                                g_planes[DRM_PLANE_CURSOR].hot_x,
-                                g_planes[DRM_PLANE_CURSOR].hot_y,
-                                g_cursor_pixels);
 }
 
 /* Программная эмуляция overlay-плоскостей: перед flip накладываем
@@ -616,7 +575,6 @@ static int32_t drm_apply_mode(uint32_t width, uint32_t height, uint32_t bpp)
 
     old_w = g_drm.width;
     old_h = g_drm.height;
-    (void)drm_cursor_restore();
     drm_vbe_program(width, height);
     if (!drm_vbe_readback(width, height)) {
         drm_vbe_program(old_w, old_h);
@@ -658,7 +616,6 @@ static int32_t drm_op_init(void)
     unsigned i, best = 0;
 
     g_drm_vram = 0;
-    gpu_sw_cursor_reset(&g_cursor_sw);
     if (!drm_attach_fb())
         return 0;
     /* Драйвер экрана (vboxvideo/qemu-vga/прошивка) уже выбрал доступное
@@ -689,19 +646,25 @@ static int32_t drm_op_init(void)
         GPU_DRIVER_CAP_MAP_FB | GPU_DRIVER_CAP_LEASE |
         GPU_DRIVER_CAP_FENCE | GPU_DRIVER_CAP_FB_POOL |
         GPU_DRIVER_CAP_VBLANK;
+    if (drm_primary_2d_ok())
+        g_drm_kms_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D;
     if (drm_cursor_available())
-        g_drm_kms_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D |
-                                   GPU_DRIVER_CAP_CURSOR_PLANE;
+        g_drm_kms_gpu_desc.caps |= GPU_DRIVER_CAP_CURSOR_PLANE |
+                                   GPU_DRIVER_CAP_HW_CURSOR;
     if (drm_overlay_available())
         g_drm_kms_gpu_desc.caps |= GPU_DRIVER_CAP_OVERLAY_PLANE;
-    if (drm_overlay_available())
+    if (!drm_cursor_available() && !drm_overlay_available())
+        delta_serial_print(drm_primary_2d_ok() ?
+            "DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=1 vblank=sw\n" :
+            "DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=0 vblank=sw\n");
+    else if (drm_overlay_available())
         delta_serial_print(drm_cursor_available() ?
             "DRM-KMS: planes primary=1 cursor=1 overlay=1 accel2d=1 vblank=sw\n" :
-            "DRM-KMS: planes primary=1 cursor=0 overlay=1 accel2d=0 vblank=sw\n");
+            "DRM-KMS: planes primary=1 cursor=0 overlay=1 accel2d=1 vblank=sw\n");
     else
         delta_serial_print(drm_cursor_available() ?
             "DRM-KMS: planes primary=1 cursor=1 overlay=0 accel2d=1 vblank=sw\n" :
-            "DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=0 vblank=sw\n");
+            "DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=1 vblank=sw\n");
     return 1;
 }
 
@@ -728,7 +691,8 @@ static int32_t drm_op_info(struct sys_drm_info *out)
     out->caps = DRM_CAP_MAP_FB | DRM_CAP_LEASE | DRM_CAP_FENCE |
                 DRM_CAP_VBLANK |
                 (g_drm.bga ? (DRM_CAP_MODESET | DRM_CAP_PAGE_FLIP) : 0u) |
-                (drm_cursor_available() ? DRM_CAP_CURSOR_PLANE : 0u) |
+                (drm_cursor_available() ?
+                 (DRM_CAP_CURSOR_PLANE | DRM_CAP_HW_CURSOR) : 0u) |
                 (drm_overlay_available() ? DRM_CAP_OVERLAY_PLANE : 0u);
     drm_copy_text(out->name, sizeof(out->name), DRM_CARD_NAME);
     drm_copy_text(out->driver, sizeof(out->driver), g_drm.driver);
@@ -1042,30 +1006,17 @@ static int drm_flip_valid(uint32_t id, uint32_t flags)
 static int32_t drm_op_flip(uint32_t id, uint32_t flags)
 {
     drm_fb_slot_t *slot;
-    uint32_t y_offset, old_offset, old_fb;
-    int cursor_on;
+    uint32_t y_offset, old_offset;
 
     if (!drm_flip_valid(id, flags))
         return -1;
     slot = drm_fb_find(id);
-    old_fb = g_drm.current_fb;
-    cursor_on = drm_cursor_available() &&
-                (g_planes[DRM_PLANE_CURSOR].flags & DRM_PLANE_F_ENABLE) &&
-                g_planes[DRM_PLANE_CURSOR].fb_id != 0u;
-    if (cursor_on)
-        (void)drm_cursor_restore();
 
-    /* Сначала полностью готовим целевой FB (overlay-плоскости и курсор),
-     * и только затем переключаем scanout. Раньше VBE Y_OFFSET писался до
-     * drm_planes_composite()/drm_cursor_draw(): между переключением и
-     * досрисовкой окна и курсора виден промежуточный кадр — окно и весь
-     * интерфейс мерцали на каждом обновлении экрана. */
+    /* Сначала полностью готовим целевой FB и только затем переключаем
+     * scanout. Курсор — отдельная аппаратная плоскость (если доступна)
+     * либо рисуется композитором в RAM-тени: драйвер не сохраняет и не
+     * восстанавливает пиксели курсора в scanout FB на каждом flip. */
     drm_planes_composite(id);
-    if (cursor_on) {
-        g_drm.current_fb = id;
-        (void)drm_cursor_draw();
-        g_drm.current_fb = old_fb;
-    }
 
     y_offset = slot->offset / g_drm.pitch;
     old_offset = drm_vbe_read(DRM_VBE_Y_OFFSET);
@@ -1073,11 +1024,6 @@ static int32_t drm_op_flip(uint32_t id, uint32_t flags)
     drm_vbe_write(DRM_VBE_Y_OFFSET, (uint16_t)y_offset);
     if (drm_vbe_read(DRM_VBE_Y_OFFSET) != (uint16_t)y_offset) {
         drm_vbe_write(DRM_VBE_Y_OFFSET, (uint16_t)old_offset);
-        if (cursor_on) {
-            /* Откат: возвращаем курсор на прежний (видимый) FB. */
-            g_drm.current_fb = old_fb;
-            (void)drm_cursor_draw();
-        }
         return -1;
     }
     g_drm.current_fb = id;
@@ -1129,6 +1075,8 @@ static int32_t drm_op_plane_set(uint32_t plane, uint32_t fb_id,
                                 int32_t hot_x, int32_t hot_y,
                                 uint32_t flags)
 {
+    (void)hot_x;
+    (void)hot_y;
     if (!g_drm.ready || !g_drm.has_fb || plane >= DRM_PLANE_COUNT)
         return -1;
     if (plane == DRM_PLANE_PRIMARY) {
@@ -1146,52 +1094,9 @@ static int32_t drm_op_plane_set(uint32_t plane, uint32_t fb_id,
         return 0;
     }
     if (plane == DRM_PLANE_CURSOR) {
-        drm_fb_slot_t *slot;
-        unsigned i;
-        if (!drm_cursor_available())
-            return -1;
-        (void)drm_cursor_restore();
-        g_cursor_sw.visible = 0;
-        drm_zero(&g_planes[DRM_PLANE_CURSOR],
-                 sizeof(g_planes[DRM_PLANE_CURSOR]));
-        g_planes[DRM_PLANE_CURSOR].plane = DRM_PLANE_CURSOR;
-        g_planes[DRM_PLANE_CURSOR].supported = 1u;
-        if ((flags & DRM_PLANE_F_ENABLE) == 0u || fb_id == 0u) {
-            g_cursor_updates++;
-            return 0;
-        }
-        slot = drm_fb_find(fb_id);
-        if (!slot || !(slot->flags & DRM_FB_CURSOR) ||
-            slot->width != GPU_PLANE_CURSOR_MAX ||
-            slot->height != GPU_PLANE_CURSOR_MAX ||
-            slot->format != DELTA_FMT_ARGB8888_LE)
-            return -1;
-        if (w == 0u) w = slot->width;
-        if (h == 0u) h = slot->height;
-        if (w > GPU_PLANE_CURSOR_MAX || h > GPU_PLANE_CURSOR_MAX ||
-            hot_x < 0 || hot_y < 0 ||
-            hot_x > (int32_t)GPU_PLANE_CURSOR_MAX ||
-            hot_y > (int32_t)GPU_PLANE_CURSOR_MAX)
-            return -1;
-        for (i = 0; i < GPU_PLANE_CURSOR_PIXELS; i++) {
-            g_cursor_pixels[i] =
-                ((const uint32_t *)(g_drm_vram + slot->offset))[i];
-        }
-        g_planes[DRM_PLANE_CURSOR].fb_id = fb_id;
-        g_planes[DRM_PLANE_CURSOR].x = x;
-        g_planes[DRM_PLANE_CURSOR].y = y;
-        g_planes[DRM_PLANE_CURSOR].width = w;
-        g_planes[DRM_PLANE_CURSOR].height = h;
-        g_planes[DRM_PLANE_CURSOR].hot_x = hot_x;
-        g_planes[DRM_PLANE_CURSOR].hot_y = hot_y;
-        g_planes[DRM_PLANE_CURSOR].flags = DRM_PLANE_F_ENABLE;
-        if (drm_cursor_draw() != 0) {
-            gpu_sw_cursor_reset(&g_cursor_sw);
-            g_planes[DRM_PLANE_CURSOR].flags = 0u;
-            return -1;
-        }
-        g_cursor_updates++;
-        return 0;
+        /* Нет аппаратной cursor plane: software save/restore в scanout FB
+         * удалён. Курсор рисует композитор в RAM-тени. */
+        return -1;
     }
     if (plane >= DRM_PLANE_OVERLAY && plane < DRM_PLANE_COUNT) {
         drm_fb_slot_t *slot;
@@ -1238,7 +1143,7 @@ static int32_t drm_op_plane_get(uint32_t plane, struct sys_drm_plane_info *out)
         out->flags = DRM_PLANE_F_ENABLE;
     } else if (plane == DRM_PLANE_CURSOR) {
         out->supported = drm_cursor_available() ? 1u : 0u;
-        out->hw_cursor = 0u;
+        out->hw_cursor = drm_cursor_available() ? 1u : 0u;
     } else if (plane >= DRM_PLANE_OVERLAY && plane < DRM_PLANE_COUNT) {
         out->supported = drm_overlay_available() ? 1u : 0u;
         out->plane = plane;
@@ -1364,45 +1269,6 @@ static int drm_kms_ops_blit_locked(uint32_t dx, uint32_t dy,
                        g_drm.format, dx, dy, src, w, h) != 0)
         return -1;
     g_2d_ops++;
-    return 0;
-}
-
-static int drm_kms_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
-                                  uint32_t h, const uint32_t *argb)
-{
-    uint32_t yy, xx;
-
-    if (!drm_cursor_available() || !drm_primary_2d_ok())
-        return -1;
-    (void)drm_cursor_restore();
-    drm_zero(g_cursor_pixels, sizeof(g_cursor_pixels));
-    drm_zero(&g_planes[DRM_PLANE_CURSOR],
-             sizeof(g_planes[DRM_PLANE_CURSOR]));
-    g_planes[DRM_PLANE_CURSOR].plane = DRM_PLANE_CURSOR;
-    g_planes[DRM_PLANE_CURSOR].supported = 1u;
-    if (!argb || w == 0u || h == 0u) {
-        g_cursor_updates++;
-        return 0;
-    }
-    if (w > GPU_PLANE_CURSOR_MAX || h > GPU_PLANE_CURSOR_MAX)
-        return -1;
-    for (yy = 0u; yy < h; yy++)
-        for (xx = 0u; xx < w; xx++)
-            g_cursor_pixels[yy * GPU_PLANE_CURSOR_MAX + xx] =
-                argb[yy * w + xx];
-    g_planes[DRM_PLANE_CURSOR].x = (int32_t)x;
-    g_planes[DRM_PLANE_CURSOR].y = (int32_t)y;
-    g_planes[DRM_PLANE_CURSOR].width = w;
-    g_planes[DRM_PLANE_CURSOR].height = h;
-    g_planes[DRM_PLANE_CURSOR].hot_x = 0;
-    g_planes[DRM_PLANE_CURSOR].hot_y = 0;
-    g_planes[DRM_PLANE_CURSOR].flags = DRM_PLANE_F_ENABLE;
-    if (drm_cursor_draw() != 0) {
-        gpu_sw_cursor_reset(&g_cursor_sw);
-        g_planes[DRM_PLANE_CURSOR].flags = 0u;
-        return -1;
-    }
-    g_cursor_updates++;
     return 0;
 }
 
