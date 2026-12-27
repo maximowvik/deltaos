@@ -1,4 +1,5 @@
 #include "syscall_internal.h"
+#include "cache.h"
 #include "shutdown.h"
 
 int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int cur_pid, int drv_id, struct syscall_regs *regs, uint64_t *ret_io)
@@ -363,6 +364,7 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             bi->fb.bpp = in->bpp;
             bi->fb_format = in->format;
         }
+        cache_set_framebuffer(addr, (uint64_t)in->pitch * in->height);
         ret = 0;
         break;
     }

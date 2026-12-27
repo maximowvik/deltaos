@@ -12,5 +12,8 @@ void cpu_name(char *buf, uint32_t size);
 
 /* Поддержка PCID (CPUID.1:ECX[17]). */
 int cpu_has_pcid(void);
+/* Поддержка MTRR (CPUID.1:EDX[12]) и PAT (CPUID.1:EDX[16]). */
+int cpu_has_mtrr(void);
+int cpu_has_pat(void);
 
 #endif /* KERNEL_CPU_H */

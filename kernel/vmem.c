@@ -214,11 +214,16 @@ static void destroy_table(vm_space_t *space, uint64_t table_phys, int level)
     if (!t) return;
     for (i = 0; i < VM_TABLE_ENTRIES; i++) {
         uint64_t e = t->entries[i];
-        if (!(e & VM_PAGE_PRESENT) || (e & VM_PAGE_PS))
+        if (!(e & VM_PAGE_PRESENT))
             continue;
         if (level == 0) {
+            /* В PT bit7 — PAT, а не PS: освобождаем как leaf. */
             release_entry(space, e);
-        } else {
+            continue;
+        }
+        if (e & VM_PAGE_PS)
+            continue;
+        {
             uint64_t child = e & VM_PAGE_MASK;
             destroy_table(space, child, level - 1);
             if (space->ops.free_frame)
@@ -1096,9 +1101,11 @@ bool vmem_init(void)
                           (uint64_t)info->fb.pitch * info->fb.height;
         for (addr = (fb_base & ~0x1FFFFFULL);
              addr < fb_end; addr += 0x200000ULL) {
-            /* If inside existing 2M map, leave it; best effort identity. */
+            /* VRAM/scanout: PAT index 4 = WC (та же политика, что у
+             * пользовательского маппинга), без WB-алиаса. */
             (void)kernel_map_2m(&g_kernel_space, addr, addr,
-                                VM_PAGE_WRITABLE | VM_PAGE_NO_REF | VM_PAGE_PCD);
+                                VM_PAGE_WRITABLE | VM_PAGE_NO_REF |
+                                VM_PAGE_PAT_LARGE);
         }
     }
 

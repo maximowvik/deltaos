@@ -20,6 +20,7 @@
 #define VM_PD_ENTRIES 512u
 #define VM_PT_ENTRIES 512u
 #define VM_USER_PD_INDEX 2u /* PDE low 2 MiB slot 4..6 MiB; legacy name */
+#define VM_PAGE_PAT_LARGE (1ULL << 12) /* PAT bit in 2-MiB PDE */
 
 #define VM_PAGE_PRESENT  0x001ULL
 #define VM_PAGE_WRITABLE 0x002ULL
@@ -28,13 +29,14 @@
 #define VM_PAGE_PCD      0x010ULL
 #define VM_PAGE_ACCESSED 0x020ULL
 #define VM_PAGE_DIRTY    0x040ULL
+#define VM_PAGE_PAT      0x080ULL /* PAT bit in 4-KiB PTE (same bit as PS at upper levels) */
 #define VM_PAGE_PS       0x080ULL /* large page (PD/PDPT) */
 #define VM_PAGE_COW      0x200ULL
 #define VM_PAGE_NO_REF   0x400ULL
 
 #define VM_PAGE_ALLOWED_INPUT \
     (VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PWT | VM_PAGE_PCD | \
-     VM_PAGE_ACCESSED | VM_PAGE_DIRTY | VM_PAGE_NO_REF)
+     VM_PAGE_ACCESSED | VM_PAGE_DIRTY | VM_PAGE_PAT | VM_PAGE_NO_REF)
 
 #define VM_OK             0
 #define VM_ERR_INVAL     (-1)

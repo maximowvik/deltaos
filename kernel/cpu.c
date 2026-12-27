@@ -67,6 +67,40 @@ int cpu_has_pcid(void)
 #endif
 }
 
+int cpu_has_mtrr(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    uint32_t a, b, c, d;
+
+    if (!cpu_has_cpuid())
+        return 0;
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1u)
+        return 0;
+    cpuid(1, &a, &b, &c, &d);
+    return (d & (1u << 12)) != 0u;
+#else
+    return 0;
+#endif
+}
+
+int cpu_has_pat(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    uint32_t a, b, c, d;
+
+    if (!cpu_has_cpuid())
+        return 0;
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1u)
+        return 0;
+    cpuid(1, &a, &b, &c, &d);
+    return (d & (1u << 16)) != 0u;
+#else
+    return 0;
+#endif
+}
+
 void cpu_name(char *buf, uint32_t size)
 {
     if (!buf || size == 0)

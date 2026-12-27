@@ -252,6 +252,7 @@ VBE_O          := $(KERNEL_DIR)/vbe.o
 VBE_TRAMP_BIN  := $(KERNEL_DIR)/vbe_tramp.bin
 VBE_TRAMP_O    := $(KERNEL_DIR)/vbe_tramp.o
 CPU_O          := $(KERNEL_DIR)/cpu.o
+CACHE_O        := $(KERNEL_DIR)/cache.o
 GDT_O          := $(KERNEL_DIR)/gdt.o
 TSS_O          := $(KERNEL_DIR)/tss.o
 KSTACK_O       := $(KERNEL_DIR)/kstack.o
@@ -340,7 +341,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(VT_
                   $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_dmem.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/meteorit_abi.o $(KERNEL_DIR)/delta_mem.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(SCHED_O) $(SCHED_ASM_O) $(RUNTIME_STACK_O) $(RUNTIME_STACK_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
+                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(CACHE_O) $(SCHED_O) $(SCHED_ASM_O) $(RUNTIME_STACK_O) $(RUNTIME_STACK_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o $(KERNEL_DIR)/rescue.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -455,6 +456,9 @@ $(KERNEL_DIR)/deltafs_crypt.o: $(SRC_DIR)/drivers/filesystem/deltafs_crypt.c $(S
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(CPU_O): $(CPU_C) $(SRC_DIR)/kernel/cpu.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(CACHE_O): $(SRC_DIR)/kernel/cache.c $(SRC_DIR)/kernel/cache.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/boot/bootinfo.h $(SRC_DIR)/kernel/printk.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(SHUTDOWN_O): $(SRC_DIR)/kernel/shutdown.c $(SRC_DIR)/kernel/shutdown.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/driver.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/drivers/acpi/acpi.h $(SRC_DIR)/drivers/system/power.h | $(KERNEL_DIR)
@@ -966,7 +970,7 @@ $(ENTRY_O): $(ENTRY_ASM) | $(KERNEL_DIR)
 	$(NASM) $(NASM_ELF_FLAGS) -i $(KERNEL_DIR)/ $< -o $@
 
 # 4) Kernel C objects
-$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/input.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/gdt.h $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+$(KERNEL_O): $(KERNEL_C) $(SRC_DIR)/kernel/cache.h $(SRC_DIR)/kernel/input.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/kstack.h $(SRC_DIR)/kernel/driverpkg.h $(SRC_DIR)/kernel/version.h $(SRC_DIR)/kernel/status.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/hal.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/lcompat.h $(SRC_DIR)/kernel/lcompat_types.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/gdt.h $(SRC_DIR)/kernel/tss.h $(SRC_DIR)/drivers/filesystem/vfs.h $(SRC_DIR)/drivers/filesystem/devfs.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling kernel.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 

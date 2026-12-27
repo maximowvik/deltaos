@@ -16,6 +16,7 @@
 #include "version.h"
 #include "panic.h"
 #include "physmem.h"
+#include "cache.h"
 #include "elf.h"
 #include "vmem.h"
 #include "heap.h"
@@ -753,6 +754,11 @@ int main(void)
                    info->magic);
     }
 
+    /* MTRR/PAT: до первого обращения к framebuffer. На реальном железе
+     * после сброса MTRRdefType.E=0 делает всю память UC; включаем default WB
+     * для RAM, UC для reserved/MMIO и WC для framebuffer, плюс PAT WC. */
+    cache_init();
+
     /* Если прошивка/загрузчик уже оставил framebuffer (UEFI GOP) — работаем
      * в графике сразу; BIOS-путь переключится ниже, после инициализации. */
     if (info->magic == BOOTINFO_MAGIC &&
@@ -1064,6 +1070,10 @@ static void boot_runtime(boot_info_t *info)
         if (!gfx)
             gfx = vbe_enter_graphics(info, 1024u, 768u);
         if (gfx) {
+            uint64_t new_fb = (uint64_t)info->fb.addr |
+                              ((uint64_t)info->fb_addr_hi << 32);
+            cache_set_framebuffer(new_fb,
+                                  (uint64_t)info->fb.pitch * info->fb.height);
             status_init();
             vga_cursor_init();
             if (mouse_present())

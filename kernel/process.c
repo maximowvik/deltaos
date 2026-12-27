@@ -1195,7 +1195,7 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
         if (vm_user_page_shared(parent, va))
             continue; /* внешний/разделяемый ресурс, не приватная память */
         pflags &= VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PWT |
-                  VM_PAGE_PCD;
+                  VM_PAGE_PCD | VM_PAGE_PAT;
         if (vm_user_alloc_page(child, va,
                                (pflags | VM_PAGE_USER) & ~VM_PAGE_NO_REF,
                                &cphys) != VM_OK)
@@ -1944,12 +1944,12 @@ int proc_user_map_fb_current(uint64_t phys, uint32_t length,
     if (proc_find_free_mmio_block(vm, pages, &base) != 0)
         return -1;
     for (i = 0; i < pages; i++) {
-        /* WB: фреймбуфер QEMU/VRAM — обычная RAM; на железе MTRR/UC для
-         * PCI BAR при необходимости перекроет атрибут (9.6.4). */
+        /* VRAM/scanout: PAT index 4 = WC (единообразно с kernel identity
+         * map и MTRR WC для framebuffer); MMIO-регистры остаются UC. */
         if (map_memory(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
                        phys + (uint64_t)i * VM_PAGE_SIZE,
                        VM_PAGE_WRITABLE | VM_PAGE_USER |
-                       VM_PAGE_NO_REF) != VM_OK) {
+                       VM_PAGE_NO_REF | VM_PAGE_PAT) != VM_OK) {
             if (i)
                 (void)vm_unmap_range(vm, base, i);
             return -1;
