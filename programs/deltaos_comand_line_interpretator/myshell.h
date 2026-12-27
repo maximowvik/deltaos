@@ -1,6 +1,6 @@
 /* myshell.h — общие объявления bash-совместимого deltaos_comand_line_interpretator.elf (DeltaOS).
  *
- * deltaos_comand_line_interpretator.elf получает готовые строки от dtty по DeltaIPC и выполняет их
+ * deltaos_comand_line_interpretator.elf получает готовые строки от DeltaTerminal по DeltaIPC и выполняет их
  * полноценным UNIX-интерпретатором: кавычки, переменные, подстановки,
  * перенаправления, конвейеры, управляющие конструкции и функции.
  * Реализация разделена по файлам:

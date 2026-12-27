@@ -338,18 +338,15 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 214 | `SYS_SLEEP_IDLE` | `(milliseconds) → 0` | Блокирующий сон: `wait_idle` задачи, тики уходят в простой CPU (`delta_sleep_idle`) |
 | 215 | `SYS_DELTA_IPC_WAIT` | `(type, timeout_ms) → 1/0` | Блокирующее ожидание сообщения в своём ящике без опроса: `type=0` — любое, `timeout_ms=0` — без таймаута (`delta_ipc_wait`) |
 
-**Терминал cmd.elf/dtty, окно WM и shell-обработчик команд.** Цепочка запуска:
-`boot -> kernel -> deltaInit -> meteoritd (WM) -> cmd.elf (dtty) -> deltaos_comand_line_interpretator.elf`.
+**DeltaTerminal (cmd.elf), окно WM и shell-обработчик команд.** Цепочка запуска:
+`boot -> kernel -> deltaInit -> meteoritd (WM) -> DeltaTerminal (cmd.elf) -> deltaos_comand_line_interpretator.elf`.
 `deltaInit` проходит `sysinit -> boot -> graphics -> default`; на уровне
 `graphics` автоматически стартует `meteoritd` (`etc/services/meteoritd.link`,
 `level=graphics`), а старый `compositor.link` переведён в `level=manual`.
-Сессией является `/system/bin/cmd.elf` (`etc/services/cmd.link`,
-`session=1`); `/system/bin/dtty.elf` (`etc/services/dtty.link`,
-`level=manual`) — ручной legacy-алиас того же исходника.
+Сессией является `/system/bin/cmd.elf` (`etc/services/cmd.link`, `session=1`).
 
-- `programs/cmd/main.c` (`/system/bin/cmd.elf`) — системное графическое
-  приложение командной строки (единый исходник с legacy
-  `dtty.elf`, сессия `cmd.link`). При доступном `meteoritd` создаёт через
+- `programs/cmd/main.c` (`/system/bin/cmd.elf`) — DeltaTerminal, системное графическое
+  приложение командной строки (сессия `cmd.link`). При доступном `meteoritd` создаёт через
   `meteorit_tui` окно Meteorit (по умолчанию 960×624, по центру экрана).
   Оформление окна — Windows 98
   (рамка, заголовок, кнопки `_`/`[]`/`X`, перетаскивание, сворачивание и
@@ -371,7 +368,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
   (обновляется по `delta_get_cwd_locator`), построчным редактором,
   историей (10 записей), PgUp/PgDn и прокруткой колесом мыши, затем
   запускает `/system/bin/deltaos_comand_line_interpretator.elf` через `delta_spawn`.
-- Настройки окна dtty по умолчанию читаются из системного
+- Настройки окна DeltaTerminal по умолчанию читаются из системного
   `/etc/dtty.conf` (`width`, `height`, опционально `x`, `y`, `title`;
   без `x`/`y` окно центрируется). Стиль WM хранится в `/etc/wm.css`
   (CSS custom properties: `--desktop-bg`, `--window-bg`, `--title-active-bg`,
@@ -382,19 +379,18 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
   роли/пользователи не реализованы, используется системный файл в `/etc`.
 - `programs/deltaos_comand_line_interpretator/deltaos_comand_line_interpretator.c` (`/system/bin/deltaos_comand_line_interpretator.elf`) — стандартный
   обработчик команд, аналог `sh`/`cmd`: не работает с клавиатурой, экраном,
-  prompt'ом и историей. Он принимает готовые строки от `dtty` по DeltaIPC
+  prompt'ом и историей. Он принимает готовые строки от `DeltaTerminal` по DeltaIPC
   (`programs/common/dtty_proto.h`: `DTTY_IPC_CMD` фрагментами до 64 байт с
   NUL-терминатором, ответ `DTTY_IPC_DONE`), выполняет строку через
   `SYS_SHELL_CMD` и возвращает статус. Встроенные команды и запуск
   ELF-программ по-прежнему реализует kernel-бэкенд `kernel/shell.c`
   (`shell_boot`/`shell_run_command`); диагностика ядра доступна через
   `SYS_SHELL_INFO`.
-- Прежний полноэкранный OpenGL-рендер консоли (`programs/dtty/gfx/shell_gl.c`)
-  оставлен как исторический и не активен; окно командной строки рисует общий
+- Окно командной строки DeltaTerminal рисует общий
   `meteorit_tui` (в т.ч. блочный курсор TUI и прокрутку PgUp/PgDn/колесом).
   Если `deltaInit`/`cmd.elf` отсутствуют (например, CD-only
   медиа без системных ELF), ядро откатывается на встроенный цикл `shell_main`.
-- Если `cmd.elf`/`dtty` не находит `deltaos_comand_line_interpretator.elf` или обработчик завершился, он
+- Если `DeltaTerminal` (`cmd.elf`) не находит `deltaos_comand_line_interpretator.elf` или обработчик завершился, он
   пересоздаёт его и продолжает обслуживать консоль.
 - Тест цепочки: `make test-dtty-qemu` (`tests/test_dtty_qemu.py`) —
   проверяет автозапуск `meteoritd`, Win98-рамку/заголовок/панель задач,
@@ -972,13 +968,12 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 
 ## Meteorit: оконные консольные клиенты (этап 6)
 
-`mc`, `nano`, `cmd.elf`/`dtty` используют общий TUI-рантайм
+`mc`, `nano`, `DeltaTerminal` (`cmd.elf`) используют общий TUI-рантайм
 `programs/common/meteorit_tui.{h,c}`: окно Meteorit, посимвольная сетка,
 построчный dirty-рендер, клавиатура и мышь через `METEORIT_EVENT_*`,
 курсор ввода в виде инвертированной ячейки; указатель мыши рисует WM. При
 недоступности `meteoritd` программы возвращаются на legacy VGA/PS2-путь.
-`deltaos_comand_line_interpretator.elf` — только обработчик команд, а `programs/dtty/gfx/shell_gl.c`
-(`shell_gl`) оставлен историческим и не активен. Аварийный fallback-вывод ядра при
+`deltaos_comand_line_interpretator.elf` — только обработчик команд. Аварийный fallback-вывод ядра при
 недоступном DRM направляется в COM1; локальная VGA/framebuffer-консоль
 включается только rescue-флагом (`rescue` / `delta.rescue` в boot
 cmdline). Подробности и результаты тестов — в

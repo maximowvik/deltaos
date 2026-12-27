@@ -196,7 +196,7 @@ static void shell_load_items(void)
         shell_add_item("DeltaTerminal", "/system/bin/cmd.elf");
         shell_add_item("btop", "/system/bin/cmd.elf --open=/programs/btop.elf");
         shell_add_item("glcube", "/programs/windows_gl_cube.elf");
-        shell_add_item("nano", "/system/bin/cmd.elf --open=/programs/nano.elf");
+        shell_add_item("Notepad", "/programs/notepad.elf");
         shell_add_item("mc", "/system/bin/cmd.elf --open=/programs/mc.elf");
     }
 }

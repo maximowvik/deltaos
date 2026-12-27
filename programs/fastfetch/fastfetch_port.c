@@ -303,7 +303,7 @@ bool ffPrintPackages(FFPackagesOptions* o)
 
 void ffInitShellOptions(FFShellOptions* o) { init_args(&o->moduleArgs); }
 void ffDestroyShellOptions(FFShellOptions* o) { (void)o; }
-bool ffPrintShell(FFShellOptions* o) { add_key_value(&o->moduleArgs, "Shell", "deltaos_comand_line_interpretator.elf (dtty)"); return true; }
+bool ffPrintShell(FFShellOptions* o) { add_key_value(&o->moduleArgs, "Shell", "deltaos_comand_line_interpretator.elf"); return true; }
 
 void ffInitDisplayOptions(FFDisplayOptions* o) { init_args(&o->moduleArgs); o->compactType = 0; }
 void ffDestroyDisplayOptions(FFDisplayOptions* o) { (void)o; }
@@ -349,7 +349,7 @@ bool ffPrintIcons(FFIconsOptions* o) { (void)o; return false; }
 
 void ffInitTerminalOptions(FFTerminalOptions* o) { init_args(&o->moduleArgs); }
 void ffDestroyTerminalOptions(FFTerminalOptions* o) { (void)o; }
-bool ffPrintTerminal(FFTerminalOptions* o) { add_key_value(&o->moduleArgs, "Terminal", "dtty"); return true; }
+bool ffPrintTerminal(FFTerminalOptions* o) { add_key_value(&o->moduleArgs, "Terminal", "DeltaTerminal"); return true; }
 
 void ffInitTerminalFontOptions(FFTerminalFontOptions* o) { init_args(&o->moduleArgs); }
 void ffDestroyTerminalFontOptions(FFTerminalFontOptions* o) { (void)o; }

@@ -709,7 +709,7 @@ static int tui_name_is_terminal(const char *name)
 {
     unsigned i;
     if (!name || !name[0]) return 0;
-    if (tui_str_eq(name, "cmd.elf") || tui_str_eq(name, "dtty.elf") ||
+    if (tui_str_eq(name, "cmd.elf") ||
         tui_str_eq(name, "DeltaTerminal"))
         return 1;
     for (i = 0u; i < 14u; i++) {

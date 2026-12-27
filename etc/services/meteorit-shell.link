@@ -1,4 +1,5 @@
 # meteorit-shell — внешний клиент shell-UI (taskbar, меню Пуск, часы).
-# Запускается вместе с `meteorit-wm --external-shell` на уровне graphics.
-level=graphics
+# Для восстановления старого меню «Пуск» meteoritd запускается со встроенным
+# shell-UI; внешний meteorit-shell оставлен ручным (level=manual).
+level=manual
 exec=/programs/meteorit-shell.elf

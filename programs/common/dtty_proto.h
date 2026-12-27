@@ -1,5 +1,5 @@
-/* dtty_proto.h — минимальный протокол dtty <-> deltaos_comand_line_interpretator.elf (DeltaIPC mailbox).
- * dtty владеет вводом/выводом и prompt; deltaos_comand_line_interpretator.elf — только обработчик строк. */
+/* dtty_proto.h — минимальный протокол DeltaTerminal <-> deltaos_comand_line_interpretator.elf (DeltaIPC mailbox).
+ * DeltaTerminal владеет вводом/выводом и prompt; deltaos_comand_line_interpretator.elf — только обработчик строк. */
 #ifndef DTTY_PROTO_H
 #define DTTY_PROTO_H
 

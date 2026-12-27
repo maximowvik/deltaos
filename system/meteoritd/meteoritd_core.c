@@ -114,8 +114,16 @@ void md_set_external_shell(md_compositor_t *c, int enabled)
     if (!c)
         return;
     c->external_shell = enabled ? 1 : 0;
-    if (c->external_shell)
+    if (c->external_shell) {
+        uint32_t i;
         c->start_menu_open = 0;
+        for (i = 0u; i < MD_START_SUB_MAX; i++) {
+            c->start_submenu_open[i] = 0;
+            c->start_submenu_parent[i] = 0;
+            c->start_submenu_hover[i] = -1;
+            c->start_submenu_count[i] = 0u;
+        }
+    }
     c->damage_full = 1;
     c->damage_serial++;
 }
@@ -167,6 +175,8 @@ void md_set_start_menu_items(md_compositor_t *c, const char *const *items,
     if (c->start_menu_open && md_start_menu_rect(c, &oldr)) {
         md_damage_add(c, oldr);
         had_old = 1;
+    } else if (c->start_menu_open) {
+        had_old = 1;
     }
     if (count > MD_START_MENU_MAX)
         count = MD_START_MENU_MAX;
@@ -209,18 +219,32 @@ void md_set_start_menu_tips(md_compositor_t *c, const char *const *tips,
 
 void md_set_start_menu_open(md_compositor_t *c, int open)
 {
-    md_rect_t r;
+    md_rect_t r, sr;
+    uint32_t lvl;
     int had_old = 0;
     if (!c)
         return;
     if (c->external_shell)
         open = 0;
-    if (c->start_menu_open && md_start_menu_rect(c, &r)) {
-        md_damage_add(c, r);
-        had_old = 1;
+    if (c->start_menu_open) {
+        if (md_start_menu_rect(c, &r)) {
+            md_damage_add(c, r);
+            had_old = 1;
+        }
+        for (lvl = 0u; lvl < MD_START_SUB_MAX; lvl++) {
+            if (c->start_submenu_open[lvl] &&
+                md_start_submenu_rect(c, (int)lvl, &sr))
+                md_damage_add(c, sr);
+        }
     }
     c->start_menu_open = open ? 1 : 0;
     c->start_menu_hover = -1;
+    for (lvl = 0u; lvl < MD_START_SUB_MAX; lvl++) {
+        c->start_submenu_open[lvl] = 0;
+        c->start_submenu_parent[lvl] = 0;
+        c->start_submenu_hover[lvl] = -1;
+        c->start_submenu_count[lvl] = 0u;
+    }
     if (c->start_menu_open && md_start_menu_rect(c, &r))
         md_damage_add(c, r);
     else if (had_old)
@@ -312,6 +336,271 @@ int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
     if (index_out)
         *index_out = idx;
     return 1;
+}
+
+int md_start_submenu_rect(const md_compositor_t *c, int level, md_rect_t *out)
+{
+    md_rect_t base;
+    uint32_t item_h, w, h;
+    int32_t x, y;
+    if (!c || !out || level < 0 || (uint32_t)level >= MD_START_SUB_MAX)
+        return 0;
+    if (c->external_shell || !c->start_menu_open ||
+        !c->start_submenu_open[level] || !c->start_submenu_count[level])
+        return 0;
+    if (level == 0) {
+        if (!md_start_menu_rect(c, &base))
+            return 0;
+    } else if (!md_start_submenu_rect(c, level - 1, &base)) {
+        return 0;
+    }
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
+    w = c->theme.start_w ? c->theme.start_w : 232u;
+    if (w < 120u)
+        w = 120u;
+    if (w > c->width)
+        w = c->width;
+    h = c->start_submenu_count[level] * item_h + 8u;
+    if (h > c->height)
+        h = c->height;
+    x = base.x + (int32_t)base.w;
+    if (x + (int32_t)w > (int32_t)c->width)
+        x = (int32_t)c->width - (int32_t)w;
+    if (x < 0)
+        x = 0;
+    y = base.y + 4 + c->start_submenu_parent[level] * (int32_t)item_h;
+    {
+        int32_t max_y = (int32_t)c->height -
+                        (int32_t)(c->theme.taskbar_h ? c->theme.taskbar_h : 0u);
+        if (max_y < 0)
+            max_y = 0;
+        if (y + (int32_t)h > max_y)
+            y = max_y - (int32_t)h;
+    }
+    if (y < 0)
+        y = 0;
+    out->x = x;
+    out->y = y;
+    out->w = w;
+    out->h = h;
+    return 1;
+}
+
+int md_start_submenu_hit(const md_compositor_t *c, int level,
+                         int32_t x, int32_t y, uint32_t *index_out)
+{
+    md_rect_t r;
+    uint32_t item_h, idx;
+    int32_t rel_y;
+    if (index_out)
+        *index_out = 0u;
+    if (!md_start_submenu_rect(c, level, &r) ||
+        !md_rect_contains(&r, x, y))
+        return 0;
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
+    rel_y = y - (r.y + 4);
+    if (rel_y < 0)
+        return 0;
+    idx = (uint32_t)rel_y / item_h;
+    if (idx >= c->start_submenu_count[level])
+        return 0;
+    if (index_out)
+        *index_out = idx;
+    return 1;
+}
+
+void md_set_start_submenu(md_compositor_t *c, int level, int open,
+                          int parent, const char *const *items, uint32_t count)
+{
+    md_rect_t oldr, newr;
+    uint32_t i;
+    int had_old = 0;
+    if (!c || level < 0 || (uint32_t)level >= MD_START_SUB_MAX)
+        return;
+    if (level == 0 && c->start_submenu_open[1]) {
+        if (md_start_submenu_rect(c, 1, &oldr))
+            md_damage_add(c, oldr);
+        c->start_submenu_open[1] = 0;
+        c->start_submenu_parent[1] = 0;
+        c->start_submenu_hover[1] = -1;
+        c->start_submenu_count[1] = 0u;
+    }
+    if (c->start_submenu_open[level] &&
+        md_start_submenu_rect(c, level, &oldr)) {
+        md_damage_add(c, oldr);
+        had_old = 1;
+    }
+    c->start_submenu_open[level] = 0;
+    c->start_submenu_hover[level] = -1;
+    c->start_submenu_parent[level] = parent;
+    c->start_submenu_count[level] = 0u;
+    md_zero(c->start_submenu_items[level],
+            (uint32_t)sizeof(c->start_submenu_items[level]));
+    if (open && items && count) {
+        if (count > MD_START_MENU_MAX)
+            count = MD_START_MENU_MAX;
+        for (i = 0u; i < count; i++) {
+            if (!items[i] || !items[i][0])
+                continue;
+            md_copy_str(c->start_submenu_items[level][c->start_submenu_count[level]],
+                        MD_START_MENU_ITEM_MAX, items[i]);
+            c->start_submenu_count[level]++;
+        }
+        if (c->start_submenu_count[level])
+            c->start_submenu_open[level] = 1;
+    }
+    if (c->start_submenu_open[level] &&
+        md_start_submenu_rect(c, level, &newr))
+        md_damage_add(c, newr);
+    else if (had_old)
+        md_damage_add(c, oldr);
+    c->damage_serial++;
+}
+
+void md_set_start_submenu_hover(md_compositor_t *c, int level, int hover)
+{
+    md_rect_t r;
+    if (!c || level < 0 || (uint32_t)level >= MD_START_SUB_MAX)
+        return;
+    if (c->start_submenu_hover[level] == hover)
+        return;
+    if (md_start_submenu_rect(c, level, &r))
+        md_damage_add(c, r);
+    c->start_submenu_hover[level] = hover;
+    c->damage_serial++;
+}
+
+int md_power_dialog_rect(const md_compositor_t *c, md_rect_t *out)
+{
+    uint32_t w = 560u, h = 300u;
+    int32_t work_h;
+    if (!c || !out || !c->power_dialog_open || c->external_shell ||
+        !c->shell_ui)
+        return 0;
+    if (c->width > 20u) {
+        if (w > c->width - 20u)
+            w = c->width - 20u;
+    } else {
+        w = c->width;
+    }
+    if (c->height > 20u) {
+        if (h > c->height - 20u)
+            h = c->height - 20u;
+    } else {
+        h = c->height;
+    }
+    work_h = (int32_t)c->height -
+             (int32_t)(c->theme.taskbar_h ? c->theme.taskbar_h : 0u);
+    if (work_h < 1)
+        work_h = (int32_t)c->height;
+    out->x = ((int32_t)c->width - (int32_t)w) / 2;
+    out->y = (work_h - (int32_t)h) / 2;
+    if (out->x < 0)
+        out->x = 0;
+    if (out->y < 0)
+        out->y = 0;
+    out->w = w;
+    out->h = h;
+    return 1;
+}
+
+static int md_power_dialog_part_rect(const md_compositor_t *c, int part,
+                                     md_rect_t *out)
+{
+    md_rect_t r;
+    const int32_t title_h = 28;
+    const int32_t bw = 112, gap = 12;
+    int32_t bx, by;
+    int idx;
+    if (!c || !out || !md_power_dialog_rect(c, &r))
+        return 0;
+    switch (part) {
+    case MD_POWER_DIALOG_HIT_SHUTDOWN:
+        *out = (md_rect_t){ r.x + 80, r.y + title_h + 58, 340u, 26u };
+        return 1;
+    case MD_POWER_DIALOG_HIT_RESTART:
+        *out = (md_rect_t){ r.x + 80, r.y + title_h + 88, 340u, 26u };
+        return 1;
+    case MD_POWER_DIALOG_HIT_OK:
+    case MD_POWER_DIALOG_HIT_CANCEL:
+    case MD_POWER_DIALOG_HIT_HELP:
+        idx = part - MD_POWER_DIALOG_HIT_OK;
+        bx = r.x + ((int32_t)r.w - (3 * bw + 2 * gap)) / 2;
+        by = r.y + (int32_t)r.h - 56;
+        *out = (md_rect_t){ bx + idx * (bw + gap), by,
+                            (uint32_t)bw, 30u };
+        return 1;
+    case MD_POWER_DIALOG_HIT_CLOSE:
+        *out = (md_rect_t){ r.x + (int32_t)r.w - 30, r.y + 5, 20u,
+                            (uint32_t)(title_h - 10) };
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int md_power_dialog_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                        int *part_out)
+{
+    static const int parts[] = {
+        MD_POWER_DIALOG_HIT_SHUTDOWN,
+        MD_POWER_DIALOG_HIT_RESTART,
+        MD_POWER_DIALOG_HIT_OK,
+        MD_POWER_DIALOG_HIT_CANCEL,
+        MD_POWER_DIALOG_HIT_HELP,
+        MD_POWER_DIALOG_HIT_CLOSE
+    };
+    md_rect_t r, pr;
+    uint32_t i;
+    int part = MD_POWER_DIALOG_HIT_NONE;
+    if (part_out)
+        *part_out = MD_POWER_DIALOG_HIT_NONE;
+    if (!md_power_dialog_rect(c, &r) || !md_rect_contains(&r, x, y))
+        return MD_POWER_DIALOG_HIT_NONE;
+    for (i = 0u; i < (uint32_t)(sizeof(parts) / sizeof(parts[0])); i++) {
+        if (md_power_dialog_part_rect(c, parts[i], &pr) &&
+            md_rect_contains(&pr, x, y)) {
+            part = parts[i];
+            break;
+        }
+    }
+    if (part_out)
+        *part_out = part;
+    return part;
+}
+
+void md_set_power_dialog(md_compositor_t *c, int open, int choice)
+{
+    md_rect_t r;
+    int had_old = 0;
+    if (!c)
+        return;
+    if (c->power_dialog_open && md_power_dialog_rect(c, &r)) {
+        md_damage_add(c, r);
+        had_old = 1;
+    }
+    if (open && c->start_menu_open)
+        md_set_start_menu_open(c, 0);
+    c->power_dialog_open = open ? 1 : 0;
+    if (choice == 0 || choice == 1)
+        c->power_dialog_choice = choice;
+    c->power_dialog_hover = MD_POWER_DIALOG_HIT_NONE;
+    if (c->power_dialog_open && md_power_dialog_rect(c, &r))
+        md_damage_add(c, r);
+    else if (had_old)
+        md_damage_add(c, r);
+    c->damage_serial++;
+}
+
+void md_set_power_dialog_hover(md_compositor_t *c, int hover)
+{
+    md_rect_t r;
+    if (!c || c->power_dialog_hover == hover)
+        return;
+    if (md_power_dialog_rect(c, &r))
+        md_damage_add(c, r);
+    c->power_dialog_hover = hover;
+    c->damage_serial++;
 }
 
 static void md_preview_border_damage(md_compositor_t *c, int32_t x, int32_t y,
@@ -3689,7 +3978,8 @@ static void md_draw_start_menu_tip(md_compositor_t *c, md_rect_t r,
                                    md_rect_t clip)
 {
     uint32_t item_h, fpx;
-    if (!c || !c->start_menu_open || c->start_menu_hover < 0 ||
+    if (!c || !c->start_menu_open || c->start_submenu_open[0] ||
+        c->start_submenu_open[1] || c->start_menu_hover < 0 ||
         (uint32_t)c->start_menu_hover >= c->start_menu_count)
         return;
     item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
@@ -3793,6 +4083,205 @@ static void md_draw_start_menu(md_compositor_t *c, md_rect_t clip)
     md_draw_start_menu_tip(c, r, clip);
 }
 
+static void md_draw_start_submenu_direct(md_compositor_t *c, int level,
+                                         md_rect_t clip)
+{
+    md_rect_t r, in;
+    uint32_t i, item_h, fpx;
+    int32_t pad, item_x;
+    if (!c || level < 0 || (uint32_t)level >= MD_START_SUB_MAX ||
+        !md_start_submenu_rect(c, level, &r))
+        return;
+    md_fill_clip(c, r, c->theme.start_border, clip);
+    in = r;
+    in.x += 1;
+    in.y += 1;
+    if (in.w > 2u) in.w -= 2u;
+    if (in.h > 2u) in.h -= 2u;
+    md_fill_clip(c, in, c->theme.start_bg, clip);
+    if (in.w > 2u && in.h > 2u) {
+        md_fill_clip(c, (md_rect_t){in.x, in.y, in.w, 2},
+                     c->theme.button_light, clip);
+        md_fill_clip(c, (md_rect_t){in.x, in.y, 2, in.h},
+                     c->theme.button_light, clip);
+        md_fill_clip(c, (md_rect_t){in.x, in.y + (int32_t)in.h - 2,
+                                    in.w, 2},
+                     c->theme.button_shadow, clip);
+        md_fill_clip(c, (md_rect_t){in.x + (int32_t)in.w - 2, in.y,
+                                    2, in.h},
+                     c->theme.button_shadow, clip);
+    }
+    item_h = c->theme.start_item_h ? c->theme.start_item_h : 22u;
+    fpx = c->theme.taskbar_font_px ? c->theme.taskbar_font_px : 12u;
+    pad = 8;
+    item_x = r.x + 6;
+    for (i = 0u; i < c->start_submenu_count[level]; i++) {
+        md_rect_t row;
+        int hovered = (c->start_submenu_hover[level] == (int)i);
+        int32_t ty;
+        row.x = item_x;
+        row.y = r.y + 4 + (int32_t)(i * item_h);
+        row.w = (r.x + (int32_t)r.w - 4) > item_x ?
+                (uint32_t)(r.x + (int32_t)r.w - 4 - item_x) : 1u;
+        row.h = item_h;
+        if (hovered)
+            md_fill_clip(c, row, c->theme.start_hover_bg, clip);
+        ty = row.y + ((int32_t)item_h - md_font_h_px(c, fpx)) / 2;
+        md_draw_text_clip_px(c, row.x + pad, ty,
+                             c->start_submenu_items[level][i],
+                             hovered ? c->theme.start_hover_fg :
+                                       c->theme.start_fg,
+                             clip, (int32_t)row.w - pad - 4, fpx);
+    }
+}
+
+static void md_power_dialog_circle(md_compositor_t *c, int32_t cx, int32_t cy,
+                                   int32_t radius, uint32_t color,
+                                   md_rect_t clip)
+{
+    int32_t dy;
+    for (dy = -radius; dy <= radius; dy++) {
+        int32_t dx = 0;
+        while ((dx + 1) * (dx + 1) + dy * dy <= radius * radius)
+            dx++;
+        md_fill_clip(c, (md_rect_t){ cx - dx, cy + dy,
+                                     (uint32_t)(2 * dx + 1), 1u },
+                     color, clip);
+    }
+}
+
+static void md_power_dialog_button(md_compositor_t *c, md_rect_t b,
+                                   const char *label, int hovered,
+                                   md_rect_t clip)
+{
+    uint32_t fpx = c->theme.button_font_px ? c->theme.button_font_px : 12u;
+    int32_t tw = md_text_width_px(c, label, fpx);
+    int32_t th = md_font_h_px(c, fpx);
+    int32_t tx = b.x + ((int32_t)b.w - tw) / 2;
+    int32_t ty = b.y + ((int32_t)b.h - th) / 2;
+    md_fill_clip(c, b, hovered ? c->theme.button_hover_bg :
+                                 c->theme.button_bg, clip);
+    md_fill_clip(c, (md_rect_t){b.x, b.y, b.w, 2},
+                 c->theme.button_light, clip);
+    md_fill_clip(c, (md_rect_t){b.x, b.y, 2, b.h},
+                 c->theme.button_light, clip);
+    md_fill_clip(c, (md_rect_t){b.x, b.y + (int32_t)b.h - 2, b.w, 2},
+                 c->theme.button_shadow, clip);
+    md_fill_clip(c, (md_rect_t){b.x + (int32_t)b.w - 2, b.y, 2, b.h},
+                 c->theme.button_shadow, clip);
+    if (b.w > 4u && b.h > 4u)
+        md_fill_clip(c, (md_rect_t){b.x + 2, b.y + 2, b.w - 4u,
+                                    b.h - 4u},
+                     hovered ? c->theme.button_hover_bg :
+                               c->theme.button_bg, clip);
+    md_draw_text_clip_px(c, tx, ty, label, c->theme.button_fg, clip,
+                         (int32_t)b.w - 4, fpx);
+}
+
+static void md_draw_power_dialog(md_compositor_t *c, md_rect_t clip)
+{
+    md_rect_t r, title, part;
+    const int32_t title_h = 28;
+    uint32_t fpx = c->theme.taskbar_font_px ? c->theme.taskbar_font_px : 12u;
+    if (!c || !md_power_dialog_rect(c, &r))
+        return;
+    md_fill_clip(c, r, c->theme.window_bg, clip);
+    md_fill_clip(c, (md_rect_t){r.x, r.y, r.w, 2},
+                 c->theme.window_light, clip);
+    md_fill_clip(c, (md_rect_t){r.x, r.y, 2, r.h},
+                 c->theme.window_light, clip);
+    md_fill_clip(c, (md_rect_t){r.x, r.y + (int32_t)r.h - 2, r.w, 2},
+                 c->theme.window_dark, clip);
+    md_fill_clip(c, (md_rect_t){r.x + (int32_t)r.w - 2, r.y, 2, r.h},
+                 c->theme.window_dark, clip);
+    title = (md_rect_t){ r.x + 2, r.y + 2,
+                         r.w > 4u ? r.w - 4u : 1u, (uint32_t)title_h };
+    md_fill_clip(c, title, c->theme.title_active_bg, clip);
+    md_draw_text_clip_px(c, title.x + 8,
+                         title.y + ((int32_t)title_h -
+                                    md_font_h_px(c, fpx)) / 2,
+                         "Shut Down DeltaOS", c->theme.title_active_fg,
+                         clip, (int32_t)title.w - 44, fpx);
+    if (md_power_dialog_part_rect(c, MD_POWER_DIALOG_HIT_CLOSE, &part))
+        md_power_dialog_button(c, part, "X",
+                               c->power_dialog_hover ==
+                                   MD_POWER_DIALOG_HIT_CLOSE, clip);
+    {
+        int32_t ix = r.x + 36, iy = r.y + 2 + title_h + 28;
+        md_fill_clip(c, (md_rect_t){ix, iy, 52u, 40u},
+                     c->theme.window_dark, clip);
+        md_fill_clip(c, (md_rect_t){ix + 2, iy + 2, 48u, 36u},
+                     c->theme.button_bg, clip);
+        md_fill_clip(c, (md_rect_t){ix + 5, iy + 5, 42u, 26u},
+                     c->theme.title_active_bg, clip);
+        md_fill_clip(c, (md_rect_t){ix + 9, iy + 9, 34u, 16u},
+                     0x000080u, clip);
+        md_fill_clip(c, (md_rect_t){ix + 9, iy + 13, 10u, 2u},
+                     0x00FFFFFFu, clip);
+        md_fill_clip(c, (md_rect_t){ix + 9, iy + 18, 20u, 2u},
+                     0x00FFFFFFu, clip);
+        md_fill_clip(c, (md_rect_t){ix + 16, iy + 40, 20u, 5u},
+                     c->theme.button_shadow, clip);
+        md_fill_clip(c, (md_rect_t){ix + 10, iy + 45, 32u, 4u},
+                     c->theme.button_dark, clip);
+        md_fill_clip(c, (md_rect_t){ix + 7, iy + 33, 4u, 4u},
+                     0x0000A000u, clip);
+    }
+    md_draw_text_clip_px(c, r.x + 104, r.y + 2 + title_h + 30,
+                         "What do you want the computer to do?",
+                         c->theme.window_fg, clip, (int32_t)r.w - 124,
+                         fpx);
+    if (md_power_dialog_part_rect(c, MD_POWER_DIALOG_HIT_SHUTDOWN, &part)) {
+        int selected = c->power_dialog_choice == 0;
+        int hovered = c->power_dialog_hover ==
+                      MD_POWER_DIALOG_HIT_SHUTDOWN;
+        int32_t cx = part.x + 14, cy = part.y + (int32_t)part.h / 2;
+        if (hovered)
+            md_fill_clip(c, part, c->theme.button_hover_bg, clip);
+        md_power_dialog_circle(c, cx, cy, 9, c->theme.window_fg, clip);
+        md_power_dialog_circle(c, cx, cy, 7, 0x00FFFFFFu, clip);
+        if (selected)
+            md_power_dialog_circle(c, cx, cy, 4, c->theme.window_fg,
+                                   clip);
+        md_draw_text_clip_px(c, part.x + 28,
+                             part.y + ((int32_t)part.h -
+                                       md_font_h_px(c, fpx)) / 2,
+                             "Shut down", c->theme.window_fg, clip,
+                             (int32_t)part.w - 32, fpx);
+    }
+    if (md_power_dialog_part_rect(c, MD_POWER_DIALOG_HIT_RESTART, &part)) {
+        int selected = c->power_dialog_choice == 1;
+        int hovered = c->power_dialog_hover ==
+                      MD_POWER_DIALOG_HIT_RESTART;
+        int32_t cx = part.x + 14, cy = part.y + (int32_t)part.h / 2;
+        if (hovered)
+            md_fill_clip(c, part, c->theme.button_hover_bg, clip);
+        md_power_dialog_circle(c, cx, cy, 9, c->theme.window_fg, clip);
+        md_power_dialog_circle(c, cx, cy, 7, 0x00FFFFFFu, clip);
+        if (selected)
+            md_power_dialog_circle(c, cx, cy, 4, c->theme.window_fg,
+                                   clip);
+        md_draw_text_clip_px(c, part.x + 28,
+                             part.y + ((int32_t)part.h -
+                                       md_font_h_px(c, fpx)) / 2,
+                             "Restart", c->theme.window_fg, clip,
+                             (int32_t)part.w - 32, fpx);
+    }
+    {
+        static const char *labels[3] = { "OK", "Cancel", "Help" };
+        const int parts[3] = { MD_POWER_DIALOG_HIT_OK,
+                               MD_POWER_DIALOG_HIT_CANCEL,
+                               MD_POWER_DIALOG_HIT_HELP };
+        int i;
+        for (i = 0; i < 3; i++) {
+            if (md_power_dialog_part_rect(c, parts[i], &part))
+                md_power_dialog_button(c, part, labels[i],
+                                       c->power_dialog_hover == parts[i],
+                                       clip);
+        }
+    }
+}
+
 static void md_draw_rect(md_compositor_t *c, md_rect_t r)
 {
     uint32_t j;
@@ -3894,6 +4383,9 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
     if (c->shell_ui && !c->external_shell) {
         md_draw_taskbar(c, r);
         md_draw_start_menu(c, r);
+        md_draw_start_submenu_direct(c, 0, r);
+        md_draw_start_submenu_direct(c, 1, r);
+        md_draw_power_dialog(c, r);
     }
 #ifdef MD_PERF_DEFINED
     uint32_t perf_cur = delta_perf_now_us();

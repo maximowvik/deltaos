@@ -488,7 +488,7 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 
 
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
-              system_interpreter=None, system_dtty=None, system_cmd=None,
+              system_interpreter=None, system_cmd=None,
               system_wm=None, system_desktop=None, system_init=None, system_driver=None,
               system_log=None, system_debug=None,
               drivers_conf=None, etc_services=None, etc_start_menu=None,
@@ -811,8 +811,6 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     bin_files = []
     if system_interpreter is not None:
         bin_files.append(("deltaos_comand_line_interpretator.elf", system_interpreter))
-    if system_dtty is not None:
-        bin_files.append(("dtty.elf", system_dtty))
     if system_cmd is not None:
         bin_files.append(("cmd.elf", system_cmd))
     if system_wm is not None:
@@ -1527,11 +1525,6 @@ def main(argv=None):
         help="ELF интерпретатора команд для /system/bin/deltaos_comand_line_interpretator.elf",
     )
     parser.add_argument(
-        "--system-dtty",
-        default=None,
-        help="ELF dtty для /system/bin/dtty.elf",
-    )
-    parser.add_argument(
         "--system-cmd",
         default=None,
         help="ELF cmd для /system/bin/cmd.elf",
@@ -1660,9 +1653,6 @@ def main(argv=None):
         )
         system_interpreter = (
             Path(args.system_interpreter).read_bytes() if args.system_interpreter else None
-        )
-        system_dtty = (
-            Path(args.system_dtty).read_bytes() if args.system_dtty else None
         )
         system_cmd = (
             Path(args.system_cmd).read_bytes() if args.system_cmd else None
@@ -1796,7 +1786,7 @@ def main(argv=None):
 
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
-                        system_interpreter, system_dtty, system_cmd, system_wm, system_desktop,
+                        system_interpreter, system_cmd, system_wm, system_desktop,
                         system_init, system_driver, system_log, system_debug,
                         drivers_conf, etc_services, etc_start_menu, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files,

@@ -6,13 +6,13 @@
 /* Command backend for the user-space command interpreter
  * (programs/deltaos_comand_line_interpretator/*.c → /system/bin/
  * deltaos_comand_line_interpretator.elf). The console UI (prompt, line
- * editor, history, scroll) lives in dtty; dtty forwards finished command
+ * editor, history, scroll) lives in DeltaTerminal (cmd.elf); it forwards finished command
  * lines to the interpreter over DeltaIPC, and the
  * kernel backend prints the startup summary/banner (shell_boot) and executes
  * command lines (shell_run_command) via SYS_SHELL_INIT/SYS_SHELL_CMD. */
 
 /* Print the startup summary and banner, initialise ACPI and set the FS
- * output writer. Called once from dtty via SYS_SHELL_INIT. */
+ * output writer. Called once from DeltaTerminal via SYS_SHELL_INIT. */
 void shell_boot(void);
 
 /* Execute a command line and refresh the status bar. Called via

@@ -147,7 +147,11 @@ static char g_start_tips[MD_START_MENU_MAX][MD_START_MENU_TIP_MAX];
 static const char *g_start_ptr[MD_START_MENU_MAX];
 static const char *g_start_tip_ptr[MD_START_MENU_MAX];
 static uint32_t g_start_count;
-static int g_start_view;
+#define WM_SUB_MAX 2u
+static char g_sub_paths[WM_SUB_MAX][MD_START_MENU_MAX][128];
+static char g_sub_labels[WM_SUB_MAX][MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
+static const char *g_sub_ptr[WM_SUB_MAX][MD_START_MENU_MAX];
+static uint32_t g_sub_count[WM_SUB_MAX];
 #define WM_LINK_MAX 24u
 #define WM_LINK_EXEC_MAX 112u
 #define WM_LINK_GROUP_MAX 24u
@@ -1490,10 +1494,21 @@ static void wm_sync_overlay_planes(void)
             if (wm_rects_intersect(&cr, &tb))
                 continue;
         }
+        if (g_comp.shell_ui && g_comp.power_dialog_open)
+            continue;
         if (g_comp.shell_ui && g_comp.start_menu_open) {
             md_rect_t sm;
+            uint32_t li;
+            int menu_blocked = 0;
             if (md_start_menu_rect(&g_comp, &sm) &&
                 wm_rects_intersect(&cr, &sm))
+                menu_blocked = 1;
+            for (li = 0u; !menu_blocked && li < MD_START_SUB_MAX; li++) {
+                if (md_start_submenu_rect(&g_comp, (int)li, &sm) &&
+                    wm_rects_intersect(&cr, &sm))
+                    menu_blocked = 1;
+            }
+            if (menu_blocked)
                 continue;
         }
         for (oj = oi + 1u; oj < g_comp.order_count; oj++) {
@@ -2818,7 +2833,7 @@ static int wm_menu_program_allowed(const char *name)
     return wm_ends_with(name, "windows_gl_cube.elf") ||
            wm_ends_with(name, "meteorit_bench.elf") ||
            wm_ends_with(name, "env-desktop.elf") ||
-           wm_ends_with(name, "nano.elf") ||
+           wm_ends_with(name, "notepad.elf") ||
            wm_ends_with(name, "btop.elf");
 }
 
@@ -2957,48 +2972,144 @@ static void wm_start_add(uint32_t *count, const char *label, const char *path,
     (*count)++;
 }
 
-static void wm_start_apply_view(int view)
+static void md_wm_launch_path(const char *line);
+
+static void wm_sub_add(int level, uint32_t *count, const char *label,
+                       const char *path)
 {
-    uint32_t count = 0u, i;
-    g_start_view = view;
-    if (view >= 3) {
-        uint32_t gi = (uint32_t)(view - 3);
-        wm_start_add(&count, "Back", "@back", "");
-        if (gi < g_group_count) {
-            for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
-                if (wm_key_eq(g_links[i].group, g_groups[gi]))
-                    wm_start_add(&count, g_links[i].label, g_links[i].exec,
-                                 g_links[i].tips);
-            }
-        }
-    } else if (view == 2) {
-        static const char *plab[3] = { "Back", "Shut down", "Reboot" };
-        static const char *ppath[3] = { "@back", "@poweroff", "@reboot" };
-        for (i = 0u; i < 3u; i++)
-            wm_start_add(&count, plab[i], ppath[i], "");
-    } else if (view == 1) {
-        wm_start_add(&count, "Back", "@back", "");
-        for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
-            if (!g_links[i].group[0])
-                wm_start_add(&count, g_links[i].label, g_links[i].exec,
-                             g_links[i].tips);
-        }
-        for (i = 0u; i < g_group_count && count < MD_START_MENU_MAX; i++) {
-            char glab[MD_START_MENU_ITEM_MAX];
-            char gpath[48];
-            wm_copy(glab, sizeof(glab), g_groups[i]);
-            wm_append(glab, sizeof(glab), " >");
-            wm_copy(gpath, sizeof(gpath), "@group:");
-            wm_append(gpath, sizeof(gpath), g_groups[i]);
-            wm_start_add(&count, glab, gpath, "Открыть группу программ");
-        }
-    } else {
-        wm_start_add(&count, "Programs", "@programs", "Программы");
-        wm_start_add(&count, "Power", "@power", "Завершение работы");
-    }
+    uint32_t idx;
+    if (!count || level < 0 || (uint32_t)level >= WM_SUB_MAX ||
+        *count >= MD_START_MENU_MAX)
+        return;
+    idx = *count;
+    wm_copy(g_sub_labels[level][idx], sizeof(g_sub_labels[level][idx]),
+            label ? label : "");
+    wm_copy(g_sub_paths[level][idx], sizeof(g_sub_paths[level][idx]),
+            path ? path : "");
+    g_sub_ptr[level][idx] = g_sub_labels[level][idx];
+    (*count)++;
+}
+
+static void wm_start_close_submenus(void)
+{
+    g_sub_count[0] = 0u;
+    g_sub_count[1] = 0u;
+    md_set_start_submenu(&g_comp, 0, 0, 0, 0, 0);
+    md_set_start_submenu(&g_comp, 1, 0, 0, 0, 0);
+}
+
+static void wm_start_build_main(void)
+{
+    uint32_t count = 0u;
+    wm_start_add(&count, "Programs >", "@programs", "Программы");
+    wm_start_add(&count, "Power >", "@power", "Завершение работы");
     g_start_count = count;
     md_set_start_menu_items(&g_comp, g_start_ptr, count);
     md_set_start_menu_tips(&g_comp, g_start_tip_ptr, count);
+    wm_start_close_submenus();
+}
+
+static void wm_start_show_programs(int parent)
+{
+    uint32_t count = 0u, i;
+    for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
+        if (!g_links[i].group[0])
+            wm_sub_add(0, &count, g_links[i].label, g_links[i].exec);
+    }
+    for (i = 0u; i < g_group_count && count < MD_START_MENU_MAX; i++) {
+        char glab[MD_START_MENU_ITEM_MAX];
+        char gpath[48];
+        wm_copy(glab, sizeof(glab), g_groups[i]);
+        wm_append(glab, sizeof(glab), " >");
+        wm_copy(gpath, sizeof(gpath), "@group:");
+        wm_append(gpath, sizeof(gpath), g_groups[i]);
+        wm_sub_add(0, &count, glab, gpath);
+    }
+    g_sub_count[0] = count;
+    g_sub_count[1] = 0u;
+    md_set_start_submenu(&g_comp, 0, 1, parent, g_sub_ptr[0], count);
+    md_set_start_submenu(&g_comp, 1, 0, 0, 0, 0);
+}
+
+static void wm_start_show_group(int parent, int gi)
+{
+    uint32_t count = 0u, i;
+    if (gi < 0 || (uint32_t)gi >= g_group_count)
+        return;
+    for (i = 0u; i < g_link_count && count < MD_START_MENU_MAX; i++) {
+        if (wm_key_eq(g_links[i].group, g_groups[gi]))
+            wm_sub_add(1, &count, g_links[i].label, g_links[i].exec);
+    }
+    g_sub_count[1] = count;
+    md_set_start_submenu(&g_comp, 1, 1, parent, g_sub_ptr[1], count);
+}
+
+static void wm_start_show_power(int parent)
+{
+    uint32_t count = 0u;
+    wm_sub_add(0, &count, "Shut down", "@poweroff");
+    wm_sub_add(0, &count, "Reboot", "@reboot");
+    g_sub_count[0] = count;
+    g_sub_count[1] = 0u;
+    md_set_start_submenu(&g_comp, 0, 1, parent, g_sub_ptr[0], count);
+    md_set_start_submenu(&g_comp, 1, 0, 0, 0, 0);
+}
+
+static void wm_start_hover_main(int row)
+{
+    if (row == 0) {
+        if (g_comp.start_submenu_open[0] &&
+            g_comp.start_submenu_parent[0] == 0)
+            return;
+        wm_start_show_programs(0);
+    } else if (row == 1) {
+        if (g_comp.start_submenu_open[0] &&
+            g_comp.start_submenu_parent[0] == 1)
+            return;
+        wm_start_show_power(1);
+    } else {
+        wm_start_close_submenus();
+    }
+}
+
+static void wm_start_hover_sub0(int row)
+{
+    const char *path = "";
+    if (row >= 0 && (uint32_t)row < g_sub_count[0])
+        path = g_sub_paths[0][row];
+    if (wm_ncmp(path, "@group:", 7) == 0) {
+        int gi = wm_group_find(path + 7);
+        if (gi >= 0) {
+            if (g_comp.start_submenu_open[1] &&
+                g_comp.start_submenu_parent[1] == row)
+                return;
+            wm_start_show_group(row, gi);
+        }
+    } else if (g_comp.start_submenu_open[1]) {
+        g_sub_count[1] = 0u;
+        md_set_start_submenu(&g_comp, 1, 0, 0, 0, 0);
+    }
+}
+
+static void wm_start_activate(const char *path)
+{
+    if (!path || !path[0])
+        return;
+    md_set_start_menu_open(&g_comp, 0);
+    if (wm_ncmp(path, "@poweroff", 10) == 0 && !path[9]) {
+        md_set_power_dialog(&g_comp, 1, 0);
+        return;
+    }
+    if (wm_ncmp(path, "@reboot", 8) == 0 && !path[7]) {
+        md_set_power_dialog(&g_comp, 1, 1);
+        return;
+    }
+    if (path[0] == '@')
+        return;
+    md_wm_launch_path(path);
+    md_log("METEORIT_WM: start ");
+    md_log(path);
+    md_log("\n");
 }
 
 static void md_wm_load_programs(void)
@@ -3054,7 +3165,7 @@ static void md_wm_load_programs(void)
             wm_link_add(label, exec, "", "", "");
         }
     }
-    wm_start_apply_view(0);
+    wm_start_build_main();
 }
 
 static int wm_path_is_gui_or_tui(const char *path)
@@ -3063,6 +3174,7 @@ static int wm_path_is_gui_or_tui(const char *path)
            wm_ends_with(path, "env-desktop.elf") ||
            wm_ends_with(path, "meteorit_bench.elf") ||
            wm_ends_with(path, "compositor.elf") ||
+           wm_ends_with(path, "notepad.elf") ||
            wm_ends_with(path, "meteorit-wm.elf") ||
            wm_ends_with(path, "meteoritd.elf");
 }
@@ -3070,8 +3182,7 @@ static int wm_path_is_gui_or_tui(const char *path)
 static int wm_path_is_terminal(const char *path)
 {
     return wm_ends_with(path, "deltaterminal.elf") ||
-           wm_ends_with(path, "cmd.elf") ||
-           wm_ends_with(path, "dtty.elf");
+           wm_ends_with(path, "cmd.elf");
 }
 
 static void md_wm_launch_path(const char *line)
@@ -4012,13 +4123,34 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
         md_wm_pointer_enter_notify(out.target_surface_id);
         return;
     }
+    if (g_comp.power_dialog_open) {
+        int dialog_part = md_power_dialog_hit(&g_comp, x, y, 0);
+        md_set_power_dialog_hover(&g_comp, dialog_part);
+        md_wm_apply_cursor_shape(dialog_part != 0 ? MD_CURSOR_HAND :
+                                                      MD_CURSOR_ARROW);
+        md_wm_pointer_enter_notify(0);
+        return;
+    }
     if (g_comp.start_menu_open) {
-        uint32_t idx = 0u;
+        uint32_t idx = 0u, si = 0u;
         int hover = md_start_menu_hit(&g_comp, x, y, &idx) ? (int)idx : -1;
-        if (hover != g_comp.start_menu_hover)
+        int prev_hover = g_comp.start_menu_hover;
+        int in_menu = 0;
+        if (hover != prev_hover)
             md_set_start_menu_hover(&g_comp, hover);
-        md_wm_apply_cursor_shape(hover >= 0 ? MD_CURSOR_HAND :
-                                                MD_CURSOR_ARROW);
+        if (hover >= 0) {
+            if (hover != prev_hover)
+                wm_start_hover_main(hover);
+            in_menu = 1;
+        } else if (md_start_submenu_hit(&g_comp, 0, x, y, &si)) {
+            md_set_start_submenu_hover(&g_comp, 0, (int)si);
+            wm_start_hover_sub0((int)si);
+            in_menu = 1;
+        } else if (md_start_submenu_hit(&g_comp, 1, x, y, &si)) {
+            md_set_start_submenu_hover(&g_comp, 1, (int)si);
+            in_menu = 1;
+        }
+        md_wm_apply_cursor_shape(in_menu ? MD_CURSOR_HAND : MD_CURSOR_ARROW);
         md_wm_pointer_enter_notify(0);
         return;
     }
@@ -4157,6 +4289,27 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
         }
         return;
     }
+    if (g_comp.power_dialog_open) {
+        if (btn == 1u) {
+            int dialog_part = 0;
+            md_power_dialog_hit(&g_comp, g_comp.pointer_x,
+                                g_comp.pointer_y, &dialog_part);
+            if (dialog_part == MD_POWER_DIALOG_HIT_SHUTDOWN) {
+                md_set_power_dialog(&g_comp, 1, 0);
+            } else if (dialog_part == MD_POWER_DIALOG_HIT_RESTART) {
+                md_set_power_dialog(&g_comp, 1, 1);
+            } else if (dialog_part == MD_POWER_DIALOG_HIT_OK) {
+                int choice = g_comp.power_dialog_choice;
+                md_set_power_dialog(&g_comp, 0, choice);
+                delta_power(choice);
+            } else if (dialog_part == MD_POWER_DIALOG_HIT_CANCEL ||
+                       dialog_part == MD_POWER_DIALOG_HIT_CLOSE) {
+                md_set_power_dialog(&g_comp, 0, g_comp.power_dialog_choice);
+            }
+        }
+        g_comp.buttons |= bit;
+        return;
+    }
     if (btn == 1u) {
         if (md_taskbar_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
                            &sid, &kind) && kind == MD_TASKBAR_START) {
@@ -4170,38 +4323,40 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
             return;
         }
         if (g_comp.start_menu_open) {
-            uint32_t idx = 0u;
+            uint32_t idx = 0u, si = 0u;
             if (md_start_menu_hit(&g_comp, g_comp.pointer_x,
                                   g_comp.pointer_y, &idx) &&
                 idx < g_start_count) {
                 char path[128];
                 wm_copy(path, sizeof(path), g_start_paths[idx]);
                 if (wm_ncmp(path, "@programs", 10) == 0 && !path[9]) {
-                    wm_start_apply_view(1);
+                    wm_start_show_programs((int)idx);
                 } else if (wm_ncmp(path, "@power", 7) == 0 && !path[6]) {
-                    wm_start_apply_view(2);
-                } else if (wm_ncmp(path, "@group:", 7) == 0) {
+                    wm_start_show_power((int)idx);
+                } else if (path[0]) {
+                    wm_start_activate(path);
+                }
+            } else if (md_start_submenu_hit(&g_comp, 0,
+                                            g_comp.pointer_x,
+                                            g_comp.pointer_y, &si) &&
+                       si < g_sub_count[0]) {
+                char path[128];
+                wm_copy(path, sizeof(path), g_sub_paths[0][si]);
+                if (wm_ncmp(path, "@group:", 7) == 0) {
                     int gi = wm_group_find(path + 7);
                     if (gi >= 0)
-                        wm_start_apply_view(3 + gi);
-                } else if (wm_ncmp(path, "@back", 6) == 0 && !path[5]) {
-                    if (g_start_view >= 3)
-                        wm_start_apply_view(1);
-                    else
-                        wm_start_apply_view(0);
-                } else if (wm_ncmp(path, "@poweroff", 10) == 0 && !path[9]) {
-                    md_set_start_menu_open(&g_comp, 0);
-                    delta_power(0);
-                } else if (wm_ncmp(path, "@reboot", 8) == 0 && !path[7]) {
-                    md_set_start_menu_open(&g_comp, 0);
-                    delta_power(1);
+                        wm_start_show_group((int)si, gi);
                 } else if (path[0]) {
-                    md_set_start_menu_open(&g_comp, 0);
-                    md_wm_launch_path(path);
-                    md_log("METEORIT_WM: start ");
-                    md_log(path);
-                    md_log("\n");
+                    wm_start_activate(path);
                 }
+            } else if (md_start_submenu_hit(&g_comp, 1,
+                                            g_comp.pointer_x,
+                                            g_comp.pointer_y, &si) &&
+                       si < g_sub_count[1]) {
+                char path[128];
+                wm_copy(path, sizeof(path), g_sub_paths[1][si]);
+                if (path[0])
+                    wm_start_activate(path);
             } else {
                 md_set_start_menu_open(&g_comp, 0);
             }

@@ -524,14 +524,12 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `symbols.dfnt`, темы, пресеты, меню/помощь/опции, мышь, сортировка,
   фильтр, дерево процессов, детали и SIGTERM/SIGKILL; тест
   `make test-btop-qemu`.
-- **Терминал cmd.elf/dtty, WM-окно и shell как обработчик команд** — цепочка
-  `boot -> kernel -> deltaInit -> meteoritd (WM) -> cmd.elf (dtty) -> deltaos_comand_line_interpretator.elf`.
+- **DeltaTerminal (cmd.elf), WM-окно и shell как обработчик команд** — цепочка
+  `boot -> kernel -> deltaInit -> meteoritd (WM) -> DeltaTerminal (cmd.elf) -> deltaos_comand_line_interpretator.elf`.
   `deltaInit` на уровне `graphics` автоматически запускает
   `/system/bin/meteorit-wm.elf` (сервис `meteoritd`, `etc/services/meteoritd.link`),
-  затем сессию `/system/bin/cmd.elf` (`etc/services/cmd.link`, `session=1`);
-  `/system/bin/dtty.elf` (`etc/services/dtty.link`, `level=manual`) — ручной
-  legacy-алиас того же исходника.
-  `cmd.elf`/`dtty` при доступном `meteoritd` открывает в центре экрана окно
+  затем сессию `/system/bin/cmd.elf` (`etc/services/cmd.link`, `session=1`).
+  `DeltaTerminal` (`cmd.elf`) при доступном `meteoritd` открывает в центре экрана окно
   командной строки Meteorit с заголовком и кнопками управления
   (`[_]`/`[O]`/`[X]`, перетаскивание) и конфигурацией по умолчанию из
   `/etc/dtty.conf` (пользовательский путь `/user/<name>/config/dtty.conf`
@@ -539,11 +537,10 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   пользователей/ролей). Внутри работают prompt `[sda:/] deltaos> `,
   построчный редактор, история, прокрутка и `/system/bin/deltaos_comand_line_interpretator.elf`;
   при недоступном `meteoritd` остаётся текстовый fallback. `deltaos_comand_line_interpretator.elf`
-  стал только обработчиком команд: принимает строки от `cmd.elf`/`dtty` через
+  стал только обработчиком команд: принимает строки от `DeltaTerminal` (`cmd.elf`) через
   DeltaIPC (`DTTY_IPC_CMD`/`DTTY_IPC_DONE`) и передаёт их в
   `SYS_SHELL_CMD` (`kernel/shell.c`). Старый `compositor` переведён в
-  `level=manual`; прежний GL-рендер консоли `programs/dtty/gfx/shell_gl.c`
-  не активен.
+  окно командной строки рисует общий `meteorit_tui`.
   Команды shell (`kernel/shell.c`): `ls`, `lsblk`, `lsusb`, `pwd`, `cd`,
   `mkdir`, `touch`, `cat`, `rm`, `rm -rf`, `cp SRC DST`, `mv SRC DST`,
   `rename OLD NEW`, `mkfs`, `date`, `dmesg`, `power`, `clear`, `help` и

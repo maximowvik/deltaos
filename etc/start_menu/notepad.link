@@ -1,0 +1,4 @@
+group=utils
+exec=/programs/notepad.elf
+icon=/programs/notepad.elf
+tips="Текстовый редактор Notepad"

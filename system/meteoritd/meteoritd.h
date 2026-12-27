@@ -396,6 +396,24 @@ typedef struct md_compositor {
     uint32_t start_menu_count;
     char start_menu_items[MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
     char start_menu_tips[MD_START_MENU_MAX][MD_START_MENU_TIP_MAX];
+#define MD_START_SUB_MAX 2u
+    /* Каскадные подменю «Пуск»: [0] — Programs/Power, [1] — группа Programs.
+     * Основное меню при открытии подменю остаётся на экране. */
+    int start_submenu_open[MD_START_SUB_MAX];
+    int start_submenu_parent[MD_START_SUB_MAX];
+    int start_submenu_hover[MD_START_SUB_MAX];
+    uint32_t start_submenu_count[MD_START_SUB_MAX];
+    char start_submenu_items[MD_START_SUB_MAX][MD_START_MENU_MAX][MD_START_MENU_ITEM_MAX];
+#define MD_POWER_DIALOG_HIT_NONE 0
+#define MD_POWER_DIALOG_HIT_SHUTDOWN 1
+#define MD_POWER_DIALOG_HIT_RESTART 2
+#define MD_POWER_DIALOG_HIT_OK 3
+#define MD_POWER_DIALOG_HIT_CANCEL 4
+#define MD_POWER_DIALOG_HIT_HELP 5
+#define MD_POWER_DIALOG_HIT_CLOSE 6
+    int power_dialog_open;
+    int power_dialog_choice; /* 0 — Shut down, 1 — Restart */
+    int power_dialog_hover;
     /* Рамка предпросмотра перемещения/ресайза (outline drag): окно не
      * перекомпоновывается на каждый пиксель движения мыши. */
     int preview_active;
@@ -450,6 +468,17 @@ int md_start_menu_rect(const md_compositor_t *c, md_rect_t *out);
 int md_start_menu_hit(const md_compositor_t *c, int32_t x, int32_t y,
                       uint32_t *index_out);
 void md_set_start_menu_hover(md_compositor_t *c, int hover);
+void md_set_start_submenu(md_compositor_t *c, int level, int open,
+                          int parent, const char *const *items, uint32_t count);
+void md_set_start_submenu_hover(md_compositor_t *c, int level, int hover);
+int md_start_submenu_rect(const md_compositor_t *c, int level, md_rect_t *out);
+int md_start_submenu_hit(const md_compositor_t *c, int level,
+                         int32_t x, int32_t y, uint32_t *index_out);
+void md_set_power_dialog(md_compositor_t *c, int open, int choice);
+void md_set_power_dialog_hover(md_compositor_t *c, int hover);
+int md_power_dialog_rect(const md_compositor_t *c, md_rect_t *out);
+int md_power_dialog_hit(const md_compositor_t *c, int32_t x, int32_t y,
+                        int *part_out);
 void md_set_move_preview(md_compositor_t *c, int active,
                          int32_t x, int32_t y, uint32_t w, uint32_t h);
 void md_set_font(md_compositor_t *c, const md_font_ops_t *ops,

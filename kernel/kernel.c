@@ -1085,10 +1085,10 @@ static void boot_runtime(boot_info_t *info)
     if (sched_create_task_prio("idle", kernel_idle_task, 0, SCHED_PRIO_MAX) < 0)
         klog_print(KLOG_WARNING, "[sched] failed to create idle task\n");
 
-    /* User-space boot chain: deltaInit (pid 1) -> dtty ->
+    /* User-space boot chain: deltaInit (pid 1) -> DeltaTerminal (cmd.elf) ->
      * deltaos_comand_line_interpretator.elf. The interpreter is only a
-     * command handler; dtty owns the console UI and launches it.
-     * If deltaInit is absent, try dtty directly;
+     * command handler; DeltaTerminal owns the console UI and launches it.
+     * If deltaInit is absent, try DeltaTerminal directly;
      * otherwise fall back to the in-kernel console fallback. */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'S'), "Nd"((uint16_t)0xE9));
     {
@@ -1103,10 +1103,10 @@ static void boot_runtime(boot_info_t *info)
     {
         uint32_t isz = 0;
         int idir = 0;
-        if (fs_stat_path("/system/bin/dtty.elf", &isz, &idir) && !idir) {
-            if (proc_start_init_elf("/system/bin/dtty.elf") != 0)
+        if (fs_stat_path("/system/bin/cmd.elf", &isz, &idir) && !idir) {
+            if (proc_start_init_elf("/system/bin/cmd.elf") != 0)
                 klog_print(KLOG_WARNING,
-                           "[init] dtty.elf failed to start; falling back\n");
+                           "[init] cmd.elf failed to start; falling back\n");
         }
     }
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'F'), "Nd"((uint16_t)0xE9));

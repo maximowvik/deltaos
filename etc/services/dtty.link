@@ -1,3 +1,0 @@
-# dtty — legacy-алиас cmd (запускается вручную).
-level=manual
-exec=/system/bin/dtty.elf

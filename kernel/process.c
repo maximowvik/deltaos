@@ -1132,8 +1132,7 @@ static int proc_system_duplicate(const char *path)
      * системные программы: у каждого окна терминала должен быть свой
      * процесс интерпретатора команд, а не один общий shell. */
     if (proc_ci_name_eq(base, "deltaos_comand_line_interpretator.elf") ||
-        proc_ci_name_eq(base, "cmd.elf") ||
-        proc_ci_name_eq(base, "dtty.elf"))
+        proc_ci_name_eq(base, "cmd.elf"))
         return 0;
     for (i = 0; i < PROC_MAX; i++) {
         const process_t *q = &g_procs[i];

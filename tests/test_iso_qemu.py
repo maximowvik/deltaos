@@ -221,7 +221,7 @@ def check_iso_structure(iso_path, kernel_path):
                 for name, extent, sz, flags in iter_directory(data, ext, size)}
 
     jbin_entries = joliet_dir(joliet_system_entries, "bin")
-    check({"deltaos_comand_line_interpretator.elf", "dtty.elf", "deltainit.elf", "delta-driver.elf"}.issubset(jbin_entries),
+    check({"deltaos_comand_line_interpretator.elf", "cmd.elf", "deltainit.elf", "delta-driver.elf"}.issubset(jbin_entries),
           f"Joliet /system/bin incomplete: {sorted(jbin_entries)!r}")
     jsvc_entries = joliet_dir(joliet_system_entries, "services")
     check({"compositor", "meteoritd"}.issubset(jsvc_entries),
@@ -314,7 +314,7 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
                   f"ISO /system still holds old entries: {out!r}")
             guest.type_command("cd bin")
             out = guest.type_command("ls")
-            check(b"deltaos_comand_line_interpretator.elf" in out.lower() and b"dtty.elf" in out.lower() and
+            check(b"deltaos_comand_line_interpretator.elf" in out.lower() and b"cmd.elf" in out.lower() and
                   b"deltainit.elf" in out.lower() and
                   b"delta-driver.elf" in out.lower(),
                   f"ISO /system/bin listing incomplete: {out!r}")
