@@ -3,9 +3,11 @@
 
 #include "drivers/system/power.h"
 
-/* Command backend for the user-space shell handler (programs/shell/shell.elf).
- * The console UI (prompt, line editor, history, scroll) lives in dtty;
- * dtty forwards finished command lines to shell.elf over DeltaIPC, and the
+/* Command backend for the user-space command interpreter
+ * (programs/deltaos_comand_line_interpretator/*.c → /system/bin/
+ * deltaos_comand_line_interpretator.elf). The console UI (prompt, line
+ * editor, history, scroll) lives in dtty; dtty forwards finished command
+ * lines to the interpreter over DeltaIPC, and the
  * kernel backend prints the startup summary/banner (shell_boot) and executes
  * command lines (shell_run_command) via SYS_SHELL_INIT/SYS_SHELL_CMD. */
 

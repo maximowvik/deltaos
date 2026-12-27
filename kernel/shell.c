@@ -40,7 +40,8 @@
 #define SHELL_DEBUG_IPC_RESP 0x44424752u /* 'DBGR' */
 
 /* The normal interactive shell is the user-space program
- * programs/shell/shell.elf; the kernel exposes its command implementations
+ * programs/deltaos_comand_line_interpretator/deltaos_comand_line_interpretator.elf;
+ * the kernel exposes its command implementations
  * via SYS_SHELL_INIT / SYS_SHELL_CMD. A compact in-kernel line editor and
  * loop below is kept as a fallback for media without that ELF (e.g. a
  * CD-only boot where the ISO image has no /programs directory). */
@@ -702,7 +703,7 @@ static int shell_find_running_proc(const char *token, char *name_out,
         {
             const char *pname = p->name;
             if (p->pid == PROC_PID_INIT && p->system_prog) {
-                if (p->init_prog == 1) pname = "shell.elf";
+                if (p->init_prog == 1) pname = "deltaos_comand_line_interpretator.elf";
                 else if (p->init_prog == 2) pname = "deltainit.elf";
             }
             if (!shell_name_matches(0, pname, token))
@@ -711,7 +712,7 @@ static int shell_find_running_proc(const char *token, char *name_out,
         if (name_out && cap) {
             const char *src = p->name;
             if (p->pid == PROC_PID_INIT && p->system_prog) {
-                if (p->init_prog == 1) src = "shell.elf";
+                if (p->init_prog == 1) src = "deltaos_comand_line_interpretator.elf";
                 else if (p->init_prog == 2) src = "deltainit.elf";
             }
             unsigned i = 0;
@@ -1914,7 +1915,8 @@ int shell_interrupt(int pid, int children) {
     return killed;
 }
 
-/* Fallback in-kernel shell loop, used only when /system/bin/shell.elf cannot
+/* Fallback in-kernel shell loop, used only when
+ * /system/bin/deltaos_comand_line_interpretator.elf cannot
  * be loaded (e.g. a CD-only boot whose ISO carries no programs). */
 void shell_main(void) {
     shell_boot();

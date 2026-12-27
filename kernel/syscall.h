@@ -104,7 +104,8 @@
 #define SYS_MQ_RECV             91 /* (mqid, type, buf, cap) -> len/-1 */
 #define SYS_MQ_DESTROY          92 /* (mqid) -> 0/-1 */
 
-/* Interactive shell front-end support (programs/shell/shell.elf). */
+/* Interactive shell front-end support
+ * (programs/deltaos_comand_line_interpretator). */
 #define SYS_GET_CURSOR          93 /* -> packed cursor (x | y<<16) */
 #define SYS_SHELL_INIT          94 /* — -> print shell banner/summary, init ACPI */
 #define SYS_SHELL_CMD           95 /* (const char *line) -> execute a shell command */
@@ -291,7 +292,8 @@
 #define SYS_VT_SNAPSHOT              243 /* (out, capacity) -> bytes/0; снимок буфера текущего VT */
 #define SYS_VT_SCROLL                244 /* (lines) -> 0/1; прокрутка истории текущего VT */
 #define SYS_VT_DESTROY               245 /* (vt id) -> 0/-1; освободить VT */
-/* POSIX-поддержка пользовательской оболочки (bash-совместимый shell.elf). */
+/* POSIX-поддержка пользовательской оболочки
+ * (bash-совместимый deltaos_comand_line_interpretator.elf). */
 #define SYS_DUP2                     246 /* (oldfd, newfd) -> newfd/-1; перенаправление fd 0/1/2 */
 #define SYS_CHDIR                    247 /* (path) -> 0/-1; сменить текущий каталог */
 
@@ -987,7 +989,7 @@ struct sys_proc_info {
     uint32_t reserved;
     uint64_t cpu_ticks;
     uint64_t mem_bytes;
-    char name[32];
+    char name[64];   /* PROC_NAME_MAX: длинное имя deltaos_comand_line_interpretator.elf */
 };
 
 struct sys_mem_stats {

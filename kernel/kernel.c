@@ -1085,9 +1085,10 @@ static void boot_runtime(boot_info_t *info)
     if (sched_create_task_prio("idle", kernel_idle_task, 0, SCHED_PRIO_MAX) < 0)
         klog_print(KLOG_WARNING, "[sched] failed to create idle task\n");
 
-    /* User-space boot chain: deltaInit (pid 1) -> dtty -> shell.elf.
-     * shell.elf is only a command handler; dtty owns the console UI and
-     * launches shell.elf. If deltaInit is absent, try dtty directly;
+    /* User-space boot chain: deltaInit (pid 1) -> dtty ->
+     * deltaos_comand_line_interpretator.elf. The interpreter is only a
+     * command handler; dtty owns the console UI and launches it.
+     * If deltaInit is absent, try dtty directly;
      * otherwise fall back to the in-kernel console fallback. */
     __asm__ volatile("outb %0, %1" : : "a"((uint8_t)'S'), "Nd"((uint16_t)0xE9));
     {

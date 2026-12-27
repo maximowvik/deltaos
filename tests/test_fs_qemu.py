@@ -82,8 +82,8 @@ def scenario(directory):
                      b"[dir]  include\n", b"[dir]  src\n", b"[dir]  drivers\n"):
             check(name in out, f"ls /system missing {name!r}: {out!r}")
         out = guest.type_command("ls /system/bin")
-        check(b"[file] shell.elf\n" in out,
-              f"ls /system/bin missing shell.elf: {out!r}")
+        check(b"[file] deltaos_comand_line_interpretator.elf\n" in out,
+              f"ls /system/bin missing deltaos_comand_line_interpretator.elf: {out!r}")
         out = guest.type_command("ls /system/boot")
         check(b"[file] BOOT.BIN\n" in out,
               f"ls /system/boot missing BOOT.BIN: {out!r}")

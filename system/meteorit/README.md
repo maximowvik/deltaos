@@ -8,7 +8,7 @@ Meteorit повторяет архитектуру Linux DRM/KMS без X.Org и
 
 ```
 /system/
-  bin/shell.elf, bin/deltainit.elf, bin/delta-driver.elf
+  bin/deltaos_comand_line_interpretator.elf, bin/deltainit.elf, bin/delta-driver.elf
   services/compositor/{compositor.elf,compositor.drv,compositor.dsys}
   services/meteoritd/meteoritd.elf
   lib/libmeteorit.dlib, lib/libGL.dlib

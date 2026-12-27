@@ -7,7 +7,7 @@
 ## Boot-самотестирование
 
 `kernel/kernel.c` (`boot_selftest_run()`) выполняет проверки подсистем загрузки
-до переключения в VBE-графику и до запуска `/system/bin/deltainit.elf` → `/system/bin/meteorit-wm.elf` (WM) → `/system/bin/cmd.elf` (dtty) → `/system/bin/shell.elf` (в BIOS-ветке —
+до переключения в VBE-графику и до запуска `/system/bin/deltainit.elf` → `/system/bin/meteorit-wm.elf` (WM) → `/system/bin/cmd.elf` (dtty) → `/system/bin/deltaos_comand_line_interpretator.elf` (в BIOS-ветке —
 в монохромном VGA-тексте 80×25; вывод дублируется в COM1). Список этапов —
 `boot_stages`; для каждого проверяется реальная готовность подсистемы
 (память: выделение/освобождение и запись-чтение двух страниц; paging:
@@ -525,7 +525,7 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   фильтр, дерево процессов, детали и SIGTERM/SIGKILL; тест
   `make test-btop-qemu`.
 - **Терминал cmd.elf/dtty, WM-окно и shell как обработчик команд** — цепочка
-  `boot -> kernel -> deltaInit -> meteoritd (WM) -> cmd.elf (dtty) -> shell.elf`.
+  `boot -> kernel -> deltaInit -> meteoritd (WM) -> cmd.elf (dtty) -> deltaos_comand_line_interpretator.elf`.
   `deltaInit` на уровне `graphics` автоматически запускает
   `/system/bin/meteorit-wm.elf` (сервис `meteoritd`, `etc/services/meteoritd.link`),
   затем сессию `/system/bin/cmd.elf` (`etc/services/cmd.link`, `session=1`);
@@ -537,8 +537,8 @@ Linux-подобный: `[done] load <этап>`, `[skip] ...` для
   `/etc/dtty.conf` (пользовательский путь `/user/<name>/config/dtty.conf`
   поддержан `delta_config_read()` и будет использоваться после введения
   пользователей/ролей). Внутри работают prompt `[sda:/] deltaos> `,
-  построчный редактор, история, прокрутка и `/system/bin/shell.elf`;
-  при недоступном `meteoritd` остаётся текстовый fallback. `shell.elf`
+  построчный редактор, история, прокрутка и `/system/bin/deltaos_comand_line_interpretator.elf`;
+  при недоступном `meteoritd` остаётся текстовый fallback. `deltaos_comand_line_interpretator.elf`
   стал только обработчиком команд: принимает строки от `cmd.elf`/`dtty` через
   DeltaIPC (`DTTY_IPC_CMD`/`DTTY_IPC_DONE`) и передаёт их в
   `SYS_SHELL_CMD` (`kernel/shell.c`). Старый `compositor` переведён в
@@ -615,7 +615,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-usb-qemu` | `tests/test_usb_keyboard_qemu.py` | QEMU: UHCI, USB HID boot-клавиатура на корневом порту и через USB-хаб, автоповтор |
 | `make test-acpi-qemu` | `tests/test_acpi_qemu.py` | QEMU: внешний ACPI/AML-драйвер, таблицы/методы, claim в ядро, ACPI powerdown |
 | `make test-shell-commands-qemu` | `tests/test_shell_commands_qemu.py` | QEMU: help, `lsblk`/`lsusb`, `cp`/`mv`/`rename`, полный `dmesg` и удалённая `acpi info` |
-| `make test-dtty-qemu` | `tests/test_dtty_qemu.py` | QEMU: цепочка deltaInit → meteoritd/WM → cmd.elf (dtty) → shell.elf, `/etc/dtty.conf`, центрированное окно с кнопками, prompt/история и команды shell |
+| `make test-dtty-qemu` | `tests/test_dtty_qemu.py` | QEMU: цепочка deltaInit → meteoritd/WM → cmd.elf (dtty) → deltaos_comand_line_interpretator.elf, `/etc/dtty.conf`, центрированное окно с кнопками, prompt/история и команды shell |
 | `make test-mouse-cursor` | `tests/test_mouse_cursor.py` | host: генератор SVG-курсора и актуальность `drivers/video/mouse_cursor.h` |
 | `make test-mouse-qemu` | `tests/test_mouse_qemu.py` | QEMU: PS/2 мышь, движение, кнопки, отрисовка SVG-курсора и восстановление фона |
 | `make test-mc-qemu` | `tests/test_mc_qemu.py` | QEMU: mc — две панели, выбор мышью, курсор, просмотр файла, F3/ESC/F10 |
@@ -664,7 +664,7 @@ UEFI — `U F G X P K C`; legacy — `G M A P K C`; затем `Y` — физи�
 | `make test-meteorit-memory` | `tests/test_meteorit_memory.c` | host: DeltaMemObject — pitch/выравнивание, жизненный цикл, домены/права, fence/sync, cmd_queue и backpressure |
 | `make test-meteorit-compute` | `tests/test_compute_skeleton.c` | host: Vulkan/OpenCL-заделы на DeltaMemObject, очереди/fence, `org.deltaos.Compute` |
 | `make test-gpu-contract` | `tests/test_gpu_contract.c` | host: общий ABI/caps GPU-драйверов, DRM lease/fence caps, 2D fill/copy/blit, software cursor plane (BO 64x64 ARGB/hotspot), vblank-пейсер |
-| `make test-meteoritd-qemu` | `tests/test_meteoritd_qemu.py` | QEMU: автозапуск meteoritd/WM, pid-файл, DRM page flips, cursor plane (`METEORITD CURSOR: plane=1 hw=0 sw=1`) и vblank, центрированное окно dtty с заголовком/кнопками и работа shell.elf; perf-гейт `drmperf` и счётчик `scroll_us` после `help` + PageUp/PageDown (damage только по строкам); 9.6.3: p95 COMMIT < 1 мс, `copy_back_us=0` и `glcube 256x192` FPS >= 2x baseline после прогрева TCG JIT |
+| `make test-meteoritd-qemu` | `tests/test_meteoritd_qemu.py` | QEMU: автозапуск meteoritd/WM, pid-файл, DRM page flips, cursor plane (`METEORITD CURSOR: plane=1 hw=0 sw=1`) и vblank, центрированное окно dtty с заголовком/кнопками и работа deltaos_comand_line_interpretator.elf; perf-гейт `drmperf` и счётчик `scroll_us` после `help` + PageUp/PageDown (damage только по строкам); 9.6.3: p95 COMMIT < 1 мс, `copy_back_us=0` и `glcube 256x192` FPS >= 2x baseline после прогрева TCG JIT |
 | `make test-meteorit-ipc` | `tests/test_meteorit_ipc.c` | host: конверт DeltaIPC, fast-path сообщения, ACL/generation, очередь коммитов и SurfaceLost |
 | `make test-meteorit-ipc-qemu` | `tests/test_meteorit_ipc_qemu.py` | QEMU: `org.deltaos.*`, control/data plane, `SurfaceLost` при завершении клиента |
 | `make test-drm-qemu` | `tests/test_drm_qemu.py` | QEMU: DRM/KMS card0 — режимы и caps, пул VRAM-буферов, прямой map-доступ, modeset 800x600→1280x1024 по screendump, page flip зелёного VRAM-буфера и возврат консоли |

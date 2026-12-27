@@ -1128,9 +1128,10 @@ static int proc_system_duplicate(const char *path)
     for (p = base; *p; p++)
         if (*p == '/' || *p == ':')
             base = p + 1;
-    /* Терминал и shell.elf — экземплярные системные программы: у каждого
-     * окна терминала должен быть свой процесс, а не один общий shell. */
-    if (proc_ci_name_eq(base, "shell.elf") ||
+    /* Терминал и deltaos_comand_line_interpretator.elf — экземплярные
+     * системные программы: у каждого окна терминала должен быть свой
+     * процесс интерпретатора команд, а не один общий shell. */
+    if (proc_ci_name_eq(base, "deltaos_comand_line_interpretator.elf") ||
         proc_ci_name_eq(base, "cmd.elf") ||
         proc_ci_name_eq(base, "dtty.elf"))
         return 0;
@@ -1144,7 +1145,7 @@ static int proc_system_duplicate(const char *path)
         {
             const char *qname = q->name;
             if (q->pid == PROC_PID_INIT && q->system_prog) {
-                if (q->init_prog == 1) qname = "shell.elf";
+                if (q->init_prog == 1) qname = "deltaos_comand_line_interpretator.elf";
                 else if (q->init_prog == 2) qname = "deltainit.elf";
             }
             const char *a = qname;
@@ -1523,7 +1524,7 @@ int proc_start_init_elf(const char *path)
         const char *bn = path, *qq;
         for (qq = path; *qq; qq++) if (*qq == '/' || *qq == ':') bn = qq + 1;
         if (proc_streq(bn, "deltainit.elf")) p->init_prog = 2u;
-        else if (proc_streq(bn, "shell.elf")) p->init_prog = 1u;
+        else if (proc_streq(bn, "deltaos_comand_line_interpretator.elf")) p->init_prog = 1u;
         else p->init_prog = 0u;
     }
     main_tid = thread_alloc_user(PROC_PID_INIT, p->name, 1, 1);

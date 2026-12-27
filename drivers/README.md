@@ -56,7 +56,9 @@ sandbox-нарушения и падения драйверов приводят
 Дополнительно (2.3.6): `cd-dvd` (`drivers/block/cd-dvd/`), `usb-hub`
 (`drivers/usb/usb-hub/`), `usb-storage` (`drivers/block/usb-storage/`),
 `usb-audio` (`drivers/audio/usb-audio/`), `usb-mouse`
-(`drivers/input/usb-mouse/`).
+(`drivers/input/usb-mouse/`), `usb-hid`
+(`drivers/input/usb-hid/`) — единый внешний USB HID boot keyboard/mouse
+(пакетный формат 2.3.2).
 
 Дополнительно (6.3.1): `acpi` (`drivers/acpi/acpi/`) — внешний
 ACPI/AML-драйвер с ранним встроенным fallback в `drivers/acpi/acpi.c`.

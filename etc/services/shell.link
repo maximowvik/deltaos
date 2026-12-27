@@ -1,3 +1,0 @@
-# shell.elf — только обработчик команд (интерпретатор), запускается из dtty.
-level=manual
-exec=/system/bin/shell.elf

@@ -104,8 +104,8 @@ def scenario_hdd_boot(directory, boot_img, iso_img):
                      b"[dir]  services\n"):
             check(name in out, f"ISO /system missing {name!r}: {out!r}")
         out = guest.type_command("ls sr0:/system/bin")
-        check(b"[file] shell.elf\n" in out,
-              f"ISO /system/bin missing shell.elf: {out!r}")
+        check(b"[file] deltaos_comand_line_interpretator.elf\n" in out,
+              f"ISO /system/bin missing deltaos_comand_line_interpretator.elf: {out!r}")
         out = guest.type_command("ls sr0:/system/boot")
         check_iso_system_boot(out, "ls sr0:/system/boot")
 
@@ -139,8 +139,8 @@ def scenario_cd_boot(directory, iso_img):
                      b"[dir]  services\n"):
             check(name in out, f"CD-only /system missing {name!r}: {out!r}")
         out = guest.type_command("ls /system/bin")
-        check(b"[file] shell.elf\n" in out,
-              f"CD-only /system/bin missing shell.elf: {out!r}")
+        check(b"[file] deltaos_comand_line_interpretator.elf\n" in out,
+              f"CD-only /system/bin missing deltaos_comand_line_interpretator.elf: {out!r}")
         out = guest.type_command("ls /system/boot")
         check_iso_system_boot(out, "CD-only /system/boot")
 

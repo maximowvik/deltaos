@@ -9,7 +9,7 @@
 
 - `/system/bin/deltainit.elf` — pid 1 (init), запускается ядром вместо shell;
 - проходит runlevels `sysinit` → `boot` → `default`;
-- запускает сервисы и сессию `/system/bin/shell.elf`; при ошибке сессии
+- запускает сервисы и сессию `/system/bin/deltaos_comand_line_interpretator.elf`; при ошибке сессии
   продолжает попытки;
 - CLI: `deltainit rc-status`, `rc-service <name> ...`, `openrc`.
 

@@ -2,7 +2,7 @@
  *
  * dtty запускается deltaInit как session-сервис, владеет консольным UI:
  * баннер (SYS_SHELL_INIT), prompt с путём, построчный редактор, историю,
- * прокрутку и мышиное колесо. shell.elf получает готовые строки через
+ * прокрутку и мышиное колесо. deltaos_comand_line_interpretator.elf получает готовые строки через
  * DeltaIPC и выполняет их как обработчик команд.
  * Если запущен meteoritd (WM), dtty открывает центрированное окно командной
  * строки с заголовком/кнопками управления; иначе остаётся текстовый fallback.
@@ -287,13 +287,13 @@ static int dtty_spawn_shell(void)
 {
     shell_pid = 0;
     delta_set_prog_args("");
-    shell_pid = delta_spawn("/system/bin/shell.elf", 0);
+    shell_pid = delta_spawn("/system/bin/deltaos_comand_line_interpretator.elf", 0);
     if (shell_pid <= 0) {
         shell_pid = 0;
-        say_serial(DTTY_TAG " shell.elf failed to start\n");
+        say_serial(DTTY_TAG " deltaos_comand_line_interpretator.elf failed to start\n");
         return -1;
     }
-    say_serial(DTTY_TAG " shell.elf started pid=");
+    say_serial(DTTY_TAG " deltaos_comand_line_interpretator.elf started pid=");
     {
         char num[16];
         unsigned v = (unsigned)shell_pid, k = 0, j;
@@ -348,7 +348,7 @@ static int dtty_poll_shell_done(void)
         }
     }
     if (shell_busy && shell_pid > 0 &&
-        delta_find_process("shell.elf") <= 0) {
+        delta_find_process("deltaos_comand_line_interpretator.elf") <= 0) {
         shell_pid = 0;
         shell_busy = 0;
         return -1;
@@ -358,8 +358,8 @@ static int dtty_poll_shell_done(void)
 
 static int dtty_exec_shell(const char *line)
 {
-    if (shell_pid <= 0 || delta_find_process("shell.elf") <= 0) {
-        say_serial(DTTY_TAG " shell.elf absent; respawning\n");
+    if (shell_pid <= 0 || delta_find_process("deltaos_comand_line_interpretator.elf") <= 0) {
+        say_serial(DTTY_TAG " deltaos_comand_line_interpretator.elf absent; respawning\n");
         if (dtty_spawn_shell() != 0)
             return -1;
     }
@@ -369,7 +369,7 @@ static int dtty_exec_shell(const char *line)
     return 0;
 }
 
-/* --- Прямой запуск приложений (без общего shell.elf) ------------------- */
+/* --- Прямой запуск приложений (без общего deltaos_comand_line_interpretator.elf) ------------------- */
 
 static const char *dtty_base_name(const char *path)
 {

@@ -15,7 +15,7 @@
  */
 
 #define PROC_MAX        32
-#define PROC_NAME_MAX   32
+#define PROC_NAME_MAX   64
 #define PROC_PID_INIT   1
 #define PROC_MMAP_MAX   16
 #define PROC_USER_HEAP_MAX 16
@@ -66,7 +66,7 @@ typedef struct process {
     char name[PROC_NAME_MAX];
     unsigned char system_prog; /* образ из /system (одиночный запуск) */
     unsigned char protected_proc; /* наследуемая защита от kill */
-    unsigned char init_prog;   /* 1=shell.elf, 2=deltainit.elf (pid 1) */
+    unsigned char init_prog;   /* 1=deltaos_comand_line_interpretator.elf, 2=deltainit.elf (pid 1) */
     proc_entry_t entry;          /* kernel entry (NULL for ELF/init) */
     void *arg;
     int is_user;                 /* isolated ELF process */

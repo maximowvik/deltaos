@@ -1,0 +1,4 @@
+# deltaos_comand_line_interpretator.elf — обработчик команд (интерпретатор),
+# запускается из dtty; shell относится к графической подсистеме meteorit.
+level=manual
+exec=/system/bin/deltaos_comand_line_interpretator.elf

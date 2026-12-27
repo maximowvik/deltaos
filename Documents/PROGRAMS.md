@@ -339,7 +339,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
 | 215 | `SYS_DELTA_IPC_WAIT` | `(type, timeout_ms) → 1/0` | Блокирующее ожидание сообщения в своём ящике без опроса: `type=0` — любое, `timeout_ms=0` — без таймаута (`delta_ipc_wait`) |
 
 **Терминал cmd.elf/dtty, окно WM и shell-обработчик команд.** Цепочка запуска:
-`boot -> kernel -> deltaInit -> meteoritd (WM) -> cmd.elf (dtty) -> shell.elf`.
+`boot -> kernel -> deltaInit -> meteoritd (WM) -> cmd.elf (dtty) -> deltaos_comand_line_interpretator.elf`.
 `deltaInit` проходит `sysinit -> boot -> graphics -> default`; на уровне
 `graphics` автоматически стартует `meteoritd` (`etc/services/meteoritd.link`,
 `level=graphics`), а старый `compositor.link` переведён в `level=manual`.
@@ -370,7 +370,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
   баннер и подключение FS-output), владеет prompt'ом `[sda:/] deltaos> `
   (обновляется по `delta_get_cwd_locator`), построчным редактором,
   историей (10 записей), PgUp/PgDn и прокруткой колесом мыши, затем
-  запускает `/system/bin/shell.elf` через `delta_spawn`.
+  запускает `/system/bin/deltaos_comand_line_interpretator.elf` через `delta_spawn`.
 - Настройки окна dtty по умолчанию читаются из системного
   `/etc/dtty.conf` (`width`, `height`, опционально `x`, `y`, `title`;
   без `x`/`y` окно центрируется). Стиль WM хранится в `/etc/wm.css`
@@ -380,7 +380,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
   `programs/common/libdelta.c` также поддерживает пользовательский путь
   `/user/<name>/config/<program>.conf` (ищется раньше системного); пока
   роли/пользователи не реализованы, используется системный файл в `/etc`.
-- `programs/shell/shell.c` (`/system/bin/shell.elf`) — стандартный
+- `programs/deltaos_comand_line_interpretator/deltaos_comand_line_interpretator.c` (`/system/bin/deltaos_comand_line_interpretator.elf`) — стандартный
   обработчик команд, аналог `sh`/`cmd`: не работает с клавиатурой, экраном,
   prompt'ом и историей. Он принимает готовые строки от `dtty` по DeltaIPC
   (`programs/common/dtty_proto.h`: `DTTY_IPC_CMD` фрагментами до 64 байт с
@@ -394,7 +394,7 @@ RAX/EAX; неизвестный номер возвращает `-1`. Номер
   `meteorit_tui` (в т.ч. блочный курсор TUI и прокрутку PgUp/PgDn/колесом).
   Если `deltaInit`/`cmd.elf` отсутствуют (например, CD-only
   медиа без системных ELF), ядро откатывается на встроенный цикл `shell_main`.
-- Если `cmd.elf`/`dtty` не находит `shell.elf` или обработчик завершился, он
+- Если `cmd.elf`/`dtty` не находит `deltaos_comand_line_interpretator.elf` или обработчик завершился, он
   пересоздаёт его и продолжает обслуживать консоль.
 - Тест цепочки: `make test-dtty-qemu` (`tests/test_dtty_qemu.py`) —
   проверяет автозапуск `meteoritd`, Win98-рамку/заголовок/панель задач,
@@ -977,7 +977,7 @@ make run-headless   # без окна; вывод в debugcon — в stdio
 построчный dirty-рендер, клавиатура и мышь через `METEORIT_EVENT_*`,
 курсор ввода в виде инвертированной ячейки; указатель мыши рисует WM. При
 недоступности `meteoritd` программы возвращаются на legacy VGA/PS2-путь.
-`shell.elf` — только обработчик команд, а `programs/dtty/gfx/shell_gl.c`
+`deltaos_comand_line_interpretator.elf` — только обработчик команд, а `programs/dtty/gfx/shell_gl.c`
 (`shell_gl`) оставлен историческим и не активен. Аварийный fallback-вывод ядра при
 недоступном DRM направляется в COM1; локальная VGA/framebuffer-консоль
 включается только rescue-флагом (`rescue` / `delta.rescue` в boot

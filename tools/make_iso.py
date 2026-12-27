@@ -28,7 +28,7 @@ Joliet-дерево позволяет хранить в /programs полные 
 совместимости. Драйвер DeltaOS (drivers/filesystem/iso9660.c) предпочитает
 SVD и видит длинные имена.
 
-В /system попадают KERNEL.BIN, shell.elf, delta-driver.elf, шрифты,
+В /system попадают KERNEL.BIN, deltaos_comand_line_interpretator.elf, delta-driver.elf, шрифты,
 каталог /system/boot/ с загрузочными файлами (BOOT.CAT, ISOBOOT.BIN,
 EFI.IMG, BOOT.BIN, BOOTX64.EFI) и внешние пакеты драйверов
 /system/drivers/<name>/... (--drivers-dir). В ISOBOOT.BIN
@@ -488,7 +488,7 @@ def patched_boot_image(boot_image, kernel_lba, kernel_sectors,
 
 
 def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
-              system_shell=None, system_dtty=None, system_cmd=None,
+              system_interpreter=None, system_dtty=None, system_cmd=None,
               system_wm=None, system_desktop=None, system_init=None, system_driver=None,
               system_log=None, system_debug=None,
               drivers_conf=None, etc_services=None, etc_start_menu=None,
@@ -809,8 +809,8 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
 
     # Новые поддиректории /system: bin, services, include, src, lib.
     bin_files = []
-    if system_shell is not None:
-        bin_files.append(("shell.elf", system_shell))
+    if system_interpreter is not None:
+        bin_files.append(("deltaos_comand_line_interpretator.elf", system_interpreter))
     if system_dtty is not None:
         bin_files.append(("dtty.elf", system_dtty))
     if system_cmd is not None:
@@ -1522,9 +1522,9 @@ def main(argv=None):
         "добавляет в каталог El Torito EFI-секцию для загрузки из UEFI",
     )
     parser.add_argument(
-        "--system-shell",
+        "--system-interpreter",
         default=None,
-        help="ELF shell для /system/bin/shell.elf",
+        help="ELF интерпретатора команд для /system/bin/deltaos_comand_line_interpretator.elf",
     )
     parser.add_argument(
         "--system-dtty",
@@ -1658,8 +1658,8 @@ def main(argv=None):
         efi_image = (
             Path(args.efi_image).read_bytes() if args.efi_image else None
         )
-        system_shell = (
-            Path(args.system_shell).read_bytes() if args.system_shell else None
+        system_interpreter = (
+            Path(args.system_interpreter).read_bytes() if args.system_interpreter else None
         )
         system_dtty = (
             Path(args.system_dtty).read_bytes() if args.system_dtty else None
@@ -1796,7 +1796,7 @@ def main(argv=None):
 
     try:
         iso = build_iso(kernel, boot_image, volume_id, efi_image, programs,
-                        system_shell, system_dtty, system_cmd, system_wm, system_desktop,
+                        system_interpreter, system_dtty, system_cmd, system_wm, system_desktop,
                         system_init, system_driver, system_log, system_debug,
                         drivers_conf, etc_services, etc_start_menu, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files,

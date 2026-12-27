@@ -119,7 +119,7 @@ def run(directory):
                            b"=== DeltaOS Boot Self-Test ===",
                            b"BOOT SELF-TEST: PASS",
                            b"[prog] pid=1 start /system/bin/deltainit.elf",
-                           b"start /system/bin/shell.elf",
+                           b"start /system/bin/deltaos_comand_line_interpretator.elf",
                            b"[prog] pid=",
                            b"start /programs/fastfetch.elf",
                            b"exit name=fastfetch.elf",

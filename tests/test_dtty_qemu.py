@@ -5,7 +5,7 @@
   * deltaInit автоматически запускает meteoritd (WM) на уровне graphics;
   * dtty открывает центрированное окно командной строки с заголовком и
     кнопками управления, используя /etc/dtty.conf;
-  * shell.elf — отдельный стандартный обработчик команд (потомок dtty);
+  * deltaos_comand_line_interpretator.elf — отдельный стандартный обработчик команд (потомок dtty);
   * prompt и история команд принадлежат dtty (обновление пути, Up+Enter);
   * команды через shell работают (ls, cd, pwd, help).
 """
@@ -62,13 +62,13 @@ def run(directory):
         boot = serial.read_bytes()
         for needle in (b"[deltaInit] session=cmd.elf",
                        b"[cmd] starting",
-                       b"[cmd] shell.elf started pid="):
+                       b"[cmd] deltaos_comand_line_interpretator.elf started pid="):
             check(needle in boot,
                   f"boot chain marker missing {needle!r}: {boot[-3000:]!r}")
         order = [
             boot.find(b"[deltaInit] session=cmd.elf"),
             boot.find(b"[cmd] starting"),
-            boot.find(b"[cmd] shell.elf started pid="),
+            boot.find(b"[cmd] deltaos_comand_line_interpretator.elf started pid="),
         ]
         check(order == sorted(order) and all(x >= 0 for x in order),
               f"boot chain order incorrect: {order!r}")
@@ -76,7 +76,7 @@ def run(directory):
                        b"METEORITD READY",
                        b"[deltaInit] session=cmd.elf",
                        b"[cmd] starting",
-                       b"[cmd] shell.elf started pid="):
+                       b"[cmd] deltaos_comand_line_interpretator.elf started pid="):
             check(needle in boot,
                   f"graphics chain marker missing {needle!r}: {boot[-3000:]!r}")
         chain = [
@@ -84,7 +84,7 @@ def run(directory):
             boot.find(b"METEORITD READY"),
             boot.find(b"[deltaInit] session=cmd.elf"),
             boot.find(b"[cmd] starting"),
-            boot.find(b"[cmd] shell.elf started pid="),
+            boot.find(b"[cmd] deltaos_comand_line_interpretator.elf started pid="),
         ]
         check(chain == sorted(chain) and all(x >= 0 for x in chain),
               f"graphics chain order incorrect: {chain!r}")
@@ -161,14 +161,14 @@ def run(directory):
         for needle in (b"[prog] pid=1 start /system/bin/deltainit.elf",
                        b"start /system/bin/meteorit-wm.elf",
                        b"start /system/bin/cmd.elf",
-                       b"start /system/bin/shell.elf"):
+                       b"start /system/bin/deltaos_comand_line_interpretator.elf"):
             check(needle in dmesg,
                   f"program start marker missing {needle!r}: {dmesg[-3000:]!r}")
         prog_order = [
             dmesg.find(b"start /system/bin/deltainit.elf"),
             dmesg.find(b"start /system/bin/meteorit-wm.elf"),
             dmesg.find(b"start /system/bin/cmd.elf"),
-            dmesg.find(b"start /system/bin/shell.elf"),
+            dmesg.find(b"start /system/bin/deltaos_comand_line_interpretator.elf"),
         ]
         check(prog_order == sorted(prog_order) and all(x >= 0 for x in prog_order),
               f"program start order incorrect: {prog_order!r}")
@@ -176,10 +176,10 @@ def run(directory):
               f"legacy compositor should not autostart: {dmesg[-3000:]!r}")
 
         out = guest.type_command("ls /system/bin")
-        check(b"cmd.elf" in out and b"shell.elf" in out,
+        check(b"cmd.elf" in out and b"deltaos_comand_line_interpretator.elf" in out,
               f"/system/bin lacks cmd/shell: {out!r}")
         out = guest.type_command("ls /etc/services")
-        check(b"cmd.link" in out and b"shell.link" in out,
+        check(b"cmd.link" in out and b"deltaos_comand_line_interpretator.link" in out,
               f"/etc/services lacks cmd/shell links: {out!r}")
         out = guest.type_command("cat /etc/services/cmd.link")
         check(b"exec=/system/bin/cmd.elf" in out and b"session=1" in out,

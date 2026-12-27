@@ -1,0 +1,2 @@
+# deltaos_comand_line_interpretator.elf теперь только обработчик команд; его запускает dtty.
+# Графический рендер прежнего shell_gl перенесён в programs/dtty/gfx/.

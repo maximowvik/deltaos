@@ -74,7 +74,7 @@ int ringpolicy_classify_path(const char *path)
     if (!path || !path[0])
         return RING_CLASS_USER;
     base = rp_basename(path);
-    if (rp_streq(base, "shell.elf") || rp_streq(base, "dtty.elf") || rp_streq(base, "cmd.elf"))
+    if (rp_streq(base, "deltaos_comand_line_interpretator.elf") || rp_streq(base, "dtty.elf") || rp_streq(base, "cmd.elf"))
         return RING_CLASS_SYSTEM;
     if (rp_streq(base, "delta-driver.elf"))
         return RING_CLASS_SERVICE;

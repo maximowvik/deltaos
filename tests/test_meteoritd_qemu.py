@@ -6,7 +6,7 @@
     имеет уровень graphics и автоматически стартует вместе с deltaInit;
   * демон берёт DRM-lease, делает page flip и публикует pid;
   * в центре экрана открывается окно dtty с заголовком/кнопками управления,
-    внутри работает shell.elf;
+    внутри работает deltaos_comand_line_interpretator.elf;
   * отсутствуют PANIC/BSOD.
 """
 
@@ -177,7 +177,7 @@ def run(directory):
         for needle in (b"[deltaInit] OpenRC service started: meteoritd",
                        b"METEORITD READY lease=",
                        b"rc-status started: meteoritd",
-                       b"[cmd] shell.elf started pid=",
+                       b"[cmd] deltaos_comand_line_interpretator.elf started pid=",
                        b"METEORIT_PERF op=page_flip",
                        b"QEMU-VGA 2D: fill=1 copy=1 blit=1 cursor=sw vblank=sw",
                        b"DRM-KMS: planes primary=1 cursor=1 overlay=1 accel2d=1 vblank=sw",
@@ -411,7 +411,7 @@ def run(directory):
                   f"kernel failure marker {bad!r}: {serial[-2500:]!r}")
         success = True
         print("PASS: meteoritd autostart/WM, centered dtty window, "
-              "shell.elf handler, DRM page flips, cursor plane and perf gate "
+              "deltaos_comand_line_interpretator.elf handler, DRM page flips, cursor plane and perf gate "
               f"(accel={ACCEL}, frame_us_avg={frame_avg}, "
               f"scroll_us count={scroll_count} avg={scroll_avg} "
               f"bytes={scroll_bytes}, input count={input_count} "

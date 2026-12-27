@@ -1,13 +1,13 @@
 /* programs/deltainit/deltainit.c — DeltaOS init и сервисный менеджер
  * в стиле OpenRC. Запускается как pid 1; проходит runlevels sysinit ->
  * boot -> default, поднимает сервисы и запускает текстовую сессию dtty
- * (/system/bin/dtty.elf), которая сама запускает интерпретатор shell.elf.
+ * (/system/bin/dtty.elf), которая сама запускает интерпретатор deltaos_comand_line_interpretator.elf.
  * Графический уровень поднимает meteoritd (WM/композитор), после чего
- * сессия dtty открывает окно командной строки с обработчиком shell.elf. */
+ * сессия dtty открывает окно командной строки с обработчиком deltaos_comand_line_interpretator.elf. */
 #include "libdelta.h"
 
 #define DI_MAX_SERVICES 16
-#define DI_NAME_MAX     24
+#define DI_NAME_MAX     48
 #define DI_PATH_MAX     96
 #define DI_LEVEL_MAX    16
 #define DI_ARGS_MAX     96

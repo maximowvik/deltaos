@@ -851,7 +851,7 @@ CPU-путь для QEMU/VirtualBox и подготовить почву для 
   ~10 мс на цикл `flip_rpc`/`client_present` (минимум `page_flip`
   ~6.6 мс) — ожидание тика/планировщика в RPC-обмене meteoritd ↔
   drm-kms/exfat; в отдельных KVM-прогонах также наблюдался плавающий
-  `[spawn] stat failed /system/bin/shell.elf` через RPC exfat-драйвера
+  `[spawn] stat failed /system/bin/deltaos_comand_line_interpretator.elf` через RPC exfat-драйвера
   (образ при этом содержит файл; TCG стабилен).
 - [x] **9.6.5** Память: отсутствие утечек VRAM/shm/depth/текстур после
   100 циклов создания/уничтожения окон и 1000 кадров; `vram_used`

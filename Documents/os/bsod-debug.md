@@ -5,7 +5,7 @@
 Верхний `Makefile` делит собранные ELF на приложения и тесты:
 
 - **приложения** (`APP_PROGRAM_ELFS`) остаются в `/programs/*.elf`:
-  `cfdisk.elf`, `hello.elf`, `mc.elf`, `nano.elf`, `shell.elf`;
+  `cfdisk.elf`, `hello.elf`, `mc.elf`, `nano.elf`, `deltaos_comand_line_interpretator.elf`;
 - **тестовые/отладочные** (`TEST_PROGRAM_NAMES`) раскладываются в
   `/programs/debug/*.elf` на FAT32-диске, ESP и ISO:
   `deltafstest`, `deltaipctest`, `deltatest`, `devtest`, `execchild`,
