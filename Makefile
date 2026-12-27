@@ -433,7 +433,7 @@ $(VBE_O): $(VBE_C) $(SRC_DIR)/kernel/vbe.h $(SRC_DIR)/boot/bootinfo.h $(SRC_DIR)
 $(KERNEL_DIR)/physmem.o: $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_DIR)/vmem.o: $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/vmem.o: $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/cpu.h $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/heap.o: $(SRC_DIR)/kernel/heap.c $(SRC_DIR)/kernel/heap.h | $(KERNEL_DIR)

@@ -14,6 +14,8 @@
 
 #define VM_PAGE_SIZE 4096ULL
 #define VM_PAGE_MASK 0x000FFFFFFFFFF000ULL
+#define VM_PCID_MASK     0x0000000000000FFFULL
+#define VM_CR3_NOFLUSH   (1ULL << 63)
 #define VM_TABLE_ENTRIES 512u
 #define VM_PD_ENTRIES 512u
 #define VM_PT_ENTRIES 512u
@@ -65,10 +67,12 @@ typedef struct vm_ops {
 } vm_ops_t;
 
 typedef struct vm_space {
-    uint64_t pd_phys;   /* physical PML4 root (CR3) */
+    uint64_t pd_phys;   /* physical PML4 root (CR3 base) */
+    uint16_t pcid;      /* PCID (0 = kernel/legacy, 1..4095 user) */
     vm_ops_t ops;
     bool ready;
     bool is_kernel;     /* kernel space is never destroyed */
+    bool pcid_flush_needed; /* force CR3 flush on next activation */
 } vm_space_t;
 
 int vm_space_create(vm_space_t *space, const vm_ops_t *ops);
@@ -110,5 +114,8 @@ vm_space_t *vmem_kernel_space(void);
 extern vm_space_t *volatile vmem_current_ptr;
 void vmem_set_current_space(vm_space_t *space);
 void vmem_switch_space(vm_space_t *space);
+/* Encoded CR3 value (PCID + no-flush bit when supported). */
+uint64_t vmem_cr3_for_space(vm_space_t *space);
+bool vmem_pcid_enabled(void);
 
 #endif /* KERNEL_VMEM_H */

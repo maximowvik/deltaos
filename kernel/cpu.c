@@ -50,6 +50,23 @@ static int cpu_has_cpuid(void)
 
 #endif
 
+int cpu_has_pcid(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    uint32_t a, b, c, d;
+
+    if (!cpu_has_cpuid())
+        return 0;
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1u)
+        return 0;
+    cpuid(1, &a, &b, &c, &d);
+    return (c & (1u << 17)) != 0u;
+#else
+    return 0;
+#endif
+}
+
 void cpu_name(char *buf, uint32_t size)
 {
     if (!buf || size == 0)

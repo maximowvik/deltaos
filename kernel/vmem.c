@@ -20,15 +20,44 @@ static void vm_copy_bytes(void *dst, const void *src, uint64_t n)
         *d++ = *s++;
 }
 
-static void vm_tlb_flush_page(uint64_t virt)
-{
 #if defined(__x86_64__) && !defined(VM_HOST_TEST)
-    __asm__ volatile("invlpg %0" : : "m"(*(volatile char *)(uintptr_t)virt)
-                     : "memory");
+static void vm_tlb_flush_space_page(vm_space_t *space, uint64_t virt);
+static int vm_pcid_assign(vm_space_t *space);
+static void vm_pcid_release(vm_space_t *space);
 #else
+static void vm_tlb_flush_space_page(vm_space_t *space, uint64_t virt)
+{
+    (void)space;
     (void)virt;
-#endif
 }
+
+static int vm_pcid_assign(vm_space_t *space)
+{
+    if (space) {
+        space->pcid = 0;
+        space->pcid_flush_needed = true;
+    }
+    return 0;
+}
+
+static void vm_pcid_release(vm_space_t *space)
+{
+    if (space) {
+        space->pcid = 0;
+        space->pcid_flush_needed = false;
+    }
+}
+
+uint64_t vmem_cr3_for_space(vm_space_t *space)
+{
+    return space ? space->pd_phys : 0;
+}
+
+bool vmem_pcid_enabled(void)
+{
+    return false;
+}
+#endif
 
 static uint32_t idx_pml4(uint64_t virt) { return (uint32_t)((virt >> 39) & 0x1FFu); }
 static uint32_t idx_pdpt(uint64_t virt) { return (uint32_t)((virt >> 30) & 0x1FFu); }
@@ -151,9 +180,11 @@ int vm_space_create(vm_space_t *space, const vm_ops_t *ops)
     if (!space || !ops_valid(ops))
         return VM_ERR_INVAL;
     space->pd_phys = 0;
+    space->pcid = 0;
     space->ops = *ops;
     space->ready = false;
     space->is_kernel = false;
+    space->pcid_flush_needed = true;
     root = alloc_frame_zeroed(space);
     if (root == 0)
         return VM_ERR_NOMEM;
@@ -168,9 +199,11 @@ int vm_space_init(vm_space_t *space, uint64_t pd_phys, const vm_ops_t *ops)
         (pd_phys & (VM_PAGE_SIZE - 1)) != 0)
         return VM_ERR_INVAL;
     space->pd_phys = pd_phys;
+    space->pcid = 0;
     space->ops = *ops;
     space->ready = true;
     space->is_kernel = false;
+    space->pcid_flush_needed = true;
     return VM_OK;
 }
 
@@ -201,6 +234,7 @@ void vm_space_destroy(vm_space_t *space)
     destroy_table(space, space->pd_phys, 3);
     if (space->ops.free_frame)
         space->ops.free_frame(space->ops.ud, space->pd_phys);
+    vm_pcid_release(space);
     space->pd_phys = 0;
     space->ops.ud = 0;
     space->ops.frame_ptr = 0;
@@ -210,6 +244,7 @@ void vm_space_destroy(vm_space_t *space)
     space->ops.refcount_base = 0;
     space->ops.refcount_frames = 0;
     space->ready = false;
+    space->pcid_flush_needed = false;
 }
 
 int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
@@ -255,7 +290,7 @@ int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
     *pte = (phys & VM_PAGE_MASK) | (uint64_t)flags;
     if (ref)
         (*ref)++;
-    vm_tlb_flush_page(virt);
+    vm_tlb_flush_space_page(space, virt);
     return VM_OK;
 }
 
@@ -329,7 +364,7 @@ int unmap_memory(vm_space_t *space, uintptr_t virt_in)
             }
         }
     }
-    vm_tlb_flush_page(virt);
+    vm_tlb_flush_space_page(space, virt);
     return VM_OK;
 }
 
@@ -531,12 +566,20 @@ int vm_user_space_create(vm_space_t *space)
     if (!space || !ks || !ks->ready)
         return VM_ERR_INVAL;
     space->pd_phys = 0;
+    space->pcid = 0;
     space->ops = ks->ops;
     space->ready = false;
     space->is_kernel = false;
+    space->pcid_flush_needed = true;
     root = clone_table_plain(space, ks->pd_phys, 3);
     if (!root)
         return VM_ERR_NOMEM;
+    if (vm_pcid_assign(space) != 0) {
+        destroy_table(space, root, 3);
+        if (space->ops.free_frame)
+            space->ops.free_frame(space->ops.ud, root);
+        return VM_ERR_NOMEM;
+    }
     space->pd_phys = root;
     space->ready = true;
     return VM_OK;
@@ -544,7 +587,8 @@ int vm_user_space_create(vm_space_t *space)
 #endif
 
 static int clone_fork_table(vm_space_t *parent, vm_space_t *child,
-                            uint64_t ptbl_phys, uint64_t ctbl_phys, int level)
+                            uint64_t ptbl_phys, uint64_t ctbl_phys, int level,
+                            uint64_t virt_base)
 {
     vm_page_table_t *pt = table_of(parent, ptbl_phys);
     vm_page_table_t *ct = table_of(child, ctbl_phys);
@@ -571,7 +615,8 @@ static int clone_fork_table(vm_space_t *parent, vm_space_t *child,
                 pt->entries[i] |= VM_PAGE_COW;
                 child_e &= ~(VM_PAGE_WRITABLE);
                 child_e |= VM_PAGE_COW;
-                vm_tlb_flush_page(((uint64_t)idx_pml4(0))); /* placeholder */
+                vm_tlb_flush_space_page(parent,
+                    virt_base + (uint64_t)i * VM_PAGE_SIZE);
             }
             ct->entries[i] = child_e;
         } else if (e & VM_PAGE_PS) {
@@ -581,7 +626,8 @@ static int clone_fork_table(vm_space_t *parent, vm_space_t *child,
             if (!child_tbl) return VM_ERR_NOMEM;
             ct->entries[i] = (child_tbl & VM_PAGE_MASK) | (e & ~VM_PAGE_MASK);
             int rc = clone_fork_table(parent, child, e & VM_PAGE_MASK,
-                                      child_tbl, level - 1);
+                                      child_tbl, level - 1,
+                                      virt_base + ((uint64_t)i << (12 + 9 * level)));
             if (rc != VM_OK) {
                 destroy_table(child, child_tbl, level - 1);
                 if (child->ops.free_frame)
@@ -604,17 +650,23 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
     if (!parent->ops.refcounts)
         return VM_ERR_REFCOUNT;
     child->pd_phys = 0;
+    child->pcid = 0;
     child->ops = parent->ops;
     child->ready = false;
     child->is_kernel = false;
+    child->pcid_flush_needed = true;
     root = alloc_frame_zeroed(child);
     if (!root) return VM_ERR_NOMEM;
     child->pd_phys = root;
     child->ready = true;
-    rc = clone_fork_table(parent, child, parent->pd_phys, root, 3);
+    rc = clone_fork_table(parent, child, parent->pd_phys, root, 3, 0);
     if (rc != VM_OK) {
         vm_space_destroy(child);
         return rc;
+    }
+    if (vm_pcid_assign(child) != 0) {
+        vm_space_destroy(child);
+        return VM_ERR_NOMEM;
     }
     return VM_OK;
 }
@@ -629,7 +681,7 @@ int vm_cow_mark_shared(vm_space_t *space, uintptr_t virt)
     if (e & VM_PAGE_COW) return VM_OK;
     if (!(e & VM_PAGE_WRITABLE)) return VM_ERR_INVAL;
     *pte = (e & ~VM_PAGE_WRITABLE) | VM_PAGE_COW;
-    vm_tlb_flush_page((uint64_t)virt & ~(VM_PAGE_SIZE - 1));
+    vm_tlb_flush_space_page(space, (uint64_t)virt & ~(VM_PAGE_SIZE - 1));
     return VM_OK;
 }
 
@@ -650,7 +702,7 @@ int vm_cow_resolve(vm_space_t *space, uintptr_t virt_in)
     if (!ref || *ref == 0) return VM_ERR_REFCOUNT;
     if (*ref == 1) {
         *pte = (e | VM_PAGE_WRITABLE) & ~VM_PAGE_COW;
-        vm_tlb_flush_page(virt & ~(VM_PAGE_SIZE - 1));
+        vm_tlb_flush_space_page(space, virt & ~(VM_PAGE_SIZE - 1));
         return VM_OK;
     }
     new_phys = alloc_frame_zeroed(space);
@@ -668,7 +720,7 @@ int vm_cow_resolve(vm_space_t *space, uintptr_t virt_in)
     *pte = (new_phys & VM_PAGE_MASK) | (e & (VM_PAGE_ALLOWED_INPUT & ~VM_PAGE_NO_REF)) |
            VM_PAGE_PRESENT | VM_PAGE_WRITABLE;
     *pte &= ~(VM_PAGE_COW | VM_PAGE_NO_REF);
-    vm_tlb_flush_page(virt & ~(VM_PAGE_SIZE - 1));
+    vm_tlb_flush_space_page(space, virt & ~(VM_PAGE_SIZE - 1));
     return VM_OK;
 }
 
@@ -691,11 +743,107 @@ bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code)
 
 #include "physmem.h"
 #include "printk.h"
+#include "cpu.h"
+
+#ifndef VM_PCID_MAX
+#define VM_PCID_MAX 0x0FFFu
+#endif
 
 static vm_space_t g_kernel_space;
 vm_space_t *volatile vmem_current_ptr;
 static bool g_vmem_ready;
 static bool g_paging_on;
+static bool g_pcid_enabled;
+static uint8_t g_pcid_used[VM_PCID_MAX + 1u];
+static uint16_t g_pcid_next = 1u;
+
+static void vmem_pcid_enable(void)
+{
+    uint64_t cr4;
+
+    if (!cpu_has_pcid())
+        return;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ULL << 17); /* CR4.PCIDE */
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+    g_pcid_enabled = true;
+}
+
+static int vm_pcid_assign(vm_space_t *space)
+{
+    uint16_t start, p;
+    unsigned n;
+
+    if (!space)
+        return -1;
+    space->pcid = 0;
+    space->pcid_flush_needed = true;
+    if (!g_pcid_enabled)
+        return 0;
+    start = g_pcid_next;
+    if (start == 0u || start > VM_PCID_MAX)
+        start = 1u;
+    p = start;
+    for (n = 0; n < VM_PCID_MAX; n++) {
+        if (!g_pcid_used[p]) {
+            g_pcid_used[p] = 1u;
+            space->pcid = p;
+            g_pcid_next = (uint16_t)((p == VM_PCID_MAX) ? 1u : (p + 1u));
+            return 0;
+        }
+        p++;
+        if (p > VM_PCID_MAX)
+            p = 1u;
+    }
+    return -1;
+}
+
+static void vm_pcid_release(vm_space_t *space)
+{
+    if (!space)
+        return;
+    if (g_pcid_enabled && space->pcid != 0u && space->pcid <= VM_PCID_MAX)
+        g_pcid_used[space->pcid] = 0u;
+    space->pcid = 0u;
+    space->pcid_flush_needed = false;
+}
+
+static void vm_tlb_flush_space_page(vm_space_t *space, uint64_t virt)
+{
+    if (!space)
+        return;
+    if (!g_pcid_enabled || space == vmem_current_space()) {
+        __asm__ volatile("invlpg %0"
+                         : : "m"(*(volatile char *)(uintptr_t)virt) : "memory");
+        return;
+    }
+    /* Адресное пространство не активно: при следующем переключении на
+     * него CR3 будет загружен без no-flush бита, что снимет его PCID из TLB. */
+    space->pcid_flush_needed = true;
+}
+
+uint64_t vmem_cr3_for_space(vm_space_t *space)
+{
+    uint64_t cr3;
+
+    if (!space || !space->ready)
+        return 0;
+    cr3 = space->pd_phys & VM_PAGE_MASK;
+    if (!g_pcid_enabled)
+        return cr3;
+    cr3 |= (uint64_t)(space->pcid & (uint16_t)VM_PCID_MASK);
+    if (space->pcid_flush_needed) {
+        space->pcid_flush_needed = false;
+    } else {
+        cr3 |= VM_CR3_NOFLUSH;
+    }
+    return cr3;
+}
+
+bool vmem_pcid_enabled(void)
+{
+    return g_pcid_enabled;
+}
 
 static void *kernel_frame_ptr(void *ud, uint64_t phys)
 {
@@ -856,8 +1004,11 @@ void vmem_set_current_space(vm_space_t *space)
 }
 void vmem_switch_space(vm_space_t *space)
 {
+    uint64_t cr3;
+
     if (!space || !space->ready || !g_paging_on) return;
-    __asm__ volatile("movq %0, %%cr3" : : "r"(space->pd_phys) : "memory");
+    cr3 = vmem_cr3_for_space(space);
+    __asm__ volatile("movq %0, %%cr3" : : "r"(cr3) : "memory");
     vmem_current_ptr = space;
 }
 
@@ -951,11 +1102,19 @@ bool vmem_init(void)
         }
     }
 
-    __asm__ volatile("movq %0, %%cr3" : : "r"(g_kernel_space.pd_phys) : "memory");
+    vmem_pcid_enable();
+    g_kernel_space.pcid = 0u;
+    g_kernel_space.pcid_flush_needed = true;
+    {
+        uint64_t cr3 = vmem_cr3_for_space(&g_kernel_space);
+        __asm__ volatile("movq %0, %%cr3" : : "r"(cr3) : "memory");
+    }
     __asm__ volatile("movq %%cr0, %0" : "=r"(cr0));
     cr0 |= 0x00010000ULL; /* WP */
     __asm__ volatile("movq %0, %%cr0" : : "r"(cr0) : "memory");
     g_paging_on = true;
+    if (g_pcid_enabled)
+        klog_print(KLOG_INFO, "[vmem] PCID enabled (no-flush CR3)\n");
 
     if (!vmem_kernel_probe(ops.refcounts != 0)) {
         klog_print(KLOG_ERR, "[vmem] probe failed\n");

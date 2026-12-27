@@ -23,7 +23,7 @@
 - 🖥 **Загрузчик BIOS:** MBR → exFAT VBR → `/system/BOOT.BIN` → `/system/KERNEL.BIN` (переход в long mode через `boot/longmode.asm`); системный диск DeltaOS — exFAT
 - 💿 **Загрузчик ISO:** El Torito (без эмуляции), только `python3` — без `xorriso`
 - 🟢 **UEFI-загрузчик:** ESP-образ с `BOOTX64.EFI` (x86_64 Windows PE32+) + OVMF; прямой long-mode переход в ядро
-- 🐧 **Ядро (x86_64 long mode, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), 4-уровневый paging и физический аллокатор с поддержкой RAM >4 ГиБ, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, 64-битные системные вызовы (int 0x80), паника, статус-панель
+- 🐧 **Ядро (x86_64 long mode, freestanding):** вытесняющий MLFQ-планировщик задач (140 приоритетов 0–139, aging, демоушен, таймерная преемпция, yield, SMP-модель: per-CPU очереди, affinity, load balancing), менеджер процессов (fork/exec/wait/exit, группы процессов; изолированные адресные пространства ELF и user-space fork/exec/wait), потоки (kernel threads, pthreads-совместимые user threads, TLS, mutex/semaphore), IPC (pipes, signals, shared memory, message queues), DeltaIPC (бинарный протокол, сериализация и D-Bus адаптер), VFS (типизированные объекты и object_info_t), DeltaFS (суперблок, inode table, CoW и журнал), 4-уровневый paging и физический аллокатор с поддержкой RAM >4 ГиБ, VGA-текстовый вывод, прерывания (IDT), ACPI, RTC, 64-битные системные вызовы (`syscall`/`sysret`, MSR STAR/LSTAR/FMASK), паника, статус-панель
 - 🧱 **Базовый HAL (2.1.1):** реестр устройств (`hal_register_device`/`hal_unregister_device`), дескрипторы `hal_device_t`, `hal_device_open/close/ioctl/read/write`, мост к devfs и fallback для `/dev`/`/disks`-путей (`kernel/hal.{h,c}`)
 - 🔌 **User-space драйверы (2.1.2):** менеджер `usrdrv` (`kernel/usrdrv.{h,c}`): загрузка ELF-драйверов отдельными процессами, версионирование (`major.minor[.patch]`) и ABI, sandbox-allowlist syscall, кооперативная выгрузка через IPC и crash recovery с лимитом перезапусков; syscall 130–133 и обёртки `delta_userdrv_*`
 - 🧩 **Linux Driver Compatibility Layer (2.2.1):** `kernel/lcompat.{h,c}` — конвертер `linuxk_open/read/write/ioctl/close` → HAL и адаптер Linux `file_operations` → `hal_device_ops_t`, менеджер user-space модулей с зависимостями/циклами и таблица символов (встроенные `linuxk_*`, импорты/экспорты модулей); syscall 134–137 и `delta_lxmod_*`
@@ -41,9 +41,9 @@
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
 - 🗂 **Пользовательская программа:** `mc` — двухпанельный файловый менеджер в стиле Midnight Commander с мышью, просмотрщиком и базовыми операциями (`mkdir`/удаление)
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
-- 🧪 **Тесты:** единая программа `/programs/debug/testmenu.elf` (меню и CLI всех тестов); до графического режима и запуска shell ядро выполняет монохромный boot-самотест подсистем с Linux-подобными строками `[done] load ...` и итогом `BOOT SELF-TEST: PASS/FAIL` в VGA и COM1, а shell очищает экран перед стартом; также загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор
+- 🧪 **Тесты:** host-тесты (`tests/*.c`) и QEMU-тесты (`tests/test_*_qemu.py`); до графического режима и запуска shell ядро выполняет монохромный boot-самотест подсистем с Linux-подобными строками `[done] load ...` и итогом `BOOT SELF-TEST: PASS/FAIL` в VGA и COM1, а shell очищает экран перед стартом; также загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор
 - 🧩 **POSIX-совместимый слой:** `open/close/read/write/lseek`, `fork/exec/wait/exit`, `mmap/munmap`, `ioctl` (`programs/common/posix.h`, syscall 115–117)
-- ⚙️ **DeltaOS-вызовы:** `delta_spawn/yield`, `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`, `delta_driver_load/unload` (syscall 118–126, `programs/testmenu/suites/deltatest.c`)
+- ⚙️ **DeltaOS-вызовы:** `delta_spawn/yield`, `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`, `delta_driver_load/unload` (syscall 118–126, обёртки в `programs/common/libdelta.c`)
 
 ---
 
@@ -74,7 +74,7 @@
 
 - Критичные подсистемы (ввод-вывод, файловая система, прерывания) — в `kernel-space`
 - Пользовательские программы — отдельные ELF-бинарники, загружаются по фиксированному адресу `0x400000`
-- Системные вызовы (syscall) — через `int 0x80` (`kernel/syscall.c`, `syscall_asm.S`)
+- Системные вызовы — через `syscall`/`sysret` (`MSR_LSTAR` → `kernel/syscall_asm.S`, диспетчер `kernel/syscall.c`)
 
 ---
 
@@ -190,42 +190,24 @@ make clean
 | `uefi` / `run-uefi` | Собрать и запустить ESP-образ под OVMF (UEFI) |
 | `run-uefi-headless` | Запуск UEFI без дисплея |
 | `test-boot` | Проверка загрузки BIOS-HDD в QEMU |
-| `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, `/programs/debug`, boot-самотестирование и запуск `testmenu.elf deltafstest`/`posixtest` с read-only CD) |
+| `test-iso` | Проверка сборки и загрузки самодостаточного ISO (Joliet, `/programs`, boot-самотестирование shell) |
 | `test-uefi` | Проверка загрузки UEFI/OVMF |
 | `test-legacy` | Проверка legacy BIOS (exFAT HDD + ISO, E820/RSDP) |
 | `test-status` | Проверка панели и даты в QEMU |
 | `test-fs` / `test-fs-qemu` | Тесты файловой системы |
-| `test-vfs` / `test-vfs-qemu` | Host- и QEMU-тесты VFS (1.7.1): типы объектов, `object_info_t`, `delta_stat`/`delta_get_type` |
-| `test-deltafs` / `test-deltafs-qemu` | Host- и QEMU-тесты DeltaFS (1.7.2–1.7.4): суперблок, inode table, CoW, журнал, файловые операции, ACL, xattr, AES-256-XTS, операции с директориями, cwd и рекурсивные операции |
-| `test-devfs` / `test-devfs-qemu` | Host- и QEMU-тесты устройств и блочных устройств (1.7.5): `/disks`, `/dev`, `blockdev_info_t`, device/blockdev API |
-| `test-hal` | Host-тест базового HAL (2.1.1): реестр устройств, `hal_device_open/close/ioctl/read/write`, devfs-мост и fallback, регистрация устройств |
-| `test-usrdrv-qemu` | QEMU-тест user-space драйверов (2.1.2): версионирование, загрузка/выгрузка `udrv.elf`, sandbox-отказы, crash recovery и очистка процессов |
-| `test-lcompat` | Host-тест Linux Driver Compatibility Layer (2.2.1): транслятор Linux API → HAL, адаптер ops, таблица символов, зависимости/циклы/импорты модулей (87 checks) |
-| `test-lcompat-types` | Host-тест типов драйверов (2.2.2): input, DRM/KMS, ALSA PCM, встроенный `sndnull`, network netdev и loopback `lo` (107 checks) |
-| `test-driver-dirs` | Host-тест структуры драйверов (2.3.1): канонические каталоги, README, существующие драйверы и legacy-пути (60 checks) |
-| `test-driver-pkg` | Host-тест разбора `driver_manifest.json` внешних драйверов (27 checks) |
-| `test-driver-entry` | Host-тест шаблона `driver_entry.c` и макроса `DELTA_DRIVER_REGISTER` (13 checks) |
-| `test-driverpkg-qemu` | QEMU-тест `/system/drivers/<name>/`: системные `qemu-vga`/`qemu-ac97` + тестовые пакеты, legacy-манифест, BSOD `0xC0`/`0xC1`/`0xC2`, shell без внешних драйверов |
-| `test-video-audio-qemu` | QEMU-тест внешних драйверов QEMU: `qemu-vga` (Bochs VBE 1024x768x32, MMIO write test) и `qemu-ac97` (DMA PCM Out, ненулевой WAV), а также сценарий без AC'97 |
-| `test-audio-drivers` | QEMU-тест `intel-hda`, `es1371` (ES1370) и `sb16`: маркеры инициализации и ненулевой WAV |
-| `test-vbox-drivers` | QEMU-тест отсутствия устройств VirtualBox (`device not present`) и реальный запуск временной VM VirtualBox: `VBOXGUEST ready` + `VBOXVIDEO ready set=ok mode=1024x768 bpp=32` |
-| `test-lxcompat-qemu` | QEMU-тест 2.2.1: `/programs/debug/testmenu.elf lxmodtest` загружает `lxbase → lxmid → lxtop` через `lxdrv.elf`, проверяет порядок, импорты, выгрузку/перезагрузку, `proc` и `schedtest` |
-| `test-lxtypes-qemu` | QEMU-тест 2.2.2: `/programs/debug/testmenu.elf lxtypetest` регистрирует и загружает модули типов `input/drm_kms/alsa/net`, проверяет `driver_type`, очистку `proc` и `schedtest` |
-| `test-posix-qemu` | QEMU-тест POSIX-слоя (1.8.1): `open/read/write`, `fork/execv/waitpid/exit`, `mmap/munmap`, `ioctl` |
-| `test-deltatest-qemu` | QEMU-тест DeltaOS-вызовов (1.8.2): `delta_spawn`, `delta_ipc_send`, `delta_create_*`, `delta_driver_load/unload` |
-| `test-bsod-qemu` | QEMU-тест BSOD, `/programs/debug/testmenu.elf bsod`, перезагрузки по Ctrl+Alt+Del и ACPI-выключения (обычный режим и BSOD) |
-| `test-nano` | В QEMU: запуск редактора `nano`, отрисовка UI, выход `^X`, запись файла (`distr/simple_disk.img`) |
-| `test-mouse-cursor` / `test-mouse-qemu` | Host-тест генератора SVG-курсора и QEMU-тест PS/2 мыши с курсором |
-| `test-mc-qemu` | QEMU-тест mc: две панели, выбор мышью, курсор, просмотр, выход |
-| `test-sched` / `test-sched-qemu` | Host- и QEMU-тесты планировщика (1.4.1/1.4.2): PCB, MLFQ 0–139, demotion, aging, преемпция, yield |
-| `test-smp` / `test-smp-qemu` | Host- и QEMU-тесты SMP (1.4.3): MADT/топология CPU, per-CPU планирование, affinity, load balancing |
-| `test-process` / `test-process-qemu` | Host- и QEMU-тесты процессов (1.5.1): fork/exec/wait/exit, группы процессов |
-| `test-userfork-qemu` | QEMU-тест изоляции ELF и user-space fork/exec/wait (`testmenu.elf userfork` + `--execchild`) |
-| `test-threads` / `test-threads-qemu` | Host- и QEMU-тесты потоков (1.5.2): kernel threads, pthreads, TLS, mutex/semaphore |
-| `test-ipc` / `test-ipc-qemu` | Host- и QEMU-тесты IPC (1.6.1): pipes, signals, shared memory, message queues |
-| `test-deltaipc` / `test-deltaipc-qemu` | Host- и QEMU-тесты DeltaIPC (1.6.2): бинарный протокол, сериализация, D-Bus адаптер |
-| `test-panic` | Тест функции паники ядра |
-| `test-printk` / `test-printk-qemu` | Host- и QEMU-тесты раннего printk/klog (пункт 1.1.4) |
+| `test-vfs` / `test-deltafs` / `test-devfs` | Host-тесты VFS, DeltaFS и devfs |
+| `test-hal` | Host-тест базового HAL: реестр устройств, `hal_device_open/close/ioctl/read/write`, devfs-мост, регистрация устройств |
+| `test-lcompat` / `test-lcompat-types` | Host-тесты Linux Driver Compatibility Layer и типов драйверов |
+| `test-driver-dirs` / `test-driver-pkg` / `test-driver-entry` / `test-driver-packages` | Host-тесты структуры, манифеста, шаблона и пакетов драйверов |
+| `test-vbox-drivers` / `test-chipset-qemu` | QEMU-тесты VirtualBox-драйверов и chipset-драйверов |
+| `test-nano` / `test-mc-qemu` / `test-btop-qemu` | QEMU-тесты TUI-программ `nano`, `mc`, `btop` |
+| `test-mouse-cursor` | Host-тест генератора SVG-курсора |
+| `test-sched` / `test-smp` / `test-process` / `test-threads` / `test-ipc` / `test-deltaipc` / `test-wayland` | Host-тесты планировщика, SMP, процессов, потоков, IPC, DeltaIPC и Wayland-слоя |
+| `test-exceptions` / `test-panic` / `test-printk` | Host-тесты исключений, panic и раннего printk/klog |
+| `test-physmem` / `test-vmem` / `test-heap` | Host-тесты физической памяти, виртуальной памяти и кучи |
+| `test-gdt-tss` / `test-ringpolicy` / `test-keyinput` / `test-iso9660` | Host-тесты GDT/TSS, ringpolicy, ввода и ISO9660 |
+| `meteoritd-test` / `test-meteorit-memory` / `test-meteorit-compute` / `test-gpu-contract` / `test-meteorit-ipc` / `test-abi` | Host-тесты meteoritd, памяти, compute, GPU-контракта, IPC Meteorit и ABI |
+| `test-qemu` / `test-host` / `test` | Агрегаторы: все QEMU-тесты, все host-тесты и оба набора |
 | `clean` | Удалить артефакты сборки |
 | `help` | Справка по целям Makefile |
 
@@ -255,7 +237,7 @@ deltaos/
 │   ├── kernel.ld         # Скрипт линковщика (адрес загрузки 0x10000)
 │   ├── shell.c           # Пользовательская оболочка
 │   ├── shell.h
-│   ├── syscall.c, syscall.h, syscall_asm.S   # Системные вызовы (int 0x80)
+│   ├── syscall.c, syscall.h, syscall_asm.S   # Системные вызовы (syscall/sysret)
 │   ├── idt.c, idt.h, idt_asm.S               # Таблица дескрипторов прерываний
 │   ├── rtc_format.c, rtc_format.h            # Форматирование времени RTC
 │   ├── status.c, status.h                    # Статус-панель ядра
@@ -282,8 +264,9 @@ deltaos/
 │   ├── common/         # Общие crt0.S, program.ld (0x400000), libdelta.*
 │   ├── hello/          # hello — минимальная программа-пример
 │   ├── cfdisk/         # cfdisk — редактор разделов (+ extra_sources.txt)
-│   ├── testmenu/       # testmenu — единая программа тестов и диагностики
-│   └── *.elf           # Собранные ELF; testmenu на диске в /programs/debug
+│   ├── log_system/     # сервис сбора логов из DeltaIPC
+│   ├── delta-driver/   # менеджер загрузки user-space драйверов
+│   └── *.elf           # Собранные ELF программ
 ├── tools/                # Вспомогательные инструменты
 │   ├── make_iso.py     # Сборка ISO без xorriso
 │   └── test_rtc.c
@@ -293,8 +276,7 @@ deltaos/
 │   ├── test_uefi_qemu.py
 │   ├── test_legacy_qemu.py
 │   ├── test_fs_qemu.py
-│   ├── test_status_qemu.py
-│   ├── test_bsod_qemu.py
+│   ├── test_meteoritd_qemu.py
 │   └── test_panic.c
 ├── distr/                # Сборочная директория (игнорируется git)
 │   ├── simple_disk.img # Загрузочный образ BIOS-диска (exFAT)
@@ -314,8 +296,8 @@ deltaos/
 |:---------|:---------|
 | [`Documents/DeltaOS_Design_Document.md`](Documents/DeltaOS_Design_Document.md) | Полный дизайн-документ DeltaOS: архитектура, ядро, файловая система, сеть, безопасность, графика, пользовательское пространство, пакетный менеджер, дорожная карта |
 | [`Documents/DeltaOS_TODO.md`](Documents/DeltaOS_TODO.md) | Список задач (TODO) по фазам разработки с чеклистами |
-| [`Documents/PROGRAMS.md`](Documents/PROGRAMS.md) | Разработка пользовательских программ для DeltaOS: контракт загрузки, сисколлы `int 0x80`, `libdelta`, BSOD и унифицированная сборка программ через Makefile |
-| [`Documents/os/bsod-debug.md`](Documents/os/bsod-debug.md) | Устройство `/programs/debug`, отладочные программы, BSOD, Ctrl+Alt+Del и ACPI-выключение |
+| [`Documents/PROGRAMS.md`](Documents/PROGRAMS.md) | Разработка пользовательских программ для DeltaOS: контракт загрузки, `syscall`/`sysret` ABI, `libdelta`, BSOD и унифицированная сборка программ через Makefile |
+| [`Documents/os/bsod-debug.md`](Documents/os/bsod-debug.md) | Диагностика и BSOD: STOP-коды, регистры/кадр `IRET->`, Ctrl+Alt+Del и ACPI-выключение |
 
 ---
 

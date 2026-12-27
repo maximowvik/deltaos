@@ -1549,7 +1549,7 @@ int proc_start_init_elf(const char *path)
     p->ring = ringpolicy_classify_path(path);
     klog_print(KLOG_INFO, "[prog] pid=1 start %s ring=%d (%s)\n",
                path, p->ring, ringpolicy_name(p->ring));
-    elf_enter_user_frame(frame_addr, vm->pd_phys, vm);
+    elf_enter_user_frame(frame_addr, vmem_cr3_for_space(vm), vm);
     return 0; /* not reached */
 }
 
@@ -1710,7 +1710,7 @@ int proc_user_exec_current(const char *path, unsigned drive,
         p->ring = new_ring;
     }
     sched_current_set_space(nvm, nvm->pd_phys, frame_addr);
-    *cr3_out = nvm->pd_phys;
+    *cr3_out = vmem_cr3_for_space(nvm);
     *frame_out = frame_addr;
     klog_print(KLOG_INFO, "[prog] pid=%d exec %s ring=%d (%s)\n",
                pid, path, p->ring, ringpolicy_name(p->ring));

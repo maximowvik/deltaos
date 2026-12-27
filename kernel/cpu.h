@@ -10,4 +10,7 @@
 /* Записать модель процессора в buf (с завершающим NUL). */
 void cpu_name(char *buf, uint32_t size);
 
+/* Поддержка PCID (CPUID.1:ECX[17]). */
+int cpu_has_pcid(void);
+
 #endif /* KERNEL_CPU_H */

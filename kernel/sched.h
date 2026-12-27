@@ -235,9 +235,10 @@ void sched_task_trampoline(void);
  * by idt_common_stub after idt_exception_handler returns. Defined in
  * kernel/sched_asm.S (or by a host test). */
 extern volatile uintptr_t sched_switch_esp;
-/* CR3 and vm_space selected for the same hard switch (sched.c). The
- * assembly stubs load CR3 and call vmem_set_current_space after moving
- * ESP to the next task's frame (safe with shared kernel mappings). */
+/* Encoded CR3 (PCID + no-flush bit) and vm_space selected for the same
+ * hard switch (sched.c). The assembly stubs load CR3 and set
+ * vmem_current_space after moving ESP to the next task's frame (safe
+ * with shared kernel mappings). */
 extern volatile uint64_t sched_switch_cr3;
 extern volatile void *sched_switch_space;
 

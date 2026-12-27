@@ -520,8 +520,21 @@ static void *sched_task_vm_space(const sched_task_t *t)
 static void sched_request_switch(const sched_task_t *next)
 {
     sched_switch_esp = next->esp;
+#ifndef SCHED_HOST_TEST
+    {
+        vm_space_t *space = (vm_space_t *)sched_task_vm_space(next);
+        if (space) {
+            sched_switch_cr3 = vmem_cr3_for_space(space);
+            sched_switch_space = space;
+        } else {
+            sched_switch_cr3 = sched_task_page_dir(next);
+            sched_switch_space = 0;
+        }
+    }
+#else
     sched_switch_cr3 = sched_task_page_dir(next);
     sched_switch_space = sched_task_vm_space(next);
+#endif
 }
 
 /* L1.5: длительность кванта зависит от эффективного приоритета задачи. */
