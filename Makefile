@@ -1291,27 +1291,27 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $
 # External drivers: packages in drivers/<class>/<name>/ and tests/drivers/<name>/
 # =============================================================================
 # Пакет: driver_manifest.json + исходники *.c (собирается в <name>.drv через
-# общий crt0/libdelta/program.ld и SDK drivers/common/driver_entry.o) +
+# musl CRT1/libc.a, libdelta/program.ld и SDK drivers/common/driver_entry.o) +
 # необязательные *.conf и вспомогательные файлы.
 driver_extra_srcs = $(if $(wildcard $(1)/extra_sources.txt),$(addprefix $(SRC_DIR)/,$(shell sed -e 's/\#.*//' -e '/^[[:space:]]*$$/d' $(1)/extra_sources.txt | tr -d '\r')))
 driver_srcs = $(sort $(wildcard $(1)/*.c) $(wildcard $(1)/*.S) $(wildcard $(1)/*.s) $(call driver_extra_srcs,$(1)))
 driver_objs = $(foreach s,$(call driver_srcs,$(2)),$(DRIVER_BUILD_DIR)/$(1)/$(basename $(notdir $(s))).o)
 
-$(DRIVER_ENTRY_O): $(DRIVER_SDK_DIR)/driver_entry.c $(DRIVER_SDK_DIR)/driver_entry.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile
+$(DRIVER_ENTRY_O): $(DRIVER_SDK_DIR)/driver_entry.c $(DRIVER_SDK_DIR)/driver_entry.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile $(MUSL_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) -I$(DRIVER_SDK_DIR) $(PROG_CFLAGS) -c $< -o $@
 
 define DRIVER_OBJECT_RULE
-$(DRIVER_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(DRIVER_SDK_DIR)/driver_entry.h $(SRC_DIR)/kernel/syscall.h
+$(DRIVER_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(DRIVER_SDK_DIR)/driver_entry.h $(SRC_DIR)/kernel/syscall.h $(MUSL_STAMP)
 	@mkdir -p $(DRIVER_BUILD_DIR)/$(1)
 	$(if $(filter %.c,$(2)),$(CC) -I$(3) -I$(DRIVER_SDK_DIR) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m64 -fno-pie -fno-pic -c $$< -o $$@)
 endef
 
 define DRIVER_PACKAGE_TEMPLATE
-$(3)/$(1).drv: $(call driver_objs,$(1),$(2)) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o $(PROG_COMMON_DIR)/program.ld $(MAKEFILE_DIR)/Makefile
+$(3)/$(1).drv: $(call driver_objs,$(1),$(2)) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_COMMON_DIR)/program.ld $(MAKEFILE_DIR)/Makefile $(MUSL_STAMP)
 	@mkdir -p $(3)
 	@echo "🔗 Linking driver $(1).drv..."
-	$(LD) -m elf_x86_64 -T $(PROG_COMMON_DIR)/program.ld --gc-sections $(call driver_objs,$(1),$(2)) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o `$(CC) -m64 -print-libgcc-file-name` -o $$@
+	$(LD) -m elf_x86_64 -T $(PROG_COMMON_DIR)/program.ld --gc-sections $(MUSL_CRT1) $(call driver_objs,$(1),$(2)) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(MUSL_LIBC) `$(CC) -m64 -print-libgcc-file-name` -o $$@
 	@ls -lh $$@
 $(3)/package.stamp: $(3)/$(1).drv $(2)/driver_manifest.json $(wildcard $(2)/*) $(MAKEFILE_DIR)/Makefile
 	@mkdir -p $(3)
@@ -1331,16 +1331,16 @@ $(foreach m,$(SYSTEM_DRIVER_MANIFESTS),$(eval $(call SYSTEM_DRIVER_INST,$(m))))
 $(foreach m,$(TEST_DRIVER_MANIFESTS),$(eval $(call TEST_DRIVER_INST,$(m))))
 
 COMPOSITOR_DRV_OBJ := $(DRIVER_BUILD_DIR)/compositor/main.o
-$(COMPOSITOR_DRV_OBJ): $(SYSTEM_COMPOSITOR_SRC_DIR)/main.c $(DRIVER_SDK_DIR)/driver_entry.h $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile | $(DRIVER_BUILD_DIR)/compositor
+$(COMPOSITOR_DRV_OBJ): $(SYSTEM_COMPOSITOR_SRC_DIR)/main.c $(DRIVER_SDK_DIR)/driver_entry.h $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/syscall.h $(MAKEFILE_DIR)/Makefile $(MUSL_STAMP) | $(DRIVER_BUILD_DIR)/compositor
 	$(CC) -I$(DRIVER_SDK_DIR) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $< -o $@
 
 $(DRIVER_BUILD_DIR)/compositor:
 	@mkdir -p $@
 
-$(SYSTEM_COMPOSITOR_DRV): $(COMPOSITOR_DRV_OBJ) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o $(PROG_COMMON_DIR)/program.ld $(MAKEFILE_DIR)/Makefile
+$(SYSTEM_COMPOSITOR_DRV): $(COMPOSITOR_DRV_OBJ) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_COMMON_DIR)/program.ld $(MAKEFILE_DIR)/Makefile $(MUSL_STAMP)
 	@mkdir -p $(SYSTEM_COMPOSITOR_BUILD_DIR)
 	@echo "🔗 Linking compositor driver compositor.drv..."
-	$(LD) -m elf_x86_64 -T $(PROG_COMMON_DIR)/program.ld --gc-sections $(COMPOSITOR_DRV_OBJ) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/crt0.o $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(PROG_BUILD_DIR)/common/string.o `$(CC) -m64 -print-libgcc-file-name` -o $@
+	$(LD) -m elf_x86_64 -T $(PROG_COMMON_DIR)/program.ld --gc-sections $(MUSL_CRT1) $(COMPOSITOR_DRV_OBJ) $(DRIVER_ENTRY_O) $(PROG_BUILD_DIR)/common/libdelta.o $(PROG_BUILD_DIR)/common/deltaipc.o $(MUSL_LIBC) `$(CC) -m64 -print-libgcc-file-name` -o $@
 
 $(SYSTEM_COMPOSITOR_DSYS): $(SYSTEM_COMPOSITOR_SRC_DIR)/compositor.dsys $(MAKEFILE_DIR)/Makefile
 	@mkdir -p $(SYSTEM_COMPOSITOR_BUILD_DIR)

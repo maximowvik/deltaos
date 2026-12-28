@@ -456,6 +456,10 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_WRITE_SERIAL:
     case SYS_GET_ARGS:
     case SYS_FILE_READ:
+    /* Minimal syscalls required by the musl CRT/TLS layer in drivers. */
+    case SYS_THREAD_SELF:
+    case SYS_TLS_GET:
+    case SYS_TLS_SET:
     /* Поиск процесса log_system.elf для отправки записи журнала действий. */
     case SYS_FIND_PROCESS:
     case SYS_DELTA_IPC_SEND:

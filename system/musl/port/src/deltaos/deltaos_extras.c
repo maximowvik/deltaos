@@ -204,6 +204,9 @@ long __deltaos_sigaction(int sig, const void *sa, void *old)
         return -EINVAL;
     if (sig == 9 || sig == 19)
         return -EINVAL;
+    if (sa &&
+        (uintptr_t)((const struct deltaos_ksigaction *)sa)->handler > 1UL)
+        __deltaos_signals_init();
     act = &__deltaos_sigact[sig];
     if (old) {
         *(struct deltaos_ksigaction *)old = *act;

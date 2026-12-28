@@ -478,14 +478,7 @@ static long deltaos_syscall_inner(long n, long a1, long a2, long a3,
 long __deltaos_syscall(long n, long a1, long a2, long a3, long a4, long a5,
                        long a6)
 {
-    static int sig_inited;
-    long r;
-
-    if (!sig_inited) {
-        sig_inited = 1;
-        __deltaos_signals_init();
-    }
-    r = deltaos_syscall_inner(n, a1, a2, a3, a4, a5, a6);
+    long r = deltaos_syscall_inner(n, a1, a2, a3, a4, a5, a6);
     __deltaos_signals_deliver();
     return r;
 }

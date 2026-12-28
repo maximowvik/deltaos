@@ -41,13 +41,20 @@
   `decoders-*`, `env-desktop`, `cmd`, `meteorit-wmshell` и др.) собираются с
   musl CRT1 и статической `libc.a`.
 - Стандартные строковые функции (`memcpy/memset/strlen/...`) для программ
-  берутся из musl; `programs/common/string.o` остаётся только для ядра и
-  драйверов.
+  и драйверов берутся из musl; `programs/common/string.o` остаётся только
+  для ядра.
 - POSIX-потоки и семафоры предоставляет musl. `libdelta` не экспортирует
   собственные `pthread_*`/`sem_*` при `DELTAOS_USE_MUSL`; заголовки
   `programs/common/pthread.h` и `semaphore.h` являются форвардерами к musl.
 - `system/meteorit/src/llvmpipe.c` использует `pthread_t`/`pthread_create`
   из musl (в host-тесте — системный pthread).
+- Драйверы `.drv` (`DRIVER_PACKAGE_TEMPLATE` и `compositor.drv`) собираются
+  через `crt1.o` + `libc.a` musl, `driver_entry.o`, `libdelta.o`,
+  `deltaipc.o` и `program.ld`; `crt0.o`/`string.o` для них больше не
+  используются. Для musl CRT в `usrdrv`-sandbox разрешены только
+  `SYS_THREAD_SELF`, `SYS_TLS_GET` и `SYS_TLS_SET`, а установка обработчиков
+  сигналов (`SYS_SIGNAL`) выполняется лениво только при реальном `sigaction`,
+  поэтому старт драйвера не нарушает sandbox.
 
 ## Ограничения текущего порта
 
