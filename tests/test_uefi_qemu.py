@@ -296,11 +296,11 @@ def boot_iso_uefi(iso_path, directory):
         out = guest.type_command("ls")
         check(b"debug" not in out.lower(),
               f"UEFI ISO /programs still has debug: {out!r}")
-        check(b"fastfetch.elf" in out.lower(),
-              f"UEFI ISO /programs lacks fastfetch: {out!r}")
-        out = guest.type_command("./fastfetch.elf")
-        check(b"DeltaOS" in out and b"OS:" in out and b"CPU:" in out,
-              f"running fastfetch from UEFI ISO failed: {out!r}")
+        check(b"resources.elf" in out.lower(),
+              f"UEFI ISO /programs lacks resources: {out!r}")
+        out = guest.type_command("./resources.elf")
+        check(b"DELTA RESOURCES MANAGER" in out,
+              f"running resources from UEFI ISO failed: {out!r}")
         print("PASS: UEFI ISO boots from SATA CD and /programs works", flush=True)
     finally:
         if qmp is not None:

@@ -195,6 +195,16 @@ static int test_buffers_backpressure_grab_cursor(void)
     CHECK(md_compose(&c) == 1, "compose with cursor");
     CHECK((g_fb[4 * 128 + 4] & 0xFFFFFFu) == 0xF2F2F2u,
           "cursor pixel drawn");
+    /* Перемещение курсора: damage старой и новой позиции, старая область
+     * перерисовывается фоном/окном, новая содержит курсор. */
+    md_damage_reset(&c);
+    md_cursor_set_position(&c, 80, 80);
+    CHECK(md_damage_count(&c) >= 2u, "cursor move damages old and new");
+    CHECK(md_compose(&c) == 1, "compose moved cursor");
+    CHECK((g_fb[4 * 128 + 4] & 0xFFFFFFu) != 0xF2F2F2u,
+          "old cursor location cleared");
+    CHECK((g_fb[80 * 128 + 80] & 0xFFFFFFu) == 0xF2F2F2u,
+          "cursor pixel drawn at new position");
     /* L1.2: фон под полностью непрозрачным окном не очищается (occlusion
      * culling), поэтому проверяем pixels_cleared на открытом участке. */
     md_damage_reset(&c);
@@ -1148,6 +1158,44 @@ static int test_perf_96_damage_proportional(void)
     return 0;
 }
 
+static int test_start_menu_incremental_damage(void)
+{
+    md_compositor_t c;
+    static const char *items[] = {"One", "Two"};
+    md_rect_t menu, expected, dmg;
+
+    memset(g_fb, 0, sizeof(g_fb));
+    md_init(&c, 128, 128, 128 * 4, MD_FMT_RGB, g_fb);
+    md_set_shell_ui(&c, 1);
+    md_set_start_menu_items(&c, items, 2u);
+    md_damage_reset(&c);
+    md_set_start_menu_open(&c, 1);
+    CHECK(md_start_menu_open(&c) == 1, "start menu opened");
+    CHECK(md_damage_full(&c) == 0, "menu open is incremental damage");
+    CHECK(md_start_menu_rect(&c, &menu) == 1, "start menu rect available");
+    expected = menu;
+    if (expected.x + (int32_t)expected.w > 128)
+        expected.w = (uint32_t)(128 - expected.x);
+    if (expected.y + (int32_t)expected.h > 128)
+        expected.h = (uint32_t)(128 - expected.y);
+    CHECK(md_damage_count(&c) == 1u, "menu open adds one damage rect");
+    CHECK(md_damage_get(&c, 0u, &dmg) == MD_OK &&
+          dmg.x == expected.x && dmg.y == expected.y &&
+          dmg.w == expected.w && dmg.h == expected.h,
+          "menu open damages only menu rect");
+    CHECK(md_compose(&c) == 1, "compose menu open");
+    md_damage_reset(&c);
+    md_set_start_menu_open(&c, 0);
+    CHECK(md_start_menu_open(&c) == 0, "start menu closed");
+    CHECK(md_damage_full(&c) == 0, "menu close is incremental damage");
+    CHECK(md_damage_count(&c) == 1u, "menu close adds one damage rect");
+    CHECK(md_damage_get(&c, 0u, &dmg) == MD_OK &&
+          dmg.x == expected.x && dmg.y == expected.y &&
+          dmg.w == expected.w && dmg.h == expected.h,
+          "menu close damages old menu rect");
+    return 0;
+}
+
 int main(void)
 {
     if (test_scene_zorder_damage() != 0)
@@ -1175,6 +1223,8 @@ int main(void)
     if (test_pipeline_92_direct_occlusion_accel() != 0)
         return 1;
     if (test_perf_96_damage_proportional() != 0)
+        return 1;
+    if (test_start_menu_incremental_damage() != 0)
         return 1;
     printf("METEORITD TEST: PASS\n");
     return 0;

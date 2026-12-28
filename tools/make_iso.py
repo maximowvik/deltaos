@@ -814,9 +814,19 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     if system_cmd is not None:
         bin_files.append(("cmd.elf", system_cmd))
     if system_wm is not None:
-        bin_files.append(("shell/meteorit-wm.elf", system_wm))
+        bin_files.append(("meteorit/meteorit-wm.elf", system_wm))
     for shell_name, shell_data in (system_shell_files or []):
-        bin_files.append(("shell/" + shell_name, shell_data))
+        if "/" in shell_name:
+            bin_files.append((shell_name, shell_data))
+        elif shell_name.startswith(("meteorit", "decoders-")):
+            if shell_name.startswith("decoders-"):
+                bin_files.append(("decoders/" + shell_name, shell_data))
+            elif shell_name in ("notepad.elf", "filemanager.elf"):
+                bin_files.append(("apps/" + shell_name, shell_data))
+            else:
+                bin_files.append(("meteorit/" + shell_name, shell_data))
+        else:
+            bin_files.append(("shell/" + shell_name, shell_data))
     if system_desktop is not None:
         bin_files.append(("env-desktop.elf", system_desktop))
     if system_init is not None:
@@ -1720,8 +1730,11 @@ def main(argv=None):
             audio_root = Path(args.system_audio_dir)
             if not audio_root.is_dir():
                 return fail(f"--system-audio-dir: нет каталога {audio_root}")
-            for f in sorted(p for p in audio_root.iterdir() if p.is_file()):
-                audio_files.append((f"audio/{f.name}", f.read_bytes()))
+            for f in sorted(p for p in audio_root.rglob("*") if p.is_file()):
+                rel = f.relative_to(audio_root).as_posix()
+                if "/" not in rel:
+                    rel = "default/" + rel
+                audio_files.append((f"audio/{rel}", f.read_bytes()))
         icon_files = []
         if args.system_icon_dir:
             d = Path(args.system_icon_dir)
@@ -1805,7 +1818,15 @@ def main(argv=None):
         programs = []
         for program_path in args.program:
             path = Path(program_path)
-            programs.append((path.name, path.read_bytes()))
+            name = path.name
+            if name.startswith(("meteorit-", "meteorit_", "meteoritGL", "meteoritVulkan")):
+                system_shell_files.append(("meteorit/" + name, path.read_bytes()))
+            elif name.startswith("decoders-"):
+                system_shell_files.append(("decoders/" + name, path.read_bytes()))
+            elif name in ("notepad.elf", "filemanager.elf"):
+                system_shell_files.append(("apps/" + name, path.read_bytes()))
+            else:
+                programs.append((name, path.read_bytes()))
     except OSError as exc:
         return fail(str(exc))
 

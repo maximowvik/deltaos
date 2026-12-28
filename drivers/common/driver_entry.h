@@ -17,6 +17,9 @@ typedef void (*delta_driver_exit_fn)(void);
  *   0xFFFFFFFF — сервис по любому IPC-сообщению (RPC), без таймаута;
  *   N > 0      — пробуждать сервис по IPC или раз в N мс. */
 #define DELTA_DRIVER_SERVICE_WAIT 0xFFFFFFFFu
+/* Сервис сам задаёт темп (например, аудиопоток): delta_driver_service()
+ * вызывается непрерывно без дополнительного ожидания IPC. */
+#define DELTA_DRIVER_SERVICE_CONTINUOUS 0xFFFFFFFEu
 int delta_driver_service(void);
 unsigned delta_driver_service_interval_ms(void);
 

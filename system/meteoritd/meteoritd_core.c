@@ -2999,30 +2999,34 @@ static void md_draw_text_clip_px(md_compositor_t *c, int32_t x, int32_t y,
         }
         return;
     }
-    while (*str && (max_w <= 0 || cx + 5 <= x + max_w)) {
-        unsigned char ch = (unsigned char)*str++;
-        uint32_t idx;
-        int row, bit;
-        if (ch < 0x20u || ch > 0x7Eu)
-            ch = '?';
-        idx = (uint32_t)(ch - 0x20u);
-        if (ch == ' ') { cx += 6; continue; }
-        for (row = 0; row < 12; row++) {
-            uint8_t bits = wm_font5x12[idx][row];
-            for (bit = 0; bit < 5; bit++) {
-                int32_t px = cx + bit;
-                int32_t py = y + row;
+    {
+        int32_t x_limit = max_w > 0 ? x + max_w : (int32_t)bw;
+        while (*str && cx < x_limit) {
+            unsigned char ch = (unsigned char)*str++;
+            uint32_t idx;
+            int row, bit;
+            if (ch < 0x20u || ch > 0x7Eu)
+                ch = '?';
+            idx = (uint32_t)(ch - 0x20u);
+            if (ch == ' ') { cx += 6; continue; }
+            for (row = 0; row < 12; row++) {
+                uint8_t bits = wm_font5x12[idx][row];
+                for (bit = 0; bit < 5; bit++) {
+                    int32_t px = cx + bit;
+                    int32_t py = y + row;
                     if ((bits & (1u << bit)) &&
-                    px >= clip.x && py >= clip.y &&
-                    px < clip.x + (int32_t)clip.w &&
-                    py < clip.y + (int32_t)clip.h &&
-                    px >= 0 && py >= 0 &&
-                    (uint32_t)px < bw && (uint32_t)py < bh)
-                    md_fb_write(c->fb, c->pitch, c->format, px, py,
-                                fg | 0xFF000000u);
+                        px < x_limit &&
+                        px >= clip.x && py >= clip.y &&
+                        px < clip.x + (int32_t)clip.w &&
+                        py < clip.y + (int32_t)clip.h &&
+                        px >= 0 && py >= 0 &&
+                        (uint32_t)px < bw && (uint32_t)py < bh)
+                        md_fb_write(c->fb, c->pitch, c->format, px, py,
+                                    fg | 0xFF000000u);
+                }
             }
+            cx += 6;
         }
-        cx += 6;
     }
 }
 
@@ -3129,11 +3133,20 @@ static void md_draw_button_ex(md_compositor_t *c, md_rect_t r, uint32_t face,
             int32_t tx = centered && !icon ?
                          r.x + ((int32_t)r.w - tw) / 2 : content_x;
             int32_t ty = r.y + ((int32_t)r.h - md_font_h_px(c, fpx)) / 2;
+            int32_t label_max_w = content_w;
             md_rect_t tclip;
             if (pressed) tx++;
+            /* Для центрированной подписи content_w задан от левого края
+             * кнопки; у центрированного текста запас справа должен считаться
+             * от tx, иначе последняя буква обрезается раньше края кнопки. */
+            if (centered && !icon) {
+                int32_t avail = r.x + (int32_t)r.w - tx;
+                if (avail > 0)
+                    label_max_w = avail;
+            }
             if (md_rect_intersect(&r, &clip, &tclip))
                 md_draw_text_clip_px(c, tx, ty, label, fg, tclip,
-                                     content_w, fpx);
+                                     label_max_w, fpx);
         }
     }
 }
@@ -3515,12 +3528,20 @@ static void md_draw_taskbar_direct(md_compositor_t *c, md_rect_t clip)
             int32_t x = tray_right - text_w + (text_w - tw) / 2;
             int32_t y = bar.y + ((int32_t)c->theme.taskbar_h -
                                  md_font_h_px(c, fpx)) / 2;
+            int32_t max_w;
             md_rect_t tclip;
+            /* Длинная подпись не должна центрироваться за правый край
+             * области панели задач: при нехватке места прижимаем её к
+             * правой границе, сохраняя отступ 4 px. */
+            if (x + tw > tray_right - 4)
+                x = tray_right - 4 - tw;
             if (x < 66) x = 66;
-            if (md_rect_intersect(&bar, &clip, &tclip))
+            max_w = tray_right - x - 4;
+            if (max_w > 0 &&
+                md_rect_intersect(&bar, &clip, &tclip))
                 md_draw_text_clip_px(c, x, y, c->taskbar_text,
                                      c->theme.taskbar_fg, tclip,
-                                     tray_right - x - 4, fpx);
+                                     max_w, fpx);
         }
         if (c->taskbar_clock[0] && clock_w > 0) {
             md_rect_t cr;

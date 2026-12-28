@@ -1,4 +1,0 @@
-group=utils
-exec=/programs/meteorit-files.elf
-icon=/system/resources/icons/Explorer.png
-tips="File Manager"

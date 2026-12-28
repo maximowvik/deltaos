@@ -242,10 +242,6 @@ def run(directory):
         check(gray > 1000 and navy > 100 and teal > 1000,
               f"Win98 chrome colors missing: gray={gray} navy={navy} teal={teal}")
 
-        out = guest.type_command("/programs/fastfetch.elf")
-        check(b"Resolution: 1280x1024" in out,
-              f"DRM mode was not preserved after boot: {out[-1200:]!r}")
-
         # 9.1.4: perf-гейт. Запрашиваем компактную сводку drmperf (COM1),
         # проверяем наличие всех стадий 9.1.1 и верхние границы времени
         # кадра/RPC с запасом для QEMU TCG.

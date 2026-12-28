@@ -1,0 +1,4 @@
+group=utils
+exec=/system/bin/apps/filemanager.elf
+icon=/system/resources/icons/Explorer.png
+tips="File Manager"

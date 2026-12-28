@@ -7,6 +7,7 @@
 #include "meteorit_gui.h"
 #include "meterorit_widgets.h"
 #include "meteorit_lang.h"
+#include "meteorit_audio_client.h"
 #include "system/meteoritd/meteoritd_ipc.h"
 #include "system/meteoritd/meteoritd.h"
 
@@ -300,8 +301,8 @@ static void shell_load_items(void)
         shell_add_item("DeltaTerminal", "/system/bin/cmd.elf", "");
         shell_add_item("System Monitor", "/system/bin/cmd.elf --open=/programs/btop.elf", "");
         shell_add_item("OpenGL 3D Cube", "/programs/windows_gl_cube.elf", "");
-        shell_add_item("Notepad", "/programs/notepad.elf", "");
-        shell_add_item("File Manager", "/programs/meteorit-files.elf", "");
+        shell_add_item("Notepad", "/system/bin/apps/notepad.elf", "");
+        shell_add_item("File Manager", "/system/bin/apps/filemanager.elf", "");
         shell_add_item("Widgets Gallery", "/programs/widgets-gallery.elf", "");
     }
 }
@@ -312,7 +313,7 @@ static const char *shell_app_title(const char *exec, const char *fallback)
         return fallback ? fallback : "";
     if (sh_contains(exec, "btop.elf"))
         return ml_get("app_btop", "System Monitor");
-    if (sh_contains(exec, "mc.elf") || sh_contains(exec, "meteorit-files.elf"))
+    if (sh_contains(exec, "filemanager.elf") || sh_contains(exec, "meteorit-files.elf"))
         return ml_get("app_mc", "File Manager");
     if (sh_contains(exec, "widgets-gallery.elf"))
         return ml_get("app_gallery", "Widgets Gallery");
@@ -331,7 +332,7 @@ static const char *shell_app_icon(const char *exec)
         return "/system/resources/icons/FolderClosed.png";
     if (sh_contains(exec, "btop.elf"))
         return "/system/resources/icons/TaskManager.png";
-    if (sh_contains(exec, "mc.elf") || sh_contains(exec, "meteorit-files.elf"))
+    if (sh_contains(exec, "filemanager.elf") || sh_contains(exec, "meteorit-files.elf"))
         return "/system/resources/icons/Explorer.png";
     if (sh_contains(exec, "widgets-gallery.elf"))
         return "/system/resources/icons/ControlPanel.png";
@@ -771,6 +772,7 @@ static void shell_close_submenu(void)
 
 static void shell_close_menu(void)
 {
+    int had_menu = g_menu_win != 0;
     shell_close_submenu();
     if (g_menu_ctx) {
         dglDestroyContext(g_menu_ctx);
@@ -784,6 +786,8 @@ static void shell_close_menu(void)
     mw_ctx_free_images(&g_menu_widgets);
     g_menu_active = -1;
     g_menu_cursor = MW_CURSOR_ARROW;
+    if (had_menu)
+        (void)meteorit_audio_play_event("menu_close");
 }
 
 static int shell_open_submenu(MeteoritDisplay *dpy, DGLFont *font,
@@ -831,6 +835,7 @@ static int shell_open_submenu(MeteoritDisplay *dpy, DGLFont *font,
     }
     shell_draw_submenu(g_sub_ctx, font, ws);
     (void)meteorit_window_present(g_sub_win, g_sub_frame++);
+    (void)meteorit_audio_play_event("menu_select");
     if (g_menu_ctx && g_menu_win) {
         MeteoritSurface *mws = meteorit_window_surface(g_menu_win);
         if (mws && mws->pixels) {
@@ -886,6 +891,7 @@ static int shell_open_menu(MeteoritDisplay *dpy, DGLFont *font,
     g_menu_cursor = MW_CURSOR_ARROW;
     shell_draw_menu(g_menu_ctx, font, ws);
     (void)meteorit_window_present(g_menu_win, g_menu_frame++);
+    (void)meteorit_audio_play_event("menu_open");
     return 0;
 }
 
@@ -1040,7 +1046,7 @@ static uint32_t shell_program_id(const char *line)
     if (sh_ends_with(token, "cmd.elf") || sh_ends_with(token, "cmd")) {
         if (sh_contains(line, "--open=/programs/btop.elf"))
             return MD_PROGRAM_BTOP;
-        if (sh_contains(line, "--open=/programs/mc.elf"))
+        if (sh_contains(line, "--open=/system/bin/apps/filemanager.elf"))
             return MD_PROGRAM_MC;
         return MD_PROGRAM_TERMINAL;
     }
@@ -1052,7 +1058,8 @@ static uint32_t shell_program_id(const char *line)
         return MD_PROGRAM_GALLERY;
     if (sh_ends_with(token, "env-desktop.elf"))
         return MD_PROGRAM_ENV_DESKTOP;
-    if (sh_ends_with(token, "meteorit-files.elf"))
+    if (sh_ends_with(token, "filemanager.elf") ||
+        sh_ends_with(token, "meteorit-files.elf"))
         return MD_PROGRAM_FILES;
     if (sh_key_eq(token, "@shutdown") ||
         sh_ends_with(token, "meteorit-power-dialog.elf"))
@@ -1073,6 +1080,7 @@ static void shell_launch(const char *line)
         delta_serial_print("METEORIT-SHELL: unsupported program\n");
         return;
     }
+    (void)meteorit_audio_play_event("menu_command");
     (void)md_ipc_call(pid, MD_OP_WM_LAUNCH, args, &st, out, 500u);
 }
 
@@ -1096,7 +1104,7 @@ static void shell_classic_action(MeteoritDisplay *dpy, DGLFont *font,
         break;
     case 1:
         shell_close_menu();
-        shell_launch("/programs/notepad.elf");
+        shell_launch("/system/bin/apps/notepad.elf");
         break;
     case 2:
         shell_close_menu();
@@ -1174,6 +1182,12 @@ int delta_main(unsigned drive)
         shell_draw_taskbar(ctx, font, ws, clock, 1);
     (void)meteorit_window_present(bar_win, frame++);
     delta_serial_print("METEORIT-SHELL: READY\n");
+    if (delta_find_process("meteorit-audio.elf") <= 0)
+        (void)delta_spawn("/system/bin/meteorit/meteorit-audio.elf", 0u);
+    if (meteorit_audio_play_event("shell_startup") == 0)
+        delta_serial_print("METEORIT-SHELL: audio event sent\n");
+    else
+        delta_serial_print("METEORIT-SHELL: audio event failed\n");
     last_tick = delta_uptime_ms();
     {
         unsigned last_tb_ms = 0u;

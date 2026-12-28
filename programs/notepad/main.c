@@ -13,6 +13,7 @@
 #include "resources.h"
 #include "meteorit_gui.h"
 #include "meterorit_widgets.h"
+#include "meteorit_audio_client.h"
 
 #define NP_MAX       262144u
 #define NP_CLIP_MAX  32768u
@@ -1401,6 +1402,8 @@ int delta_main(unsigned drive)
     g_redraw = 1;
 
     delta_serial_print("NOTEPAD READY\n");
+    if (g_path[0])
+        (void)meteorit_audio_play_event("file_open");
     while (g_running) {
         MeteoritEvent ev;
         int got = 0;

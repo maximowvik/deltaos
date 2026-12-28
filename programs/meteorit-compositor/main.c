@@ -3530,7 +3530,7 @@ static uint32_t md_program_id_for_path(const char *line)
     if (wm_path_is_terminal(token)) {
         if (wm_contains(line, "--open=/programs/btop.elf"))
             return MD_PROGRAM_BTOP;
-        if (wm_contains(line, "--open=/programs/mc.elf"))
+        if (wm_contains(line, "--open=/system/bin/apps/filemanager.elf"))
             return MD_PROGRAM_MC;
         if (wm_contains(line, "meteorit-files.elf"))
             return MD_PROGRAM_FILES;
@@ -3538,7 +3538,8 @@ static uint32_t md_program_id_for_path(const char *line)
             return MD_PROGRAM_TERMINAL;
         return MD_PROGRAM_TERMINAL;
     }
-    if (wm_ends_with(token, "meteorit-files.elf"))
+    if (wm_ends_with(token, "meteorit-files.elf") ||
+        wm_ends_with(token, "filemanager.elf"))
         return MD_PROGRAM_FILES;
     if (wm_ends_with(token, "windows_gl_cube.elf"))
         return MD_PROGRAM_GLCUBE;
@@ -3590,11 +3591,12 @@ static void md_reap_children(void)
 static void md_spawn_child_services(void)
 {
     static const char *const paths[] = {
-        "/system/bin/shell/meteorit-wm.elf",
-        "/system/bin/shell/meteorit-shell.elf",
-        "/system/bin/shell/meteorit-widgets.elf",
-        "/system/bin/shell/meteoritGL.elf",
-        "/system/bin/shell/meteoritVulkan.elf"
+        "/system/bin/meteorit/meteorit-wm.elf",
+        "/system/bin/meteorit/meteorit-audio.elf",
+        "/system/bin/meteorit/meteorit-shell.elf",
+        "/system/bin/meteorit/meteorit-widgets.elf",
+        "/system/bin/meteorit/meteoritGL.elf",
+        "/system/bin/meteorit/meteoritVulkan.elf"
     };
     unsigned i;
     for (i = 0u; i < (unsigned)(sizeof(paths) / sizeof(paths[0])); i++) {

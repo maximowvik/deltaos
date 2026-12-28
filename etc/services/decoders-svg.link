@@ -1,3 +1,3 @@
 # decoders-svg — модульный ELF-декодер SVG подсистемы deltaMediaDecoder.
 level=boot
-exec=/programs/decoders-svg.elf
+exec=/system/bin/decoders/decoders-svg.elf

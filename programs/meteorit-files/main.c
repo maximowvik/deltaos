@@ -9,6 +9,7 @@
 #include "GL/dgl.h"
 #include "meteorit_gui.h"
 #include "meterorit_widgets.h"
+#include "meteorit_audio_client.h"
 
 #define FM_W 550
 #define FM_H 360
@@ -1282,6 +1283,7 @@ static void fm_open_item(int idx)
     it = &g_items[idx];
     if (it->kind == 2) {
         (void)fm_navigate(it->locator, 1);
+        (void)meteorit_audio_play_event("folder_open");
         return;
     }
     if (it->kind == 3) {
@@ -1291,9 +1293,11 @@ static void fm_open_item(int idx)
     }
     if (it->is_dir) {
         (void)fm_navigate(it->locator, 1);
+        (void)meteorit_audio_play_event("folder_open");
         return;
     }
     if (fm_ends_with_ci(it->name, ".elf")) {
+        (void)meteorit_audio_play_event("open");
         pid = fm_spawn(it->locator, "");
         if (pid <= 0) fm_launch_error(it->display);
         return;
@@ -1301,7 +1305,8 @@ static void fm_open_item(int idx)
     args[0] = '\0';
     fm_append(args, sizeof(args), &pos, "--open=");
     fm_append(args, sizeof(args), &pos, it->locator);
-    pid = fm_spawn("/programs/notepad.elf", args);
+    (void)meteorit_audio_play_event("file_open");
+    pid = fm_spawn("/system/bin/apps/notepad.elf", args);
     if (pid <= 0) {
         fm_show_message(1, "Error Opening File",
                         "Cannot open this file.",

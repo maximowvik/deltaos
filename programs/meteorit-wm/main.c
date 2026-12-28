@@ -246,17 +246,17 @@ static void wm_launch_program(uint32_t program_id, uint32_t requester)
         path = "/system/bin/cmd.elf"; args = "--open=/programs/btop.elf"; break;
     case MD_PROGRAM_MC:
     case MD_PROGRAM_FILES:
-        path = "/programs/meteorit-files.elf"; args = ""; break;
+        path = "/system/bin/apps/filemanager.elf"; args = ""; break;
     case MD_PROGRAM_GLCUBE:
         path = "/programs/windows_gl_cube.elf"; break;
     case MD_PROGRAM_NOTEPAD:
-        path = "/programs/notepad.elf"; break;
+        path = "/system/bin/apps/notepad.elf"; break;
     case MD_PROGRAM_GALLERY:
         path = "/programs/widgets-gallery.elf"; break;
     case MD_PROGRAM_ENV_DESKTOP:
         path = "/system/bin/env-desktop.elf"; break;
     case MD_PROGRAM_SHUTDOWN:
-        path = "/programs/meteorit-power-dialog.elf"; break;
+        path = "/system/bin/meteorit/meteorit-power-dialog.elf"; break;
     default:
         wm_log_kv("METEORIT-WM: launch unknown id=", "", program_id);
         return;

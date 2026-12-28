@@ -1,6 +1,6 @@
 #include "driver_entry.h"
 #include "libdelta.h"
-#include "drivers/audio/startup_sound.h"
+#include "drivers/audio/audio_stream.h"
 
 #define HDA_CLASS_CODE ((0x04u << 16) | (0x03u << 8) | 0x00u)
 #define HDA_MAX_CONTROLLERS 8u
@@ -119,8 +119,12 @@ static unsigned hda_rirb_wp;
 static unsigned hda_codec;
 static unsigned hda_afg;
 static struct hda_widget hda_widgets[HDA_MAX_WIDGETS];
-static uint8_t g_startup_buf[AUDIO_STARTUP_MAX_WAV];
-static audio_startup_wav_t g_startup;
+static uint8_t *g_hda_dma;
+static uint32_t g_hda_dma_phys;
+static int16_t *g_hda_pcm;
+static unsigned g_hda_sd;
+static uint32_t g_hda_tag_ctl;
+static audio_stream_sink_t g_hda_sink;
 
 static void put_le32(unsigned char *p, uint32_t v)
 {
@@ -622,98 +626,71 @@ static int hda_setup_stream(unsigned *pos_out)
 {
     unsigned char *dma;
     uint32_t dma_phys = 0;
-    uint32_t pcm_phys, total, tag_ctl;
+    uint32_t pcm_phys;
     unsigned gcap, iss, sd;
-    unsigned entries = HDA_BDL_ENTRIES;
-    unsigned i, frames;
     int16_t *pcm;
 
     dma = delta_drv_dma_alloc(HDA_DMA_PAGES * HDA_PAGE_BYTES, &dma_phys);
     if (!dma || !dma_phys)
         return -1;
     zero_mem(dma, HDA_DMA_PAGES * HDA_PAGE_BYTES);
-    total = entries * HDA_PAGE_BYTES;
     pcm_phys = dma_phys + HDA_PAGE_BYTES;
-
-    for (i = 0; i < entries; i++) {
-        unsigned char *e = dma + i * 16u;
-        put_le64(e, (uint64_t)pcm_phys + (uint64_t)i * HDA_PAGE_BYTES);
-        put_le32(e + 8, HDA_PAGE_BYTES);
-        put_le32(e + 12, (i + 1u == entries) ? 1u : 0u);
-    }
     pcm = (int16_t *)(void *)(dma + HDA_PAGE_BYTES);
-    frames = entries * (HDA_PAGE_BYTES / 4u);
-
     gcap = hda_r16(HDA_REG_GCAP);
     iss = (gcap >> 8) & 0xFu;
     sd = 0x80u + iss * 0x20u;
     if (sd + 0x20u > 0x200u)
         return -1;
-    tag_ctl = (HDA_STREAM_TAG << HDA_SD_TAG_SHIFT) | HDA_SD_CTL_RUN;
+    put_le64(dma, (uint64_t)pcm_phys);
+    put_le32(dma + 8, AUDIO_STREAM_PERIOD_FRAMES * 4u);
+    put_le32(dma + 12, 1u);
+    g_hda_dma = dma;
+    g_hda_dma_phys = dma_phys;
+    g_hda_pcm = pcm;
+    g_hda_sd = sd;
+    g_hda_tag_ctl = (HDA_STREAM_TAG << HDA_SD_TAG_SHIFT) | HDA_SD_CTL_RUN;
+    audio_stream_sink_zero(&g_hda_sink);
+    *pos_out = 0u;
+    return 0;
+}
 
-    {
-        int have_sound = audio_startup_load(&g_startup, g_startup_buf,
-                                            sizeof(g_startup_buf));
-        audio_startup_log("intel-hda", have_sound);
-        if (have_sound) {
-            unsigned audio_total = audio_startup_total_frames(&g_startup,
-                                                              48000u);
-            unsigned start = 0, last_pos = 0;
-            while (start < audio_total) {
-                unsigned chunk = audio_total - start;
-                unsigned j;
-                if (chunk > frames)
-                    chunk = frames;
-                audio_startup_render(&g_startup, start, chunk, 48000u, pcm);
-                for (j = chunk; j < frames; j++) {
-                    pcm[j * 2u] = 0;
-                    pcm[j * 2u + 1u] = 0;
-                }
-                hda_w32(sd + HDA_SD_CTL, HDA_SD_CTL_RESET);
-                for (i = 0; i < 100000u; i++) {
-                    if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RESET) == 0)
-                        break;
-                }
-                hda_w32(sd + HDA_SD_CBL, total);
-                hda_w16(sd + HDA_SD_LVI, (uint16_t)(entries - 1u));
-                hda_w16(sd + HDA_SD_FORMAT, HDA_STREAM_FORMAT_48K_16_STEREO);
-                hda_w32(sd + HDA_SD_BDLPL, dma_phys);
-                hda_w32(sd + HDA_SD_BDLPU, 0);
-                hda_w32(sd + HDA_SD_CTL, tag_ctl);
-                delta_sleep((chunk * 1000u) / 48000u + 10u);
-                if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RUN) == 0)
-                    return -1;
-                last_pos = hda_r32(sd + HDA_SD_LPIB);
-                hda_w32(sd + HDA_SD_CTL, 0);
-                start += chunk;
-            }
-            *pos_out = last_pos;
-            return 0;
-        }
-
-        /* Нет системного звука — стандартный beep-тон. */
-        for (i = 0; i < frames; i++) {
-            int16_t sample = (((i / 54u) & 1u) != 0) ? 10000 : -10000;
-            pcm[i * 2u] = sample;
-            pcm[i * 2u + 1u] = sample;
-        }
-        hda_w32(sd + HDA_SD_CTL, HDA_SD_CTL_RESET);
-        for (i = 0; i < 100000u; i++) {
-            if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RESET) == 0)
-                break;
-        }
-        hda_w32(sd + HDA_SD_CBL, total);
-        hda_w16(sd + HDA_SD_LVI, (uint16_t)(entries - 1u));
-        hda_w16(sd + HDA_SD_FORMAT, HDA_STREAM_FORMAT_48K_16_STEREO);
-        hda_w32(sd + HDA_SD_BDLPL, dma_phys);
-        hda_w32(sd + HDA_SD_BDLPU, 0);
-        hda_w32(sd + HDA_SD_CTL, tag_ctl);
-        delta_sleep(20);
-        if ((hda_r32(sd + HDA_SD_CTL) & HDA_SD_CTL_RUN) == 0)
-            return -1;
-        *pos_out = hda_r32(sd + HDA_SD_LPIB);
-        return 0;
+static int hda_play_period(void *ctx, const int16_t *frames, uint32_t count)
+{
+    uint32_t i, bytes;
+    (void)ctx;
+    if (!g_hda_dma || !g_hda_pcm || !frames || count == 0u ||
+        count > AUDIO_STREAM_PERIOD_FRAMES)
+        return -1;
+    bytes = count * 4u;
+    for (i = 0u; i < bytes; i++)
+        ((uint8_t *)g_hda_pcm)[i] = ((const uint8_t *)frames)[i];
+    put_le64(g_hda_dma, (uint64_t)(g_hda_dma_phys + HDA_PAGE_BYTES));
+    put_le32(g_hda_dma + 8, bytes);
+    put_le32(g_hda_dma + 12, 1u);
+    hda_w32(g_hda_sd + HDA_SD_CTL, HDA_SD_CTL_RESET);
+    for (i = 0u; i < 100000u; i++) {
+        if ((hda_r32(g_hda_sd + HDA_SD_CTL) & HDA_SD_CTL_RESET) == 0)
+            break;
     }
+    hda_w32(g_hda_sd + HDA_SD_CBL, bytes);
+    hda_w16(g_hda_sd + HDA_SD_LVI, 0u);
+    hda_w16(g_hda_sd + HDA_SD_FORMAT, HDA_STREAM_FORMAT_48K_16_STEREO);
+    hda_w32(g_hda_sd + HDA_SD_BDLPL, g_hda_dma_phys);
+    hda_w32(g_hda_sd + HDA_SD_BDLPU, 0u);
+    hda_w32(g_hda_sd + HDA_SD_CTL, g_hda_tag_ctl);
+    delta_sleep((count * 1000u) / AUDIO_STREAM_RATE);
+    hda_w32(g_hda_sd + HDA_SD_CTL, 0u);
+    return 0;
+}
+
+int delta_driver_service(void)
+{
+    return audio_stream_service(&g_hda_sink, hda_play_period, 0);
+}
+
+unsigned delta_driver_service_interval_ms(void)
+{
+    return audio_stream_interval_ms(&g_hda_sink);
 }
 
 static int hda_try_controller(unsigned pci, unsigned *codec_out,

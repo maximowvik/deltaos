@@ -58,6 +58,12 @@ int delta_main(unsigned arg)
                 break;
             continue;
         }
+        if (interval == DELTA_DRIVER_SERVICE_CONTINUOUS) {
+            if (delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0) >= 0)
+                break;
+            (void)delta_driver_service();
+            continue;
+        }
         timeout = interval == DELTA_DRIVER_SERVICE_WAIT ? 0u : interval;
         if (delta_ipc_wait(0u, timeout) > 0 &&
             delta_ipc_recv(USRDRV_MSG_UNLOAD, 0, 0) >= 0)

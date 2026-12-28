@@ -1,2 +1,0 @@
-https://github.com/fastfetch-cli/fastfetch.git
-commit: aeac42e

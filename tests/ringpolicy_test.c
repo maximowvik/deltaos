@@ -18,7 +18,7 @@ static void test_classify(void)
            RING_CLASS_SERVICE);
     assert(ringpolicy_classify_path("/programs/debug/testmenu.elf") ==
            RING_CLASS_SERVICE);
-    assert(ringpolicy_classify_path("/programs/hello.elf") == RING_CLASS_USER);
+    assert(ringpolicy_classify_path("/programs/example.elf") == RING_CLASS_USER);
     assert(ringpolicy_classify_path("./nano.elf") == RING_CLASS_USER);
     assert(ringpolicy_classify_path("") == RING_CLASS_USER);
     assert(ringpolicy_manifest_ring_valid(1) == 1);

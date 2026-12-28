@@ -3,7 +3,7 @@
 
 Запускает матрицу сценариев в одном QEMU-прогоне:
   1) shell scroll/ввод (3x help);
-  2) mc и nano TUI;
+  2) nano TUI;
   3) windows_gl_cube 256x192, 640x480 и fullscreen;
   4) два перекрывающихся окна с частичным damage (meteorit_bench windows);
   5) режимы 800x600/1024x768/1280x1024/1368x768 (meteorit_bench modes).
@@ -195,15 +195,6 @@ def run_one(accel, disk, directory):
                 type_cmd(g, "help", 60)
             snapshot("shell_scroll")
 
-            # 2) mc TUI
-            type_raw(g, "/programs/mc.elf")
-            g.key("ret")
-            g.wait_for(rb"MC READY /", seconds=60)
-            time.sleep(0.3 * SCALE)
-            g.key("f10")
-            g.wait_for(re.escape(PROMPT), seconds=30)
-            snapshot("mc_tui")
-
             # 2) nano TUI
             type_raw(g, "./nano.elf")
             g.key("ret")
@@ -240,14 +231,14 @@ def run_one(accel, disk, directory):
             snapshot("glcube_fullscreen_perf")
 
             # 4) two overlapping windows with partial damage
-            raw = capture("/programs/meteorit_bench.elf windows", 240)
+            raw = capture("/system/bin/meteorit/meteorit_bench.elf windows", 240)
             res["bench_windows"] = raw.decode("latin1", errors="replace")
             if b"BENCH WINDOWS: done" not in raw:
                 raise AssertionError(f"{accel}: meteorit_bench windows failed")
             snapshot("two_windows_damage")
 
             # 5) display modes
-            raw = capture("/programs/meteorit_bench.elf modes", 240)
+            raw = capture("/system/bin/meteorit/meteorit_bench.elf modes", 240)
             res["bench_modes"] = raw.decode("latin1", errors="replace")
             if b"BENCH MODES: done" not in raw:
                 raise AssertionError(f"{accel}: meteorit_bench modes failed")

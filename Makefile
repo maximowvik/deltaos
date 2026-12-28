@@ -55,7 +55,7 @@ program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_D
 # если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
 program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(if $(filter $(1),$(MUSL_PROGRAMS)),,$(PROG_BUILD_DIR)/common/crt0.o)) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(PROG_BUILD_DIR)/common/delta_media_decoder_client.o $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter $(1),$(MUSL_PROGRAMS)),,$(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o))
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
-PROGRAM_NAMES    := $(filter-out mc,$(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d)))))))
+PROGRAM_NAMES    := $(filter-out meteorit-files,$(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d)))))))
 # Все пользовательские программы (включая meteorit/deltaInit/decoders-*)
 # собираются с musl CRT и libc.a.
 MUSL_PROGRAMS    := $(PROGRAM_NAMES)
@@ -66,12 +66,22 @@ SYSTEM_BIN_OUT := $(SYSTEM_OUT_DIR)/bin
 SYSTEM_SHELL_OUT := $(SYSTEM_BIN_OUT)/shell
 SYSTEM_SERVICES_OUT := $(SYSTEM_OUT_DIR)/services
 SYSTEM_LIB_OUT := $(SYSTEM_OUT_DIR)/lib
-SHELL_PROGRAM_NAMES := meteorit-wm meteorit-shell meteorit-widgets meteoritGL meteoritVulkan delta_removable_devices
+SYSTEM_METEORIT_BIN_OUT := $(SYSTEM_BIN_OUT)/meteorit
+SYSTEM_DECODERS_BIN_OUT := $(SYSTEM_BIN_OUT)/decoders
+SYSTEM_APPS_BIN_OUT := $(SYSTEM_BIN_OUT)/apps
+METEORIT_BIN_NAMES := meteorit-wm meteorit-shell meteorit-shell-sound meteorit-widgets meteoritGL meteoritVulkan meteorit-power-dialog meteorit-wm-dialogs meteorit_bench meteorit-audio meteorit-palette
+DECODER_PROGRAM_NAMES := decoders-ico decoders-jpg decoders-png decoders-svg
+APP_PROGRAM_NAMES := notepad filemanager
+RELOCATED_PROGRAM_NAMES := $(METEORIT_BIN_NAMES) $(DECODER_PROGRAM_NAMES) $(APP_PROGRAM_NAMES)
+define program_bin_rel
+$(if $(filter $(METEORIT_BIN_NAMES),$(1)),meteorit/$(1).elf,$(if $(filter $(DECODER_PROGRAM_NAMES),$(1)),decoders/$(1).elf,apps/$(1).elf))
+endef
+SHELL_PROGRAM_NAMES := delta_removable_devices
 define program_elf_path
-$(if $(filter $(SHELL_PROGRAM_NAMES),$(1)),$(SYSTEM_SHELL_OUT)/$(1).elf,$(if $(filter deltaos_comand_line_interpretator cmd env-desktop deltainit delta-driver log_system delta-debug,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteorit-compositor,$(1)),$(SYSTEM_SERVICES_OUT)/meteorit-compositor/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf)))))
+$(if $(filter meteorit-compositor,$(1)),$(SYSTEM_SERVICES_OUT)/meteorit-compositor/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(if $(filter $(RELOCATED_PROGRAM_NAMES),$(1)),$(SYSTEM_BIN_OUT)/$(call program_bin_rel,$(1)),$(if $(filter $(SHELL_PROGRAM_NAMES),$(1)),$(SYSTEM_SHELL_OUT)/$(1).elf,$(if $(filter deltaos_comand_line_interpretator cmd env-desktop deltainit delta-driver log_system delta-debug,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(PROGRAMS_DIR)/$(1).elf))))))
 endef
 BUILT_PROGRAM_ELFS    := $(foreach p,$(PROGRAM_NAMES),$(call program_elf_path,$(p)))
-PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/meteorit-shell.elf $(PROGRAMS_DIR)/meteorit-widgets.elf $(PROGRAMS_DIR)/meteoritGL.elf $(PROGRAMS_DIR)/meteoritVulkan.elf $(PROGRAMS_DIR)/delta_removable_devices.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteorit-compositor.elf $(PROGRAMS_DIR)/meteoritd.elf $(PROGRAMS_DIR)/mc.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
+PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/meteorit-shell.elf $(PROGRAMS_DIR)/meteorit-widgets.elf $(PROGRAMS_DIR)/meteoritGL.elf $(PROGRAMS_DIR)/meteoritVulkan.elf $(PROGRAMS_DIR)/delta_removable_devices.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteorit-compositor.elf $(PROGRAMS_DIR)/meteoritd.elf $(PROGRAMS_DIR)/meteorit-files.elf $(PROGRAMS_DIR)/notepad.elf $(PROGRAMS_DIR)/decoders-ico.elf $(PROGRAMS_DIR)/decoders-jpg.elf $(PROGRAMS_DIR)/decoders-png.elf $(PROGRAMS_DIR)/decoders-svg.elf $(PROGRAMS_DIR)/meteorit-power-dialog.elf $(PROGRAMS_DIR)/meteorit-wm-dialogs.elf $(PROGRAMS_DIR)/meteorit_bench.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 SYSTEM_INTERPRETER_ELF := $(call program_elf_path,deltaos_comand_line_interpretator)
 SYSTEM_CMD_ELF := $(call program_elf_path,cmd)
@@ -103,7 +113,7 @@ ETC_START_MENU := $(sort $(wildcard $(ETC_START_MENU_DIR)/*.link))
 SYSTEM_FONTS_DIR := $(SRC_DIR)/assets/fonts
 SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt $(SYSTEM_FONTS_DIR)/symbols.dfnt $(SYSTEM_FONTS_DIR)/emoji.dfnt
 SYSTEM_AUDIO_DIR := $(SRC_DIR)/system/resources/audio
-SYSTEM_AUDIO_FILES := $(sort $(wildcard $(SYSTEM_AUDIO_DIR)/*))
+SYSTEM_AUDIO_FILES := $(sort $(shell find $(SYSTEM_AUDIO_DIR) -type f 2>/dev/null))
 SYSTEM_ICONS_DIR := $(SRC_DIR)/system/resources/icons
 # Имена с пробелами/двоеточиями нельзя безопасно передавать в prerequisites make
 # и циклы for без дополнительного экранирования — исключаем их из списка образа.
@@ -184,7 +194,7 @@ PROG_CFLAGS  := -m64 -ffreestanding -nostdlib -Os \
                 -Wall -Wextra \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/drivers/filesystem \
                 -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(SRC_DIR)/drivers/filesystem/ntfs/shim \
-                -I$(SRC_DIR)/drivers/common -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit-gl/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meteorit-tui/include -I$(SRC_DIR)/system/meterorit-widgets/include -I$(SRC_DIR)/system/deltaMediaDecoder/include -I$(MUSL_INC) -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER -DDELTAOS_USE_MUSL
+                -I$(SRC_DIR)/drivers/common -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit-gl/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meteorit-tui/include -I$(SRC_DIR)/system/meterorit-widgets/include -I$(SRC_DIR)/system/deltaMediaDecoder/include -I$(SRC_DIR)/system/meteorit-audio/include -I$(SRC_DIR)/system/meteorit-palette/include -I$(MUSL_INC) -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER -DDELTAOS_USE_MUSL
 
 # Дополнительный образ данных: make run DATA_IMAGE=/path/to/disk.img
 # Запятые внутри -drive нельзя помещать непосредственно в функцию $(if ...).
@@ -1096,11 +1106,11 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    put "$(KERNEL_BIN)" /system/KERNEL.BIN; \
 	    put "$(SYSTEM_INTERPRETER_ELF)" /system/bin/deltaos_comand_line_interpretator.elf; \
 	    put "$(SYSTEM_CMD_ELF)" /system/bin/cmd.elf; \
-	    put "$(SYSTEM_METEORIT_WM_ELF)" /system/bin/shell/meteorit-wm.elf; \
-	    put "$(SYSTEM_METEORIT_SHELL_ELF)" /system/bin/shell/meteorit-shell.elf; \
-	    put "$(SYSTEM_METEORIT_WIDGETS_ELF)" /system/bin/shell/meteorit-widgets.elf; \
-	    put "$(SYSTEM_METEORIT_GL_ELF)" /system/bin/shell/meteoritGL.elf; \
-	    put "$(SYSTEM_METEORIT_VULKAN_ELF)" /system/bin/shell/meteoritVulkan.elf; \
+	    put "$(SYSTEM_METEORIT_WM_ELF)" /system/bin/meteorit/meteorit-wm.elf; \
+	    put "$(SYSTEM_METEORIT_SHELL_ELF)" /system/bin/meteorit/meteorit-shell.elf; \
+	    put "$(SYSTEM_METEORIT_WIDGETS_ELF)" /system/bin/meteorit/meteorit-widgets.elf; \
+	    put "$(SYSTEM_METEORIT_GL_ELF)" /system/bin/meteorit/meteoritGL.elf; \
+	    put "$(SYSTEM_METEORIT_VULKAN_ELF)" /system/bin/meteorit/meteoritVulkan.elf; \
 	    put "$(SYSTEM_REMOVABLE_DEVICES_ELF)" /system/bin/shell/delta_removable_devices.elf; \
 	    put "$(SYSTEM_ENV_DESKTOP_ELF)" /system/bin/env-desktop.elf; \
 	    put "$(SYSTEM_INIT_ELF)" /system/bin/deltainit.elf; \
@@ -1111,7 +1121,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    put "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" /system/fonts/cyrillic.dfnt; \
 	    put "$(SYSTEM_FONTS_DIR)/symbols.dfnt" /system/fonts/symbols.dfnt; \
 	    put "$(SYSTEM_FONTS_DIR)/emoji.dfnt" /system/fonts/emoji.dfnt; \
-	    for audio in $(SYSTEM_AUDIO_FILES); do put "$$audio" "/system/resources/audio/$$(basename $$audio)"; done; \
+	    for audio in $(SYSTEM_AUDIO_FILES); do rel=$${audio#$(SYSTEM_AUDIO_DIR)/}; case "$$rel" in */*) ;; *) rel=default/$$rel;; esac; put "$$audio" "/system/resources/audio/$$rel"; done; \
 	    find "$(SYSTEM_ICONS_DIR)" -maxdepth 1 -type f ! -name '* *' ! -name '*:*' -print | while IFS= read -r ic; do put "$$ic" "/system/resources/icons/$$(basename "$$ic")"; done; \
 	    for cu in $(SYSTEM_CURSOR_FILES); do rel=$${cu#$(SYSTEM_CURSOR_DIR)/}; put "$$cu" "/system/resources/cursors/$$rel"; done; \
 	    for fo in $(SYSTEM_RES_FONTS); do put "$$fo" "/system/resources/fonts/$$(basename $$fo)"; done; \
@@ -1123,8 +1133,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    for svc in $(ETC_SERVICES); do put "$$svc" "/etc/services/$$(basename $$svc)"; done; \
 	    for menu in $(ETC_START_MENU); do put "$$menu" "/etc/start_menu/$$(basename $$menu)"; done; \
 	    for elf in $(USER_PROGRAM_ELFS); do \
-	        echo "📦 programs: $$elf -> /programs/$$(basename $$elf)"; \
-	        put "$$elf" "/programs/$$(basename $$elf)"; \
+	        b=$$(basename "$$elf"); d=/programs; \
+	        case "$$b" in meteorit-*|meteorit_*|meteoritGL.elf|meteoritVulkan.elf) d=/system/bin/meteorit;; decoders-*.elf) d=/system/bin/decoders;; notepad.elf|filemanager.elf) d=/system/bin/apps;; esac; \
+	        echo "📦 programs: $$elf -> $$d/$$b"; \
+	        put "$$elf" "$$d/$$b"; \
 	    done; \
 	    if [ -d "$(BUILD_DIR)/system/drivers" ]; then \
 	        (cd "$(BUILD_DIR)/system/drivers" && find . -type f ! -name package.stamp) | while IFS= read -r rel; do \
@@ -1200,11 +1212,14 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYS
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INTERPRETER_ELF)" ::system/bin/deltaos_comand_line_interpretator.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_CMD_ELF)" ::system/bin/cmd.elf </dev/null; \
 	    mmd -i "$$img@@1048576" ::system/bin/shell </dev/null || true; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/shell/meteorit-wm.elf </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_SHELL_ELF)" ::system/bin/shell/meteorit-shell.elf </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_WIDGETS_ELF)" ::system/bin/shell/meteorit-widgets.elf </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_GL_ELF)" ::system/bin/shell/meteoritGL.elf </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_VULKAN_ELF)" ::system/bin/shell/meteoritVulkan.elf </dev/null; \
+	    mmd -i "$$img@@1048576" ::system/bin/meteorit </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/bin/decoders </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/bin/apps </dev/null || true; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/meteorit/meteorit-wm.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_SHELL_ELF)" ::system/bin/meteorit/meteorit-shell.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_WIDGETS_ELF)" ::system/bin/meteorit/meteorit-widgets.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_GL_ELF)" ::system/bin/meteorit/meteoritGL.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_VULKAN_ELF)" ::system/bin/meteorit/meteoritVulkan.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_REMOVABLE_DEVICES_ELF)" ::system/bin/shell/delta_removable_devices.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_ENV_DESKTOP_ELF)" ::system/bin/env-desktop.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
@@ -1218,13 +1233,14 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYS
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_FONTS_DIR)/emoji.dfnt" ::system/fonts/emoji.dfnt </dev/null; \
 	    mmd -i "$$img@@1048576" ::system/resources </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/audio </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/resources/audio/default </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/icons </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/cursors </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/cursors/windows10 </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/cursors/default </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/fonts </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/language </dev/null || true; \
-	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img@@1048576" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
+	    for audio in $(SYSTEM_AUDIO_FILES); do rel=$${audio#$(SYSTEM_AUDIO_DIR)/}; case "$$rel" in */*) ;; *) rel=default/$$rel;; esac; mcopy -o -i "$$img@@1048576" "$$audio" "::system/resources/audio/$$rel" </dev/null; done; \
 	    find "$(SYSTEM_ICONS_DIR)" -maxdepth 1 -type f ! -name '* *' ! -name '*:*' -print | while IFS= read -r ic; do mcopy -o -i "$$img@@1048576" "$$ic" "::system/resources/icons/$$(basename "$$ic")" </dev/null; done; \
 	    for cu in $(SYSTEM_CURSOR_FILES); do rel=$${cu#$(SYSTEM_CURSOR_DIR)/}; mcopy -o -i "$$img@@1048576" "$$cu" "::system/resources/cursors/$$rel" </dev/null; done; \
 	    for fo in $(SYSTEM_RES_FONTS); do mcopy -o -i "$$img@@1048576" "$$fo" "::system/resources/fonts/$$(basename $$fo)" </dev/null; done; \
@@ -1241,7 +1257,9 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYS
 	    mmd -i "$$img@@1048576" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
-	            mcopy -o -i "$$img@@1048576" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
+	            b=$$(basename "$$elf"); d=programs; \
+	            case "$$b" in meteorit-*|meteorit_*|meteoritGL.elf|meteoritVulkan.elf) d=system/bin/meteorit;; decoders-*.elf) d=system/bin/decoders;; notepad.elf|filemanager.elf) d=system/bin/apps;; esac; \
+	            mcopy -o -i "$$img@@1048576" "$$elf" "::$$d/$$b" </dev/null; \
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img@@1048576" "$(BUILD_DIR)/system/drivers"; \
@@ -1273,11 +1291,14 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $
 	    mcopy -o -i "$$img" "$(SYSTEM_INTERPRETER_ELF)" ::system/bin/deltaos_comand_line_interpretator.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_CMD_ELF)" ::system/bin/cmd.elf </dev/null; \
 	    mmd -i "$$img" ::system/bin/shell </dev/null || true; \
-	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/shell/meteorit-wm.elf </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_SHELL_ELF)" ::system/bin/shell/meteorit-shell.elf </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_WIDGETS_ELF)" ::system/bin/shell/meteorit-widgets.elf </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_GL_ELF)" ::system/bin/shell/meteoritGL.elf </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_VULKAN_ELF)" ::system/bin/shell/meteoritVulkan.elf </dev/null; \
+	    mmd -i "$$img" ::system/bin/meteorit </dev/null || true; \
+	    mmd -i "$$img" ::system/bin/decoders </dev/null || true; \
+	    mmd -i "$$img" ::system/bin/apps </dev/null || true; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/meteorit/meteorit-wm.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_SHELL_ELF)" ::system/bin/meteorit/meteorit-shell.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_WIDGETS_ELF)" ::system/bin/meteorit/meteorit-widgets.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_GL_ELF)" ::system/bin/meteorit/meteoritGL.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_VULKAN_ELF)" ::system/bin/meteorit/meteoritVulkan.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_REMOVABLE_DEVICES_ELF)" ::system/bin/shell/delta_removable_devices.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_ENV_DESKTOP_ELF)" ::system/bin/env-desktop.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
@@ -1291,13 +1312,14 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $
 	    mcopy -o -i "$$img" "$(SYSTEM_FONTS_DIR)/emoji.dfnt" ::system/fonts/emoji.dfnt </dev/null; \
 	    mmd -i "$$img" ::system/resources </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/audio </dev/null || true; \
+	    mmd -i "$$img" ::system/resources/audio/default </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/icons </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/cursors </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/cursors/windows10 </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/cursors/default </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/fonts </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/language </dev/null || true; \
-	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
+	    for audio in $(SYSTEM_AUDIO_FILES); do rel=$${audio#$(SYSTEM_AUDIO_DIR)/}; case "$$rel" in */*) ;; *) rel=default/$$rel;; esac; mcopy -o -i "$$img" "$$audio" "::system/resources/audio/$$rel" </dev/null; done; \
 	    find "$(SYSTEM_ICONS_DIR)" -maxdepth 1 -type f ! -name '* *' ! -name '*:*' -print | while IFS= read -r ic; do mcopy -o -i "$$img" "$$ic" "::system/resources/icons/$$(basename "$$ic")" </dev/null; done; \
 	    for cu in $(SYSTEM_CURSOR_FILES); do rel=$${cu#$(SYSTEM_CURSOR_DIR)/}; mcopy -o -i "$$img" "$$cu" "::system/resources/cursors/$$rel" </dev/null; done; \
 	    for fo in $(SYSTEM_RES_FONTS); do mcopy -o -i "$$img" "$$fo" "::system/resources/fonts/$$(basename $$fo)" </dev/null; done; \
@@ -1314,7 +1336,9 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $
 	    mmd -i "$$img" ::programs </dev/null || true; \
 	    if [ -n "$(USER_PROGRAM_ELFS)" ]; then \
 	        for elf in $(USER_PROGRAM_ELFS); do \
-	            mcopy -o -i "$$img" "$$elf" "::programs/$$(basename $$elf)" </dev/null; \
+	            b=$$(basename "$$elf"); d=programs; \
+	            case "$$b" in meteorit-*|meteorit_*|meteoritGL.elf|meteoritVulkan.elf) d=system/bin/meteorit;; decoders-*.elf) d=system/bin/decoders;; notepad.elf|filemanager.elf) d=system/bin/apps;; esac; \
+	            mcopy -o -i "$$img" "$$elf" "::$$d/$$b" </dev/null; \
 	        done; \
 	    fi; \
 	    sh "$(SRC_DIR)/tools/install_drivers.sh" "$$img" "$(BUILD_DIR)/system/drivers"; \
@@ -1737,7 +1761,7 @@ help:
 	@echo "  test-cdrom        - Проверка чтения ISO9660 с CD в QEMU (ls, read-only)"
 	@echo "  test-nano         - Проверка редактора nano (запуск, UI, ^X выход, запись файла) в QEMU"
 	@echo "  test-boot         - Проверка загрузки BIOS-HDD (exFAT) в QEMU"
-	@echo "  test-iso          - Проверка ISO (Joliet, /programs, запуск fastfetch с CD) в QEMU"
+	@echo "  test-iso          - Проверка ISO (Joliet, /programs, запуск программы с CD) в QEMU"
 	@echo "  test-uefi         - Проверка UEFI/OVMF: GPT-диск и SATA CD ISO в QEMU"
 	@echo "  test-legacy       - Проверка legacy BIOS-загрузки (exFAT HDD и ISO, E820/RSDP)"
 	@echo "  test-status       - Проверка панели и date в QEMU"

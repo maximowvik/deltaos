@@ -2,12 +2,12 @@
 #define DRIVERS_AUDIO_STARTUP_SOUND_H
 
 /* Общий загрузчик системного звука запуска для audio-драйверов.
- * Файл лежит в /system/resources/audio/system_startup.wav (PCM, обычно
- * 11025 Гц mono 8-bit). Если файла нет, драйвер играет короткий beep. */
+ * Файл лежит в /system/resources/audio/default/system_startup.wav (PCM,
+ * обычно 11025 Гц mono 8-bit). Если файла нет, драйвер играет короткий beep. */
 
 #include "libdelta.h"
 
-#define AUDIO_STARTUP_PATH      "/system/resources/audio/system_startup.wav"
+#define AUDIO_STARTUP_PATH      "/system/resources/audio/default/system_startup.wav"
 #define AUDIO_STARTUP_MAX_WAV   (64u * 1024u)
 
 typedef struct audio_startup_wav {

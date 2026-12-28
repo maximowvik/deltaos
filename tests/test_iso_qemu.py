@@ -188,8 +188,8 @@ def check_iso_structure(iso_path, kernel_path):
                      for name, extent, size, flags in iter_directory(data, *programs)}
     check("DEBUG" not in plain_entries,
           f"plain /programs still has debug: {sorted(plain_entries)!r}")
-    check("FASTFETC.ELF" in plain_entries,
-          f"plain /programs lacks fastfetch: {sorted(plain_entries)!r}")
+    check("BTOP.ELF" in plain_entries,
+          f"plain /programs lacks btop: {sorted(plain_entries)!r}")
 
     svd = descriptor(data, 2)
     check(svd is not None and svd[88:91] == b"%/E",
@@ -261,8 +261,8 @@ def check_iso_structure(iso_path, kernel_path):
                       for name, extent, size, flags in iter_directory(data, *joliet_programs)}
     check("debug" not in joliet_entries,
           f"Joliet /programs still has debug: {sorted(joliet_entries)!r}")
-    check("fastfetch.elf" in joliet_entries,
-          f"Joliet /programs lacks fastfetch: {sorted(joliet_entries)!r}")
+    check("btop.elf" in joliet_entries,
+          f"Joliet /programs lacks btop: {sorted(joliet_entries)!r}")
     print("ISO structure: El Torito catalog, Joliet and /programs verified",
           flush=True)
 
@@ -359,12 +359,12 @@ def boot_iso(iso_path, directory, with_hdd=False, tag="cd"):
             out = guest.type_command("ls")
             check(b"debug" not in out.lower(),
                   f"ISO /programs still has debug: {out!r}")
-            check(b"fastfetch.elf" in out.lower(),
-                  f"ISO /programs lacks fastfetch: {out!r}")
-            out = guest.type_command("./fastfetch.elf")
-            check(b"DeltaOS" in out and b"OS:" in out and b"CPU:" in out,
-                  f"running fastfetch from ISO failed: {out!r}")
-            print(f"Booted ISO ({tag}): clean /programs, fastfetch ran from CD",
+            check(b"resources.elf" in out.lower(),
+                  f"ISO /programs lacks resources: {out!r}")
+            out = guest.type_command("./resources.elf")
+            check(b"DELTA RESOURCES MANAGER" in out,
+                  f"running resources from ISO failed: {out!r}")
+            print(f"Booted ISO ({tag}): clean /programs, resources ran from CD",
                   flush=True)
         except Exception:
             if serial.exists():

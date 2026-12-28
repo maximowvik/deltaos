@@ -1,6 +1,6 @@
 #include "driver_entry.h"
 #include "libdelta.h"
-#include "drivers/audio/startup_sound.h"
+#include "drivers/audio/audio_stream.h"
 
 #define ES_VENDOR 0x1274u
 #define ES_DEV_1370 0x5000u
@@ -36,8 +36,10 @@
 #define ES_SMPREG_VFREQ_FRAC 0x03u
 
 static unsigned es_io;
-static uint8_t g_startup_buf[AUDIO_STARTUP_MAX_WAV];
-static audio_startup_wav_t g_startup;
+static uint32_t g_es_ctrl;
+static uint8_t *g_es_dma;
+static uint32_t g_es_dma_phys;
+static audio_stream_sink_t g_es_sink;
 
 static void es_write(unsigned reg, uint32_t value)
 {
@@ -235,51 +237,13 @@ static int es137x_init(unsigned arg)
         es1371_set_dac1_rate(ES_RATE);
     es_write(ES_REG_SERIAL, 0x00000103u);
 
-    {
-        int have_sound = audio_startup_load(&g_startup, g_startup_buf,
-                                            sizeof(g_startup_buf));
-        audio_startup_log("es1371", have_sound);
-        posreg = 0;
-        if (have_sound) {
-            unsigned total = audio_startup_total_frames(&g_startup, ES_RATE);
-            unsigned start = 0;
-            while (start < total) {
-                unsigned chunk = total - start;
-                unsigned j;
-                if (chunk > frames)
-                    chunk = frames;
-                audio_startup_render(&g_startup, start, chunk, ES_RATE, pcm);
-                for (j = chunk; j < frames; j++) {
-                    pcm[j * 2u] = 0;
-                    pcm[j * 2u + 1u] = 0;
-                }
-                es_write(ES_REG_MEM_PAGE, 0x0Cu);
-                es_write(ES_REG_DAC1_FRAME, dma_phys);
-                es_write(ES_REG_DAC1_SIZE, (ES_DMA_BYTES >> 2) - 1u);
-                es_write(ES_REG_DAC1_COUNT, frames - 1u);
-                es_write(ES_REG_CONTROL, ctrl | ES_CTRL_DAC1_EN);
-                delta_sleep((chunk * 1000u) / ES_RATE + 10u);
-                es_write(ES_REG_MEM_PAGE, 0x0Cu);
-                posreg = es_read(ES_REG_DAC1_SIZE);
-                es_write(ES_REG_CONTROL, ctrl & ~ES_CTRL_DAC1_EN);
-                start += chunk;
-            }
-        } else {
-            for (i = 0; i < ES_FRAMES; i++) {
-                int16_t sample = (((i / 50u) & 1u) != 0) ? 10000 : -10000;
-                pcm[i * 2u] = sample;
-                pcm[i * 2u + 1u] = sample;
-            }
-            es_write(ES_REG_MEM_PAGE, 0x0Cu);
-            es_write(ES_REG_DAC1_FRAME, dma_phys);
-            es_write(ES_REG_DAC1_SIZE, (ES_DMA_BYTES >> 2) - 1u);
-            es_write(ES_REG_DAC1_COUNT, frames - 1u);
-            es_write(ES_REG_CONTROL, ctrl | ES_CTRL_DAC1_EN);
-            delta_sleep(20);
-            es_write(ES_REG_MEM_PAGE, 0x0Cu);
-            posreg = es_read(ES_REG_DAC1_SIZE);
-        }
-    }
+    g_es_ctrl = ctrl;
+    g_es_dma = dma;
+    g_es_dma_phys = dma_phys;
+    audio_stream_sink_zero(&g_es_sink);
+    (void)pcm;
+    (void)frames;
+    (void)i;
 
     p = line;
     p = append_str(p, "ES1371 ready chip=");
@@ -296,6 +260,46 @@ static int es137x_init(unsigned arg)
     *p = '\0';
     delta_serial_print(line);
     return 0;
+}
+
+static int es_play_period(void *ctx, const int16_t *frames, uint32_t count)
+{
+    uint32_t out_frames, i;
+    int16_t *pcm;
+    (void)ctx;
+    if (!g_es_dma || !frames || count == 0u)
+        return -1;
+    out_frames = (uint32_t)(((uint64_t)count * ES_RATE) / AUDIO_STREAM_RATE);
+    if (out_frames == 0u)
+        out_frames = 1u;
+    if (out_frames > ES_FRAMES)
+        out_frames = ES_FRAMES;
+    pcm = (int16_t *)(void *)g_es_dma;
+    for (i = 0u; i < out_frames; i++) {
+        uint32_t src = (uint32_t)(((uint64_t)i * AUDIO_STREAM_RATE) / ES_RATE);
+        if (src >= count)
+            src = count - 1u;
+        pcm[i * 2u] = frames[src * 2u];
+        pcm[i * 2u + 1u] = frames[src * 2u + 1u];
+    }
+    es_write(ES_REG_MEM_PAGE, 0x0Cu);
+    es_write(ES_REG_DAC1_FRAME, g_es_dma_phys);
+    es_write(ES_REG_DAC1_SIZE, (out_frames * 4u >> 2) - 1u);
+    es_write(ES_REG_DAC1_COUNT, out_frames - 1u);
+    es_write(ES_REG_CONTROL, g_es_ctrl | ES_CTRL_DAC1_EN);
+    delta_sleep((count * 1000u) / AUDIO_STREAM_RATE);
+    es_write(ES_REG_CONTROL, g_es_ctrl & ~ES_CTRL_DAC1_EN);
+    return 0;
+}
+
+int delta_driver_service(void)
+{
+    return audio_stream_service(&g_es_sink, es_play_period, 0);
+}
+
+unsigned delta_driver_service_interval_ms(void)
+{
+    return audio_stream_interval_ms(&g_es_sink);
 }
 
 DELTA_DRIVER_REGISTER("es1371", "1.0.0", "alsa", es137x_init, 0);

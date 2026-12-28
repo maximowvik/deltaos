@@ -159,14 +159,14 @@ def run(directory):
 
         dmesg = guest.type_command("dmesg")
         for needle in (b"[prog] pid=1 start /system/bin/deltainit.elf",
-                       b"start /system/bin/shell/meteorit-wm.elf",
+                       b"start /system/bin/meteorit/meteorit-wm.elf",
                        b"start /system/bin/cmd.elf",
                        b"start /system/bin/deltaos_comand_line_interpretator.elf"):
             check(needle in dmesg,
                   f"program start marker missing {needle!r}: {dmesg[-3000:]!r}")
         prog_order = [
             dmesg.find(b"start /system/bin/deltainit.elf"),
-            dmesg.find(b"start /system/bin/shell/meteorit-wm.elf"),
+            dmesg.find(b"start /system/bin/meteorit/meteorit-wm.elf"),
             dmesg.find(b"start /system/bin/cmd.elf"),
             dmesg.find(b"start /system/bin/deltaos_comand_line_interpretator.elf"),
         ]

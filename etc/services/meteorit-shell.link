@@ -2,4 +2,4 @@
 # Для восстановления старого меню «Пуск» meteoritd запускается со встроенным
 # shell-UI; внешний meteorit-shell оставлен ручным (level=manual).
 level=manual
-exec=/system/bin/shell/meteorit-shell.elf
+exec=/system/bin/meteorit/meteorit-shell.elf

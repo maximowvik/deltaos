@@ -1,15 +1,16 @@
 #include "driver_entry.h"
 #include "libdelta.h"
-#include "drivers/audio/startup_sound.h"
+#include "drivers/audio/audio_stream.h"
 
 #define AC97_VENDOR       0x8086u
 #define AC97_DEVICE       0x2415u
 #define AC97_BDL_BYTES    4096u
-#define AC97_PCM_BYTES    192000u
-#define AC97_PCM_SAMPLES  96000u
+#define AC97_PCM_BYTES    (AUDIO_STREAM_PERIOD_FRAMES * 4u)
 
-static uint8_t g_startup_buf[AUDIO_STARTUP_MAX_WAV];
-static audio_startup_wav_t g_startup;
+static uint8_t *g_ac97_dma;
+static uint32_t g_ac97_dma_phys;
+static unsigned g_ac97_po;
+static audio_stream_sink_t g_ac97_sink;
 
 static void mixer_write(unsigned base, unsigned reg, unsigned value)
 {
@@ -90,60 +91,57 @@ static int qemu_ac97_init(unsigned arg)
     }
 
     put_le32(dma, dma_phys + AC97_BDL_BYTES);
-    put_le16(dma + 4, AC97_PCM_SAMPLES);
+    put_le16(dma + 4, (uint16_t)(AUDIO_STREAM_PERIOD_FRAMES * 2u));
     put_le16(dma + 6, 0x8000u);
-
-    {
-        int16_t *pcm = (int16_t *)(void *)(dma + AC97_BDL_BYTES);
-        unsigned frames = AC97_PCM_SAMPLES / 2u;
-        int have_sound = audio_startup_load(&g_startup, g_startup_buf,
-                                            sizeof(g_startup_buf));
-        audio_startup_log("qemu-ac97", have_sound);
-
-        (void)delta_drv_io_write(po + 0x00u, 4, dma_phys);
-        (void)delta_drv_io_write(po + 0x05u, 1, 0);
-        (void)delta_drv_io_write(po + 0x06u, 2, 0x001Cu);
-        played = 0;
-        if (have_sound) {
-            unsigned total = audio_startup_total_frames(&g_startup, 48000u);
-            unsigned start = 0;
-            while (start < total) {
-                unsigned chunk = total - start;
-                unsigned j;
-                if (chunk > frames)
-                    chunk = frames;
-                audio_startup_render(&g_startup, start, chunk, 48000u, pcm);
-                for (j = chunk; j < frames; j++) {
-                    pcm[j * 2u] = 0;
-                    pcm[j * 2u + 1u] = 0;
-                }
-                (void)delta_drv_io_write(po + 0x0Bu, 1, 0x01u);
-                played |= (unsigned)delta_drv_io_read(po + 0x0Bu, 1) & 1u;
-                delta_sleep((chunk * 1000u) / 48000u + 10u);
-                delta_drv_io_write(po + 0x0Bu, 1, 0x00u);
-                start += chunk;
-            }
-        } else {
-            unsigned half_period = 54u;
-            for (i = 0; i < frames; i++) {
-                int16_t sample = (((i / half_period) & 1u) != 0) ? 10000 : -10000;
-                pcm[i * 2u] = sample;
-                pcm[i * 2u + 1u] = sample;
-            }
-            (void)delta_drv_io_write(po + 0x0Bu, 1, 0x01u);
-            played = (unsigned)delta_drv_io_read(po + 0x0Bu, 1) & 1u;
-            delta_sleep(450);
-            delta_drv_io_write(po + 0x0Bu, 1, 0x00u);
-        }
-    }
+    g_ac97_dma = dma;
+    g_ac97_dma_phys = dma_phys;
+    g_ac97_po = po;
+    audio_stream_sink_zero(&g_ac97_sink);
+    (void)i;
+    (void)played;
 
     p = line;
     p = append_str(p, "QEMU-AC97 ready io=0x");
     p = append_hex16(p, nabm);
-    p = append_str(p, played ? " play=ok\n" : " play=fail\n");
+    p = append_str(p, " stream=shm\n");
     *p = '\0';
     delta_serial_print(line);
     return 0;
+}
+
+static int ac97_play_period(void *ctx, const int16_t *frames, uint32_t count)
+{
+    uint8_t *pcm;
+    uint32_t i;
+    (void)ctx;
+    if (!g_ac97_dma || !frames || count == 0u ||
+        count > AUDIO_STREAM_PERIOD_FRAMES)
+        return -1;
+    pcm = g_ac97_dma + AC97_BDL_BYTES;
+    for (i = 0u; i < count * 2u; i++) {
+        pcm[i * 2u] = (uint8_t)((uint16_t)frames[i] & 0xFFu);
+        pcm[i * 2u + 1u] = (uint8_t)((uint16_t)frames[i] >> 8);
+    }
+    put_le32(g_ac97_dma, g_ac97_dma_phys + AC97_BDL_BYTES);
+    put_le16(g_ac97_dma + 4, (uint16_t)(count * 2u));
+    put_le16(g_ac97_dma + 6, 0x8000u);
+    (void)delta_drv_io_write(g_ac97_po + 0x00u, 4, g_ac97_dma_phys);
+    (void)delta_drv_io_write(g_ac97_po + 0x05u, 1, 0);
+    (void)delta_drv_io_write(g_ac97_po + 0x06u, 2, 0x001Cu);
+    (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x01u);
+    delta_sleep((count * 1000u) / AUDIO_STREAM_RATE);
+    (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x00u);
+    return 0;
+}
+
+int delta_driver_service(void)
+{
+    return audio_stream_service(&g_ac97_sink, ac97_play_period, 0);
+}
+
+unsigned delta_driver_service_interval_ms(void)
+{
+    return audio_stream_interval_ms(&g_ac97_sink);
 }
 
 DELTA_DRIVER_REGISTER("qemu-ac97", "1.0.0", "alsa", qemu_ac97_init, 0);
