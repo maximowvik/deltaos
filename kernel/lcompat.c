@@ -3,6 +3,7 @@
 #include "lcompat.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include "usrdrv.h"
 #ifndef LCOMPAT_HOST_TEST
@@ -64,17 +65,6 @@ static lcompat_module_t *g_modules;
 static unsigned g_load_seq;
 static int g_lcompat_ready;
 
-static unsigned lx_strlen(const char *s)
-{
-    unsigned n = 0;
-
-    if (!s)
-        return 0;
-    while (s[n])
-        n++;
-    return n;
-}
-
 static int lx_streq(const char *a, const char *b)
 {
     if (!a || !b)
@@ -117,7 +107,7 @@ static int lx_valid_text(const char *s, unsigned cap)
 
     if (!s || !s[0])
         return 0;
-    n = lx_strlen(s);
+    n = (unsigned)strlen(s);
     return n < cap;
 }
 
@@ -385,7 +375,8 @@ int linuxk_register_device(const linuxk_device_desc_t *desc)
         !lx_valid_text(desc->path, HAL_PATH_MAX) ||
         desc->path[0] != '/')
         return -1;
-    if (desc->driver && lx_strlen(desc->driver) >= HAL_DRIVER_MAX)
+    if (desc->driver &&
+        (unsigned)strlen(desc->driver) >= HAL_DRIVER_MAX)
         return -1;
     hal_type = lx_type_to_hal(desc->type);
     if (hal_type < 0)

@@ -21,6 +21,8 @@ struct block_device {
     int is_ram;            /* BLOCK_KIND_ATAPI backed by boot ISO in RAM */
     int external;          /* served by an external driver via block_rpc */
     int writable;          /* external disk accepts writes */
+    int removable;         /* съёмный носитель / устройство */
+    int ejectable;         /* оптический привод: можно извлечь диск */
     int ext_owner;         /* pid of the external driver process */
     uint32_t ram_base;     /* physical/base address of the RAM image */
     unsigned sub;          /* driver-local index */
@@ -45,6 +47,7 @@ static void assign_names(void);
 static void assign_letters(void);
 static int block_ext_transfer(const struct block_device *dev, int write,
                               uint32_t lba, unsigned count, void *buffer);
+static int block_ext_eject(const struct block_device *dev);
 
 static int block_ext_read(const struct block_device *dev, uint32_t lba,
                           void *buffer)
@@ -362,6 +365,49 @@ static int block_ext_transfer(const struct block_device *dev, int write,
     return write || got == data_total;
 }
 
+static int block_ext_eject(const struct block_device *dev)
+{
+    block_rpc_request_t req;
+    uint8_t msg[BLOCK_RPC_MSG_MAX];
+    uint32_t seq, start;
+    unsigned i;
+
+    if (!dev || !dev->external || !dev->present || dev->ext_owner <= 0)
+        return -1;
+    for (i = 0; i < sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0;
+    seq = g_block_rpc_seq++;
+    if (seq == 0)
+        seq = g_block_rpc_seq++;
+    req.seq = seq;
+    req.op = BLOCK_RPC_OP_EJECT;
+    req.pid = (uint32_t)proc_current_pid();
+    req.slot = (uint32_t)dev->sub;
+    if (ipc_mail_send(dev->ext_owner, BLOCK_RPC_REQ_TYPE, &req,
+                      sizeof(req)) != 0)
+        return -1;
+    start = timer_get_ticks();
+    for (;;) {
+        for (i = 0; i < BLOCK_RPC_MAX_MSGS; i++) {
+            ipc_msg_t imsg;
+            const block_rpc_chunk_t *h;
+            if (ipc_mail_recv(proc_current_pid(), BLOCK_RPC_RESP_TYPE,
+                              &imsg) != 1)
+                break;
+            if (imsg.len < BLOCK_RPC_CHUNK_HDR_SIZE)
+                continue;
+            h = (const block_rpc_chunk_t *)imsg.data;
+            if (h->seq != seq)
+                continue;
+            return h->status == 0 ? 0 : -1;
+        }
+        if ((uint32_t)(timer_get_ticks() - start) >=
+            BLOCK_RPC_TIMEOUT_TICKS)
+            return -1;
+        sched_yield();
+    }
+}
+
 int block_register_external(int owner_pid, int kind, uint32_t sectors,
                             const char *model, int writable)
 {
@@ -399,6 +445,8 @@ int block_register_external(int owner_pid, int kind, uint32_t sectors,
     dev->ahci_atapi = 0;
     dev->is_ram = 0;
     dev->external = 1;
+    dev->removable = 1;
+    dev->ejectable = kind == BLOCK_KIND_ATAPI ? 1 : 0;
     dev->writable = kind == BLOCK_KIND_ATAPI ? 0 : (writable ? 1 : 0);
     dev->ext_owner = owner_pid;
     dev->ram_base = 0;
@@ -425,6 +473,8 @@ int block_unregister_external(int slot)
     block_copy_text(dev->model, sizeof(dev->model), "");
     dev->present = 0;
     dev->external = 0;
+    dev->removable = 0;
+    dev->ejectable = 0;
     dev->writable = 0;
     dev->ext_owner = 0;
     dev->sectors = 0;
@@ -433,6 +483,44 @@ int block_unregister_external(int slot)
     assign_names();
     assign_letters();
     return 0;
+}
+
+int block_set_external_media(int slot, uint32_t sectors)
+{
+    struct block_device *dev;
+
+    ensure_init();
+    if (slot < BLOCK_EXT_BASE || slot >= BLOCK_DRIVE_COUNT)
+        return -1;
+    dev = &devices[slot];
+    if (!dev->external)
+        return -1;
+    if (sectors == 0) {
+        dev->present = 0;
+        dev->sectors = 0;
+    } else {
+        dev->present = 1;
+        dev->sectors = sectors;
+    }
+    assign_names();
+    assign_letters();
+    return 0;
+}
+
+int block_removable(unsigned drive)
+{
+    ensure_init();
+    if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present)
+        return 0;
+    return devices[drive].removable ? 1 : 0;
+}
+
+int block_ejectable(unsigned drive)
+{
+    ensure_init();
+    if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present)
+        return 0;
+    return devices[drive].ejectable ? 1 : 0;
 }
 
 int block_register_virtual(int kind, unsigned sub_index, uint32_t sectors,
@@ -445,6 +533,8 @@ int block_register_virtual(int kind, unsigned sub_index, uint32_t sectors,
         if (dev->present) continue;
         dev->present = 1;
         dev->kind = kind;
+        dev->removable = 0;
+        dev->ejectable = 0;
         dev->sub = sub_index;
         dev->sectors = sectors;
         copy_text(dev->model, sizeof(dev->model), model);
@@ -476,6 +566,8 @@ int block_register_ramdisk(uint64_t base, uint64_t size)
     dev->kind = BLOCK_KIND_ATAPI;
     dev->ahci_atapi = 0;
     dev->is_ram = 1;
+    dev->removable = 0;
+    dev->ejectable = 0;
     dev->ram_base = (uint32_t)base;
     dev->sub = 0;
     dev->sectors = (uint32_t)sectors;
@@ -501,11 +593,15 @@ void block_init(unsigned kind_in, unsigned number_in)
     for (drive = 0; drive < BLOCK_DRIVE_COUNT; ++drive) {
         devices[drive].is_ram = 0;
         devices[drive].ram_base = 0;
+        devices[drive].removable = 0;
+        devices[drive].ejectable = 0;
     }
 
     for (drive = 0; drive < BLOCK_IDE_COUNT; ++drive) {
         struct block_device *dev = &devices[drive];
         dev->kind = BLOCK_KIND_IDE;
+        dev->removable = 0;
+        dev->ejectable = 0;
         dev->sub = drive;
         if (ata_present(drive)) {
             dev->present = 1;
@@ -517,6 +613,8 @@ void block_init(unsigned kind_in, unsigned number_in)
             if (blocks) {
                 dev->present = 1;
                 dev->kind = BLOCK_KIND_ATAPI;
+                dev->removable = 1;
+                dev->ejectable = 1;
                 /* 512-byte units, like every other device. */
                 dev->sectors = blocks * 4u;
                 ata_model(drive, dev->model, sizeof(dev->model));
@@ -531,6 +629,8 @@ void block_init(unsigned kind_in, unsigned number_in)
                   port < BLOCK_AHCI_COUNT; ++port) {
         struct block_device *dev = &devices[BLOCK_AHCI_BASE + port];
         dev->kind = BLOCK_KIND_SATA;
+        dev->removable = 0;
+        dev->ejectable = 0;
         dev->sub = port;
         if (ahci_present(port)) {
             dev->present = 1;
@@ -544,6 +644,8 @@ void block_init(unsigned kind_in, unsigned number_in)
                 dev->present = 1;
                 dev->kind = BLOCK_KIND_ATAPI;
                 dev->ahci_atapi = 1;
+                dev->removable = 1;
+                dev->ejectable = 1;
                 dev->sectors = blocks * 4u; /* present in 512-byte units */
                 ahci_model(port, dev->model, sizeof(dev->model));
                 dev->name[0] = 's';
@@ -563,6 +665,8 @@ void block_init(unsigned kind_in, unsigned number_in)
     for (drive = 0; drive < BLOCK_FLOPPY_COUNT; ++drive) {
         struct block_device *dev = &devices[BLOCK_FLOPPY_BASE + drive];
         dev->kind = BLOCK_KIND_FLOPPY;
+        dev->removable = 1;
+        dev->ejectable = 0;
         dev->sub = drive;
         if (floppy_present(drive)) {
             dev->present = 1;
@@ -885,4 +989,124 @@ int block_read2048(unsigned drive, uint32_t lba, void *buffer)
         devices[drive].read_bytes += 2048u;
     }
     return ok;
+}
+
+static int block_atapi_update(unsigned drive, uint32_t blocks,
+                              const char *model, int ahci_atapi)
+{
+    struct block_device *dev = &devices[drive];
+    int changed = 0;
+    uint32_t sectors = blocks ? blocks * 4u : 0u;
+
+    if (blocks) {
+        if (!dev->present || dev->kind != BLOCK_KIND_ATAPI ||
+            dev->sectors != sectors)
+            changed = 1;
+        dev->present = 1;
+        dev->kind = BLOCK_KIND_ATAPI;
+        dev->ahci_atapi = ahci_atapi;
+        dev->is_ram = 0;
+        dev->external = 0;
+        dev->removable = 1;
+        dev->ejectable = 1;
+        dev->sectors = sectors;
+        if (model)
+            block_copy_text(dev->model, sizeof(dev->model), model);
+    } else if (dev->present) {
+        dev->present = 0;
+        dev->sectors = 0;
+        dev->name[0] = '\0';
+        changed = 1;
+    }
+    return changed;
+}
+
+uint32_t block_rescan_media(void)
+{
+    uint32_t mask = 0u;
+    unsigned drive, port;
+    char model[48];
+
+    ensure_init();
+    for (drive = 0; drive < BLOCK_IDE_COUNT; ++drive) {
+        struct block_device *dev = &devices[drive];
+        uint32_t blocks;
+        if (dev->external)
+            continue; /* устройством управляет внешний драйвер */
+        if (!ata_is_atapi(drive)) {
+            if (dev->present && dev->kind == BLOCK_KIND_ATAPI &&
+                !dev->is_ram) {
+                dev->present = 0;
+                dev->sectors = 0;
+                dev->name[0] = '\0';
+                mask |= 1u << drive;
+            }
+            continue;
+        }
+        blocks = ata_atapi_refresh(drive);
+        ata_model(drive, model, sizeof(model));
+        if (block_atapi_update(drive, blocks, model, 0))
+            mask |= 1u << drive;
+    }
+    for (port = 0; port < ahci_count() && port < BLOCK_AHCI_COUNT; ++port) {
+        unsigned slot = BLOCK_AHCI_BASE + port;
+        struct block_device *dev = &devices[slot];
+        uint32_t blocks;
+        if (dev->external)
+            continue;
+        if (!ahci_is_atapi(port)) {
+            if (dev->present && dev->kind == BLOCK_KIND_ATAPI) {
+                dev->present = 0;
+                dev->sectors = 0;
+                dev->name[0] = '\0';
+                mask |= 1u << slot;
+            }
+            continue;
+        }
+        blocks = ahci_atapi_refresh(port);
+        ahci_model(port, model, sizeof(model));
+        if (block_atapi_update(slot, blocks, model, 1))
+            mask |= 1u << slot;
+    }
+    if (mask) {
+        assign_names();
+        assign_letters();
+    }
+    return mask;
+}
+
+int block_eject(unsigned drive)
+{
+    struct block_device *dev;
+    int ok = 0;
+
+    ensure_init();
+    if (drive >= BLOCK_DRIVE_COUNT || !devices[drive].present)
+        return -1;
+    dev = &devices[drive];
+    if (dev->ejectable) {
+        if (dev->is_ram)
+            return -1;
+        if (dev->external) {
+            ok = block_ext_eject(dev) == 0;
+        } else if (dev->kind == BLOCK_KIND_ATAPI) {
+            ok = dev->ahci_atapi ? ahci_atapi_eject(dev->sub)
+                                 : ata_atapi_eject(dev->sub);
+        }
+    } else if (dev->removable) {
+        if (dev->external)
+            ok = block_ext_eject(dev) == 0;
+        else if (dev->kind == BLOCK_KIND_FLOPPY)
+            ok = 1;
+    } else {
+        return -1;
+    }
+    if (!ok)
+        return -1;
+    dev->present = 0;
+    dev->sectors = 0;
+    dev->name[0] = '\0';
+    assign_names();
+    assign_letters();
+    return 0;
 }

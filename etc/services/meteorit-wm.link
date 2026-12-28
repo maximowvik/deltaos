@@ -1,4 +1,4 @@
 # meteorit-wm — дочерний процесс meteoritd: политика окон и запуск приложений
 # по MD_IPC (фокус, стек, move/resize, состояние окон).
 level=manual
-exec=/system/bin/meteorit-wm.elf
+exec=/system/bin/shell/meteorit-wm.elf

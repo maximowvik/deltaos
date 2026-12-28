@@ -1,4 +1,6 @@
 #include "shell.h"
+
+#include <string.h>
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/block.h"
 #include "drivers/filesystem/part.h"
@@ -140,12 +142,6 @@ static void shell_prompt(void) {
     cmd_drawn = 0;
 }
 
-static unsigned shell_strlen(const char *s) {
-    unsigned n = 0;
-    while (s && s[n]) ++n;
-    return n;
-}
-
 static void shell_strncpy(char *dst, const char *src, unsigned cap) {
     unsigned i = 0;
     if (!dst || cap == 0) return;
@@ -193,7 +189,7 @@ static void shell_history_add(const char *line) {
 static void shell_history_load(int index) {
     const char *src = (index < 0) ? cmd_draft : cmd_history[index];
     shell_strncpy(cmd_line, src, SHELL_CMD_MAX);
-    cmd_len = (int)shell_strlen(cmd_line);
+    cmd_len = (int)strlen(cmd_line);
     cmd_pos = cmd_len;
     shell_line_draw();
 }

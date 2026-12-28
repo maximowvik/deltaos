@@ -17,8 +17,12 @@
 #define FM_MAX_ENTRIES 256
 #define FM_MAX_ITEMS 256
 #define FM_MAX_VOLUMES 16
-#define FM_MAX_VISIBLE 16
+#define FM_MAX_VISIBLE 128
 #define FM_COLS 4
+#define FM_ICON_SIZE 48
+#define FM_CELL_MIN_W 100
+#define FM_PANEL_W 170
+#define FM_DLG_INFO_MAX 512
 #define FM_PATH_MAX 256
 #define FM_HIST_MAX 16
 #define FM_MENU_H 24
@@ -29,6 +33,7 @@
 /* Идентификаторы виджетов. */
 #define FM_ID_MENUBAR 10
 #define FM_ID_POPUP 11
+#define FM_ID_CTX 12
 #define FM_ID_BACK 20
 #define FM_ID_FORWARD 21
 #define FM_ID_UP 22
@@ -37,6 +42,7 @@
 #define FM_ID_PASTE 25
 #define FM_ID_UNDO 26
 #define FM_ID_DELETE 27
+#define FM_ID_EJECT 28
 #define FM_ID_ADDR 30
 #define FM_ID_BANNER 32
 #define FM_ID_SCROLL 40
@@ -45,11 +51,10 @@
 #define FM_ID_SEP1 60
 #define FM_ID_SEP2 61
 #define FM_ID_SEP3 62
-#define FM_ID_DLG_WIN 70
-#define FM_ID_DLG_ICON 71
-#define FM_ID_DLG_TEXT 72
-#define FM_ID_DLG_INFO 73
-#define FM_ID_DLG_OK 74
+#define FM_DLG_ID_ICON 1
+#define FM_DLG_ID_TEXT 2
+#define FM_DLG_ID_INFO 10
+#define FM_DLG_ID_OK 20
 
 /* Действия меню (mw_item_t.level). */
 #define MA_NONE 0
@@ -68,6 +73,11 @@
 #define MA_DELETE 13
 #define MA_UNDO 14
 #define MA_FAVORITE 15
+#define MA_COPY_PATH 16
+#define MA_PROPERTIES 17
+#define MA_NEW_FOLDER 18
+#define MA_TERMINAL 19
+#define MA_EJECT 20
 
 typedef struct fm_menu_def {
     const char *label;
@@ -88,6 +98,9 @@ typedef struct fm_vol {
     char addr[64];
     char icon[128];
     int kind;
+    unsigned drive;
+    int removable;
+    int ejectable;
     uint64_t size_bytes, free_bytes, used_bytes;
 } fm_vol_t;
 
@@ -103,6 +116,26 @@ typedef struct fm_item {
     int vol_idx;
     int special;
 } fm_item_t;
+
+/* Отдельное системное окно свойств/сообщения. Это полноценное окно
+ * композитора (в панели задач, перемещаемое, сворачиваемое), но
+ * немодальное только по флагу вызывающего. */
+typedef struct fm_dlg_view {
+    int open;
+    MeteoritWindow *win;
+    DGLContext *dgl;
+    DGLFont *font;
+    mg_canvas_t cv;
+    mw_context_t wctx;
+    int w, h;
+    int frame;
+    int redraw;
+    int kind;
+    char title[MW_TEXT_MAX];
+    char text[MW_TEXT_MAX];
+    char info[FM_DLG_INFO_MAX];
+    char icon[256];
+} fm_dlg_view_t;
 
 static const fm_menu_def_t g_file_def[] = {
     { "Open", 0, MA_OPEN },
@@ -140,6 +173,11 @@ static mw_item_t g_menu_items[6][8];
 static int g_menu_counts[6];
 static mw_item_t g_addr_items[FM_MAX_VOLUMES + 1];
 static mw_item_t g_status_items[3];
+static mw_item_t g_ctx_items[10];
+static int g_ctx_count;
+static int g_ctx_open;
+static int g_ctx_target = -1;
+static char g_clip_path[FM_PATH_MAX];
 
 static MeteoritDisplay *g_dpy;
 static MeteoritWindow *g_win;
@@ -158,6 +196,8 @@ static int g_cursor_shape = MW_CURSOR_ARROW;
 
 static fm_vol_t g_vols[FM_MAX_VOLUMES];
 static int g_vol_count;
+static uint32_t g_vol_hash;
+static uint32_t g_next_vol_scan_ms;
 static int g_computer = 1;
 static char g_locator[FM_PATH_MAX];
 static char g_display[FM_PATH_MAX];
@@ -171,6 +211,7 @@ static int g_selected = -1;
 static int g_scroll;
 static int g_grid_rows;
 static int g_grid_cols = FM_COLS;
+static int g_grid_x, g_grid_y, g_grid_w, g_grid_h;
 static int g_last_click = -1;
 static unsigned g_last_click_ms;
 static char g_back[FM_HIST_MAX][FM_PATH_MAX];
@@ -178,11 +219,16 @@ static int g_back_count;
 static char g_fwd[FM_HIST_MAX][FM_PATH_MAX];
 static int g_fwd_count;
 static int g_menu_open; /* 0..6 */
-static int g_msg_open;
-static int g_msg_kind;
-static char g_msg_title[96];
-static char g_msg_text[MW_TEXT_MAX];
-static char g_msg_info[MW_TEXT_MAX];
+static fm_dlg_view_t g_dlg;
+static int g_disp_w = METEORIT_FALLBACK_WIDTH;
+static int g_disp_h = METEORIT_FALLBACK_HEIGHT;
+
+static void fm_refresh(void);
+static void fm_show_message(int kind, const char *title,
+                            const char *text, const char *info);
+static void fm_fill_computer_items(void);
+static void fm_update_display(void);
+static int fm_navigate_raw(const char *loc);
 
 /* --- строки и числа ------------------------------------------------------ */
 
@@ -230,6 +276,19 @@ static int fm_eq(const char *a, const char *b)
 {
     if (!a || !b) return 0;
     while (*a && *b && *a == *b) { a++; b++; }
+    return *a == '\0' && *b == '\0';
+}
+
+static int fm_eq_ci(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
+        if (ca != cb) return 0;
+        a++;
+        b++;
+    }
     return *a == '\0' && *b == '\0';
 }
 
@@ -299,26 +358,6 @@ static void fm_format_size(uint64_t bytes, char *out, unsigned cap)
 
 /* --- тома, «Мой компьютер» и пути --------------------------------------- */
 
-static int g_letter_reserved[26];
-static int g_letter_used[26];
-
-static char fm_pick_letter(char pref, int first)
-{
-    int c;
-    if (first && pref >= 'A' && pref <= 'Z' &&
-        !g_letter_used[pref - 'A']) {
-        g_letter_used[pref - 'A'] = 1;
-        return pref;
-    }
-    for (c = 'C'; c <= 'Z'; c++) {
-        if (!g_letter_used[c - 'A'] && !g_letter_reserved[c - 'A']) {
-            g_letter_used[c - 'A'] = 1;
-            return (char)c;
-        }
-    }
-    return 0;
-}
-
 static int fm_probe_locator(const char *loc)
 {
     static struct sys_dirent tmp[1];
@@ -340,9 +379,8 @@ static void fm_add_volume(const struct sys_disk_info *di,
     fm_vol_t *v;
     char loc[64];
     char name[24];
-    char base[64];
-    char letter;
     unsigned pos = 0u;
+    (void)first;
     if (!di || g_vol_count >= FM_MAX_VOLUMES) return;
     if (!partname || !partname[0]) {
         block_name(di->drive, name, sizeof(name));
@@ -359,56 +397,33 @@ static void fm_add_volume(const struct sys_disk_info *di,
     fm_copy(v->label, sizeof(v->label), di->label);
     fm_copy(v->model, sizeof(v->model), di->model);
     v->kind = (int)di->kind;
+    v->drive = di->drive;
+    v->removable = di->removable ? 1 : 0;
+    v->ejectable = di->ejectable ? 1 : 0;
     v->size_bytes = di->size_bytes;
     v->free_bytes = di->free_bytes;
     v->used_bytes = di->used_bytes;
-    letter = fm_pick_letter(block_letter(di->drive), first);
-    v->letter = letter;
-    if (di->kind == BLOCK_KIND_FLOPPY) {
-        fm_copy(base, sizeof(base), "3½ Floppy");
-        fm_copy(v->icon, sizeof(v->icon), "/system/resources/icons/FloppyDisk.png");
-    } else if (di->kind == BLOCK_KIND_ATAPI) {
-        fm_copy(base, sizeof(base), di->label[0] ? di->label : "CD-ROM");
-        fm_copy(v->icon, sizeof(v->icon), "/system/resources/icons/CD-ROM.png");
-    } else {
-        if (di->label[0]) fm_copy(base, sizeof(base), di->label);
-        else base[0] = '\0';
-        fm_copy(v->icon, sizeof(v->icon), "/system/resources/icons/DiskManagement.png");
+    /* Вместо букв C/D/E показываем реальное имя блочного устройства
+     * (sda, sdb, sr0, fd0 и т.п.), как его знают DeltaFS/HAL. */
+    fm_copy(v->grid_label, sizeof(v->grid_label), partname);
+    fm_copy(v->pane_title, sizeof(v->pane_title), partname);
+    if (di->label[0] && !fm_eq(di->label, partname)) {
+        pos = fm_slen(v->pane_title);
+        fm_append(v->pane_title, sizeof(v->pane_title), &pos, " - ");
+        fm_append(v->pane_title, sizeof(v->pane_title), &pos, di->label);
     }
-    {
-        char suf[8];
-        suf[0] = '\0';
-        if (letter) {
-            suf[0] = ' ';
-            suf[1] = '(';
-            suf[2] = letter;
-            suf[3] = ':';
-            suf[4] = ')';
-            suf[5] = '\0';
-        }
-        pos = 0u;
-        if (base[0]) {
-            fm_copy(v->grid_label, sizeof(v->grid_label), base);
-            fm_append(v->grid_label, sizeof(v->grid_label), &pos, suf);
-        } else {
-            fm_copy(v->grid_label, sizeof(v->grid_label), suf[0] ? suf + 1 : partname);
-        }
-        pos = 0u;
-        if (base[0]) {
-            fm_copy(v->pane_title, sizeof(v->pane_title), base);
-            fm_append(v->pane_title, sizeof(v->pane_title), &pos, suf);
-        } else {
-            fm_copy(v->pane_title, sizeof(v->pane_title), "Local Disk");
-            fm_append(v->pane_title, sizeof(v->pane_title), &pos, suf);
-        }
-        if (letter) {
-            v->addr[0] = letter;
-            v->addr[1] = ':';
-            v->addr[2] = '\\';
-            v->addr[3] = '\0';
-        } else {
-            fm_copy(v->addr, sizeof(v->addr), partname);
-        }
+    pos = 0u;
+    fm_append(v->addr, sizeof(v->addr), &pos, partname);
+    fm_append(v->addr, sizeof(v->addr), &pos, ":/");
+    if (di->kind == BLOCK_KIND_FLOPPY) {
+        fm_copy(v->icon, sizeof(v->icon),
+                "/system/resources/icons/FloppyDisk.png");
+    } else if (di->kind == BLOCK_KIND_ATAPI) {
+        fm_copy(v->icon, sizeof(v->icon),
+                "/system/resources/icons/CD-ROM.png");
+    } else {
+        fm_copy(v->icon, sizeof(v->icon),
+                "/system/resources/icons/HDDDisak.png");
     }
     g_vol_count++;
 }
@@ -418,21 +433,12 @@ static void fm_scan_volumes(void)
     struct sys_disk_info disks[16];
     int n = 0, i;
     int p;
-    for (i = 0; i < 26; i++) {
-        g_letter_reserved[i] = 0;
-        g_letter_used[i] = 0;
-    }
     g_vol_count = 0;
     for (i = 0; i < 16; i++) {
         struct sys_disk_info di;
         if (!delta_disk_stats((unsigned)i, &di)) break;
         if (!di.present) continue;
         disks[n++] = di;
-    }
-    for (i = 0; i < n; i++) {
-        char L = block_letter(disks[i].drive);
-        if (L >= 'A' && L <= 'Z')
-            g_letter_reserved[L - 'A'] = 1;
     }
     for (i = 0; i < n; i++) {
         struct sys_disk_info *di = &disks[i];
@@ -463,6 +469,108 @@ static void fm_scan_volumes(void)
         }
         (void)added;
     }
+}
+
+static uint32_t fm_vols_hash(void)
+{
+    uint32_t h = 2166136261u;
+    int i;
+    const char *p;
+
+    h ^= (uint32_t)g_vol_count;
+    h *= 16777619u;
+    for (i = 0; i < g_vol_count; i++) {
+        p = g_vols[i].locator;
+        while (p && *p) { h ^= (unsigned char)*p++; h *= 16777619u; }
+        p = g_vols[i].grid_label;
+        while (p && *p) { h ^= (unsigned char)*p++; h *= 16777619u; }
+        h ^= (uint32_t)g_vols[i].kind;
+        h *= 16777619u;
+        h ^= (uint32_t)g_vols[i].drive;
+        h *= 16777619u;
+        h ^= (uint32_t)(g_vols[i].size_bytes ^ (g_vols[i].size_bytes >> 32));
+        h *= 16777619u;
+        h ^= (uint32_t)g_vols[i].removable;
+        h *= 16777619u;
+        h ^= (uint32_t)g_vols[i].ejectable;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int fm_eject_label(void)
+{
+    int idx = g_selected;
+    if (g_ctx_open && g_ctx_target >= 0) idx = g_ctx_target;
+    if (idx >= 0 && idx < g_count && g_items[idx].kind == 2 &&
+        g_items[idx].vol_idx >= 0 && g_items[idx].vol_idx < g_vol_count)
+        return g_vols[g_items[idx].vol_idx].ejectable ? 1 : 0;
+    if (!g_computer && g_vol_cur >= 0 && g_vol_cur < g_vol_count)
+        return g_vols[g_vol_cur].ejectable ? 1 : 0;
+    return 0;
+}
+
+static int fm_eject_target_drive(void)
+{
+    int idx = g_selected;
+    if (g_ctx_open && g_ctx_target >= 0) idx = g_ctx_target;
+    if (idx >= 0 && idx < g_count && g_items[idx].kind == 2 &&
+        g_items[idx].vol_idx >= 0 && g_items[idx].vol_idx < g_vol_count) {
+        fm_vol_t *v = &g_vols[g_items[idx].vol_idx];
+        if (v->removable || v->ejectable) return (int)v->drive;
+    }
+    if (!g_computer && g_vol_cur >= 0 && g_vol_cur < g_vol_count) {
+        fm_vol_t *v = &g_vols[g_vol_cur];
+        if (v->removable || v->ejectable) return (int)v->drive;
+    }
+    return -1;
+}
+
+static void fm_eject_selected(void)
+{
+    int drive = fm_eject_target_drive();
+    if (drive < 0) return;
+    if (delta_block_eject((unsigned)drive) != 0) {
+        fm_show_message(1, "Remove Device", "Cannot remove device",
+                        "The device is busy or is not removable.");
+        return;
+    }
+    fm_refresh();
+}
+
+static void fm_update_eject_button(void)
+{
+    mw_widget_t *w = mw_find(&g_ctx, FM_ID_EJECT);
+    if (!w) return;
+    mw_set_text(w, fm_eject_label() ? "Eject" : "Unmount");
+    if (fm_eject_target_drive() >= 0)
+        w->flags &= ~MW_F_DISABLED;
+    else
+        w->flags |= MW_F_DISABLED;
+}
+
+static void fm_sync_volumes(int force)
+{
+    char cur[FM_PATH_MAX];
+    int was_computer = g_computer;
+    uint32_t h;
+
+    fm_copy(cur, sizeof(cur), g_computer ? "" : g_locator);
+    fm_scan_volumes();
+    h = fm_vols_hash();
+    if (!force && h == g_vol_hash)
+        return;
+    g_vol_hash = h;
+    if (was_computer) {
+        g_computer = 1;
+        g_locator[0] = '\0';
+        fm_fill_computer_items();
+        fm_update_display();
+    } else if (!fm_navigate_raw(cur)) {
+        (void)fm_navigate_raw("");
+    }
+    g_need_rebuild = 1;
+    g_need_redraw = 1;
 }
 
 static int fm_find_volume_for_locator(const char *loc)
@@ -599,6 +707,13 @@ static const char *fm_entry_type(const char *name, int is_dir)
     return "File";
 }
 
+static int fm_is_image_file(const char *name)
+{
+    return fm_ends_with_ci(name, ".png") || fm_ends_with_ci(name, ".jpg") ||
+           fm_ends_with_ci(name, ".jpeg") || fm_ends_with_ci(name, ".ico") ||
+           fm_ends_with_ci(name, ".svg");
+}
+
 static void fm_join_locator(const char *base, const char *name,
                             char *out, unsigned cap)
 {
@@ -696,14 +811,25 @@ static void fm_fill_dir_items(const char *loc, struct sys_dirent *ents, int n)
         it = &g_items[g_count++];
         fm_copy(it->name, sizeof(it->name), ents[i].name);
         fm_copy(it->display, sizeof(it->display), ents[i].name);
-        fm_join_locator(loc, ents[i].name, it->locator, sizeof(it->locator));
         it->is_dir = ents[i].is_dir ? 1 : 0;
+        if (it->is_dir) {
+            fm_join_locator(loc, ents[i].name, it->locator,
+                            sizeof(it->locator));
+        } else {
+            unsigned ppos = 0u;
+            it->locator[0] = '\0';
+            fm_append(it->locator, sizeof(it->locator), &ppos, loc);
+            fm_append(it->locator, sizeof(it->locator), &ppos, ents[i].name);
+        }
         it->size = ents[i].size;
         it->kind = it->is_dir ? 0 : 1;
         it->vol_idx = -1;
         it->special = -1;
-        fm_copy(it->icon, sizeof(it->icon),
-                fm_entry_icon(ents[i].name, it->is_dir));
+        if (!it->is_dir && fm_is_image_file(ents[i].name))
+            fm_copy(it->icon, sizeof(it->icon), it->locator);
+        else
+            fm_copy(it->icon, sizeof(it->icon),
+                    fm_entry_icon(ents[i].name, it->is_dir));
         fm_copy(it->type_desc, sizeof(it->type_desc),
                 fm_entry_type(ents[i].name, it->is_dir));
     }
@@ -777,11 +903,15 @@ static int fm_navigate(const char *loc, int push)
 static void fm_refresh(void)
 {
     char cur[FM_PATH_MAX];
+    (void)delta_block_rescan();
     fm_copy(cur, sizeof(cur), g_computer ? "" : g_locator);
     fm_scan_volumes();
+    g_vol_hash = fm_vols_hash();
     if (g_computer || !fm_navigate_raw(cur)) {
         (void)fm_navigate_raw("");
     }
+    g_need_rebuild = 1;
+    g_need_redraw = 1;
 }
 
 static void fm_go_up(void)
@@ -860,65 +990,274 @@ static void fm_reap_children(void)
     }
 }
 
-/* --- сообщения и ошибки -------------------------------------------------- */
+/* --- отдельные системные окна сообщений и свойств ----------------------- */
 
-static void fm_apply_message_state(void)
+static void fm_dlg_build_ui(void)
 {
-    mw_widget_t *win, *icon, *text, *info, *ok;
-    int i;
-    if (!g_ctx.count) return;
-    win = mw_find(&g_ctx, FM_ID_DLG_WIN);
-    icon = mw_find(&g_ctx, FM_ID_DLG_ICON);
-    text = mw_find(&g_ctx, FM_ID_DLG_TEXT);
-    info = mw_find(&g_ctx, FM_ID_DLG_INFO);
-    ok = mw_find(&g_ctx, FM_ID_DLG_OK);
-    if (!win || !icon || !text || !info || !ok) return;
-    if (g_msg_open) {
-        mw_set_text(win, g_msg_title[0] ? g_msg_title : "Error");
-        mw_set_text(text, g_msg_text);
-        mw_set_text(info, g_msg_info);
-        mw_set_image(icon, g_msg_kind == 1 ? "/system/resources/icons/w98_msg_error.ico" :
-                            g_msg_kind == 2 ? "/system/resources/icons/w98_msg_warning.ico" :
-                            "/system/resources/icons/Information.png");
-        mw_set_visible(win, 1);
-        mw_set_visible(icon, 1);
-        mw_set_visible(text, 1);
-        mw_set_visible(info, 1);
-        mw_set_visible(ok, 1);
-        for (i = 0; i < g_ctx.count; i++) {
-            mw_widget_t *w = &g_ctx.widgets[i];
-            if (w->id != FM_ID_DLG_WIN && w->id != FM_ID_DLG_ICON &&
-                w->id != FM_ID_DLG_TEXT && w->id != FM_ID_DLG_INFO &&
-                w->id != FM_ID_DLG_OK)
-                mw_set_enabled(w, 0);
-        }
-        mw_set_focus(&g_ctx, FM_ID_DLG_OK);
-    } else {
-        mw_set_visible(win, 0);
-        mw_set_visible(icon, 0);
-        mw_set_visible(text, 0);
-        mw_set_visible(info, 0);
-        mw_set_visible(ok, 0);
+    mw_widget_t *wv;
+    int i, line = 0;
+    char lines[4][MW_TEXT_MAX];
+    unsigned pos = 0u;
+    int w = g_dlg.w > 0 ? g_dlg.w : 460;
+    int h = g_dlg.h > 0 ? g_dlg.h : 220;
+
+    mw_ctx_free_images(&g_dlg.wctx);
+    mw_ctx_init(&g_dlg.wctx, &g_theme);
+    mw_ctx_set_metrics(&g_dlg.wctx, 8, 16);
+
+    wv = mw_add(&g_dlg.wctx, MW_IMAGE, FM_DLG_ID_ICON, 20, 38, 32, 32);
+    if (wv) {
+        wv->style = MW_IMAGE_FIT;
+        mw_set_image(wv, g_dlg.icon[0] ? g_dlg.icon :
+                         "/system/resources/icons/Information.png");
     }
+    wv = mw_add(&g_dlg.wctx, MW_STATIC, FM_DLG_ID_TEXT, 64, 28, w - 84, 26);
+    if (wv) mw_set_text(wv, g_dlg.text);
+
+    for (i = 0; i < 4; i++) lines[i][0] = '\0';
+    for (i = 0; g_dlg.info[i] && line < 4; i++) {
+        unsigned n = 0u;
+        while (g_dlg.info[i] && g_dlg.info[i] != '\n' &&
+               line < 4 && n + 1u < MW_TEXT_MAX) {
+            lines[line][n++] = g_dlg.info[i++];
+        }
+        lines[line][n] = '\0';
+        line++;
+        if (g_dlg.info[i] == '\n') i++;
+        if (!g_dlg.info[i]) break;
+    }
+    for (i = 0; i < line; i++) {
+        wv = mw_add(&g_dlg.wctx, MW_STATIC, FM_DLG_ID_INFO + i,
+                    64, 56 + i * 22, w - 84, 20);
+        if (wv) mw_set_text(wv, lines[i]);
+    }
+    wv = mw_add(&g_dlg.wctx, MW_BUTTON, FM_DLG_ID_OK,
+                w - 100, h - 42, 82, 28);
+    if (wv) mw_set_text(wv, "OK");
+    mw_set_focus(&g_dlg.wctx, FM_DLG_ID_OK);
+    (void)pos;
+}
+
+static void fm_dlg_close(void)
+{
+    if (!g_dlg.open && !g_dlg.win) return;
+    mw_ctx_free_images(&g_dlg.wctx);
+    if (g_dlg.font) dglFontFree(g_dlg.font);
+    g_dlg.font = 0;
+    if (g_dlg.dgl) {
+        dglMakeCurrent(g_dlg.dgl);
+        dglDestroyContext(g_dlg.dgl);
+    }
+    g_dlg.dgl = 0;
+    if (g_dlg.win) meteorit_window_destroy(g_dlg.win);
+    g_dlg.win = 0;
+    memset(&g_dlg, 0, sizeof(g_dlg));
+    g_need_redraw = 1;
+}
+
+static int fm_dlg_sync_surface(void)
+{
+    MeteoritSurface *s;
+    dgl_surface_t ds;
+    int resized;
+    if (!g_dlg.open || !g_dlg.win || !g_dlg.dgl) return -1;
+    s = meteorit_window_surface(g_dlg.win);
+    if (!s || !s->pixels || s->width <= 0 || s->height <= 0) return -1;
+    if (g_dlg.cv.pixels == s->pixels && g_dlg.cv.width == s->width &&
+        g_dlg.cv.height == s->height && g_dlg.cv.pitch == s->pitch &&
+        g_dlg.cv.format == s->format)
+        return 0;
+    resized = (g_dlg.w != s->width || g_dlg.h != s->height);
+    memset(&ds, 0, sizeof(ds));
+    ds.pixels = s->pixels;
+    ds.width = s->width;
+    ds.height = s->height;
+    ds.pitch = s->pitch;
+    ds.format = s->format;
+    (void)dglAttachSurface(g_dlg.dgl, &ds, 0);
+    dglMakeCurrent(g_dlg.dgl);
+    mg_canvas_set_context(&g_dlg.cv, g_dlg.dgl, g_dlg.font, s->pixels,
+                          s->width, s->height, s->pitch, s->format);
+    g_dlg.w = s->width;
+    g_dlg.h = s->height;
+    mg_prepare_2d(g_dlg.dgl, s->width, s->height);
+    if (resized) fm_dlg_build_ui();
+    return 0;
+}
+
+static void fm_dlg_draw(void)
+{
+    if (!g_dlg.open || !g_dlg.dgl) return;
+    if (fm_dlg_sync_surface() != 0) return;
+    dglMakeCurrent(g_dlg.dgl);
+    mg_fill_rect(&g_dlg.cv, 0, 0, g_dlg.w, g_dlg.h, g_theme.window_bg);
+    mw_ctx_draw(&g_dlg.wctx, &g_dlg.cv);
+    (void)meteorit_window_present(g_dlg.win, (unsigned)g_dlg.frame++);
+    g_dlg.redraw = 0;
+}
+
+static void fm_dlg_open(int kind, const char *icon, const char *title,
+                        const char *text, const char *info)
+{
+    MeteoritWindowDesc wd;
+    MeteoritSurface *s;
+    dgl_surface_t ds;
+    int dw = 460, dh = 220;
+
+    if (g_dlg.open) fm_dlg_close();
+    memset(&g_dlg, 0, sizeof(g_dlg));
+    g_dlg.kind = kind;
+    fm_copy(g_dlg.title, sizeof(g_dlg.title), title ? title : "DeltaOS");
+    fm_copy(g_dlg.text, sizeof(g_dlg.text), text ? text : "");
+    fm_copy(g_dlg.info, sizeof(g_dlg.info), info ? info : "");
+    if (icon && icon[0]) {
+        fm_copy(g_dlg.icon, sizeof(g_dlg.icon), icon);
+    } else if (kind == 1) {
+        fm_copy(g_dlg.icon, sizeof(g_dlg.icon),
+                "/system/resources/icons/w98_msg_error.ico");
+    } else if (kind == 2) {
+        fm_copy(g_dlg.icon, sizeof(g_dlg.icon),
+                "/system/resources/icons/w98_msg_warning.ico");
+    } else {
+        fm_copy(g_dlg.icon, sizeof(g_dlg.icon),
+                "/system/resources/icons/Information.png");
+    }
+    if (dw > g_disp_w - 20) dw = g_disp_w - 20;
+    if (dh > g_disp_h - 60) dh = g_disp_h - 60;
+    if (dw < 240) dw = 240;
+    if (dh < 150) dh = 150;
+    memset(&wd, 0, sizeof(wd));
+    wd.width = (unsigned)dw;
+    wd.height = (unsigned)dh;
+    wd.flags = METEORIT_WINDOW_DECORATED | METEORIT_WINDOW_MODAL |
+               METEORIT_WINDOW_DIALOG;
+    wd.buttons = METEORIT_WINDOW_BUTTON_MIN | METEORIT_WINDOW_BUTTON_CLOSE;
+    wd.x = (g_disp_w - dw) / 2;
+    wd.y = (g_disp_h - dh) / 2;
+    if (wd.x < 0) wd.x = 0;
+    if (wd.y < 0) wd.y = 0;
+    fm_copy(wd.title, sizeof(wd.title), g_dlg.title);
+    {
+        const char *short_icon = fm_icon_short(g_dlg.icon);
+        if (short_icon && short_icon[0])
+            fm_copy(wd.icon, sizeof(wd.icon), short_icon);
+        else
+            fm_copy(wd.icon, sizeof(wd.icon), "ApplicationWindow.png");
+    }
+    if (meteorit_window_create(g_dpy, &wd, &g_dlg.win) != 0 || !g_dlg.win) {
+        g_dlg.win = 0;
+        delta_serial_print("METEORIT-FILES: dialog create failed\n");
+        return;
+    }
+    (void)meteorit_window_set_title(g_dlg.win, g_dlg.title);
+    if (wd.icon[0]) (void)meteorit_window_set_icon(g_dlg.win, wd.icon);
+    s = meteorit_window_surface(g_dlg.win);
+    if (!s || !s->pixels || s->width <= 0 || s->height <= 0) {
+        fm_dlg_close();
+        return;
+    }
+    memset(&ds, 0, sizeof(ds));
+    ds.pixels = s->pixels;
+    ds.width = s->width;
+    ds.height = s->height;
+    ds.pitch = s->pitch;
+    ds.format = s->format;
+    g_dlg.dgl = dglCreateContextSurface(&ds, 0, 0, 0);
+    if (!g_dlg.dgl) {
+        fm_dlg_close();
+        return;
+    }
+    mg_prepare_2d(g_dlg.dgl, s->width, s->height);
+    g_dlg.font = mg_font_create_default();
+    if (!g_dlg.font) {
+        fm_dlg_close();
+        return;
+    }
+    (void)dglFontLoadTrueType(g_dlg.font,
+                              "/system/resources/fonts/OpenSans-Regular.ttf",
+                              13);
+    mg_canvas_init(&g_dlg.cv, g_dlg.dgl, g_dlg.font, s->pixels, s->width,
+                   s->height, s->pitch, s->format);
+    g_dlg.w = s->width;
+    g_dlg.h = s->height;
+    g_dlg.open = 1;
+    g_dlg.redraw = 1;
+    fm_dlg_build_ui();
+}
+
+static int fm_dlg_event(const MeteoritEvent *ev)
+{
+    mw_input_t in;
+    mw_widget_t *ch;
+    unsigned i;
+    if (!g_dlg.open || !ev) return 0;
+    if (ev->type == METEORIT_EVENT_CLOSE) {
+        fm_dlg_close();
+        return 1;
+    }
+    if (ev->type == METEORIT_EVENT_CONFIGURE) {
+        if (fm_dlg_sync_surface() == 0) g_dlg.redraw = 1;
+        return 1;
+    }
+    if (ev->type == METEORIT_EVENT_KEY && ev->pressed) {
+        if (ev->key == MW_KEY_ESC || ev->key == MW_KEY_ENTER ||
+            ev->key == 28) {
+            fm_dlg_close();
+            return 1;
+        }
+    }
+    for (i = 0u; i < sizeof(in); i++) ((char *)&in)[i] = 0;
+    if (ev->type == METEORIT_EVENT_MOUSE_MOVE) {
+        in.type = MW_EV_MOVE;
+        in.x = ev->x;
+        in.y = ev->y;
+    } else if (ev->type == METEORIT_EVENT_MOUSE_BUTTON) {
+        if (ev->button == 2) return 0;
+        in.type = ev->pressed ? MW_EV_DOWN : MW_EV_UP;
+        in.x = ev->x;
+        in.y = ev->y;
+        in.button = ev->button;
+    } else if (ev->type == METEORIT_EVENT_KEY) {
+        if (!ev->pressed) return 0;
+        in.type = MW_EV_KEY;
+        in.key = ev->key;
+        in.mods = ev->mods;
+    } else if (ev->type == METEORIT_EVENT_TEXT) {
+        in.type = MW_EV_TEXT;
+        in.codepoint = ev->codepoint ? ev->codepoint :
+                       (uint32_t)(unsigned char)ev->text[0];
+        in.mods = ev->mods;
+    } else {
+        return 0;
+    }
+    ch = mw_ctx_event(&g_dlg.wctx, &in);
+    if (ch && ch->id == FM_DLG_ID_OK && (ch->changed & MW_CH_CLICK)) {
+        fm_dlg_close();
+        return 1;
+    }
+    g_dlg.redraw = 1;
+    return 1;
+}
+
+static int fm_dlg_poll(void)
+{
+    MeteoritEvent ev;
+    int got = 0;
+    if (!g_dlg.open || !g_dlg.win) return 0;
+    while (meteorit_window_poll_event(g_dlg.win, &ev)) {
+        got = 1;
+        (void)fm_dlg_event(&ev);
+        if (!g_dlg.open) break;
+    }
+    if (g_dlg.open && g_dlg.redraw) fm_dlg_draw();
+    return got;
 }
 
 static void fm_show_message(int kind, const char *title,
                             const char *text, const char *info)
 {
-    g_msg_open = 1;
-    g_msg_kind = kind;
-    fm_copy(g_msg_title, sizeof(g_msg_title), title ? title : "Error");
-    fm_copy(g_msg_text, sizeof(g_msg_text), text ? text : "");
-    fm_copy(g_msg_info, sizeof(g_msg_info), info ? info : "");
-    fm_apply_message_state();
-    g_need_redraw = 1;
-}
-
-static void fm_close_message(void)
-{
-    g_msg_open = 0;
-    g_need_rebuild = 1;
-    g_need_redraw = 1;
+    fm_dlg_open(kind, 0, title ? title : "Error",
+                text ? text : "", info ? info : "");
 }
 
 static void fm_launch_error(const char *name)
@@ -1069,6 +1408,188 @@ static void fm_open_menu(int idx)
     g_need_redraw = 1;
 }
 
+static void fm_geometry(int *menu_h, int *toolbar_y, int *toolbar_h,
+                        int *addr_y, int *addr_h, int *status_y,
+                        int *main_x, int *main_y, int *main_w, int *main_h);
+static void fm_set_grid_focus(int selected);
+
+static void fm_close_ctx(void)
+{
+    mw_widget_t *ctx = mw_find(&g_ctx, FM_ID_CTX);
+    if (ctx) mw_set_visible(ctx, 0);
+    g_ctx_open = 0;
+    mw_set_focus(&g_ctx, -1);
+    g_need_redraw = 1;
+}
+
+static int fm_grid_item_at(int x, int y)
+{
+    int i;
+    for (i = 0; i < FM_MAX_VISIBLE; i++) {
+        mw_widget_t *w = mw_find(&g_ctx, FM_ID_GRID + i);
+        int idx;
+        if (!w || !(w->flags & MW_F_VISIBLE)) continue;
+        if (x < w->rect.x || y < w->rect.y ||
+            x >= w->rect.x + w->rect.w ||
+            y >= w->rect.y + w->rect.h)
+            continue;
+        idx = g_scroll + i;
+        if (idx >= 0 && idx < g_count) return idx;
+    }
+    return -1;
+}
+
+static void fm_open_ctx_at(int x, int y)
+{
+    mw_widget_t *ctx = mw_find(&g_ctx, FM_ID_CTX);
+    int mh, ty, th, ay, ah, sy, mx, my, mw, mhgt;
+    int i, w = 120, h = 4;
+    int idx;
+    if (!ctx) return;
+    fm_geometry(&mh, &ty, &th, &ay, &ah, &sy, &mx, &my, &mw, &mhgt);
+    idx = fm_grid_item_at(x, y);
+    if (idx < 0 && !(x >= mx && x < mx + mw && y >= my && y < my + mhgt))
+        return;
+    if (g_menu_open) fm_close_menu();
+    if (idx >= 0) {
+        int n = 0;
+        g_ctx_target = idx;
+        g_selected = idx;
+        fm_set_grid_focus(idx);
+        fm_update_eject_button();
+        mw_item_init(&g_ctx_items[n++], "Open", "", MA_OPEN);
+        if (g_items[idx].kind == 2 && g_items[idx].vol_idx >= 0 &&
+            g_items[idx].vol_idx < g_vol_count) {
+            fm_vol_t *v = &g_vols[g_items[idx].vol_idx];
+            if (v->removable || v->ejectable)
+                mw_item_init(&g_ctx_items[n++],
+                             v->ejectable ? "Eject" : "Unmount",
+                             "", MA_EJECT);
+        }
+        mw_item_init(&g_ctx_items[n++], "Copy Path", "", MA_COPY_PATH);
+        mw_item_init(&g_ctx_items[n++], "Properties", "", MA_PROPERTIES);
+        g_ctx_count = n;
+    } else {
+        g_ctx_target = -1;
+        mw_item_init(&g_ctx_items[0], "Refresh", "", MA_REFRESH);
+        mw_item_init(&g_ctx_items[1], "Up", "", MA_UP);
+        if (g_computer) g_ctx_items[1].flags = MW_ITEM_DISABLED;
+        mw_item_init(&g_ctx_items[2], "New Folder", "", MA_NEW_FOLDER);
+        if (g_computer) g_ctx_items[2].flags = MW_ITEM_DISABLED;
+        mw_item_init(&g_ctx_items[3], "", "", MA_NONE);
+        g_ctx_items[3].flags = MW_ITEM_SEPARATOR;
+        mw_item_init(&g_ctx_items[4], "Copy Path", "", MA_COPY_PATH);
+        mw_item_init(&g_ctx_items[5], "Properties", "", MA_PROPERTIES);
+        g_ctx_count = 6;
+    }
+    for (i = 0; i < g_ctx_count; i++) {
+        int lc = (int)fm_slen(g_ctx_items[i].label);
+        int iw = (lc > 0 ? lc : 1) * 8 + 28;
+        if (iw > w) w = iw;
+        h += (g_ctx_items[i].flags & MW_ITEM_SEPARATOR) ? 8 : 22;
+    }
+    if (x + w > g_win_w - 2) x = g_win_w - w - 2;
+    if (y + h > g_win_h - 2) y = g_win_h - h - 2;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    mw_set_items(ctx, g_ctx_items, g_ctx_count, 10);
+    ctx->selected = 0;
+    for (i = 0; i < g_ctx_count; i++) {
+        if (!(g_ctx_items[i].flags &
+              (MW_ITEM_SEPARATOR | MW_ITEM_DISABLED))) {
+            ctx->selected = i;
+            break;
+        }
+    }
+    ctx->rect.x = x;
+    ctx->rect.y = y;
+    ctx->rect.w = w;
+    ctx->rect.h = h;
+    mw_set_visible(ctx, 1);
+    g_ctx_open = 1;
+    mw_set_focus(&g_ctx, FM_ID_CTX);
+    g_need_redraw = 1;
+}
+
+static void fm_copy_path(void)
+{
+    if (g_ctx_target >= 0 && g_ctx_target < g_count)
+        fm_copy(g_clip_path, sizeof(g_clip_path), g_items[g_ctx_target].locator);
+    else
+        fm_copy(g_clip_path, sizeof(g_clip_path),
+                g_locator[0] ? g_locator : "My Computer");
+}
+
+static void fm_show_properties(void)
+{
+    char info[FM_DLG_INFO_MAX];
+    char sz[32];
+    unsigned pos = 0u;
+    const char *icon = "/system/resources/icons/GenericDocument.png";
+    if (g_ctx_target >= 0 && g_ctx_target < g_count) {
+        fm_item_t *it = &g_items[g_ctx_target];
+        info[0] = '\0';
+        fm_append(info, sizeof(info), &pos, "Type: ");
+        fm_append(info, sizeof(info), &pos,
+                  it->type_desc[0] ? it->type_desc : "File");
+        fm_append(info, sizeof(info), &pos, "\n");
+        if (!it->is_dir) {
+            fm_format_size((uint64_t)it->size, sz, sizeof(sz));
+            fm_append(info, sizeof(info), &pos, "Size: ");
+            fm_append(info, sizeof(info), &pos, sz);
+        } else {
+            fm_append(info, sizeof(info), &pos, "Size: <DIR>");
+        }
+        fm_append(info, sizeof(info), &pos, "\nLocation: ");
+        fm_append(info, sizeof(info), &pos, it->locator);
+        if (it->icon[0] && it->icon[0] == '/') icon = it->icon;
+        fm_dlg_open(3, icon, "Properties",
+                    it->display[0] ? it->display : it->name, info);
+    } else {
+        info[0] = '\0';
+        fm_append(info, sizeof(info), &pos, "Type: Folder\nLocation: ");
+        fm_append(info, sizeof(info), &pos,
+                  g_locator[0] ? g_locator : "My Computer");
+        if (g_banner_icon[0] && g_banner_icon[0] == '/')
+            icon = g_banner_icon;
+        fm_dlg_open(3, icon, "Properties",
+                    g_display[0] ? g_display : "My Computer", info);
+    }
+}
+
+static int fm_item_name_taken(const char *name)
+{
+    int i;
+    for (i = 0; i < g_count; i++)
+        if (fm_eq(g_items[i].name, name)) return 1;
+    return 0;
+}
+
+static void fm_new_folder(void)
+{
+    char name[48];
+    char path[FM_PATH_MAX];
+    unsigned n;
+    if (g_computer || !g_locator[0]) return;
+    for (n = 1u; n < 100u; n++) {
+        unsigned pos = 0u;
+        name[0] = '\0';
+        fm_append(name, sizeof(name), &pos, "New Folder");
+        if (n > 1u) {
+            fm_append(name, sizeof(name), &pos, " ");
+            fm_append_uint(name, sizeof(name), &pos, n);
+        }
+        if (!fm_item_name_taken(name)) break;
+    }
+    fm_join_locator(g_locator, name, path, sizeof(path));
+    if (delta_create_directory(path, 0755u) < 0) {
+        fm_show_message(1, "New Folder", "Cannot create folder",
+                        name);
+        return;
+    }
+    fm_refresh();
+}
+
 static void fm_menu_action(int action)
 {
     switch (action) {
@@ -1103,6 +1624,18 @@ static void fm_menu_action(int action)
     case MA_FAVORITE:
         fm_show_message(0, "Favorites", "Favorites",
                         "This folder is not available.");
+        break;
+    case MA_COPY_PATH:
+        fm_copy_path();
+        break;
+    case MA_PROPERTIES:
+        fm_show_properties();
+        break;
+    case MA_NEW_FOLDER:
+        fm_new_folder();
+        break;
+    case MA_EJECT:
+        fm_eject_selected();
         break;
     default:
         break;
@@ -1218,6 +1751,11 @@ static void fm_build_widgets(void)
     x += 10;
     fm_add_tool_button(FM_ID_DELETE, x, toolbar_y + 2, 54, toolbar_h - 4,
                        "/system/resources/icons/Delete.png", "Delete", 1);
+    x += 54 + 4;
+    fm_add_tool_button(FM_ID_EJECT, x, toolbar_y + 2, 64, toolbar_h - 4,
+                       "/system/resources/icons/CD-ROM.png",
+                       fm_eject_label() ? "Eject" : "Unmount",
+                       fm_eject_target_drive() >= 0);
 
     /* Адресная строка. */
     wv = mw_add(&g_ctx, MW_STATIC, FM_ID_ADDR, 6, addr_y, 64, addr_h);
@@ -1231,7 +1769,7 @@ static void fm_build_widgets(void)
             mw_item_init(&g_addr_items[i + 1], g_vols[i].grid_label, "", 0);
         mw_set_items(wv, g_addr_items, g_vol_count + 1, FM_MAX_VOLUMES + 1);
         wv->style = MW_COMBO_ADDRESS;
-        mw_set_readonly(wv, 1);
+        mw_set_readonly(wv, 0);
         mw_set_image(wv, g_banner_icon[0] ? g_banner_icon :
                          "/system/resources/icons/MyComputer.png");
         mw_set_text(wv, g_display);
@@ -1239,43 +1777,91 @@ static void fm_build_widgets(void)
         wv->cursor = wv->text_len;
     }
 
-    /* Сетка значков: число рядов считаем до разметки, чтобы знать,
-     * нужна ли полоса прокрутки. */
-    gy = main_y + 12;
-    gh = main_h - 20;
-    cell_h = 96;
+    /* Левая панель с информацией о текущей директории — всегда видна. */
     {
-        int rows = gh / cell_h;
-        if (rows < 1) rows = 1;
-        if (rows > 4) rows = 4;
-        g_grid_rows = rows;
-        cell_h = gh / rows;
-        if (cell_h > 112) cell_h = 112;
-    }
-    max_scroll = g_count > g_grid_rows * g_grid_cols ?
-                 g_count - g_grid_rows * g_grid_cols : 0;
-    if (g_scroll > max_scroll) g_scroll = max_scroll;
-    if (g_scroll < 0) g_scroll = 0;
-    /* Левая панель описания. */
-    if (g_computer) {
-        int banner_w = 150;
-        if (banner_w > main_w / 2) banner_w = main_w / 2;
+        int panel_w = FM_PANEL_W;
+        char info[MW_TEXT_MAX];
+        unsigned ipos = 0u;
+        if (panel_w > main_w / 2) panel_w = main_w / 2;
+        if (panel_w < 120) panel_w = 120;
+        info[0] = '\0';
+        if (g_computer) {
+            fm_append_uint(info, sizeof(info), &ipos, (unsigned)g_count);
+            fm_append(info, sizeof(info), &ipos, " object(s)\n");
+            fm_append_uint(info, sizeof(info), &ipos, (unsigned)g_vol_count);
+            fm_append(info, sizeof(info), &ipos, " volume(s)");
+        } else {
+            fm_append(info, sizeof(info), &ipos, "Location:\n");
+            fm_append(info, sizeof(info), &ipos, g_display);
+            fm_append(info, sizeof(info), &ipos, "\n");
+            fm_append_uint(info, sizeof(info), &ipos, (unsigned)g_count);
+            fm_append(info, sizeof(info), &ipos, " object(s)");
+            if (g_vol_cur >= 0 && g_vols[g_vol_cur].free_bytes > 0) {
+                char sz[32];
+                fm_format_size(g_vols[g_vol_cur].free_bytes, sz, sizeof(sz));
+                fm_append(info, sizeof(info), &ipos, "\nFree: ");
+                fm_append(info, sizeof(info), &ipos, sz);
+            }
+        }
         wv = mw_add(&g_ctx, MW_STATIC, FM_ID_BANNER, main_x + 1,
-                    main_y + 1, banner_w, main_h - 2);
+                    main_y + 1, panel_w, main_h - 2);
         if (wv) {
             wv->style = MW_STATIC_EXPLORER;
-            mw_set_image(wv, g_banner_icon);
-            mw_set_text(wv, g_banner_title);
-            mw_set_subtext(wv, "Select an item to\nview its\ndescription.");
+            mw_set_image(wv, g_banner_icon[0] ? g_banner_icon :
+                             "/system/resources/icons/FolderClosed.png");
+            mw_set_text(wv, g_banner_title[0] ? g_banner_title : g_display);
+            mw_set_subtext(wv, info);
         }
-        gx = main_x + banner_w + 8;
-        gw = main_w - banner_w - 8 - (max_scroll > 0 ? 20 : 4);
-    } else {
-        gx = main_x + 8;
-        gw = main_w - 16 - (max_scroll > 0 ? 20 : 4);
+        gx = main_x + panel_w + 8;
+        gw = main_w - panel_w - 8 - 20;
     }
+    gy = main_y + 12;
+    gh = main_h - 20;
+    if (gw < FM_CELL_MIN_W) gw = FM_CELL_MIN_W;
+    {
+        int cols = gw / FM_CELL_MIN_W;
+        int rows;
+        if (cols < 1) cols = 1;
+        if (cols > FM_MAX_VISIBLE) cols = FM_MAX_VISIBLE;
+        g_grid_cols = cols;
+        rows = gh / 96;
+        if (rows < 1) rows = 1;
+        if (rows > FM_MAX_VISIBLE / cols)
+            rows = FM_MAX_VISIBLE / cols;
+        if (rows < 1) rows = 1;
+        g_grid_rows = rows;
+        cell_h = gh / rows;
+        if (cell_h < 88) cell_h = 88;
+        if (cell_h > 128) cell_h = 128;
+        max_scroll = g_count > g_grid_rows * g_grid_cols ?
+                     g_count - g_grid_rows * g_grid_cols : 0;
+        if (max_scroll == 0) {
+            /* Полоса прокрутки не нужна — возвращаем её ширину сетке. */
+            gw += 20;
+            cols = gw / FM_CELL_MIN_W;
+            if (cols < 1) cols = 1;
+            if (cols > FM_MAX_VISIBLE) cols = FM_MAX_VISIBLE;
+            g_grid_cols = cols;
+            if (g_grid_rows * cols > FM_MAX_VISIBLE) {
+                g_grid_rows = FM_MAX_VISIBLE / cols;
+                if (g_grid_rows < 1) g_grid_rows = 1;
+            }
+            cell_h = gh / g_grid_rows;
+            if (cell_h < 88) cell_h = 88;
+            if (cell_h > 128) cell_h = 128;
+            max_scroll = g_count > g_grid_rows * g_grid_cols ?
+                         g_count - g_grid_rows * g_grid_cols : 0;
+        }
+    }
+    if (g_scroll > max_scroll) g_scroll = max_scroll;
+    if (g_scroll < 0) g_scroll = 0;
+    g_grid_x = gx;
+    g_grid_y = gy;
+    g_grid_w = gw;
+    g_grid_h = gh;
     cell_w = gw / g_grid_cols;
-    if (cell_w < 64) cell_w = 64;
+    if (cell_w < FM_CELL_MIN_W) cell_w = FM_CELL_MIN_W;
+    if (cell_w > 128) cell_w = 128;
     for (i = 0; i < FM_MAX_VISIBLE; i++) {
         int idx = g_scroll + i;
         int col = i % g_grid_cols;
@@ -1341,35 +1927,12 @@ static void fm_build_widgets(void)
     if (wv) mw_set_visible(wv, 0);
     g_menu_open = 0;
 
-    /* Модальное окно сообщения/ошибки. */
-    {
-        int dw = 470, dh = 156;
-        int wx = (g_win_w - dw) / 2, wy = (g_win_h - dh) / 2;
-        if (wx < 0) wx = 0;
-        if (wy < 0) wy = 0;
-        wv = mw_add(&g_ctx, MW_WINDOW, FM_ID_DLG_WIN, wx, wy, dw, dh);
-        if (wv) wv->style = MW_WIN_CLOSE;
-        wv = mw_add(&g_ctx, MW_IMAGE, FM_ID_DLG_ICON, wx + 22,
-                    wy + 50, 32, 32);
-        if (wv) wv->style = MW_IMAGE_FIT;
-        wv = mw_add(&g_ctx, MW_STATIC, FM_ID_DLG_TEXT, wx + 68,
-                    wy + 38, dw - 84, 26);
-        wv = mw_add(&g_ctx, MW_STATIC, FM_ID_DLG_INFO, wx + 68,
-                    wy + 68, dw - 84, 26);
-        wv = mw_add(&g_ctx, MW_BUTTON, FM_ID_DLG_OK, wx + dw - 96,
-                    wy + dh - 42, 82, 28);
-        if (wv) mw_set_text(wv, "OK");
-        mw_layout_add(mw_find(&g_ctx, FM_ID_DLG_WIN), FM_ID_DLG_ICON);
-        mw_layout_add(mw_find(&g_ctx, FM_ID_DLG_WIN), FM_ID_DLG_TEXT);
-        mw_layout_add(mw_find(&g_ctx, FM_ID_DLG_WIN), FM_ID_DLG_INFO);
-        mw_layout_add(mw_find(&g_ctx, FM_ID_DLG_WIN), FM_ID_DLG_OK);
-        mw_set_visible(mw_find(&g_ctx, FM_ID_DLG_WIN), 0);
-        mw_set_visible(mw_find(&g_ctx, FM_ID_DLG_ICON), 0);
-        mw_set_visible(mw_find(&g_ctx, FM_ID_DLG_TEXT), 0);
-        mw_set_visible(mw_find(&g_ctx, FM_ID_DLG_INFO), 0);
-        mw_set_visible(mw_find(&g_ctx, FM_ID_DLG_OK), 0);
-    }
-    fm_apply_message_state();
+    /* Контекстное меню по правой кнопке мыши. */
+    wv = mw_add(&g_ctx, MW_MENU, FM_ID_CTX, 0, 0, 140, 100);
+    if (wv) mw_set_visible(wv, 0);
+    g_ctx_open = 0;
+    g_ctx_target = -1;
+
     g_need_rebuild = 0;
     g_need_redraw = 1;
 }
@@ -1443,6 +2006,9 @@ static mw_widget_t *fm_widget_event(const MeteoritEvent *ev)
         in.x = ev->x;
         in.y = ev->y;
     } else if (ev->type == METEORIT_EVENT_MOUSE_BUTTON) {
+        /* ПКМ (button == 2) обрабатывается контекстным меню приложения,
+         * а не виджетами: иначе он имитировал бы обычный клик. */
+        if (ev->button == 2) return 0;
         in.type = ev->pressed ? MW_EV_DOWN : MW_EV_UP;
         in.x = ev->x;
         in.y = ev->y;
@@ -1488,6 +2054,7 @@ static void fm_handle_toolbar(int id)
     case FM_ID_BACK: fm_go_back(); break;
     case FM_ID_FORWARD: fm_go_forward(); break;
     case FM_ID_UP: fm_go_up(); break;
+    case FM_ID_EJECT: fm_eject_selected(); break;
     default: break;
     }
 }
@@ -1511,20 +2078,17 @@ static void fm_handle_widget_click(mw_widget_t *w, int *rebuild)
         if (action) fm_menu_action(action);
         return;
     }
+    if (w->id == FM_ID_CTX && (w->changed & MW_CH_CLICK)) {
+        int action = MA_NONE;
+        if (w->items && w->selected >= 0 && w->selected < w->count)
+            action = w->items[w->selected].level;
+        fm_close_ctx();
+        if (action) fm_menu_action(action);
+        return;
+    }
     if (w->id == FM_ID_BACK || w->id == FM_ID_FORWARD ||
-        w->id == FM_ID_UP) {
+        w->id == FM_ID_UP || w->id == FM_ID_EJECT) {
         fm_handle_toolbar(w->id);
-        return;
-    }
-    if (w->id == FM_ID_ADDR + 1) {
-        int sel = w->selected;
-        if (sel == 0) (void)fm_navigate("", 1);
-        else if (sel - 1 >= 0 && sel - 1 < g_vol_count)
-            (void)fm_navigate(g_vols[sel - 1].locator, 1);
-        return;
-    }
-    if (w->id == FM_ID_DLG_OK || w->id == FM_ID_DLG_WIN) {
-        if (g_msg_open) fm_close_message();
         return;
     }
     if (w->id >= FM_ID_GRID && w->id < FM_ID_GRID + FM_MAX_VISIBLE) {
@@ -1539,6 +2103,7 @@ static void fm_handle_widget_click(mw_widget_t *w, int *rebuild)
             g_last_click = idx;
             g_last_click_ms = now;
             fm_set_grid_focus(g_selected);
+            fm_update_eject_button();
             g_need_redraw = 1;
         }
         (void)rebuild;
@@ -1546,11 +2111,114 @@ static void fm_handle_widget_click(mw_widget_t *w, int *rebuild)
     }
 }
 
+static void fm_addr_submit(void)
+{
+    mw_widget_t *w = mw_find(&g_ctx, FM_ID_ADDR + 1);
+    char raw[MW_TEXT_MAX];
+    char loc[FM_PATH_MAX];
+    unsigned i, pos = 0u;
+    int ok = 0;
+    if (!w) return;
+    fm_copy(raw, sizeof(raw), w->text);
+    for (i = 0u; raw[i]; i++) {
+        if (raw[i] == '\\') raw[i] = '/';
+    }
+    /* Убираем пробелы по краям. */
+    {
+        unsigned a = 0u, b = fm_slen(raw);
+        while (raw[a] == ' ') a++;
+        while (b > a && raw[b - 1u] == ' ') b--;
+        if (a > 0u) {
+            unsigned j = 0u;
+            for (i = a; i < b; i++) raw[j++] = raw[i];
+            raw[j] = '\0';
+        } else {
+            raw[b] = '\0';
+        }
+    }
+    if (!raw[0] || fm_eq_ci(raw, "my computer") ||
+        fm_eq_ci(raw, "my computer/")) {
+        if (fm_navigate("", 1)) return;
+    } else if (fm_contains(raw, ":")) {
+        /* Локатор вида sda1:/path или sda1:\path. */
+        pos = 0u;
+        loc[0] = '\0';
+        for (i = 0u; raw[i] && pos + 2u < sizeof(loc); i++) {
+            loc[pos++] = raw[i];
+            if (raw[i] == ':' && raw[i + 1u] != '/')
+                loc[pos++] = '/';
+        }
+        loc[pos] = '\0';
+        ok = fm_navigate(loc, 1);
+    } else if (g_locator[0]) {
+        /* Относительный путь от корня текущего тома, затем от текущей
+         * директории. */
+        const char *cur = g_locator;
+        unsigned k = 0u;
+        while (cur[k] && cur[k] != ':') k++;
+        pos = 0u;
+        loc[0] = '\0';
+        if (cur[k] == ':') {
+            for (i = 0u; i <= k && pos + 2u < sizeof(loc); i++)
+                loc[pos++] = cur[i];
+            loc[pos++] = '/';
+            i = (raw[0] == '/') ? 1u : 0u;
+            fm_append(loc, sizeof(loc), &pos, raw + i);
+            loc[pos] = '\0';
+            ok = fm_navigate(loc, 1);
+        }
+        if (!ok) {
+            pos = 0u;
+            loc[0] = '\0';
+            fm_append(loc, sizeof(loc), &pos, g_locator);
+            i = (raw[0] == '/') ? 1u : 0u;
+            fm_append(loc, sizeof(loc), &pos, raw + i);
+            ok = fm_navigate(loc, 1);
+        }
+    } else {
+        /* Из «Мой компьютер»: имя тома без двоеточия. */
+        pos = 0u;
+        loc[0] = '\0';
+        fm_append(loc, sizeof(loc), &pos, raw);
+        if (pos + 2u < sizeof(loc)) {
+            loc[pos++] = ':';
+            loc[pos++] = '/';
+            loc[pos] = '\0';
+        }
+        ok = fm_navigate(loc, 1);
+    }
+    if (!ok)
+        fm_show_message(1, "Location", "Cannot open location",
+                        raw[0] ? raw : "(empty)");
+    g_need_rebuild = 1;
+    g_need_redraw = 1;
+}
+
 static void fm_handle_key(int key)
 {
-    if (g_msg_open) {
-        if (key == MW_KEY_ESC || key == MW_KEY_ENTER)
-            fm_close_message();
+    if (g_ctx_open) {
+        if (key == MW_KEY_ESC) {
+            fm_close_ctx();
+            return;
+        }
+        {
+            mw_input_t in;
+            unsigned i;
+            for (i = 0u; i < sizeof(in); i++) ((char *)&in)[i] = 0;
+            in.type = MW_EV_KEY;
+            in.key = key;
+            {
+                mw_widget_t *w = mw_ctx_event(&g_ctx, &in);
+                if (w && (w->changed & MW_CH_CLICK)) {
+                    int action = MA_NONE;
+                    if (w->items && w->selected >= 0 &&
+                        w->selected < w->count)
+                        action = w->items[w->selected].level;
+                    fm_close_ctx();
+                    if (action) fm_menu_action(action);
+                }
+            }
+        }
         return;
     }
     if (g_menu_open) {
@@ -1639,7 +2307,9 @@ int delta_main(unsigned drive)
     (void)drive;
 
     fm_init_menus();
+    (void)delta_block_rescan();
     fm_scan_volumes();
+    g_vol_hash = fm_vols_hash();
     g_computer = 1;
     g_locator[0] = '\0';
     fm_fill_computer_items();
@@ -1652,6 +2322,8 @@ int delta_main(unsigned drive)
         if (g_dpy) meteorit_shutdown(g_dpy);
         return 1;
     }
+    g_disp_w = (int)di.width;
+    g_disp_h = (int)di.height;
     memset(&wd, 0, sizeof(wd));
     wd.flags = METEORIT_WINDOW_DECORATED;
     wd.width = FM_W;
@@ -1718,10 +2390,17 @@ int delta_main(unsigned drive)
     fm_build_widgets();
     delta_serial_print("METEORIT-FILES: READY\n");
 
+    g_next_vol_scan_ms = delta_uptime_ms() + 700u;
     while (g_running) {
         MeteoritEvent ev;
         int got = 0;
+        uint32_t now_ms = delta_uptime_ms();
         fm_reap_children();
+        if ((int32_t)(now_ms - g_next_vol_scan_ms) >= 0) {
+            g_next_vol_scan_ms = now_ms + 700u;
+            (void)delta_block_rescan();
+            fm_sync_volumes(0);
+        }
         while (meteorit_window_poll_event(g_win, &ev)) {
             got = 1;
             if (ev.type == METEORIT_EVENT_CLOSE) {
@@ -1742,8 +2421,11 @@ int delta_main(unsigned drive)
                 }
                 continue;
             }
+            if (g_dlg.open && ev.type != METEORIT_EVENT_CLOSE &&
+                ev.type != METEORIT_EVENT_CONFIGURE)
+                continue;
             if (ev.type == METEORIT_EVENT_MOUSE_WHEEL) {
-                if (!g_msg_open && !g_menu_open) {
+                if (!g_menu_open) {
                     int vis = g_grid_rows * g_grid_cols;
                     int max = g_count > vis ? g_count - vis : 0;
                     g_scroll += ev.wheel > 0 ? -g_grid_cols : g_grid_cols;
@@ -1755,6 +2437,34 @@ int delta_main(unsigned drive)
                 continue;
             }
             if (ev.type == METEORIT_EVENT_KEY && ev.pressed) {
+                mw_widget_t *fw = g_ctx.focus;
+                if (fw && fw->id == FM_ID_ADDR + 1 &&
+                    (fw->flags & MW_F_VISIBLE) &&
+                    !(fw->flags & MW_F_READONLY)) {
+                    if (ev.key == MW_KEY_ENTER || ev.key == 28) {
+                        fm_addr_submit();
+                        redraw = 1;
+                        continue;
+                    }
+                    if (ev.key == MW_KEY_ESC) {
+                        mw_set_text(fw, g_display);
+                        mw_set_focus(&g_ctx, -1);
+                        redraw = 1;
+                        continue;
+                    }
+                    {
+                        mw_input_t in;
+                        unsigned i;
+                        for (i = 0u; i < sizeof(in); i++)
+                            ((char *)&in)[i] = 0;
+                        in.type = MW_EV_KEY;
+                        in.key = ev.key;
+                        in.mods = ev.mods;
+                        (void)mw_ctx_event(&g_ctx, &in);
+                    }
+                    redraw = 1;
+                    continue;
+                }
                 fm_handle_key(ev.key);
                 redraw = 1;
                 continue;
@@ -1772,19 +2482,32 @@ int delta_main(unsigned drive)
                 int idx = fm_menubar_index_at(ev.x);
                 if (idx >= 0 && idx != g_menu_open - 1) fm_open_menu(idx);
             }
-            if (g_msg_open) {
-                mw_widget_t *ch = fm_widget_event(&ev);
-                if (ch && (ch->changed & (MW_CH_CLICK | MW_CH_CLOSE))) {
-                    if (ch->id == FM_ID_DLG_OK || ch->id == FM_ID_DLG_WIN) {
-                        fm_close_message();
-                        redraw = 1;
-                    }
-                }
+            if (ev.type == METEORIT_EVENT_MOUSE_BUTTON && ev.pressed &&
+                ev.button == 2) {
+                if (g_menu_open) fm_close_menu();
+                if (g_ctx_open) fm_close_ctx();
+                fm_open_ctx_at(ev.x, ev.y);
+                redraw = 1;
                 continue;
+            }
+            if (g_ctx_open && ev.type == METEORIT_EVENT_MOUSE_BUTTON &&
+                ev.pressed) {
+                mw_widget_t *cm = mw_find(&g_ctx, FM_ID_CTX);
+                int inside = cm && (cm->flags & MW_F_VISIBLE) &&
+                             ev.x >= cm->rect.x &&
+                             ev.x < cm->rect.x + cm->rect.w &&
+                             ev.y >= cm->rect.y &&
+                             ev.y < cm->rect.y + cm->rect.h;
+                if (!inside) {
+                    fm_close_ctx();
+                    redraw = 1;
+                    continue;
+                }
             }
             {
                 mw_widget_t *ch = fm_widget_event(&ev);
                 if (ch) {
+                    redraw = 1;
                     if (ch->id == FM_ID_MENUBAR) {
                         if (ch->changed & MW_CH_CLICK)
                             fm_handle_widget_click(ch, 0);
@@ -1820,6 +2543,10 @@ int delta_main(unsigned drive)
                 }
             }
         }
+        if (g_dlg.open) {
+            if (fm_dlg_poll()) got = 1;
+            if (g_dlg.open && g_dlg.redraw) fm_dlg_draw();
+        }
         if (g_need_rebuild) {
             fm_build_widgets();
             redraw = 1;
@@ -1832,6 +2559,7 @@ int delta_main(unsigned drive)
         if (!got) delta_sleep_idle(16);
     }
     delta_serial_print("METEORIT-FILES: QUIT\n");
+    if (g_dlg.open) fm_dlg_close();
     mw_ctx_free_images(&g_ctx);
     if (g_font) dglFontFree(g_font);
     if (g_dgl) dglDestroyContext(g_dgl);

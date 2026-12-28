@@ -3386,11 +3386,11 @@ static void md_reap_children(void)
 static void md_spawn_child_services(void)
 {
     static const char *const paths[] = {
-        "/system/bin/meteorit-wm.elf",
-        "/programs/meteorit-shell.elf",
-        "/programs/meteorit-widgets.elf",
-        "/programs/meteoritGL.elf",
-        "/programs/meteoritVulkan.elf"
+        "/system/bin/shell/meteorit-wm.elf",
+        "/system/bin/shell/meteorit-shell.elf",
+        "/system/bin/shell/meteorit-widgets.elf",
+        "/system/bin/shell/meteoritGL.elf",
+        "/system/bin/shell/meteoritVulkan.elf"
     };
     unsigned i;
     for (i = 0u; i < (unsigned)(sizeof(paths) / sizeof(paths[0])); i++) {
@@ -4612,6 +4612,28 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
     md_zero(&out, (uint32_t)sizeof(out));
     md_zero(&out2, (uint32_t)sizeof(out2));
     if (md_has_modal(&g_comp)) {
+        if (g_drag_id && (g_comp.buttons & 1u)) {
+            md_surface_t *s = md_surface_get(&g_comp, g_drag_id);
+            if (s) {
+                int32_t nx = x - g_drag_dx;
+                int32_t ny = y - g_drag_dy;
+                if (ny < 0) ny = 0;
+                if (nx < 0) nx = 0;
+                if (nx > (int32_t)g_comp.width - (int32_t)s->width)
+                    nx = (int32_t)g_comp.width - (int32_t)s->width;
+                if (ny > (int32_t)g_comp.height - (int32_t)s->height -
+                         (int32_t)g_comp.theme.taskbar_h)
+                    ny = (int32_t)g_comp.height - (int32_t)s->height -
+                         (int32_t)g_comp.theme.taskbar_h;
+                if (ny < 0) ny = 0;
+                if (g_comp.preview_active &&
+                    (g_comp.preview_x != nx || g_comp.preview_y != ny))
+                    md_set_move_preview(&g_comp, 1, nx, ny,
+                                        s->width, s->height);
+            }
+            md_wm_apply_cursor_shape(MD_CURSOR_ARROW);
+            return;
+        }
         if (is_abs) {
             if (md_pointer_move_abs(&g_comp, x, y, g_comp.buttons, &out) != MD_OK)
                 return;
@@ -4769,6 +4791,82 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
     uint32_t sid = 0;
     int kind = 0, part = 0;
     if (md_has_modal(&g_comp)) {
+        uint32_t mid = md_modal_surface_id(&g_comp);
+        if (!pressed && (g_drag_id || g_resize_id)) {
+            uint32_t moved = g_drag_id ? g_drag_id : g_resize_id;
+            int32_t px = g_comp.preview_x, py = g_comp.preview_y;
+            int had_preview = g_comp.preview_active;
+            if (g_drag_id) {
+                md_surface_t *ms = md_surface_get(&g_comp, g_drag_id);
+                if (ms && had_preview)
+                    (void)md_surface_move(&g_comp, g_drag_id, px, py);
+            }
+            if (had_preview)
+                md_set_move_preview(&g_comp, 0, 0, 0, 0, 0);
+            g_drag_id = 0;
+            g_resize_id = 0;
+            if (moved) {
+                md_surface_t *ms = md_surface_get(&g_comp, moved);
+                if (ms)
+                    md_wm_send_event(moved, MD_EVENT_CONFIGURE,
+                                     (uint32_t)ms->x, ms->y,
+                                     (int32_t)ms->width, (int32_t)ms->height);
+            }
+            g_comp.buttons &= ~bit;
+            return;
+        }
+        if (pressed && btn == 1u) {
+            if (md_taskbar_hit(&g_comp, g_comp.pointer_x,
+                               g_comp.pointer_y, &sid, &kind)) {
+                if (kind == MD_TASKBAR_WINDOW && sid == mid) {
+                    md_surface_t *s = md_surface_get(&g_comp, sid);
+                    if (s) {
+                        if (s->minimized) {
+                            (void)md_surface_minimize(&g_comp, sid, 0);
+                            md_wm_set_focus(sid);
+                            (void)md_surface_raise_to_top(&g_comp, sid);
+                        } else {
+                            (void)md_surface_minimize(&g_comp, sid, 1);
+                        }
+                    }
+                }
+                g_comp.buttons |= bit;
+                return;
+            }
+            if (md_window_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
+                              &sid, &part) && sid == mid) {
+                md_surface_t *s = md_surface_get(&g_comp, sid);
+                if (part == MD_HIT_TITLE) {
+                    if (s) {
+                        g_drag_id = sid;
+                        g_drag_dx = g_comp.pointer_x - s->x;
+                        g_drag_dy = g_comp.pointer_y - s->y;
+                        md_set_move_preview(&g_comp, 1, s->x, s->y,
+                                            s->width, s->height);
+                    }
+                    g_comp.buttons |= bit;
+                    return;
+                }
+                if (part == MD_HIT_MIN) {
+                    (void)md_surface_minimize(&g_comp, sid, 1);
+                    g_comp.buttons |= bit;
+                    return;
+                }
+                if (part == MD_HIT_CLOSE) {
+                    md_wm_send_event(sid, MD_EVENT_CLOSE, 0u, 0, 0, 0);
+                    g_comp.buttons |= bit;
+                    return;
+                }
+                if (part != MD_HIT_CONTENT) {
+                    g_comp.buttons |= bit;
+                    return;
+                }
+            } else if (md_taskbar_hit(&g_comp, g_comp.pointer_x,
+                                      g_comp.pointer_y, &sid, &kind)) {
+                g_comp.buttons |= bit;
+                return;
+            }
+        }
         md_pointer_button(&g_comp, btn, pressed, &out);
         if (out.target_surface_id)
             md_dispatch_input_client(&out);

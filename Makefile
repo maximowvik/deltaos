@@ -63,17 +63,24 @@ MUSL_PROGRAMS    := $(PROGRAM_NAMES)
 # lib/ (библиотеки *.dlib). Пользовательские программы остаются в programs/.
 SYSTEM_OUT_DIR := $(SRC_DIR)/system
 SYSTEM_BIN_OUT := $(SYSTEM_OUT_DIR)/bin
+SYSTEM_SHELL_OUT := $(SYSTEM_BIN_OUT)/shell
 SYSTEM_SERVICES_OUT := $(SYSTEM_OUT_DIR)/services
 SYSTEM_LIB_OUT := $(SYSTEM_OUT_DIR)/lib
+SHELL_PROGRAM_NAMES := meteorit-wm meteorit-shell meteorit-widgets meteoritGL meteoritVulkan delta_removable_devices
 define program_elf_path
-$(if $(filter deltaos_comand_line_interpretator cmd env-desktop meteorit-wm deltainit delta-driver log_system delta-debug,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteorit-compositor,$(1)),$(SYSTEM_SERVICES_OUT)/meteorit-compositor/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf))))
+$(if $(filter $(SHELL_PROGRAM_NAMES),$(1)),$(SYSTEM_SHELL_OUT)/$(1).elf,$(if $(filter deltaos_comand_line_interpretator cmd env-desktop deltainit delta-driver log_system delta-debug,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteorit-compositor,$(1)),$(SYSTEM_SERVICES_OUT)/meteorit-compositor/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf)))))
 endef
 BUILT_PROGRAM_ELFS    := $(foreach p,$(PROGRAM_NAMES),$(call program_elf_path,$(p)))
-PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteorit-compositor.elf $(PROGRAMS_DIR)/meteoritd.elf $(PROGRAMS_DIR)/mc.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
+PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/meteorit-shell.elf $(PROGRAMS_DIR)/meteorit-widgets.elf $(PROGRAMS_DIR)/meteoritGL.elf $(PROGRAMS_DIR)/meteoritVulkan.elf $(PROGRAMS_DIR)/delta_removable_devices.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteorit-compositor.elf $(PROGRAMS_DIR)/meteoritd.elf $(PROGRAMS_DIR)/mc.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 SYSTEM_INTERPRETER_ELF := $(call program_elf_path,deltaos_comand_line_interpretator)
 SYSTEM_CMD_ELF := $(call program_elf_path,cmd)
 SYSTEM_METEORIT_WM_ELF := $(call program_elf_path,meteorit-wm)
+SYSTEM_METEORIT_SHELL_ELF := $(call program_elf_path,meteorit-shell)
+SYSTEM_METEORIT_WIDGETS_ELF := $(call program_elf_path,meteorit-widgets)
+SYSTEM_METEORIT_GL_ELF := $(call program_elf_path,meteoritGL)
+SYSTEM_METEORIT_VULKAN_ELF := $(call program_elf_path,meteoritVulkan)
+SYSTEM_REMOVABLE_DEVICES_ELF := $(call program_elf_path,delta_removable_devices)
 SYSTEM_ENV_DESKTOP_ELF := $(call program_elf_path,env-desktop)
 SYSTEM_INIT_ELF := $(call program_elf_path,deltainit)
 SYSTEM_DRIVER_ELF := $(call program_elf_path,delta-driver)
@@ -122,7 +129,7 @@ SYSTEM_METEORIT_COMPOSITOR_ELF := $(call program_elf_path,meteorit-compositor)
 SYSTEM_METEORITD_ELF := $(SYSTEM_METEORIT_COMPOSITOR_ELF)
 SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/services/meteoritd
 SYSTEM_METEORITD_STAMP := $(SYSTEM_METEORITD_DIR)/package.stamp
-USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_METEORIT_COMPOSITOR_ELF),$(ALL_PROGRAM_ELFS))
+USER_PROGRAM_ELFS := $(filter-out $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_METEORIT_SHELL_ELF) $(SYSTEM_METEORIT_WIDGETS_ELF) $(SYSTEM_METEORIT_GL_ELF) $(SYSTEM_METEORIT_VULKAN_ELF) $(SYSTEM_REMOVABLE_DEVICES_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_ELF) $(SYSTEM_METEORIT_COMPOSITOR_ELF),$(ALL_PROGRAM_ELFS))
 
 # Внешние пакеты драйверов (2.3.2): исходники в drivers/<class>/<name>/ с
 # driver_manifest.json, либо тестовые в tests/drivers/<name>/. Каждый собирается в
@@ -345,13 +352,26 @@ ISO_EFI_PREREQ :=
 ISO_EFI_OPT    :=
 endif
 
+# Freestanding string helpers for the kernel are taken from musl instead of
+# the private fatfs/string.c implementation.  These sources only use compiler
+# primitives and local musl headers; no libc runtime/TLS is linked into kernel.
+KERNEL_MUSL_STRING_SRCS := \
+                  $(SRC_DIR)/third_party/musl/src/string/memcpy.c \
+                  $(SRC_DIR)/third_party/musl/src/string/memmove.c \
+                  $(SRC_DIR)/third_party/musl/src/string/memset.c \
+                  $(SRC_DIR)/third_party/musl/src/string/memcmp.c \
+                  $(SRC_DIR)/third_party/musl/src/string/strlen.c \
+                  $(SRC_DIR)/third_party/musl/src/string/strchr.c \
+                  $(SRC_DIR)/third_party/musl/src/string/strchrnul.c
+KERNEL_MUSL_STRING_OBJS := $(patsubst $(SRC_DIR)/third_party/musl/src/string/%.c,$(KERNEL_DIR)/musl_string_%.o,$(KERNEL_MUSL_STRING_SRCS))
+
 KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(VT_O) $(FONT_O) $(POWER_O) $(SHUTDOWN_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(MOUSE_O) \
                   $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
                   $(KERNEL_DIR)/block.o \
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/fs_ext.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
-                  $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_DIR)/string.o \
+                  $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_MUSL_STRING_OBJS) \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(DRM_LEASE_O) $(DRM_FENCE_O) $(DRIVER_EVENT_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_common.o $(KERNEL_DIR)/syscall_fs.o $(KERNEL_DIR)/syscall_proc.o \
                   $(KERNEL_DIR)/syscall_thread.o $(KERNEL_DIR)/syscall_ipc.o $(KERNEL_DIR)/syscall_mem.o \
@@ -587,8 +607,8 @@ $(KERNEL_DIR)/diskio.o: $(SRC_DIR)/drivers/filesystem/diskio_delta.c $(SRC_DIR)/
 $(KERNEL_DIR)/fatfs_time.o: $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h $(SRC_DIR)/drivers/rtc/rtc.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
 
-$(KERNEL_DIR)/string.o: $(SRC_DIR)/drivers/filesystem/fatfs/string.c $(SRC_DIR)/drivers/filesystem/fatfs/string.h | $(KERNEL_DIR)
-	$(CC) $(CFLAGS) -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
+$(KERNEL_DIR)/musl_string_%.o: $(SRC_DIR)/third_party/musl/src/string/%.c $(MUSL_STAMP) $(MAKEFILE_DIR)/Makefile | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -I$(SRC_DIR)/third_party/musl/src/include -I$(MUSL_INC) -c $< -o $@
 
 $(KERNEL_DIR)/ata.o: $(SRC_DIR)/drivers/storage/ata.c $(SRC_DIR)/drivers/storage/ata.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -1076,7 +1096,12 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    put "$(KERNEL_BIN)" /system/KERNEL.BIN; \
 	    put "$(SYSTEM_INTERPRETER_ELF)" /system/bin/deltaos_comand_line_interpretator.elf; \
 	    put "$(SYSTEM_CMD_ELF)" /system/bin/cmd.elf; \
-	    put "$(SYSTEM_METEORIT_WM_ELF)" /system/bin/meteorit-wm.elf; \
+	    put "$(SYSTEM_METEORIT_WM_ELF)" /system/bin/shell/meteorit-wm.elf; \
+	    put "$(SYSTEM_METEORIT_SHELL_ELF)" /system/bin/shell/meteorit-shell.elf; \
+	    put "$(SYSTEM_METEORIT_WIDGETS_ELF)" /system/bin/shell/meteorit-widgets.elf; \
+	    put "$(SYSTEM_METEORIT_GL_ELF)" /system/bin/shell/meteoritGL.elf; \
+	    put "$(SYSTEM_METEORIT_VULKAN_ELF)" /system/bin/shell/meteoritVulkan.elf; \
+	    put "$(SYSTEM_REMOVABLE_DEVICES_ELF)" /system/bin/shell/delta_removable_devices.elf; \
 	    put "$(SYSTEM_ENV_DESKTOP_ELF)" /system/bin/env-desktop.elf; \
 	    put "$(SYSTEM_INIT_ELF)" /system/bin/deltainit.elf; \
 	    put "$(SYSTEM_DRIVER_ELF)" /system/bin/delta-driver.elf; \
@@ -1132,7 +1157,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 $(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(SYSTEM_LANGUAGE_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-interpreter "$(SYSTEM_INTERPRETER_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --system-debug "$(SYSTEM_DEBUG_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --etc-start-menu-dir "$(ETC_START_MENU_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-language-dir "$(SYSTEM_LANGUAGE_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-interpreter "$(SYSTEM_INTERPRETER_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-shell-file "meteorit-shell.elf=$(SYSTEM_METEORIT_SHELL_ELF)" --system-shell-file "meteorit-widgets.elf=$(SYSTEM_METEORIT_WIDGETS_ELF)" --system-shell-file "meteoritGL.elf=$(SYSTEM_METEORIT_GL_ELF)" --system-shell-file "meteoritVulkan.elf=$(SYSTEM_METEORIT_VULKAN_ELF)" --system-shell-file "delta_removable_devices.elf=$(SYSTEM_REMOVABLE_DEVICES_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --system-debug "$(SYSTEM_DEBUG_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --etc-start-menu-dir "$(ETC_START_MENU_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-language-dir "$(SYSTEM_LANGUAGE_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1174,7 +1199,13 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYS
 	    mcopy -o -i "$$img@@1048576" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INTERPRETER_ELF)" ::system/bin/deltaos_comand_line_interpretator.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_CMD_ELF)" ::system/bin/cmd.elf </dev/null; \
-	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/meteorit-wm.elf </dev/null; \
+	    mmd -i "$$img@@1048576" ::system/bin/shell </dev/null || true; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/shell/meteorit-wm.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_SHELL_ELF)" ::system/bin/shell/meteorit-shell.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_WIDGETS_ELF)" ::system/bin/shell/meteorit-widgets.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_GL_ELF)" ::system/bin/shell/meteoritGL.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_METEORIT_VULKAN_ELF)" ::system/bin/shell/meteoritVulkan.elf </dev/null; \
+	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_REMOVABLE_DEVICES_ELF)" ::system/bin/shell/delta_removable_devices.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_ENV_DESKTOP_ELF)" ::system/bin/env-desktop.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(SYSTEM_DRIVER_ELF)" ::system/bin/delta-driver.elf </dev/null; \
@@ -1241,7 +1272,13 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $
 	    mcopy -o -i "$$img" "$(KERNEL_BIN)" ::system/KERNEL.BIN </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_INTERPRETER_ELF)" ::system/bin/deltaos_comand_line_interpretator.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_CMD_ELF)" ::system/bin/cmd.elf </dev/null; \
-	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/meteorit-wm.elf </dev/null; \
+	    mmd -i "$$img" ::system/bin/shell </dev/null || true; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_WM_ELF)" ::system/bin/shell/meteorit-wm.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_SHELL_ELF)" ::system/bin/shell/meteorit-shell.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_WIDGETS_ELF)" ::system/bin/shell/meteorit-widgets.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_GL_ELF)" ::system/bin/shell/meteoritGL.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_METEORIT_VULKAN_ELF)" ::system/bin/shell/meteoritVulkan.elf </dev/null; \
+	    mcopy -o -i "$$img" "$(SYSTEM_REMOVABLE_DEVICES_ELF)" ::system/bin/shell/delta_removable_devices.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_ENV_DESKTOP_ELF)" ::system/bin/env-desktop.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_INIT_ELF)" ::system/bin/deltainit.elf </dev/null; \
 	    mcopy -o -i "$$img" "$(SYSTEM_DRIVER_ELF)" ::system/bin/delta-driver.elf </dev/null; \

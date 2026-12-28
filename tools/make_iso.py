@@ -496,7 +496,7 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
               driver_packages=None,
               system_boot_files=None, compositor_files=None,
               graphics_files=None, audio_files=None, meteoritd_files=None,
-              etc_files=None, resource_files=None):
+              etc_files=None, resource_files=None, system_shell_files=None):
     if not kernel:
         raise ValueError("kernel.bin пуст")
     kernel_sectors = (len(kernel) + SECTOR - 1) // SECTOR
@@ -814,7 +814,9 @@ def build_iso(kernel, boot_image, volume_id, efi_image=None, programs=None,
     if system_cmd is not None:
         bin_files.append(("cmd.elf", system_cmd))
     if system_wm is not None:
-        bin_files.append(("meteorit-wm.elf", system_wm))
+        bin_files.append(("shell/meteorit-wm.elf", system_wm))
+    for shell_name, shell_data in (system_shell_files or []):
+        bin_files.append(("shell/" + shell_name, shell_data))
     if system_desktop is not None:
         bin_files.append(("env-desktop.elf", system_desktop))
     if system_init is not None:
@@ -1533,7 +1535,14 @@ def main(argv=None):
     parser.add_argument(
         "--system-wm",
         default=None,
-        help="ELF WM для /system/bin/meteorit-wm.elf",
+        help="ELF WM для /system/bin/shell/meteorit-wm.elf",
+    )
+    parser.add_argument(
+        "--system-shell-file",
+        action="append",
+        default=[],
+        metavar="DEST=SRC",
+        help="shell-компонент SRC в /system/bin/shell/DEST (можно повторять)",
     )
     parser.add_argument(
         "--system-desktop",
@@ -1743,6 +1752,14 @@ def main(argv=None):
             if not dest_name or "/" in dest_name or "\\" in dest_name:
                 return fail(f"--system-boot-file: недопустимое имя {dest_name!r}")
             system_boot_files.append((dest_name, Path(src_path).read_bytes()))
+        system_shell_files = []
+        for spec in args.system_shell_file:
+            if "=" not in spec:
+                return fail(f"--system-shell-file: ожидается DEST=SRC, получено {spec!r}")
+            dest_name, src_path = spec.split("=", 1)
+            if not dest_name or "/" in dest_name or "\\" in dest_name:
+                return fail(f"--system-shell-file: недопустимое имя {dest_name!r}")
+            system_shell_files.append((dest_name, Path(src_path).read_bytes()))
         driver_packages = []
         if args.drivers_dir:
             drivers_root = Path(args.drivers_dir)
@@ -1798,7 +1815,8 @@ def main(argv=None):
                         system_init, system_driver, system_log, system_debug,
                         drivers_conf, etc_services, etc_start_menu, system_fonts, driver_packages,
                         system_boot_files, compositor_files, graphics_files,
-                        audio_files, meteoritd_files, etc_files, resource_files)
+                        audio_files, meteoritd_files, etc_files, resource_files,
+                        system_shell_files)
     except (ValueError, OverflowError) as exc:
         return fail(str(exc))
 

@@ -1527,6 +1527,11 @@ static mw_widget_t *mw_ev_down(mw_context_t *ctx, const mw_input_t *in)
     ctx->px = x;
     ctx->py = y;
     ctx->mouse_down = 1;
+    /* ПКМ (button == 2) — контекстное меню приложения, виджет не нажимаем. */
+    if (in->button == 2) {
+        ctx->mouse_down = 0;
+        return changed;
+    }
 
     open = mw_open_combo(ctx);
     if (open) {
@@ -1652,18 +1657,34 @@ static mw_widget_t *mw_ev_down(mw_context_t *ctx, const mw_input_t *in)
         }
         return changed ? changed : w;
     }
-    case MW_COMBOBOX:
-        if (!w->pressed) {
-            w->pressed = 1;
-            w->top = 0;
-            if (w->selected >= 0) {
-                int rows = mw_combo_rows(w);
-                if (w->selected >= rows) w->top = w->selected - rows + 1;
+    case MW_COMBOBOX: {
+        int arrow_x = w->rect.x + w->rect.w - MW_COMBO_ARROW_W;
+        int editable_addr = (w->style & MW_COMBO_ADDRESS) != 0 &&
+                            !(w->flags & MW_F_READONLY);
+        if (!editable_addr || x >= arrow_x) {
+            if (!w->pressed) {
+                w->pressed = 1;
+                w->top = 0;
+                if (w->selected >= 0) {
+                    int rows = mw_combo_rows(w);
+                    if (w->selected >= rows)
+                        w->top = w->selected - rows + 1;
+                }
+                return mw_changed(w, MW_CH_OPEN);
             }
+            w->pressed = 0;
             return mw_changed(w, MW_CH_OPEN);
         }
-        w->pressed = 0;
-        return mw_changed(w, MW_CH_OPEN);
+        /* Клик по тексту редактируемой адресной строки — позиционируем
+         * курсор, не открывая выпадающий список томов. */
+        {
+            int off = (w->style & MW_COMBO_ADDRESS) ? 20 : 0;
+            w->cursor = mw_edit_cursor_from_x(ctx, w, x - off);
+            w->pressed = 0;
+            w->drag_active = 0;
+            return changed ? changed : w;
+        }
+    }
     case MW_LISTBOX: {
         int row = (y - w->rect.y - 2) / MW_ROW_H + w->top;
         w->drag_active = 1;
@@ -2461,6 +2482,8 @@ static mw_widget_t *mw_ev_key(mw_context_t *ctx, const mw_input_t *in)
                 w->pressed = 0;
                 return mw_changed(w, MW_CH_OPEN);
             }
+            if (!(w->flags & MW_F_READONLY))
+                return mw_changed(w, MW_CH_CLICK);
             return 0;
         }
         if (key == MW_KEY_ESC) {

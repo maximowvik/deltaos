@@ -2,6 +2,8 @@
  * user-память/copy_*_user, консольный и serial-вывод, PCI/HW helpers,
  * RTC, per-process таблица файловых дескрипторов (sys_fd_*). */
 #include "syscall_internal.h"
+
+#include <string.h>
 #include "gdt.h"
 
 /* COM1 output for SYS_WRITE_SERIAL (the shell's serial helpers are
@@ -429,13 +431,6 @@ typedef struct sys_fd_table {
 
 sys_fd_table_t g_fd_tables[PROC_MAX];
 
-uint32_t sys_strlen(const char *s)
-{
-    uint32_t n = 0;
-    while (s && s[n]) ++n;
-    return n;
-}
-
 void sys_strcpy(char *dst, const char *src)
 {
     while ((*dst++ = *src++) != '\0') { }
@@ -804,7 +799,7 @@ int sys_fd_open(const char *path, uint32_t flags)
     int writable = (flags & (SYS_O_WRONLY | SYS_O_RDWR)) != 0;
     char dummy = 0;
 
-    if (!path || sys_strlen(path) >= FS_PATH_CAP) return -1;
+    if (!path || (uint32_t)strlen(path) >= FS_PATH_CAP) return -1;
     files = sys_fd_current_files(1);
     if (!files) return -1;
     for (i = 3; i < SYS_MAX_FDS; ++i) {

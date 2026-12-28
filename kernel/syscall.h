@@ -318,6 +318,9 @@
 #define SYS_DRM_RENDER_FB_MAP        262 /* (id) -> user va / 0 */
 #define SYS_DRM_RENDER_FB_UNMAP      263 /* (id, addr) -> 0/-1 */
 #define SYS_WAIT_NOHANG              264 /* (pid, *status) -> reaped pid / 0 if none ready / -1 no child */
+#define SYS_BLOCK_RESCAN             265 /* () -> 1 если состав/медиа носителей изменился */
+#define SYS_BLOCK_EJECT              266 /* (drive) -> 0/-1; извлечь диск или размонтировать съёмный носитель */
+#define SYS_DRV_BLOCK_MEDIA          267 /* (slot, sectors) -> 0/-1; внешний драйвер сообщает наличие/размер медиа */
 
 /* Zero-copy дескриптор сообщения (SYS_IPC_SEND_ZC / SYS_IPC_RECV_ZC).
  * Payload лежит в shm_id[offset..offset+length); для RECV_ZC ядро
@@ -1099,6 +1102,8 @@ struct sys_disk_info {
     char model[48];
     char label[32];
     char fs_name[16];
+    uint32_t removable;    /* съёмный носитель (USB, карта, floppy, CD/DVD) */
+    uint32_t ejectable;    /* извлекаемый носитель (CD/DVD) */
 };
 
 struct sys_net_info {

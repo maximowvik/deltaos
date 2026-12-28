@@ -4,16 +4,7 @@
 
 #include "syscall.h"
 
-static int rp_strlen(const char *s)
-{
-    int n = 0;
-
-    if (!s)
-        return 0;
-    while (s[n])
-        n++;
-    return n;
-}
+#include <string.h>
 
 static int rp_streq(const char *a, const char *b)
 {
@@ -28,9 +19,12 @@ static int rp_streq(const char *a, const char *b)
 
 static int rp_contains(const char *s, const char *needle)
 {
-    int nlen = rp_strlen(needle);
+    int nlen;
 
-    if (!s || !needle || nlen == 0)
+    if (!s || !needle)
+        return 0;
+    nlen = (int)strlen(needle);
+    if (nlen == 0)
         return 0;
     while (*s) {
         int i = 0;
@@ -59,9 +53,13 @@ static const char *rp_basename(const char *path)
 
 static int rp_ends_with(const char *s, const char *suffix)
 {
-    int slen = rp_strlen(s);
-    int suflen = rp_strlen(suffix);
+    int slen;
+    int suflen;
 
+    if (!s || !suffix)
+        return 0;
+    slen = (int)strlen(s);
+    suflen = (int)strlen(suffix);
     if (suflen > slen)
         return 0;
     return rp_streq(s + slen - suflen, suffix);

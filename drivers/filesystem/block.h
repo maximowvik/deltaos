@@ -119,6 +119,20 @@ int block_register_virtual(int kind, unsigned sub_index, uint32_t sectors,
 int block_register_external(int owner_pid, int kind, uint32_t sectors,
                             const char *model, int writable);
 int block_unregister_external(int slot);
+/* Обновить наличие/размер носителя внешнего устройства, не меняя слот
+ * и владельца (0 секторов = носитель извлечён/устройство отключено). */
+int block_set_external_media(int slot, uint32_t sectors);
+
+/* Съёмное устройство (USB-накопитель, карта памяти, дискета, CD/DVD)
+ * и устройство с извлекаемым носителем (CD/DVD). */
+int block_removable(unsigned drive);
+int block_ejectable(unsigned drive);
+/* Пересканировать ATAPI-устройства на наличие/смену диска.
+ * Возвращает битовую маску изменившихся слотов. */
+uint32_t block_rescan_media(void);
+/* Размонтировать съёмный носитель или извлечь диск из CD/DVD.
+ * Возвращает 0 при успехе, -1 для отсутствующего/несъёмного устройства. */
+int block_eject(unsigned drive);
 
 /* Block-device information (TODO 1.7.5). Sizes are in 512-byte logical
  * sectors, matching block_read()/block_write() (ATAPI CD/DVD units are

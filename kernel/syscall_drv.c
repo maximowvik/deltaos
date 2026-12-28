@@ -434,6 +434,15 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             ret = block_unregister_external((int)a1) == 0 ? 0u
                                                           : (uint32_t)-1;
         break;
+    case SYS_DRV_BLOCK_MEDIA:
+        if (drv_id <= 0 ||
+            block_set_external_media((int)a1, (uint32_t)a2) != 0) {
+            ret = (uint32_t)-1;
+        } else {
+            fs_invalidate_drive((unsigned)a1);
+            ret = 0u;
+        }
+        break;
     case SYS_DRV_USB_DEV_COUNT:
         ret = (uint32_t)usb_device_count();
         break;

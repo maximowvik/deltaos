@@ -642,6 +642,26 @@ uint32_t ahci_atapi_block_count(unsigned port)
     return blocks;
 }
 
+uint32_t ahci_atapi_refresh(unsigned port)
+{
+    if (port >= port_count || !ports[port].atapi) return 0;
+    ports[port].atapi_blocks = 0;
+    return ahci_atapi_block_count(port);
+}
+
+int ahci_atapi_eject(unsigned port)
+{
+    static const uint8_t eject_cdb[12] = {
+        0x1b, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0
+    };
+    struct ahci_port *p;
+
+    if (port >= port_count || !ports[port].atapi) return 0;
+    p = &ports[port];
+    p->atapi_blocks = 0;
+    return ahci_packet(p, eject_cdb, 0, 0);
+}
+
 int ahci_atapi_read_blocks(unsigned port, uint32_t lba, unsigned count,
                            void *buffer)
 {

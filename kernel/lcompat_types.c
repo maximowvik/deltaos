@@ -3,6 +3,7 @@
 #include "lcompat_types.h"
 
 #include <stddef.h>
+#include <string.h>
 
 typedef struct lx_input_slot {
     int used;
@@ -82,17 +83,6 @@ static lx_net_slot_t g_nets[LINUXK_TYPE_MAX];
 static lx_ext_net_slot_t g_ext_nets[LINUXK_NET_EXT_MAX];
 static int g_types_ready;
 
-static unsigned lx_strlen(const char *s)
-{
-    unsigned n = 0;
-
-    if (!s)
-        return 0;
-    while (s[n])
-        n++;
-    return n;
-}
-
 static int lx_streq(const char *a, const char *b)
 {
     if (!a || !b)
@@ -131,12 +121,13 @@ static void lx_zero(void *ptr, unsigned len)
 
 static int lx_name_ok(const char *name)
 {
-    return name && name[0] && lx_strlen(name) < LINUXK_TYPE_NAME_MAX;
+    return name && name[0] &&
+           (unsigned)strlen(name) < LINUXK_TYPE_NAME_MAX;
 }
 
 static int lx_opt_text_ok(const char *text)
 {
-    return !text || lx_strlen(text) < LINUXK_TYPE_NAME_MAX;
+    return !text || (unsigned)strlen(text) < LINUXK_TYPE_NAME_MAX;
 }
 
 /* --- Input -------------------------------------------------------------- */

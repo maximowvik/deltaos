@@ -122,7 +122,6 @@ extern int sys_rtc_epoch(uint32_t *out);
 extern void sys_serial_putc(char c);
 extern void sys_sleep_ms(uint32_t ms);
 extern int sys_stdin_read(char *dst, uint32_t count);
-extern uint32_t sys_strlen(const char *s);
 extern __attribute__((noinline)) int user_write_string(uintptr_t addr, int serial);
 
 #endif /* KERNEL_SYSCALL_INTERNAL_H */

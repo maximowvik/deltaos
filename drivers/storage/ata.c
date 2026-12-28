@@ -359,6 +359,33 @@ uint32_t ata_atapi_block_count(unsigned drive)
     return dev->atapi_blocks;
 }
 
+uint32_t ata_atapi_refresh(unsigned drive)
+{
+    struct ata_device *dev;
+
+    if (drive >= 4) return 0;
+    probe(drive);
+    dev = &devices[drive];
+    if (!dev->atapi) return 0;
+    dev->atapi_blocks = 0; /* заставить перечитать READ CAPACITY */
+    return ata_atapi_block_count(drive);
+}
+
+int ata_atapi_eject(unsigned drive)
+{
+    static const uint8_t eject_cdb[12] = {
+        0x1b, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0 /* START STOP UNIT: LoEj=1 */
+    };
+    struct ata_device *dev;
+
+    if (drive >= 4) return 0;
+    probe(drive);
+    dev = &devices[drive];
+    if (!dev->atapi) return 0;
+    dev->atapi_blocks = 0;
+    return atapi_packet_once(dev, eject_cdb, 0, 0);
+}
+
 int ata_atapi_read_blocks(unsigned drive, uint32_t lba, unsigned count,
                           void *buffer)
 {

@@ -14,6 +14,7 @@
 
 #define BLOCK_RPC_OP_READ        1u
 #define BLOCK_RPC_OP_WRITE       2u
+#define BLOCK_RPC_OP_EJECT       3u
 
 #define BLOCK_RPC_MAX_DATA       2048u
 #define BLOCK_RPC_MSG_MAX        64u

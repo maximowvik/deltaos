@@ -55,6 +55,11 @@
   `SYS_THREAD_SELF`, `SYS_TLS_GET` и `SYS_TLS_SET`, а установка обработчиков
   сигналов (`SYS_SIGNAL`) выполняется лениво только при реальном `sigaction`,
   поэтому старт драйвера не нарушает sandbox.
+- Ядро остаётся freestanding и не линкует musl runtime/TLS, но его базовые
+  строковые хелперы (`memcpy/memmove/memset/memcmp/strlen/strchr/strchrnul`)
+  теперь компилируются из `third_party/musl/src/string` с kernel CFLAGS и
+  подключаются в `KERNEL_OBJECTS` как `musl_string_*.o` вместо
+  `drivers/filesystem/fatfs/string.c`.
 
 ## Ограничения текущего порта
 

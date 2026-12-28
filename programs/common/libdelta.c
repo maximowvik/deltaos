@@ -1507,6 +1507,16 @@ int delta_disk_stats(unsigned index, struct sys_disk_info *out)
     return sys_call2(SYS_DISK_STATS, index, (uint32_t)(uintptr_t)out);
 }
 
+int delta_block_rescan(void)
+{
+    return sys_call1(SYS_BLOCK_RESCAN, 0);
+}
+
+int delta_block_eject(unsigned drive)
+{
+    return sys_call1(SYS_BLOCK_EJECT, drive) == 0 ? 0 : -1;
+}
+
 int delta_net_stats(unsigned index, struct sys_net_info *out)
 {
     return sys_call2(SYS_NET_STATS, index, (uint32_t)(uintptr_t)out);
@@ -1562,6 +1572,12 @@ int delta_drv_block_register(int kind, uint32_t sectors, const char *model,
 int delta_drv_block_unregister(int slot)
 {
     return sys_call1(SYS_DRV_BLOCK_UNREGISTER, (uint32_t)slot) == 0 ? 0 : -1;
+}
+
+int delta_drv_block_media(int slot, uint32_t sectors)
+{
+    return sys_call2(SYS_DRV_BLOCK_MEDIA, (uint32_t)slot, sectors) == 0
+               ? 0 : -1;
 }
 
 int delta_drv_usb_dev_count(void)

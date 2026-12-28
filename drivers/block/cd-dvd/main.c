@@ -13,6 +13,7 @@ static int g_slave;
 static int g_ready;
 static int g_slot = -1;
 static uint32_t g_blocks;
+static char g_model[48];
 static uint8_t g_sector[NATIVE];
 static uint32_t g_cache_lba;
 static int g_cache_valid;
@@ -169,9 +170,31 @@ static void send_reply(uint32_t pid, uint32_t seq, int32_t status,
     }
 }
 
+static int cd_eject_media(void)
+{
+    static const uint8_t eject[12] = {
+        0x1b, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0 /* START STOP UNIT, LoEj */
+    };
+    int ok = 0;
+
+    if (g_ch_idx >= 0)
+        ok = atapi_packet(eject, 0, 0);
+    g_ready = 0;
+    g_blocks = 0;
+    g_cache_valid = 0;
+    if (g_slot >= 0)
+        (void)delta_drv_block_media(g_slot, 0);
+    return ok ? 0 : -1;
+}
+
 static void handle_req(const block_rpc_request_t *req)
 {
     uint32_t total = req->count * 512u;
+    if (req->op == BLOCK_RPC_OP_EJECT) {
+        int rc = cd_eject_media();
+        send_reply(req->pid, req->seq, rc, 0, 0);
+        return;
+    }
     if (req->op != BLOCK_RPC_OP_READ || total == 0 ||
         total > BLOCK_RPC_MAX_DATA || req->lba + req->count > g_blocks * 4u) {
         send_reply(req->pid, req->seq, -1, 0, 0);
@@ -191,6 +214,83 @@ static void handle_req(const block_rpc_request_t *req)
     send_reply(req->pid, req->seq, 0, g_resp, total);
 }
 
+static void cd_poll_media(void)
+{
+    uint8_t data[8];
+    uint8_t cdb[12];
+    uint32_t blocks;
+
+    if (g_ch_idx < 0) {
+        int found = 0;
+        for (unsigned c = 0; c < 2u && !found; c++) {
+            for (int s = 0; s < 2; s++) {
+                if (atapi_probe(c, s, g_model, sizeof(g_model))) {
+                    g_ch_idx = (int)c;
+                    g_slave = s;
+                    found = 1;
+                    break;
+                }
+            }
+        }
+        if (!found)
+            return;
+    }
+    if (!g_ready) {
+        if (!atapi_ready())
+            return;
+        zero_bytes(cdb, sizeof(cdb));
+        cdb[0] = 0x25;
+        zero_bytes(data, sizeof(data));
+        if (!atapi_packet(cdb, data, 8) || be32(data + 4) != NATIVE)
+            return;
+        blocks = be32(data) + 1u;
+        if (!blocks)
+            return;
+        if (g_slot >= 0) {
+            if (delta_drv_block_media(g_slot, blocks * 4u) != 0) {
+                g_slot = delta_drv_block_register(0, blocks * 4u, g_model, 0);
+                if (g_slot < 0)
+                    return;
+            }
+        } else {
+            g_slot = delta_drv_block_register(0, blocks * 4u, g_model, 0);
+            if (g_slot < 0)
+                return;
+        }
+        g_blocks = blocks;
+        g_ready = 1;
+        g_cache_valid = 0;
+        delta_serial_print("CD-DVD ready\n");
+        return;
+    }
+    zero_bytes(cdb, sizeof(cdb));
+    cdb[0] = 0x25;
+    zero_bytes(data, sizeof(data));
+    if (!atapi_packet(cdb, data, 8) || be32(data + 4) != NATIVE) {
+        g_ready = 0;
+        g_blocks = 0;
+        g_cache_valid = 0;
+        if (g_slot >= 0)
+            (void)delta_drv_block_media(g_slot, 0);
+        return;
+    }
+    blocks = be32(data) + 1u;
+    if (!blocks) {
+        g_ready = 0;
+        g_blocks = 0;
+        g_cache_valid = 0;
+        if (g_slot >= 0)
+            (void)delta_drv_block_media(g_slot, 0);
+        return;
+    }
+    if (blocks != g_blocks) {
+        g_blocks = blocks;
+        g_cache_valid = 0;
+        if (g_slot >= 0)
+            (void)delta_drv_block_media(g_slot, blocks * 4u);
+    }
+}
+
 int delta_driver_service(void)
 {
     for (unsigned i = 0; i < 8u; i++) {
@@ -199,21 +299,21 @@ int delta_driver_service(void)
         if (n < (int)sizeof(block_rpc_request_t)) break;
         handle_req((const block_rpc_request_t *)msg);
     }
+    cd_poll_media();
     return 0;
 }
 
 static int cd_init(unsigned arg)
 {
-    char model[48];
-    uint8_t data[8];
-    uint8_t cdb[12];
     int found = 0;
     (void)arg;
 
     g_ready = 0; g_slot = -1; g_blocks = 0; g_cache_valid = 0;
+    g_ch_idx = -1;
+    g_model[0] = '\0';
     for (unsigned c = 0; c < 2u && !found; c++) {
         for (int s = 0; s < 2; s++) {
-            if (atapi_probe(c, s, model, sizeof(model))) {
+            if (atapi_probe(c, s, g_model, sizeof(g_model))) {
                 g_ch_idx = (int)c; g_slave = s; found = 1;
                 break;
             }
@@ -223,34 +323,15 @@ static int cd_init(unsigned arg)
         delta_serial_print("CD-DVD: device not present\n");
         return 0;
     }
-    g_ready = 1;
-    if (!atapi_ready()) {
+    cd_poll_media();
+    if (!g_ready)
         delta_serial_print("CD-DVD: no media\n");
-        g_ready = 0;
-        return 0;
-    }
-    zero_bytes(cdb, sizeof(cdb));
-    cdb[0] = 0x25;
-    zero_bytes(data, sizeof(data));
-    if (!atapi_packet(cdb, data, 8) || be32(data + 4) != NATIVE) {
-        delta_serial_print("CD-DVD: READ CAPACITY failed\n");
-        g_ready = 0;
-        return 0;
-    }
-    g_blocks = be32(data) + 1u;
-    g_slot = delta_drv_block_register(0, g_blocks * 4u, model, 0);
-    if (g_slot < 0) {
-        delta_serial_print("CD-DVD: block register failed\n");
-        g_ready = 0;
-        return 0;
-    }
-    delta_serial_print("CD-DVD ready\n");
     return 0;
 }
 
 unsigned delta_driver_service_interval_ms(void)
 {
-    return DELTA_DRIVER_SERVICE_WAIT;
+    return 500u;
 }
 
 DELTA_DRIVER_REGISTER("cd-dvd", "1.0.0", "generic", cd_init, 0);

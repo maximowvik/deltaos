@@ -4,6 +4,7 @@
 #include "shutdown.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include "bsod.h"
 #include "drivers/filesystem/fs.h"
@@ -43,17 +44,6 @@ typedef struct driverpkg_list_ctx {
 
 static driverpkg_record_t g_driverpkgs[DRIVERPKG_MAX];
 static unsigned g_driverpkg_count;
-
-static unsigned dp_strlen(const char *s)
-{
-    unsigned n = 0;
-
-    if (!s)
-        return 0;
-    while (s[n])
-        n++;
-    return n;
-}
 
 static int dp_streq(const char *a, const char *b)
 {
@@ -228,8 +218,8 @@ static int driverpkg_load_one(const char *name, unsigned index)
 
     if (dp_path_join(binary_path, sizeof(binary_path), base,
                      0, manifest.binary) != 0 ||
-        dp_strlen(binary_path) + 1 > USRDRV_PATH_MAX ||
-        dp_strlen(binary_path) + 1 > LCOMPAT_PATH_MAX)
+        (unsigned)strlen(binary_path) + 1u > USRDRV_PATH_MAX ||
+        (unsigned)strlen(binary_path) + 1u > LCOMPAT_PATH_MAX)
         driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "binary path");
     if (!fs_stat_path(binary_path, &file_size, &is_dir) || is_dir ||
         file_size == 0 || file_size > DRIVERPKG_BINARY_CAP)

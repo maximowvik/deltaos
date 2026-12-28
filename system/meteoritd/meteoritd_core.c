@@ -2062,7 +2062,7 @@ int md_window_hit(const md_compositor_t *c, int32_t x, int32_t y,
             int32_t y1 = outer.y + (int32_t)outer.h;
             int l = x - x0 < 5, r = x1 - x - 1 < 5;
             int t = y - y0 < 5, b = y1 - y - 1 < 5;
-            if (l || r || t || b) {
+            if (!(s->flags & MD_SURF_DIALOG) && (l || r || t || b)) {
                 int p = MD_HIT_NONE;
                 if (b && r) p = MD_HIT_RESIZE_SE;
                 else if (b && l) p = MD_HIT_RESIZE_SW;
@@ -2236,7 +2236,8 @@ int md_surface_toggle_maximize(md_compositor_t *c, uint32_t id)
     uint32_t nw, nh;
     if (!c || !s)
         return MD_ERR_NOT_FOUND;
-    if (!(s->flags & MD_SURF_DECORATED) || (s->flags & MD_SURF_FULLSCREEN))
+    if (!(s->flags & MD_SURF_DECORATED) || (s->flags & MD_SURF_FULLSCREEN) ||
+        (s->flags & MD_SURF_DIALOG))
         return MD_ERR_UNSUPPORTED;
     if (!s->maximized) {
         uint32_t bx = c->theme.border_w;

@@ -51,6 +51,9 @@ extern "C" {
 /* Системно-модальное окно: блокирует ввод всех остальных окон, а фон под
  * ним затемняется и переводится в серые оттенки. */
 #define METEORIT_WINDOW_MODAL       0x0004u
+/* Диалоговое (всплывающее) окно: показывается в панели задач, его можно
+ * перемещать и сворачивать, но нельзя изменять размер/разворачивать. */
+#define METEORIT_WINDOW_DIALOG      0x0008u
 #define METEORIT_WINDOW_BUTTON_MIN   1u
 #define METEORIT_WINDOW_BUTTON_MAX   2u
 #define METEORIT_WINDOW_BUTTON_CLOSE 4u

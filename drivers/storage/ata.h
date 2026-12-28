@@ -26,6 +26,10 @@ int ata_write_sector(unsigned drive, uint32_t lba, const void *buffer);
  * at a 2048-block LBA. Read-only: there is no write entry point. */
 int ata_is_atapi(unsigned drive);
 uint32_t ata_atapi_block_count(unsigned drive);
+/* Перечитать размер диска после смены носителя (0 = носителя нет). */
+uint32_t ata_atapi_refresh(unsigned drive);
+/* Извлечь диск (START STOP UNIT, LoEj=1). 1 = команда принята. */
+int ata_atapi_eject(unsigned drive);
 int ata_atapi_read_blocks(unsigned drive, uint32_t lba, unsigned count,
                           void *buffer);
 

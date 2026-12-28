@@ -14,6 +14,8 @@ static uint32_t g_sectors;
 static uint32_t g_tag = 1;
 static int g_ready;
 static int g_slot = -1;
+static unsigned g_ejected_addr;
+static uint32_t g_next_check_ms;
 static uint8_t g_iobuf[BLOCK_RPC_MAX_DATA];
 
 static void zero_bytes(void *p, unsigned n)
@@ -185,11 +187,28 @@ static int recv_write_data(uint32_t seq, uint32_t total)
     return 0;
 }
 
+static void storage_release_media(int ejected)
+{
+    if (ejected && g_dev.addr)
+        g_ejected_addr = g_dev.addr;
+    if (g_slot >= 0)
+        (void)delta_drv_block_media(g_slot, 0);
+    g_ready = 0;
+    g_sectors = 0;
+    if (!ejected)
+        zero_bytes(&g_dev, sizeof(g_dev));
+}
+
 static void handle_block_request(const block_rpc_request_t *req)
 {
     uint32_t total = req->count * 512u;
 
-    if (total == 0 || total > BLOCK_RPC_MAX_DATA ||
+    if (req->op == BLOCK_RPC_OP_EJECT) {
+        storage_release_media(1);
+        send_reply(req->pid, req->seq, 0, 0, 0);
+        return;
+    }
+    if (!g_ready || total == 0 || total > BLOCK_RPC_MAX_DATA ||
         req->lba + req->count > g_sectors ||
         req->lba + req->count < req->lba) {
         send_reply(req->pid, req->seq, -1, 0, 0);
@@ -216,6 +235,110 @@ static void handle_block_request(const block_rpc_request_t *req)
     }
 }
 
+static int usb_is_storage(const struct sys_usb_dev_info *d)
+{
+    return d && (d->kind == SYS_USB_KIND_STORAGE ||
+                 (d->interface_class == 8u &&
+                  d->interface_subclass == 6u &&
+                  d->interface_protocol == 0x50u)) &&
+           d->ep_bulk_in && d->ep_bulk_out;
+}
+
+static int storage_probe_device(const struct sys_usb_dev_info *d)
+{
+    uint8_t cdb[16];
+    uint32_t last_lba = 0, block_size = 512;
+
+    if (!d || !g_dma)
+        return -1;
+    g_dev = *d;
+    zero_bytes(g_dma, DMA_SIZE);
+    g_ready = 1;
+    g_tag = 1;
+    zero_bytes(cdb, sizeof(cdb));
+    cdb[0] = 0x12; cdb[4] = 36; /* INQUIRY */
+    if (scsi_cmd(cdb, 6, 36, 1) != 0) {
+        delta_serial_print("USB-STORAGE: INQUIRY failed\n");
+        g_ready = 0;
+        zero_bytes(&g_dev, sizeof(g_dev));
+        return -1;
+    }
+    zero_bytes(cdb, sizeof(cdb));
+    cdb[0] = 0x25; /* READ CAPACITY */
+    if (scsi_cmd(cdb, 10, 8, 1) != 0) {
+        delta_serial_print("USB-STORAGE: READ CAPACITY failed\n");
+        g_ready = 0;
+        zero_bytes(&g_dev, sizeof(g_dev));
+        return -1;
+    }
+    last_lba = get_be32(g_dma + DATA_OFF);
+    block_size = get_be32(g_dma + DATA_OFF + 4);
+    if (block_size != 512u) {
+        delta_serial_print("USB-STORAGE: unsupported block size\n");
+        g_ready = 0;
+        zero_bytes(&g_dev, sizeof(g_dev));
+        return -1;
+    }
+    g_sectors = last_lba + 1u;
+    if (!g_sectors) {
+        g_ready = 0;
+        zero_bytes(&g_dev, sizeof(g_dev));
+        return -1;
+    }
+    if (g_slot >= 0) {
+        if (delta_drv_block_media(g_slot, g_sectors) != 0)
+            g_slot = -1;
+    }
+    if (g_slot < 0)
+        g_slot = delta_drv_block_register(1, g_sectors,
+                                          "USB Mass Storage", 1);
+    if (g_slot < 0) {
+        delta_serial_print("USB-STORAGE: block register failed\n");
+        g_ready = 0;
+        zero_bytes(&g_dev, sizeof(g_dev));
+        return -1;
+    }
+    delta_serial_print("USB-STORAGE ready\n");
+    return 0;
+}
+
+static void storage_scan(void)
+{
+    uint32_t now = delta_uptime_ms();
+    int count, i;
+
+    if ((int32_t)(now - g_next_check_ms) < 0)
+        return;
+    g_next_check_ms = now + 500u;
+
+    if (g_ready) {
+        uint8_t cdb[6];
+        zero_bytes(cdb, sizeof(cdb));
+        cdb[0] = 0x00; /* TEST UNIT READY */
+        if (scsi_cmd(cdb, 6, 0, 0) != 0) {
+            delta_serial_print("USB-STORAGE: device removed\n");
+            storage_release_media(0);
+        }
+        return;
+    }
+    count = delta_drv_usb_dev_count();
+    /* Если извлечённый накопитель всё ещё в списке, не переинициализируем
+     * его; новый адрес означает повторное подключение. */
+    for (i = 0; i < count; i++) {
+        struct sys_usb_dev_info d;
+        if (!delta_drv_usb_dev_info((unsigned)i, &d))
+            continue;
+        if (!usb_is_storage(&d))
+            continue;
+        if (g_ejected_addr && d.addr == g_ejected_addr)
+            continue;
+        if (g_ejected_addr)
+            g_ejected_addr = 0;
+        if (storage_probe_device(&d) == 0)
+            return;
+    }
+}
+
 int delta_driver_service(void)
 {
     for (unsigned i = 0; i < 8u; i++) {
@@ -225,80 +348,32 @@ int delta_driver_service(void)
             break;
         handle_block_request((const block_rpc_request_t *)msg);
     }
+    storage_scan();
     return 0;
 }
 
 static int storage_init(unsigned arg)
 {
-    int count = delta_drv_usb_dev_count();
-    uint8_t cdb[16];
-    uint32_t last_lba = 0, block_size = 512;
     (void)arg;
 
     g_ready = 0; g_slot = -1; g_sectors = 0;
+    g_ejected_addr = 0;
+    g_next_check_ms = 0;
     zero_bytes(&g_dev, sizeof(g_dev));
-    for (int i = 0; i < count; i++) {
-        struct sys_usb_dev_info d;
-        if (!delta_drv_usb_dev_info((unsigned)i, &d))
-            continue;
-        if ((d.kind == SYS_USB_KIND_STORAGE ||
-             (d.interface_class == 8u && d.interface_subclass == 6u &&
-              d.interface_protocol == 0x50u)) &&
-            d.ep_bulk_in && d.ep_bulk_out) {
-            g_dev = d;
-            break;
-        }
-    }
-    if (!g_dev.ep_bulk_in || !g_dev.ep_bulk_out) {
-        delta_serial_print("USB-STORAGE: device not present\n");
-        return 0;
-    }
     g_dma = (uint8_t *)delta_drv_dma_alloc(DMA_SIZE, &g_phys);
     if (!g_dma) {
         delta_serial_print("USB-STORAGE: dma alloc failed\n");
         return 0;
     }
-    zero_bytes(g_dma, DMA_SIZE);
-    g_ready = 1;
-    zero_bytes(cdb, sizeof(cdb));
-    cdb[0] = 0x12; cdb[4] = 36;
-    if (scsi_cmd(cdb, 6, 36, 1) != 0) {
-        delta_serial_print("USB-STORAGE: INQUIRY failed\n");
-        g_ready = 0;
-        return 0;
-    }
-    zero_bytes(cdb, sizeof(cdb));
-    cdb[0] = 0x25;
-    if (scsi_cmd(cdb, 10, 8, 1) != 0) {
-        delta_serial_print("USB-STORAGE: READ CAPACITY failed\n");
-        g_ready = 0;
-        return 0;
-    }
-    last_lba = get_be32(g_dma + DATA_OFF);
-    block_size = get_be32(g_dma + DATA_OFF + 4);
-    if (block_size != 512u) {
-        delta_serial_print("USB-STORAGE: unsupported block size\n");
-        g_ready = 0;
-        return 0;
-    }
-    g_sectors = last_lba + 1u;
-    if (!g_sectors) {
-        g_ready = 0;
-        return 0;
-    }
-    g_slot = delta_drv_block_register(1, g_sectors, "USB Mass Storage", 1);
-    if (g_slot < 0) {
-        delta_serial_print("USB-STORAGE: block register failed\n");
-        g_ready = 0;
-        return 0;
-    }
-    delta_serial_print("USB-STORAGE ready\n");
+    storage_scan();
+    if (!g_ready)
+        delta_serial_print("USB-STORAGE: device not present\n");
     return 0;
 }
 
 unsigned delta_driver_service_interval_ms(void)
 {
-    return DELTA_DRIVER_SERVICE_WAIT;
+    return 500u;
 }
 
 DELTA_DRIVER_REGISTER("usb-storage", "1.0.0", "generic", storage_init, 0);

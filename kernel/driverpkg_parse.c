@@ -3,6 +3,7 @@
 #include "driverpkg_parse.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include "syscall.h"
 
@@ -17,17 +18,6 @@ static void dp_zero(void *ptr, unsigned len)
     unsigned char *p = (unsigned char *)ptr;
     while (len--)
         *p++ = 0;
-}
-
-static unsigned dp_strlen(const char *s)
-{
-    unsigned n = 0;
-
-    if (!s)
-        return 0;
-    while (s[n])
-        n++;
-    return n;
 }
 
 static int dp_copy(char *dst, unsigned cap, const char *src, unsigned len)
@@ -299,7 +289,7 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
                     return -1;
                 if (!driverpkg_name_valid(val) ||
                     dp_copy(out->name, sizeof(out->name), val,
-                            dp_strlen(val)) != 0)
+                            (unsigned)strlen(val)) != 0)
                     return -1;
                 seen |= SEEN_NAME;
             } else if (dp_streq(key, "version")) {
@@ -307,7 +297,7 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
                     return -1;
                 if (!dp_version_valid(val) ||
                     dp_copy(out->version, sizeof(out->version), val,
-                            dp_strlen(val)) != 0)
+                            (unsigned)strlen(val)) != 0)
                     return -1;
                 seen |= SEEN_VERSION;
             } else if (dp_streq(key, "binary")) {
@@ -316,7 +306,7 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
                 if (!driverpkg_file_valid(val, ".drv",
                                           sizeof(out->binary)) ||
                     dp_copy(out->binary, sizeof(out->binary), val,
-                            dp_strlen(val)) != 0)
+                            (unsigned)strlen(val)) != 0)
                     return -1;
                 seen |= SEEN_BINARY;
             } else if (dp_streq(key, "conf")) {
@@ -325,7 +315,7 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
                 if (!driverpkg_file_valid(val, ".conf",
                                           sizeof(out->conf)) ||
                     dp_copy(out->conf, sizeof(out->conf), val,
-                            dp_strlen(val)) != 0)
+                            (unsigned)strlen(val)) != 0)
                     return -1;
                 out->has_conf = 1;
                 seen |= SEEN_CONF;
@@ -367,7 +357,7 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
                     }
                     if (dp_copy(out->deps[out->dep_count],
                                 sizeof(out->deps[out->dep_count]), val,
-                                dp_strlen(val)) != 0)
+                                (unsigned)strlen(val)) != 0)
                         return -1;
                     out->dep_count++;
                     dp_skip_ws(&p);

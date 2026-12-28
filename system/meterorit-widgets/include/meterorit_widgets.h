@@ -21,7 +21,7 @@
  * Логика (meterorit_widgets.c) не зависит от DGL и тестируется на host;
  * отрисовка (meterorit_widgets_draw.c) использует libmeteorit-gui. */
 
-#define MW_MAX_WIDGETS   128
+#define MW_MAX_WIDGETS   160
 #define MW_TEXT_MAX      128
 #define MW_MAX_PARTS     8
 #define MW_MAX_CHILDREN  16
@@ -218,7 +218,7 @@ typedef struct mw_widget {
     /* Изображение: MW_IMAGE, MW_ICONBUTTON, MW_ICONTEXTBUTTON, MW_WINDOW.
      * Путь к файлу (png/jpg/svg/ico), кэш декодера и режим масштабирования
      * (style для MW_IMAGE: MW_IMAGE_*). */
-    char image_path[128];
+    char image_path[256];
     void *image_data;       /* внутренний кэш mw_bitmap_t */
     int image_w, image_h;
     int image_state;        /* 0 — не загружено, 1 — загружено, -1 — ошибка */

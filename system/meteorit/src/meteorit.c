@@ -871,6 +871,10 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
         flags |= 4u;
     if (desc->flags & METEORIT_WINDOW_MODAL)
         flags |= 0x0400u; /* MD_SURF_MODAL */
+    if (desc->flags & (METEORIT_WINDOW_DIALOG | METEORIT_WINDOW_MODAL)) {
+        /* Всплывающие окна всегда декорированы и попадают в панель задач. */
+        flags |= 4u | 0x0008u; /* MD_SURF_DECORATED | MD_SURF_DIALOG */
+    }
     flags |= 1u;
     w = (MeteoritWindow *)delta_alloc((unsigned)sizeof(*w));
     if (!w)
@@ -913,6 +917,13 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
     mt_copy(w->title, sizeof(w->title), desc->title);
     mt_copy(w->icon, sizeof(w->icon), desc->icon);
     w->buttons = desc->buttons ? desc->buttons : METEORIT_WINDOW_BUTTON_ALL;
+    if (flags & 0x0008u) {
+        /* Диалог: без разворачивания/изменения размера, но сворачивается
+         * и закрывается. */
+        w->buttons &= ~METEORIT_WINDOW_BUTTON_MAX;
+        w->buttons |= METEORIT_WINDOW_BUTTON_MIN |
+                      METEORIT_WINDOW_BUTTON_CLOSE;
+    }
     if (desc->background != 0u) {
         for (i = 0u; i < w->buffer_count; i++) {
             MeteoritSurface tmp;
@@ -1750,6 +1761,11 @@ int meteorit_window_set_buttons(MeteoritWindow *window, unsigned buttons)
     uint32_t rep[6] = {0, 0, 0, 0, 0, 0};
     if (!window) return -1;
     window->buttons = buttons & METEORIT_WINDOW_BUTTON_ALL;
+    if (window->ipc_flags & 0x0008u) {
+        window->buttons &= ~METEORIT_WINDOW_BUTTON_MAX;
+        window->buttons |= METEORIT_WINDOW_BUTTON_MIN |
+                           METEORIT_WINDOW_BUTTON_CLOSE;
+    }
     if (!window->display || !window->display->ipc || !window->ipc_surface)
         return 0;
     args[0] = window->ipc_surface;

@@ -249,6 +249,10 @@ int delta_loadavg(struct sys_load_avg *out);
 int delta_proc_info(unsigned slot, struct sys_proc_info *out);
 int delta_mem_stats(struct sys_mem_stats *out);
 int delta_disk_stats(unsigned index, struct sys_disk_info *out);
+/* Пересканировать носители (вставка/извлечение CD/DVD): 1 если что-то изменилось. */
+int delta_block_rescan(void);
+/* Извлечь диск из CD/DVD или размонтировать съёмный носитель: 0/-1. */
+int delta_block_eject(unsigned drive);
 int delta_net_stats(unsigned index, struct sys_net_info *out);
 /* Блокирующий сон на ms миллисекунд: задача спит, CPU учитывается как простой. */
 void delta_sleep_idle(unsigned milliseconds);
@@ -402,6 +406,7 @@ int delta_drv_usb_report(void);
 int delta_drv_block_register(int kind, uint32_t sectors, const char *model,
                              int writable);
 int delta_drv_block_unregister(int slot);
+int delta_drv_block_media(int slot, uint32_t sectors);
 int delta_drv_usb_dev_count(void);
 int delta_drv_usb_dev_info(unsigned index, struct sys_usb_dev_info *out);
 int delta_drv_usb_add_device2(const struct sys_usb_dev_info *info);

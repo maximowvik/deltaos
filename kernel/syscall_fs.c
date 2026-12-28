@@ -1,4 +1,6 @@
 #include "syscall_internal.h"
+
+#include <string.h>
 #include "cpu.h"
 #include "physmem.h"
 #include "smp.h"
@@ -72,7 +74,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         uint32_t cap = a3 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a3;
         uint32_t n;
         block_model(a1, tmp, cap);
-        n = sys_strlen(tmp) + 1u;
+        n = (uint32_t)strlen(tmp) + 1u;
         if (n > cap) n = cap;
         if (cap && copy_to_user((uintptr_t)a2, tmp, n) != 0)
             ret = (uint32_t)-1;
@@ -83,12 +85,30 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_BLOCK_KIND:
         ret = (uint32_t)block_kind(a1);
         break;
+    case SYS_BLOCK_RESCAN: {
+        uint32_t mask = block_rescan_media();
+        unsigned d;
+        for (d = 0; d < BLOCK_DRIVE_COUNT; ++d) {
+            if (mask & (1u << d))
+                fs_invalidate_drive(d);
+        }
+        ret = mask ? 1u : 0u;
+        break;
+    }
+    case SYS_BLOCK_EJECT:
+        if (block_eject((unsigned)a1) != 0) {
+            ret = (uint32_t)-1;
+        } else {
+            fs_invalidate_drive((unsigned)a1);
+            ret = 0u;
+        }
+        break;
     case SYS_BLOCK_NAME: {
         char tmp[128];
         uint32_t cap = a3 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a3;
         uint32_t n;
         block_name(a1, tmp, cap);
-        n = sys_strlen(tmp) + 1u;
+        n = (uint32_t)strlen(tmp) + 1u;
         if (n > cap) n = cap;
         if (cap && copy_to_user((uintptr_t)a2, tmp, n) != 0)
             ret = (uint32_t)-1;
@@ -101,7 +121,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         uint32_t cap = a4 > sizeof(tmp) ? (uint32_t)sizeof(tmp) : (uint32_t)a4;
         uint32_t n;
         block_part_name(a1, a2, tmp, cap);
-        n = sys_strlen(tmp) + 1u;
+        n = (uint32_t)strlen(tmp) + 1u;
         if (n > cap) n = cap;
         if (cap && copy_to_user((uintptr_t)a3, tmp, n) != 0)
             ret = (uint32_t)-1;
@@ -387,7 +407,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
             break;
         }
         cap = (uint32_t)a2;
-        n = sys_strlen(cwd);
+        n = (uint32_t)strlen(cwd);
         if (n + 1u > cap)
             n = cap - 1u;
         if (!is_user_ptr_writable((void *)(uintptr_t)a1, n + 1u) ||
@@ -410,7 +430,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         if (cap > sizeof(tmp))
             cap = (uint32_t)sizeof(tmp);
         fs_format_cur_locator(tmp, cap);
-        n = sys_strlen(tmp);
+        n = (uint32_t)strlen(tmp);
         if (n + 1u > cap)
             n = cap - 1u;
         tmp[n] = '\0';
@@ -930,6 +950,8 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
             out.present = 1;
             out.sector_size = 512u;
             out.kind = (uint32_t)block_kind(d);
+            out.removable = (uint32_t)block_removable(d);
+            out.ejectable = (uint32_t)block_ejectable(d);
             out.sectors = block_sector_count(d);
             out.size_bytes = out.sectors * 512u;
             block_name(d, out.name, sizeof(out.name));

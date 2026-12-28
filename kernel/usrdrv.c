@@ -4,6 +4,7 @@
 #include "shutdown.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include "process.h"
 #include "ipc.h"
@@ -47,17 +48,6 @@ typedef struct usrdrv_entry {
 static usrdrv_entry_t g_usrdrv[USRDRV_MAX];
 static int g_usrdrv_ready;
 static int usrdrv_parent_pid(void);
-
-static unsigned usrdrv_strlen(const char *s)
-{
-    unsigned n = 0;
-
-    if (!s)
-        return 0;
-    while (s[n])
-        n++;
-    return n;
-}
 
 static void usrdrv_copy_text(char *dst, unsigned cap, const char *src)
 {
@@ -120,7 +110,8 @@ static usrdrv_entry_t *usrdrv_find(const char *name, int *idx_out)
         return NULL;
     for (i = 0; i < USRDRV_MAX; i++) {
         if (g_usrdrv[i].used &&
-            usrdrv_strlen(g_usrdrv[i].name) == usrdrv_strlen(name)) {
+            (unsigned)strlen(g_usrdrv[i].name) ==
+                (unsigned)strlen(name)) {
             const char *a = g_usrdrv[i].name;
             const char *b = name;
             while (*a && *a == *b) {
@@ -214,9 +205,9 @@ int usrdrv_register(const char *name, const char *version, const char *path,
         return -1;
     if (!name[0] || path[0] != '/')
         return -1;
-    if (usrdrv_strlen(name) >= USRDRV_NAME_MAX ||
-        usrdrv_strlen(version) >= USRDRV_VERSION_MAX ||
-        usrdrv_strlen(path) >= USRDRV_PATH_MAX)
+    if ((unsigned)strlen(name) >= USRDRV_NAME_MAX ||
+        (unsigned)strlen(version) >= USRDRV_VERSION_MAX ||
+        (unsigned)strlen(path) >= USRDRV_PATH_MAX)
         return -1;
     if (api_version != USRDRV_ABI_VERSION)
         return -1;

@@ -2,6 +2,7 @@
  * (TODO 2.1.1). */
 
 #include <stddef.h>
+#include <string.h>
 
 #include "hal.h"
 
@@ -32,17 +33,6 @@ struct hal_device {
 static hal_registered_device_t g_hal_devices[HAL_MAX_DEVICES];
 static struct hal_device g_hal_handles[HAL_MAX_HANDLES];
 static int g_hal_ready;
-
-static unsigned hal_strlen(const char *s)
-{
-    unsigned n = 0;
-
-    if (!s)
-        return 0;
-    while (s[n])
-        n++;
-    return n;
-}
 
 static int hal_same(const char *a, const char *b)
 {
@@ -239,10 +229,11 @@ int hal_register_device(const hal_device_desc_t *desc)
         return -1;
     if (!desc->ops->open || !desc->ops->close)
         return -1;
-    if (hal_strlen(desc->name) >= HAL_NAME_MAX ||
-        hal_strlen(desc->path) >= HAL_PATH_MAX)
+    if ((desc->name ? (unsigned)strlen(desc->name) : 0u) >= HAL_NAME_MAX ||
+        (desc->path ? (unsigned)strlen(desc->path) : 0u) >= HAL_PATH_MAX)
         return -1;
-    if (desc->driver && hal_strlen(desc->driver) >= HAL_DRIVER_MAX)
+    if (desc->driver &&
+        (unsigned)strlen(desc->driver) >= HAL_DRIVER_MAX)
         return -1;
     if (hal_find_name(desc->name) >= 0 || hal_find_path(desc->path) >= 0)
         return -1;

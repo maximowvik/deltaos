@@ -1970,14 +1970,17 @@ static void draw_image_button(mw_context_t *ctx, mg_canvas_t *cv,
         uint32_t bg = 0xFFFFFFFFu;
         int lcy;
         mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h, bg);
-        ia.w = 32;
-        ia.h = 32;
-        ia.x = w->rect.x + (w->rect.w - ia.w) / 2;
-        ia.y = w->rect.y + 6;
-        if (ia.x < w->rect.x + 2) ia.x = w->rect.x + 2;
+        ia.w = 48;
+        ia.h = 48;
+        if (ia.w > w->rect.w - 4) ia.w = w->rect.w - 4;
+        if (ia.h > w->rect.h - 20) ia.h = w->rect.h - 20;
+        if (ia.w < 8) ia.w = 8;
         if (ia.h < 8) ia.h = 8;
+        ia.x = w->rect.x + (w->rect.w - ia.w) / 2;
+        ia.y = w->rect.y + 2;
+        if (ia.x < w->rect.x + 2) ia.x = w->rect.x + 2;
         /* Подпись идёт сразу под иконкой, без пустоты до низа ячейки. */
-        lcy = ia.y + ia.h + 12;
+        lcy = ia.y + ia.h + 8;
         if (bm) {
             mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
             mw_d_blit(cv, bm, dx, dy, dw, dh, &ia);
