@@ -79,17 +79,22 @@ static uint32_t g_fb_id;
 static void *g_fb_map;
 static struct sys_drm_fb_info g_fb_info;
 static struct sys_drm_fb_info g_fb_info_b;
+static struct sys_drm_fb_info g_fb_info_c;
 static uint32_t g_fb_id_b;
+static uint32_t g_fb_id_c;
 static void *g_fb_map_b;
+static void *g_fb_map_c;
 /* Этап L0.1: теневой framebuffer в ОЗУ. Композитор рисует в кэшируемый
  * RAM-буфер (SSE2-примитивы), а в VRAM перед flip копируются только
  * damage-прямоугольники. Чтения из VRAM (блендинг/текст) исключены. */
 static void *g_shadow_map;
 static void *g_shadow_map_b;
+static void *g_shadow_map_c;
 static uint32_t g_shadow_pitch;
 static uint32_t g_shadow_w;
 static uint32_t g_shadow_h;
 static int g_fb_double;
+static int g_fb_count = 1;
 static int g_fb_front;
 static int g_cursor_plane;
 /* L0.7: асинхронный flip: fence завершения последнего отправленного flip и
@@ -99,6 +104,10 @@ static int g_cursor_plane;
 static uint32_t g_flip_fence;
 static uint32_t g_flip_fence_gen;
 static int g_flip_pending;
+/* Per-FB fence: 3 буфера позволяют держать до 2 flip в полёте и ждать
+ * только тот буфер, в который сейчас пишется damage. */
+static uint32_t g_fb_fence[3];
+static uint32_t g_fb_fence_gen[3];
 static int g_overlay_enabled;
 static int g_overlay_logged;
 typedef struct wm_overlay_slot {
@@ -123,11 +132,11 @@ static int g_cursor_plane_logged;
  * выходного FB-буфера, пока он не был текущим front. Позволяет
  * перерисовывать только его область вместо побайтового копирования
  * предыдущего damage front→back. */
-static md_rect_t g_ret_dmg[2][MD_MAX_DAMAGE];
-static uint32_t g_ret_count[2];
-static int g_ret_full[2];
-static int g_fb_valid[2];
-static uint32_t g_fb_age[2];
+static md_rect_t g_ret_dmg[3][MD_MAX_DAMAGE];
+static uint32_t g_ret_count[3];
+static int g_ret_full[3];
+static int g_fb_valid[3];
+static uint32_t g_fb_age[3];
 static uint32_t g_lease_gen;
 static uint32_t g_prev_fb;
 static uint32_t g_card_w;
@@ -889,10 +898,25 @@ static uint32_t md_fmt_from_drm(uint32_t fmt)
     return fmt == DELTA_FMT_XBGR8888_LE ? DELTA_FMT_XBGR8888_LE : DELTA_FMT_XRGB8888_LE;
 }
 
+static uint32_t md_fb_id_at(int idx)
+{
+    return idx == 0 ? g_fb_id : (idx == 1 ? g_fb_id_b : g_fb_id_c);
+}
+
+static void *md_fb_map_at(int idx)
+{
+    return idx == 0 ? g_fb_map : (idx == 1 ? g_fb_map_b : g_fb_map_c);
+}
+
+static void *md_shadow_at(int idx)
+{
+    return idx == 0 ? g_shadow_map : (idx == 1 ? g_shadow_map_b : g_shadow_map_c);
+}
+
 static void md_retained_reset(void)
 {
     int b;
-    for (b = 0; b < 2; b++) {
+    for (b = 0; b < 3; b++) {
         g_ret_count[b] = 0u;
         g_ret_full[b] = 0;
         g_fb_valid[b] = 0;
@@ -1125,6 +1149,10 @@ static void md_shadow_free(void)
         delta_free(g_shadow_map_b);
         g_shadow_map_b = 0;
     }
+    if (g_shadow_map_c) {
+        delta_free(g_shadow_map_c);
+        g_shadow_map_c = 0;
+    }
     g_shadow_pitch = 0u;
     g_shadow_w = 0u;
     g_shadow_h = 0u;
@@ -1134,11 +1162,17 @@ static void md_shadow_free(void)
  * Возвращает 1 — буферы только что созданы (требуется полный кадр),
  * 0 — годятся прежние, -1 — память недоступна (композит напрямую в VRAM). */
 static int md_shadow_ensure(uint32_t w, uint32_t h, uint32_t pitch,
-                            int want_b)
+                            int want_n)
 {
     uint64_t bytes;
+    if (want_n < 1)
+        want_n = 1;
+    if (want_n > 3)
+        want_n = 3;
     if (g_shadow_map && g_shadow_w == w && g_shadow_h == h &&
-        g_shadow_pitch == pitch && (!want_b || g_shadow_map_b))
+        g_shadow_pitch == pitch &&
+        (want_n < 2 || g_shadow_map_b) &&
+        (want_n < 3 || g_shadow_map_c))
         return 0;
     md_shadow_free();
     if (!w || !h || !pitch || (uint64_t)pitch * h > 0x7FFFFFFFu)
@@ -1147,10 +1181,20 @@ static int md_shadow_ensure(uint32_t w, uint32_t h, uint32_t pitch,
     g_shadow_map = delta_alloc((unsigned)bytes);
     if (!g_shadow_map)
         return -1;
-    if (want_b) {
+    if (want_n >= 2) {
         g_shadow_map_b = delta_alloc((unsigned)bytes);
         if (!g_shadow_map_b) {
             delta_free(g_shadow_map);
+            g_shadow_map = 0;
+            return -1;
+        }
+    }
+    if (want_n >= 3) {
+        g_shadow_map_c = delta_alloc((unsigned)bytes);
+        if (!g_shadow_map_c) {
+            delta_free(g_shadow_map_b);
+            delta_free(g_shadow_map);
+            g_shadow_map_b = 0;
             g_shadow_map = 0;
             return -1;
         }
@@ -1226,6 +1270,7 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
     struct sys_drm_info info;
     struct sys_drm_fb_info fi;
     struct sys_drm_fb_info fi_b;
+    struct sys_drm_fb_info fi_c;
     int gen;
 
     gen = delta_drm_lease_acquire("meteoritd", 0u);
@@ -1256,11 +1301,38 @@ static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
         g_fb_map_b = delta_drm_fb_map(0, g_fb_id_b);
         if (!g_fb_map_b)
             goto fail;
+        /* Третий FB — опционально: на маленькой VRAM остаёмся на двух. */
+        if (delta_drm_fb_create(0, info.width, info.height, 32u,
+                                info.format, &g_fb_id_c) == 0 &&
+            delta_drm_fb_info(0, g_fb_id_c, &fi_c) == 1) {
+            g_fb_map_c = delta_drm_fb_map(0, g_fb_id_c);
+            if (g_fb_map_c) {
+                g_fb_info_c = fi_c;
+            } else {
+                (void)delta_drm_fb_destroy(0, g_fb_id_c);
+                g_fb_id_c = 0;
+            }
+        } else {
+            g_fb_id_c = 0;
+        }
+    }
+    g_fb_count = g_fb_map_c ? 3 : (g_fb_map_b ? 2 : 1);
+    {
+        char line[64];
+        unsigned pos = 0;
+        md_put_str(line, &pos, sizeof(line), "METEORITD FB: pool=");
+        md_put_uint(line, &pos, sizeof(line), (uint32_t)g_fb_count);
+        md_put_str(line, &pos, sizeof(line), "\n");
+        md_log(line);
     }
     g_fb_front = 0;
     g_flip_pending = 0;
     g_flip_fence = 0u;
     g_flip_fence_gen = 0u;
+    for (gen = 0; gen < 3; gen++) {
+        g_fb_fence[gen] = 0u;
+        g_fb_fence_gen[gen] = 0u;
+    }
     md_retained_reset();
     g_card_w = info.width;
     g_card_h = info.height;
@@ -1295,15 +1367,25 @@ fail:
         (void)delta_drm_fb_destroy(0, g_fb_id_b);
         g_fb_id_b = 0;
     }
+    if (g_fb_map_c) {
+        (void)delta_drm_fb_unmap(0, g_fb_id_c, g_fb_map_c);
+        g_fb_map_c = 0;
+    }
+    if (g_fb_id_c) {
+        (void)delta_drm_fb_destroy(0, g_fb_id_c);
+        g_fb_id_c = 0;
+    }
+    g_fb_count = 1;
     return -1;
 }
 
 static int md_flip_wait_done(void);
+static int md_flip_wait_fb(int idx);
 static int md_drm_flip_sync_to(uint32_t fb_id);
 
 static void md_drm_close(void)
 {
-    uint32_t active_fb = g_fb_front ? g_fb_id_b : g_fb_id;
+    uint32_t active_fb = md_fb_id_at(g_fb_front);
 
     wm_overlay_cleanup_all();
     g_overlay_enabled = 0;
@@ -1332,11 +1414,27 @@ static void md_drm_close(void)
         (void)delta_drm_fb_destroy(0, g_fb_id_b);
         g_fb_id_b = 0;
     }
+    if (g_fb_map_c) {
+        (void)delta_drm_fb_unmap(0, g_fb_id_c, g_fb_map_c);
+        g_fb_map_c = 0;
+    }
+    if (g_fb_id_c) {
+        (void)delta_drm_fb_destroy(0, g_fb_id_c);
+        g_fb_id_c = 0;
+    }
     g_drm_active = 0;
     g_fb_front = 0;
+    g_fb_count = 1;
     g_flip_pending = 0;
     g_flip_fence = 0u;
     g_flip_fence_gen = 0u;
+    {
+        int fi;
+        for (fi = 0; fi < 3; fi++) {
+            g_fb_fence[fi] = 0u;
+            g_fb_fence_gen[fi] = 0u;
+        }
+    }
     md_shadow_free();
     md_retained_reset();
 }
@@ -1346,20 +1444,16 @@ static void md_drm_close(void)
  * (или перед пересозданием/уничтожением FB): композиция следующего кадра
  * перекрывается с flip в полёте, а сканируемый буфер не меняется раньше
  * времени. */
-static int md_flip_wait_done(void)
+static int md_flip_wait_fb(int idx)
 {
-    uint32_t fence, gen;
+    uint32_t fence;
     int rc;
 
-    if (!g_flip_pending)
+    if (idx < 0 || idx >= 3 || g_fb_fence[idx] == 0u)
         return 0;
-    fence = g_flip_fence;
-    gen = g_flip_fence_gen;
-    g_flip_pending = 0;
-    g_flip_fence = 0u;
-    g_flip_fence_gen = 0u;
-    if (fence == 0u)
-        return 0;
+    fence = g_fb_fence[idx];
+    g_fb_fence[idx] = 0u;
+    g_fb_fence_gen[idx] = 0u;
     {
         uint32_t t0 = delta_perf_now_us();
         rc = delta_drm_fence_wait(fence, 500u);
@@ -1369,16 +1463,42 @@ static int md_flip_wait_done(void)
     return rc;
 }
 
+static int md_flip_wait_done(void)
+{
+    int idx, rc = 0, any = 0;
+
+    for (idx = 0; idx < 3; idx++) {
+        if (g_fb_fence[idx] != 0u) {
+            any = 1;
+            if (md_flip_wait_fb(idx) != 0)
+                rc = -1;
+        }
+    }
+    (void)any;
+    g_flip_pending = 0;
+    g_flip_fence = 0u;
+    g_flip_fence_gen = 0u;
+    return rc;
+}
+
 static int md_drm_flip_to(uint32_t fb_id)
 {
     struct sys_drm_flip_req req;
     int rc;
+    int idx = 0;
+    int k;
 
     if (!g_drm_active || !fb_id)
         return -1;
-    /* Один fence-слот и один буфер в полёте: если остался незавершённый
-     * предыдущий flip (например, после прямой смены режима), дожидаемся. */
-    (void)md_flip_wait_done();
+    /* Ждём завершения только для целевого FB; другие flip могут
+     * оставаться в полёте (очередь drm-kms и per-FB fence). */
+    for (k = 0; k < g_fb_count && k < 3; k++) {
+        if (md_fb_id_at(k) == fb_id) {
+            idx = k;
+            break;
+        }
+    }
+    (void)md_flip_wait_fb(idx);
     for (unsigned i = 0; i < sizeof(req); i++)
         ((uint8_t *)&req)[i] = 0;
     req.card = 0;
@@ -1399,12 +1519,18 @@ static int md_drm_flip_to(uint32_t fb_id)
          * асинхронный flip без отслеживания завершения. */
         if (delta_drm_flip(0, fb_id, 0) != 0)
             return -1;
-        g_flip_pending = 0;
+        g_fb_fence[idx] = 0u;
+        g_fb_fence_gen[idx] = 0u;
     } else {
+        g_fb_fence[idx] = req.fence_id;
+        g_fb_fence_gen[idx] = req.generation;
         g_flip_fence = req.fence_id;
         g_flip_fence_gen = req.generation;
-        g_flip_pending = req.fence_id != 0u;
     }
+    g_flip_pending = 0;
+    for (k = 0; k < 3; k++)
+        if (g_fb_fence[k] != 0u)
+            g_flip_pending = 1;
     g_frames++;
     return 0;
 }
@@ -1422,7 +1548,8 @@ static int md_drm_flip_sync_to(uint32_t fb_id)
 
 static int md_drm_flip(void)
 {
-    return md_drm_flip_to(g_fb_front ? g_fb_id_b : g_fb_id);
+    int next = g_fb_count > 0 ? (g_fb_front + 1) % g_fb_count : 0;
+    return md_drm_flip_to(md_fb_id_at(next));
 }
 
 /* --- Overlay-плоскости DRM: окна как отдельные сканируемые FB --- */
@@ -1765,7 +1892,7 @@ static int md_server_present(void)
     md_rect_t cur[MD_MAX_DAMAGE];
     md_rect_t flush_r[MD_MAX_DAMAGE];
     uint32_t cur_count = 0, flush_n = 0, i, dcount;
-    int full, flush_full = 0, back, other, fallback_full = 0;
+    int full, flush_full = 0, back, fallback_full = 0, j;
     int use_shadow, shadow_state;
     uint32_t back_id;
     uint32_t frame_t0 = delta_perf_now_us();
@@ -1783,7 +1910,8 @@ static int md_server_present(void)
     /* L0.1: композит в RAM-тень; в VRAM уходит только damage. Если
      * выделить тень не удалось — работаем напрямую в VRAM (старый путь). */
     shadow_state = md_shadow_ensure(g_card_w, g_card_h, g_card_pitch,
-                                    (g_fb_double && g_fb_map_b) ? 1 : 0);
+                                    (g_fb_double && g_fb_map_b) ?
+                                        g_fb_count : 1);
     use_shadow = shadow_state >= 0 && g_shadow_map != 0;
     if (shadow_state == 1) {
         /* Тень только что выделена: содержимое не определено -> полный кадр. */
@@ -1794,7 +1922,7 @@ static int md_server_present(void)
     dcount = md_damage_count(&g_comp);
     if (!full && dcount == 0u)
         return 0;
-    if (!g_fb_double || !g_fb_map_b) {
+    if (g_fb_count < 2 || !g_fb_map_b) {
         uint32_t perf_c0 = delta_perf_now_us();
         int cr;
         target = use_shadow ? g_shadow_map : g_fb_map;
@@ -1802,20 +1930,20 @@ static int md_server_present(void)
          * чтобы не менять сканируемый буфер. С тенью композиция
          * перекрывается с flip, ожидание — только перед записью в VRAM. */
         if (!use_shadow)
-            (void)md_flip_wait_done();
+            (void)md_flip_wait_fb(0);
         md_set_target(&g_comp, target, g_card_pitch, g_card_format);
         flush_n = md_capture_damage(flush_r, MD_MAX_DAMAGE, &flush_full);
         if (md_can_direct_scanout(&g_comp, 0)) {
             cr = md_compose_direct(&g_comp);
             if (cr == 1 && use_shadow) {
-                (void)md_flip_wait_done();
+                (void)md_flip_wait_fb(0);
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
                                 g_shadow_pitch, 0, 0, 1);
             }
         } else {
             cr = md_compose(&g_comp);
             if (cr == 1 && use_shadow) {
-                (void)md_flip_wait_done();
+                (void)md_flip_wait_fb(0);
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
                                 g_shadow_pitch, flush_r, flush_n, flush_full);
             }
@@ -1839,19 +1967,18 @@ static int md_server_present(void)
                 cur_count++;
         }
     }
-    back = 1 - g_fb_front;
-    other = 1 - back;
-    back_id = back ? g_fb_id_b : g_fb_id;
-    back_map = back ? g_fb_map_b : g_fb_map;
-    back_shadow = back ? g_shadow_map_b : g_shadow_map;
+    back = (g_fb_front + 1) % g_fb_count;
+    back_id = md_fb_id_at(back);
+    back_map = md_fb_map_at(back);
+    back_shadow = md_shadow_at(back);
     if (!use_shadow || !back_shadow)
         use_shadow = 0;
     target = use_shadow ? back_shadow : back_map;
 
     /* С тенью: сначала композит в RAM (параллельно с flip в полёте),
-     * затем ожидание fence перед записью damage в VRAM. */
+     * затем ожидание fence только для переиспользуемого FB. */
     if (!use_shadow)
-        (void)md_flip_wait_done();
+        (void)md_flip_wait_fb(back);
     md_set_target(&g_comp, target, g_card_pitch, g_card_format);
     if (md_can_direct_scanout(&g_comp, 0)) {
         uint32_t perf_c0 = delta_perf_now_us();
@@ -1860,7 +1987,7 @@ static int md_server_present(void)
         if (dr != 1)
             return 0;
         if (use_shadow) {
-            (void)md_flip_wait_done();
+            (void)md_flip_wait_fb(back);
             md_shadow_flush(back_map, g_card_pitch, back_shadow,
                             g_shadow_pitch, 0, 0, 1);
         }
@@ -1871,11 +1998,16 @@ static int md_server_present(void)
         md_input_record_present();
         g_fb_front = back;
         g_ret_count[back] = 0u;
-        g_ret_full[other] = 1;
-        g_ret_count[other] = 0u;
+        g_ret_full[back] = 0;
         g_fb_valid[back] = 1;
         g_fb_age[back] = 0u;
-        g_fb_age[other]++;
+        for (j = 0; j < g_fb_count; j++) {
+            if (j == back)
+                continue;
+            g_ret_full[j] = 1;
+            g_ret_count[j] = 0u;
+            g_fb_age[j]++;
+        }
         return 1;
     }
 
@@ -1902,7 +2034,7 @@ static int md_server_present(void)
         int cr = md_compose(&g_comp);
         uint32_t c_us = delta_perf_now_us() - perf_c0;
         if (cr == 1 && use_shadow) {
-            (void)md_flip_wait_done();
+            (void)md_flip_wait_fb(back);
             md_shadow_flush(back_map, g_card_pitch, back_shadow,
                             g_shadow_pitch, flush_r, flush_n, flush_full);
         }
@@ -1919,21 +2051,25 @@ static int md_server_present(void)
     g_ret_full[back] = 0;
     g_fb_valid[back] = 1;
     g_fb_age[back] = 0u;
-    g_fb_age[other]++;
-    if (full || fallback_full) {
-        if (!g_fb_valid[other]) {
-            g_ret_full[other] = 1;
-            g_ret_count[other] = 0u;
-        } else if (full) {
-            g_ret_full[other] = 1;
-            g_ret_count[other] = 0u;
+    for (j = 0; j < g_fb_count; j++) {
+        if (j == back)
+            continue;
+        g_fb_age[j]++;
+        if (full || fallback_full) {
+            if (!g_fb_valid[j]) {
+                g_ret_full[j] = 1;
+                g_ret_count[j] = 0u;
+            } else if (full) {
+                g_ret_full[j] = 1;
+                g_ret_count[j] = 0u;
+            } else {
+                for (i = 0; i < cur_count; i++)
+                    md_retained_add(j, cur[i]);
+            }
         } else {
             for (i = 0; i < cur_count; i++)
-                md_retained_add(other, cur[i]);
+                md_retained_add(j, cur[i]);
         }
-    } else {
-        for (i = 0; i < cur_count; i++)
-            md_retained_add(other, cur[i]);
     }
     return 1;
 }
@@ -2491,9 +2627,9 @@ static int md_mode_fits(const struct sys_drm_info *info, uint32_t w,
 static void md_restore_mode(uint32_t w, uint32_t h, int was_double)
 {
     struct sys_drm_info info;
-    struct sys_drm_fb_info fi, fi_b;
-    uint32_t id = 0, id_b = 0;
-    void *map = 0, *map_b = 0;
+    struct sys_drm_fb_info fi, fi_b, fi_c;
+    uint32_t id = 0, id_b = 0, id_c = 0;
+    void *map = 0, *map_b = 0, *map_c = 0;
 
     if (!w || !h)
         goto fail;
@@ -2520,13 +2656,33 @@ static void md_restore_mode(uint32_t w, uint32_t h, int was_double)
                 (void)delta_drm_fb_destroy(0, id_b);
                 id_b = 0;
             }
+        } else if (delta_drm_fb_create(0, w, h, 32u, info.format,
+                                       &id_c) == 0 &&
+                   delta_drm_fb_info(0, id_c, &fi_c) == 1) {
+            map_c = delta_drm_fb_map(0, id_c);
+            if (!map_c) {
+                (void)delta_drm_fb_destroy(0, id_c);
+                id_c = 0;
+            }
+        } else {
+            id_c = 0;
         }
     }
     g_fb_id = id;
     g_fb_map = map;
     g_fb_id_b = id_b;
     g_fb_map_b = map_b;
+    g_fb_id_c = id_c;
+    g_fb_map_c = map_c;
+    g_fb_count = id_c ? 3 : (id_b ? 2 : 1);
     g_fb_front = 0;
+    {
+        int fi_k;
+        for (fi_k = 0; fi_k < 3; fi_k++) {
+            g_fb_fence[fi_k] = 0u;
+            g_fb_fence_gen[fi_k] = 0u;
+        }
+    }
     g_card_w = info.width;
     g_card_h = info.height;
     g_card_pitch = fi.pitch;
@@ -2552,10 +2708,17 @@ fail:
         (void)delta_drm_fb_unmap(0, id_b, map_b);
     if (id_b)
         (void)delta_drm_fb_destroy(0, id_b);
+    if (map_c)
+        (void)delta_drm_fb_unmap(0, id_c, map_c);
+    if (id_c)
+        (void)delta_drm_fb_destroy(0, id_c);
     g_fb_id = 0;
     g_fb_id_b = 0;
+    g_fb_id_c = 0;
     g_fb_map = 0;
     g_fb_map_b = 0;
+    g_fb_map_c = 0;
+    g_fb_count = 1;
     md_drm_close();
     md_log("METEORITD MODE: rollback failed, drm restarted\n");
 }
@@ -2568,12 +2731,13 @@ static void md_wm_relayout_after_mode(uint32_t old_w, uint32_t old_h);
 static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
 {
     struct sys_drm_info info, pre;
-    struct sys_drm_fb_info fi, fi_b;
+    struct sys_drm_fb_info fi, fi_b, fi_c;
     uint32_t old_w = g_comp.width, old_h = g_comp.height;
-    uint32_t old_id = g_fb_id, old_id_b = g_fb_id_b;
-    uint32_t new_id = 0, new_id_b = 0;
+    uint32_t old_id = g_fb_id, old_id_b = g_fb_id_b, old_id_c = g_fb_id_c;
+    uint32_t new_id = 0, new_id_b = 0, new_id_c = 0;
     void *old_map = g_fb_map, *old_map_b = g_fb_map_b;
-    void *new_map = 0, *new_map_b = 0;
+    void *old_map_c = g_fb_map_c;
+    void *new_map = 0, *new_map_b = 0, *new_map_c = 0;
     int want_double = g_fb_double || g_fb_map_b != 0;
     int old_double = g_fb_map_b != 0;
 
@@ -2609,8 +2773,13 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
         (void)delta_drm_fb_unmap(0, old_id_b, old_map_b);
         g_fb_map_b = 0;
     }
+    if (old_map_c) {
+        (void)delta_drm_fb_unmap(0, old_id_c, old_map_c);
+        g_fb_map_c = 0;
+    }
     g_fb_id = 0;
     g_fb_id_b = 0;
+    g_fb_id_c = 0;
     if (call_set) {
         /* Host-resize/ручное разрешение VirtualBox может быть вне
          * статического списка DRM-режимов (например, 1920x1080): драйвер
@@ -2657,6 +2826,16 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
         if (!new_id_b) {
             md_log("METEORITD MODE: single buffer fallback\n");
             want_double = 0;
+        } else if (delta_drm_fb_create(0, info.width, info.height, 32u,
+                                       info.format, &new_id_c) == 0 &&
+                   delta_drm_fb_info(0, new_id_c, &fi_c) == 1) {
+            new_map_c = delta_drm_fb_map(0, new_id_c);
+            if (!new_map_c) {
+                (void)delta_drm_fb_destroy(0, new_id_c);
+                new_id_c = 0;
+            }
+        } else {
+            new_id_c = 0;
         }
     }
     if (md_modeset_prepare(&g_comp, info.width, info.height, fi.pitch,
@@ -2679,13 +2858,27 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     if (!call_set) {
         if (old_id && old_id != new_id && old_id != new_id_b)
             (void)delta_drm_fb_destroy(0, old_id);
-        if (old_id_b && old_id_b != new_id && old_id_b != new_id_b)
+        if (old_id_b && old_id_b != new_id && old_id_b != new_id_b &&
+            old_id_b != new_id_c)
             (void)delta_drm_fb_destroy(0, old_id_b);
+        if (old_id_c && old_id_c != new_id && old_id_c != new_id_b &&
+            old_id_c != new_id_c)
+            (void)delta_drm_fb_destroy(0, old_id_c);
     }
     g_fb_id = new_id;
     g_fb_map = new_map;
     g_fb_id_b = new_id_b;
     g_fb_map_b = new_map_b;
+    g_fb_id_c = new_id_c;
+    g_fb_map_c = new_map_c;
+    g_fb_count = new_id_c ? 3 : (new_id_b ? 2 : 1);
+    {
+        int fi_k;
+        for (fi_k = 0; fi_k < 3; fi_k++) {
+            g_fb_fence[fi_k] = 0u;
+            g_fb_fence_gen[fi_k] = 0u;
+        }
+    }
     g_fb_front = 0;
     md_retained_reset();
     g_fb_info = fi;
@@ -2715,6 +2908,14 @@ fail_new:
         (void)delta_drm_fb_destroy(0, new_id_b);
         new_id_b = 0;
     }
+    if (new_map_c) {
+        (void)delta_drm_fb_unmap(0, new_id_c, new_map_c);
+        new_map_c = 0;
+    }
+    if (new_id_c) {
+        (void)delta_drm_fb_destroy(0, new_id_c);
+        new_id_c = 0;
+    }
     if (call_set) {
         md_restore_mode(old_w, old_h, old_double);
         return -1;
@@ -2729,6 +2930,9 @@ fail_new:
             g_comp.fb = old_map;
             g_fb_id_b = 0;
             g_fb_map_b = 0;
+            g_fb_id_c = 0;
+            g_fb_map_c = 0;
+            g_fb_count = 1;
             md_retained_reset();
             md_shadow_free();
             return -1;

@@ -12,6 +12,7 @@
 #include "gpu/gpu_plane.h"
 #include "libdelta.h"
 #include "kernel/drm_rpc.h"
+#include "kernel/gpu3d_rpc.h"
 #include "boot/bootinfo.h"
 
 #define DRM_CARD_NAME       "card0"
@@ -278,14 +279,49 @@ static drm_fb_slot_t *drm_fb_find(uint32_t id)
     return slot->used ? slot : 0;
 }
 
+static int drm_vbox_cursor_pid(void)
+{
+    int pid = delta_find_process("vboxvideo.drv");
+    if (pid <= 0)
+        pid = delta_find_process("vboxvideo");
+    return pid;
+}
+
 static int drm_cursor_available(void)
 {
-    /* Курсорная плоскость drm-kms должна быть настоящей аппаратной.
-     * У Bochs VBE (QEMU stdvga) и VBoxVGA/VBE регистров/команд курсора
-     * нет, поэтому плоскость не объявляется: driver не сохраняет и не
-     * восстанавливает пиксели курсора в scanout FB ни на flip, ни при
-     * движении. Курсор в этом случае рисует композитор в RAM-тени
-     * (программный слой композитора, без работы драйвера на каждом flip). */
+    /* Аппаратный alpha-курсор есть только у VMSVGA (15AD:0405) и
+     * реализуется драйвером vboxvideo через GPU3D RPC. */
+    if (delta_drv_pci_find(0x15ADu, 0x0405u) < 0)
+        return 0;
+    return drm_vbox_cursor_pid() > 0 ? 1 : 0;
+}
+
+static int drm_cursor_rpc(const uint32_t args[6])
+{
+    gpu3d_rpc_request_t req;
+    gpu3d_rpc_response_t resp;
+    static uint32_t seq = 1u;
+    int pid = drm_vbox_cursor_pid();
+    int n;
+    unsigned i;
+
+    if (pid <= 0)
+        return -1;
+    for (i = 0u; i < sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0;
+    req.seq = seq++;
+    if (seq == 0u)
+        seq = 1u;
+    req.op = GPU3D_RPC_OP_SVGA3_CURSOR;
+    for (i = 0u; i < 6u; i++)
+        req.args[i] = args[i];
+    if (delta_ipc_send(pid, GPU3D_RPC_REQ_TYPE, &req, sizeof(req)) != 0)
+        return -1;
+    if (delta_ipc_wait(GPU3D_RPC_RESP_TYPE, 100u) <= 0)
+        return -1;
+    n = delta_ipc_recv(GPU3D_RPC_RESP_TYPE, &resp, sizeof(resp));
+    if (n < (int)sizeof(resp) || resp.seq != req.seq || resp.status != 0)
+        return -1;
     return 0;
 }
 
@@ -1151,9 +1187,48 @@ static int32_t drm_op_plane_set(uint32_t plane, uint32_t fb_id,
         return 0;
     }
     if (plane == DRM_PLANE_CURSOR) {
-        /* Нет аппаратной cursor plane: software save/restore в scanout FB
-         * удалён. Курсор рисует композитор в RAM-тени. */
-        return -1;
+        struct fb_placeholder { int unused; };
+        drm_fb_slot_t *slot = 0;
+        uint32_t args[6] = { 0, 0, 0, 0, 0, 0 };
+        uint32_t cw, ch;
+        uint64_t phys;
+        int enabled = (flags & DRM_PLANE_F_ENABLE) != 0u && fb_id != 0u;
+
+        if (!drm_cursor_available())
+            return -1;
+        if (enabled) {
+            slot = drm_fb_find(fb_id);
+            if (!slot || !(slot->flags & DRM_FB_CURSOR))
+                return -1;
+            cw = w ? w : slot->width;
+            ch = h ? h : slot->height;
+            if (cw == 0u || ch == 0u || cw > 64u || ch > 64u)
+                return -1;
+            phys = g_drm.fb_base + slot->offset;
+            args[0] = (uint32_t)phys;
+            args[1] = (uint32_t)(phys >> 32);
+            args[2] = (uint32_t)(uint16_t)(int16_t)x |
+                      ((uint32_t)(uint16_t)(int16_t)y << 16);
+            args[3] = cw | (ch << 16);
+            args[4] = ((uint32_t)hot_x & 0xFFFFu) |
+                      (((uint32_t)hot_y & 0xFFFFu) << 16);
+            args[5] = 1u;
+        }
+        if (drm_cursor_rpc(args) != 0)
+            return -1;
+        drm_zero(&g_planes[plane], sizeof(g_planes[plane]));
+        g_planes[plane].plane = plane;
+        g_planes[plane].supported = 1u;
+        g_planes[plane].hw_cursor = 1u;
+        if (enabled) {
+            g_planes[plane].fb_id = fb_id;
+            g_planes[plane].x = x;
+            g_planes[plane].y = y;
+            g_planes[plane].width = w ? w : slot->width;
+            g_planes[plane].height = h ? h : slot->height;
+            g_planes[plane].flags = flags;
+        }
+        return 0;
     }
     if (plane >= DRM_PLANE_OVERLAY && plane < DRM_PLANE_COUNT) {
         drm_fb_slot_t *slot;

@@ -60,6 +60,8 @@
 #define GPU3D_RPC_OP_SVGA3_SUBMIT      21u
 #define GPU3D_RPC_OP_SVGA3_SYNC        22u
 #define GPU3D_RPC_OP_SVGA3_PRESENT_SHM 23u
+#define GPU3D_RPC_OP_SVGA3_CURSOR      24u /* phys_lo, phys_hi, x|y<<16, w|h<<16, hotx|hoty<<16, enable */
+#define GPU3D_RPC_OP_SVGA3_PRESENT_RECT 25u /* shm_id, off, x|y<<16, w|h<<16, src_pitch, 0 */
 
 #define GPU3D_SHM_MODE_2D        0u
 #define GPU3D_SHM_MODE_3D        1u

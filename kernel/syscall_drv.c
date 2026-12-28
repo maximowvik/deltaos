@@ -423,7 +423,7 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)usb_external_claim_hcd();
+        ret = (uint32_t)usb_external_claim_hcd_kind((unsigned)a1);
         break;
     case SYS_DRV_USB_DEVICE_ADD:
         if (drv_id <= 0) {
@@ -533,6 +533,9 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         out.iso_out_maxp = dev.iso_out_maxp;
         out.reserved[0] = dev.hcd;
         out.reserved[1] = dev.speed;
+        out.device_class = dev.device_class;
+        out.bcd_device = dev.bcd_device;
+        out.root_hub = dev.root_hub;
         ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
         break;
     }

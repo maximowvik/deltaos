@@ -78,6 +78,12 @@ int mt_virgl_wait_fence(mt_virgl_backend_t *vb, uint32_t fence_id);
 /* Загрузить пиксели в 3D-ресурс, transfer_to_host + flush + scanout. */
 int mt_virgl_present(mt_virgl_backend_t *vb, const void *pixels,
                      uint32_t width, uint32_t height, uint32_t format);
+/* SVGA3: обновить только damage-прямоугольник (x,y,w,h) в кадре
+ * width x height; пиксели — полный кадр с шагом width*4 байт. */
+int mt_virgl_present_damage(mt_virgl_backend_t *vb, const void *pixels,
+                            uint32_t width, uint32_t height, int32_t x,
+                            int32_t y, uint32_t w, uint32_t h,
+                            uint32_t format);
 
 /* Вернуть host resource id (0 в host-заглушке/legacy без ответа). */
 uint32_t mt_virgl_virtio_res(const mt_virgl_backend_t *vb);

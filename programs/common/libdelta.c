@@ -1546,9 +1546,14 @@ int delta_drv_fb_set(const struct sys_drv_fb_info *info)
     return sys_call1(SYS_DRV_FB_SET, (uint32_t)(uintptr_t)info) == 0 ? 0 : -1;
 }
 
+int delta_drv_usb_claim_kind(unsigned kind)
+{
+    return sys_call1(SYS_DRV_USB_CLAIM, kind);
+}
+
 int delta_drv_usb_claim(void)
 {
-    return sys_call1(SYS_DRV_USB_CLAIM, 0);
+    return delta_drv_usb_claim_kind(1u);
 }
 
 int delta_drv_usb_add_device(unsigned addr, unsigned vendor, unsigned product,

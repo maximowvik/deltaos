@@ -55,6 +55,15 @@ int mt_virgl_present(mt_virgl_backend_t *vb, const void *pixels,
     (void)vb; (void)pixels; (void)width; (void)height; (void)format;
     return -1;
 }
+int mt_virgl_present_damage(mt_virgl_backend_t *vb, const void *pixels,
+                            uint32_t width, uint32_t height, int32_t x,
+                            int32_t y, uint32_t w, uint32_t h,
+                            uint32_t format)
+{
+    (void)vb; (void)pixels; (void)width; (void)height; (void)x; (void)y;
+    (void)w; (void)h; (void)format;
+    return -1;
+}
 uint32_t mt_virgl_virtio_res(const mt_virgl_backend_t *vb)
 {
     (void)vb;
@@ -743,6 +752,65 @@ int mt_virgl_present(mt_virgl_backend_t *vb, const void *pixels,
     args[2] = height;
     if (virgl_rpc(pid, GPU3D_RPC_OP_SCANOUT, args, 0, 0, &resp) != 0) {
         delta_serial_print("VIRGL: present scanout failed\n");
+        return -1;
+    }
+    return 0;
+}
+
+int mt_virgl_present_damage(mt_virgl_backend_t *vb, const void *pixels,
+                            uint32_t width, uint32_t height, int32_t x,
+                            int32_t y, uint32_t w, uint32_t h,
+                            uint32_t format)
+{
+    gpu3d_rpc_response_t resp;
+    uint32_t args[6] = { 0, 0, 0, 0, 0, 0 };
+    uint32_t row, pitch;
+    int pid;
+
+    if (!vb || !vb->hw || !pixels || width == 0u || height == 0u)
+        return -1;
+    if (!vb->svga3)
+        return mt_virgl_present(vb, pixels, width, height, format);
+    if (x < 0) {
+        w += (uint32_t)(-x);
+        x = 0;
+    }
+    if (y < 0) {
+        h += (uint32_t)(-y);
+        y = 0;
+    }
+    if ((uint32_t)x >= width || (uint32_t)y >= height)
+        return 0;
+    if (w > width - (uint32_t)x)
+        w = width - (uint32_t)x;
+    if (h > height - (uint32_t)y)
+        h = height - (uint32_t)y;
+    if (w == 0u || h == 0u)
+        return 0;
+    if ((uint64_t)width * height * 4u > vb->svga3_shm_size)
+        return -1;
+    pid = svga3_find_driver();
+    if (pid <= 0 || !vb->svga3_shm_virt)
+        return -1;
+    pitch = width * 4u;
+    for (row = 0u; row < h; row++) {
+        uint32_t off = (uint32_t)(y + (int32_t)row) * pitch +
+                       (uint32_t)x * 4u;
+        memcpy(vb->svga3_shm_virt + off,
+               (const uint8_t *)pixels + off, w * 4u);
+    }
+    vb->width = width;
+    vb->height = height;
+    vb->format = format ? format : vb->format;
+    args[0] = vb->svga3_shm_id;
+    args[1] = 0u;
+    args[2] = ((uint32_t)x & 0xFFFFu) | (((uint32_t)y & 0xFFFFu) << 16);
+    args[3] = (w & 0xFFFFu) | ((h & 0xFFFFu) << 16);
+    args[4] = pitch;
+    args[5] = 0u;
+    if (virgl_rpc(pid, GPU3D_RPC_OP_SVGA3_PRESENT_RECT, args, 0, 0,
+                  &resp) != 0) {
+        delta_serial_print("SVGA3: damage present failed\n");
         return -1;
     }
     return 0;

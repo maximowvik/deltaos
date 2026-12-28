@@ -402,6 +402,7 @@ int delta_drv_shm_phys(int shm_id, uint32_t *size_out, uint32_t *pages_out,
 int delta_drv_fb_get(struct sys_drv_fb_info *out);
 int delta_drv_fb_set(const struct sys_drv_fb_info *info);
 int delta_drv_usb_claim(void);
+int delta_drv_usb_claim_kind(unsigned kind);
 int delta_drv_usb_add_device(unsigned addr, unsigned vendor, unsigned product,
                              unsigned interface_class, unsigned kind,
                              unsigned low_speed);

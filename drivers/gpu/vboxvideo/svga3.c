@@ -700,3 +700,92 @@ int svga3_sync(void)
         return -1;
     return svga3_sync_internal();
 }
+
+/* --- Аппаратный alpha-курсор VMSVGA (SVGA_CMD_DEFINE_ALPHA_CURSOR) --- */
+#define SVGA3_CURSOR_MAX 64u
+static uint32_t g_cur_cache[SVGA3_CURSOR_MAX * SVGA3_CURSOR_MAX];
+static uint32_t g_cur_w, g_cur_h, g_cur_hot_x, g_cur_hot_y;
+static int g_cur_defined, g_cur_visible;
+
+int svga3_has_alpha_cursor(void)
+{
+    return g_svga3.ready &&
+           (g_svga3.capabilities & SVGA3_CAP_ALPHA_CURSOR) != 0u;
+}
+
+int svga3_cursor_define(uint32_t hot_x, uint32_t hot_y, uint32_t w,
+                        uint32_t h, const uint32_t *pixels,
+                        uint32_t pitch_pixels)
+{
+    svga3_fifo_op_t op;
+    uint32_t hdr[6];
+    uint32_t x, y, total;
+
+    if (!svga3_has_alpha_cursor() || !pixels || w == 0u || h == 0u ||
+        w > SVGA3_CURSOR_MAX || h > SVGA3_CURSOR_MAX ||
+        pitch_pixels < w)
+        return -1;
+    if (g_cur_defined && g_cur_w == w && g_cur_h == h &&
+        g_cur_hot_x == hot_x && g_cur_hot_y == hot_y) {
+        int same = 1;
+        for (y = 0u; y < h && same; y++)
+            for (x = 0u; x < w; x++)
+                if (g_cur_cache[y * w + x] != pixels[y * pitch_pixels + x]) {
+                    same = 0;
+                    break;
+                }
+        if (same)
+            return 0;
+    }
+    total = 6u * 4u + w * h * 4u;
+    if (total < 24u || svga3_op_begin(total, &op) != 0)
+        return -1;
+    hdr[0] = SVGA3_CMD_DEFINE_ALPHA_CURSOR;
+    hdr[1] = 0u; /* id */
+    hdr[2] = hot_x;
+    hdr[3] = hot_y;
+    hdr[4] = w;
+    hdr[5] = h;
+    for (y = 0u; y < h; y++)
+        for (x = 0u; x < w; x++)
+            g_cur_cache[y * w + x] = pixels[y * pitch_pixels + x];
+    if (svga3_op_write(&op, hdr, 24u) != 0 ||
+        svga3_op_write(&op, g_cur_cache, w * h * 4u) != 0 ||
+        svga3_op_commit(&op) != 0)
+        return -1;
+    g_cur_w = w;
+    g_cur_h = h;
+    g_cur_hot_x = hot_x;
+    g_cur_hot_y = hot_y;
+    g_cur_defined = 1;
+    return 0;
+}
+
+int svga3_cursor_move(int32_t x, int32_t y)
+{
+    int32_t dx, dy;
+
+    if (!svga3_has_alpha_cursor())
+        return -1;
+    if (!g_cur_defined)
+        return 0;
+    dx = x - (int32_t)g_cur_hot_x;
+    dy = y - (int32_t)g_cur_hot_y;
+    svga3_reg_write(SVGA3_REG_CURSOR_ID, 0u);
+    svga3_reg_write(SVGA3_REG_CURSOR_X, (uint32_t)dx);
+    svga3_reg_write(SVGA3_REG_CURSOR_Y, (uint32_t)dy);
+    if (!g_cur_visible) {
+        svga3_reg_write(SVGA3_REG_CURSOR_ON, SVGA3_CURSOR_ON_SHOW);
+        g_cur_visible = 1;
+    }
+    return 0;
+}
+
+int svga3_cursor_hide(void)
+{
+    if (!g_svga3.ready)
+        return -1;
+    svga3_reg_write(SVGA3_REG_CURSOR_ON, SVGA3_CURSOR_ON_HIDE);
+    g_cur_visible = 0;
+    return 0;
+}

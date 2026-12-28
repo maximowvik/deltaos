@@ -828,7 +828,7 @@ static int usb_ehci_init(unsigned arg)
         g_ports = 15u;
     g_ppc = (hcs >> 4) & 1u;
 
-    g_hcd_id = (unsigned)delta_drv_usb_claim();
+    g_hcd_id = (unsigned)delta_drv_usb_claim_kind(2u);
     if (!g_hcd_id || (int)g_hcd_id < 0) {
         delta_serial_print("USB-EHCI: claim failed\n");
         return 0;

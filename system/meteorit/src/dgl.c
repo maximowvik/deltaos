@@ -604,6 +604,22 @@ int dglVirglPresent(DGLContext *c)
                             (uint32_t)s->height, s->format);
 }
 
+int dglVirglPresentDamage(DGLContext *c, int x, int y, unsigned w, unsigned h)
+{
+    dgl_surface_t *s;
+
+    if (!c) c = dgl_current_ctx();
+    if (!c || !c->virgl)
+        return -1;
+    dgl_sync_draw(c);
+    s = c->draw ? c->draw : &c->front;
+    if (!s->pixels || s->width <= 0 || s->height <= 0)
+        return -1;
+    return mt_virgl_present_damage(c->virgl, s->pixels, (uint32_t)s->width,
+                                   (uint32_t)s->height, x, y, w, h,
+                                   s->format);
+}
+
 int dglVirglAvailable(DGLContext *c)
 {
     if (!c)

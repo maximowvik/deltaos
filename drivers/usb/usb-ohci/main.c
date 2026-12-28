@@ -754,7 +754,7 @@ static int usb_ohci_init(unsigned arg)
         delta_serial_print("USB-OHCI: MMIO map failed\n");
         return 0;
     }
-    g_hcd_id = (unsigned)delta_drv_usb_claim();
+    g_hcd_id = (unsigned)delta_drv_usb_claim_kind(1u);
     if (!g_hcd_id || (int)g_hcd_id < 0) {
         delta_serial_print("USB-OHCI: claim failed\n");
         return 0;

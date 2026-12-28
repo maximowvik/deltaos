@@ -96,6 +96,11 @@ int meteorit_gl_present_rect(MeteoritWindow *window, unsigned frame,
 {
     if (!window)
         return -1;
+    if (width && height) {
+        DGLContext *ctx = dglGetCurrentContext();
+        if (ctx)
+            (void)dglVirglPresentDamage(ctx, x, y, width, height);
+    }
     return meteorit_window_present_rect(window, frame, x, y,
                                         width, height) == 0 ? 0 : -1;
 }
@@ -103,8 +108,35 @@ int meteorit_gl_present_rect(MeteoritWindow *window, unsigned frame,
 int meteorit_gl_present_damage(MeteoritWindow *window, unsigned frame,
                                const MeteoritRect *rects, unsigned count)
 {
+    int32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    unsigned i;
     if (!window)
         return -1;
+    for (i = 0u; i < count; i++) {
+        int32_t rx1, ry1;
+        if (!rects || !rects[i].width || !rects[i].height)
+            continue;
+        rx1 = rects[i].x + (int32_t)rects[i].width;
+        ry1 = rects[i].y + (int32_t)rects[i].height;
+        if (!x1 && !y1) {
+            x0 = rects[i].x;
+            y0 = rects[i].y;
+            x1 = rx1;
+            y1 = ry1;
+        } else {
+            if (rects[i].x < x0) x0 = rects[i].x;
+            if (rects[i].y < y0) y0 = rects[i].y;
+            if (rx1 > x1) x1 = rx1;
+            if (ry1 > y1) y1 = ry1;
+        }
+    }
+    if (x1 > x0 && y1 > y0) {
+        DGLContext *ctx = dglGetCurrentContext();
+        if (ctx)
+            (void)dglVirglPresentDamage(ctx, x0, y0,
+                                        (unsigned)(x1 - x0),
+                                        (unsigned)(y1 - y0));
+    }
     return meteorit_window_present_damage(window, frame, rects, count) == 0 ?
            0 : -1;
 }

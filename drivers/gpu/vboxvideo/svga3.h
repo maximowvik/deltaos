@@ -45,6 +45,7 @@
 #define SVGA3_REG_SYNC                21u
 #define SVGA3_REG_BUSY                22u
 #define SVGA3_REG_GUEST_ID            23u
+#define SVGA3_REG_CURSOR_ID           24u
 #define SVGA3_REG_CURSOR_X            25u
 #define SVGA3_REG_CURSOR_Y            26u
 #define SVGA3_REG_CURSOR_ON           27u
@@ -118,6 +119,8 @@
 #define SVGA3_CMD_RECT_ROP_COPY       14u
 #define SVGA3_CMD_DEFINE_CURSOR       19u
 #define SVGA3_CMD_DEFINE_ALPHA_CURSOR 22u
+#define SVGA3_CURSOR_ON_HIDE          0u
+#define SVGA3_CURSOR_ON_SHOW          1u
 #define SVGA3_CMD_FENCE               30u
 #define SVGA3_CMD_DEFINE_GMRFB        36u
 #define SVGA3_CMD_BLIT_GMRFB_TO_SCREEN 37u
@@ -355,5 +358,11 @@ int svga3_3d_surface_dma(const svga3_cmd_surface_dma_t *dma);
 int svga3_3d_flush(void);
 
 int svga3_sync(void);
+int svga3_has_alpha_cursor(void);
+int svga3_cursor_define(uint32_t hot_x, uint32_t hot_y, uint32_t w,
+                        uint32_t h, const uint32_t *pixels,
+                        uint32_t pitch_pixels);
+int svga3_cursor_move(int32_t x, int32_t y);
+int svga3_cursor_hide(void);
 
 #endif /* DELTA_VBOXVIDEO_SVGA3_H */

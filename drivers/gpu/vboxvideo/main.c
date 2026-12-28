@@ -28,6 +28,9 @@ static uint32_t g_fb_map_width;
 static uint32_t g_fb_map_height;
 static uint32_t g_fb_map_pitch;
 static int g_is_vmsvga;
+static uint8_t *g_cursor_map;
+static uint64_t g_cursor_map_phys;
+static int g_vmm_poll_enabled = 1;
 static gpu_sw_cursor_t g_sw_cursor;
 static gpu_vblank_pacer_t g_vblank;
 
@@ -469,6 +472,8 @@ static int vboxvideo_init(unsigned arg)
     if (!gpu_driver_desc_valid(&g_vboxvideo_gpu_desc) ||
         !gpu_driver_ops_valid(&g_vboxvideo_ops))
         return 1;
+    if (arg & 2u)
+        g_vmm_poll_enabled = 0;
     g_is_vmsvga = 0;
     pci = delta_drv_pci_find(VBOXVIDEO_VENDOR, VBOXVIDEO_DEVICE);
     if (pci < 0) {
@@ -685,6 +690,8 @@ static int vboxvideo_init(unsigned arg)
                 g_fb_map_pitch = pitch;
                 g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D |
                                              GPU_DRIVER_CAP_CURSOR_PLANE;
+                if (svga3_has_alpha_cursor())
+                    g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_HW_CURSOR;
                 if (svga3_has_3d())
                     g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL3D;
                 gpu_sw_cursor_reset(&g_sw_cursor);
@@ -729,9 +736,12 @@ static int vboxvideo_init(unsigned arg)
     p = append_str(p, "\n");
     *p = '\0';
     delta_serial_print(line);
-    delta_serial_print(g_fb_map ?
-        "VBOXVIDEO 2D: accel2d=1 blit=1 cursor=sw resize=event vblank=sw\n" :
-        "VBOXVIDEO 2D: accel2d=0 blit=0 cursor=0 resize=event vblank=sw\n");
+    if (g_fb_map)
+        delta_serial_print(svga3_has_alpha_cursor() ?
+            "VBOXVIDEO 2D: accel2d=1 blit=1 cursor=hw resize=event vblank=sw\n" :
+            "VBOXVIDEO 2D: accel2d=1 blit=1 cursor=sw resize=event vblank=sw\n");
+    else
+        delta_serial_print("VBOXVIDEO 2D: accel2d=0 blit=0 cursor=0 resize=event vblank=sw\n");
     if (g_is_vmsvga) {
         char sline[192];
         char *q = sline;
@@ -744,6 +754,8 @@ static int vboxvideo_init(unsigned arg)
             q = append_hex32(q, svga3_m.hwversion);
             q = append_str(q, " 3d=");
             q = append_uint(q, svga3_m.has_3d);
+            q = append_str(q, " caps=0x");
+            q = append_hex32(q, svga3_m.capabilities);
             q = append_str(q, "\n");
         } else {
             q = append_str(q, "VMSVGA SVGA3: ready=0 (VBE fallback)\n");
@@ -804,6 +816,67 @@ static void vbox_rpc_reply(int pid, uint32_t seq, int32_t status,
         vbox_copy_bytes(resp.data, data, len);
     (void)delta_ipc_send(pid, GPU3D_RPC_RESP_TYPE, &resp,
                          (unsigned)sizeof(resp));
+}
+
+static int vbox_cursor_rpc(const uint32_t a[6])
+{
+    uint64_t phys = (uint64_t)a[0] | ((uint64_t)a[1] << 32);
+    int32_t x = (int16_t)(a[2] & 0xFFFFu);
+    int32_t y = (int16_t)(a[2] >> 16);
+    uint32_t w = a[3] & 0xFFFFu;
+    uint32_t h = a[3] >> 16;
+    uint32_t hot_x = a[4] & 0xFFFFu;
+    uint32_t hot_y = a[4] >> 16;
+
+    if (!svga3_has_alpha_cursor())
+        return -1;
+    if (!a[5] || !phys) {
+        (void)svga3_cursor_hide();
+        return 0;
+    }
+    if (w == 0u || h == 0u || w > 64u || h > 64u)
+        return -1;
+    if (!g_cursor_map || g_cursor_map_phys != phys) {
+        g_cursor_map = (uint8_t *)delta_drv_vram_map(phys, 64u * 64u * 4u);
+        if (!g_cursor_map)
+            g_cursor_map = (uint8_t *)delta_drv_mmio_map(phys,
+                                                         64u * 64u * 4u);
+        g_cursor_map_phys = phys;
+    }
+    if (!g_cursor_map)
+        return -1;
+    if (svga3_cursor_define(hot_x, hot_y, w, h,
+                            (const uint32_t *)g_cursor_map, 64u) != 0)
+        return -1;
+    return svga3_cursor_move(x, y);
+}
+
+static int vbox_present_rect_shm(uint32_t shm_id, uint32_t off,
+                                 uint32_t x, uint32_t y,
+                                 uint32_t w, uint32_t h, uint32_t src_pitch)
+{
+    uint8_t *base;
+    uint32_t row;
+
+    if (!g_fb_map || !w || !h || src_pitch < w * 4u)
+        return -1;
+    if (x >= g_fb_map_width || y >= g_fb_map_height ||
+        w > g_fb_map_width - x || h > g_fb_map_height - y)
+        return -1;
+    base = (uint8_t *)delta_shm_attach((int)shm_id);
+    if (!base)
+        return -1;
+    for (row = 0u; row < h; row++) {
+        uint8_t *dst = g_fb_map +
+                       (uint64_t)(y + row) * g_fb_map_pitch + x * 4u;
+        const uint8_t *src = base + (uint64_t)off +
+                             (uint64_t)(y + row) * src_pitch + x * 4u;
+        vbox_copy_bytes(dst, src, w * 4u);
+    }
+    (void)delta_shm_detach(base);
+    if (svga3_ready())
+        (void)svga3_present((int32_t)x, (int32_t)y, w, h);
+    return 0;
 }
 
 static int vbox_present_shm(uint32_t shm_id, uint32_t off,
@@ -877,6 +950,19 @@ static void vbox_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
                              (int32_t)req->args[5]) == 0)
             status = 0;
         break;
+    case GPU3D_RPC_OP_SVGA3_PRESENT_RECT:
+        if (vbox_present_rect_shm(req->args[0], req->args[1],
+                                  req->args[2] & 0xFFFFu,
+                                  req->args[2] >> 16,
+                                  req->args[3] & 0xFFFFu,
+                                  req->args[3] >> 16,
+                                  req->args[4]) == 0)
+            status = 0;
+        break;
+    case GPU3D_RPC_OP_SVGA3_CURSOR:
+        if (g_is_vmsvga && vbox_cursor_rpc(req->args) == 0)
+            status = 0;
+        break;
     default:
         break;
     }
@@ -888,7 +974,8 @@ static void vbox_poll_host_resize(void)
     unsigned w = 0u, h = 0u, bpp = 0u;
     uint32_t now;
 
-    if (!g_vmm_ready || !g_video_width || !g_video_height)
+    if (!g_vmm_poll_enabled || !g_vmm_ready ||
+        !g_video_width || !g_video_height)
         return;
     now = delta_uptime_ms();
     if ((int32_t)(now - g_vmm_next_poll) < 0)
@@ -937,7 +1024,8 @@ unsigned delta_driver_service_interval_ms(void)
 {
     /* VMMDev опрашивается раз в 250 мс; IPC-запросы GPU3D будят цикл
      * сразу через delta_ipc_wait(). */
-    return g_vmm_ready ? 50u : DELTA_DRIVER_SERVICE_WAIT;
+    return (g_vmm_ready && g_vmm_poll_enabled) ? 50u :
+                                                  DELTA_DRIVER_SERVICE_WAIT;
 }
 
 DELTA_DRIVER_REGISTER("vboxvideo", "1.1.0", "drm_kms", vboxvideo_init, 0);

@@ -800,7 +800,7 @@ static int usb_xhci_init(unsigned arg)
     g_rt = g_mmio + rt_off;
     g_db = g_mmio + db_off;
 
-    g_hcd_id = (unsigned)delta_drv_usb_claim();
+    g_hcd_id = (unsigned)delta_drv_usb_claim_kind(3u);
     if (!g_hcd_id || (int)g_hcd_id < 0) {
         delta_serial_print("USB-XHCI: claim failed\n");
         return 0;

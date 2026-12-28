@@ -210,14 +210,16 @@ struct usb_hub {
     unsigned char port_used[USB_MAX_HUB_PORTS];
 };
 
-#define USB_MAX_DEVICES 16
+#define USB_MAX_DEVICES 64
 
 static struct usb_device_info g_devices[USB_MAX_DEVICES];
 static unsigned g_device_count;
 
 static struct usb_hub g_hubs[USB_MAX_HUBS];
 static unsigned g_hub_count;
-static unsigned g_next_addr = 1;
+static unsigned g_next_addr = 2;
+
+static void usb_clear_device_info(struct usb_device_info *info);
 static uint32_t g_next_hub_poll_tick;
 
 /* External host controllers: id -> driver pid. Id 0 is built-in UHCI. */
@@ -228,7 +230,7 @@ static unsigned usb_alloc_addr(void)
 {
     unsigned addr = g_next_addr++;
     if (g_next_addr > 127)
-        g_next_addr = 1;
+        g_next_addr = 2;
     return addr;
 }
 
@@ -241,12 +243,16 @@ static void usb_record_device(unsigned addr, int low_speed,
     if (g_device_count >= USB_MAX_DEVICES)
         return;
     info = &g_devices[g_device_count++];
+    usb_clear_device_info(info);
     info->addr = addr;
     info->vendor = (unsigned)dev[8] | ((unsigned)dev[9] << 8);
     info->product = (unsigned)dev[10] | ((unsigned)dev[11] << 8);
     info->interface_class = interface_class;
     info->kind = kind;
     info->low_speed = low_speed ? 1u : 0u;
+    info->speed = low_speed ? 1u : 2u;
+    info->device_class = dev[4];
+    info->bcd_device = (unsigned)dev[12] | ((unsigned)dev[13] << 8);
 }
 
 /* User-space driver took over a host controller. The first claim stops
@@ -266,8 +272,28 @@ void usb_claim_external(void)
     g_hcd_count = 0;
     for (unsigned i = 0; i <= USB_RPC_MAX_HCD; i++)
         g_hcd_pid[i] = 0;
-    g_next_addr = 1;
+    g_next_addr = 2;
     usb_keyboard_reset();
+}
+
+static void usb_append_root_hub(unsigned hcd_id, unsigned kind)
+{
+    struct usb_device_info *info;
+
+    if (g_device_count >= USB_MAX_DEVICES)
+        return;
+    info = &g_devices[g_device_count++];
+    usb_clear_device_info(info);
+    info->addr = 1u;
+    info->vendor = 0x1d6bu;
+    info->product = kind == 3u ? 0x0003u :
+                    (kind == 2u ? 0x0002u : 0x0001u);
+    info->interface_class = 9u;
+    info->kind = USB_DEVICE_HUB;
+    info->root_hub = 1u;
+    info->hcd = hcd_id;
+    info->speed = kind == 3u ? 4u : (kind == 2u ? 3u : 2u);
+    info->low_speed = 0u;
 }
 
 static int usb_hcd_for_pid(int pid)
@@ -278,7 +304,7 @@ static int usb_hcd_for_pid(int pid)
     return 0;
 }
 
-int usb_external_claim_hcd(void)
+int usb_external_claim_hcd_kind(unsigned kind)
 {
     int pid = proc_current_pid();
     int id;
@@ -297,7 +323,13 @@ int usb_external_claim_hcd(void)
     id = (int)++g_hcd_count;
     g_hcd_pid[id] = pid;
     g_controller_count++;
+    usb_append_root_hub((unsigned)id, kind);
     return id;
+}
+
+int usb_external_claim_hcd(void)
+{
+    return usb_external_claim_hcd_kind(1u);
 }
 
 int usb_external_claimed(void)
@@ -387,6 +419,9 @@ fill:
     info->low_speed = desc->low_speed ? 1u : 0u;
     info->speed = desc->reserved[1] ? desc->reserved[1] :
                   (desc->low_speed ? 1u : 2u);
+    info->device_class = desc->device_class;
+    info->bcd_device = desc->bcd_device;
+    info->root_hub = desc->root_hub ? 1u : 0u;
     info->maxp0 = desc->maxp0;
     info->interface_num = desc->interface_num;
     info->ep_bulk_in = desc->ep_bulk_in;
@@ -407,9 +442,12 @@ int usb_external_has_class(unsigned class_code)
 {
     unsigned i;
 
-    for (i = 0; i < g_device_count; i++)
+    for (i = 0; i < g_device_count; i++) {
+        if (g_devices[i].root_hub)
+            continue;
         if (g_devices[i].interface_class == class_code)
             return 1;
+    }
     return 0;
 }
 
@@ -1034,7 +1072,7 @@ void usb_init(void)
         g_devices[i].kind = USB_DEVICE_UNKNOWN;
         g_devices[i].low_speed = 0;
     }
-    g_next_addr = 1;
+    g_next_addr = 2;
     g_next_hub_poll_tick = timer_get_ticks() + 250u;
 
     if (!frame_list) {
@@ -1048,6 +1086,7 @@ void usb_init(void)
     pci_enumerate(uhci_pci_found, NULL);
     if (!g_uhci_ready)
         return;
+    usb_append_root_hub(0u, 1u);
 
     /* Stop and reset the controller. */
     outw(g_io + UHCI_CMD, 0);

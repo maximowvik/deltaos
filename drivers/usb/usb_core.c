@@ -12,7 +12,7 @@
 #define USB_CORE_MAX_HUBS       4u
 #define USB_CORE_MAX_HUB_PORTS  8u
 #define USB_CORE_MAX_HUB_DEPTH  2u
-#define USB_CORE_MAX_DEVICES    32u
+#define USB_CORE_MAX_DEVICES    64u
 
 #define CORE_DMA_SIZE 4096u
 #define CORE_DATA_OFF 256u
@@ -73,7 +73,7 @@ static uint32_t g_phys;
 static unsigned g_hcd_id;
 static const char *g_name;
 static usb_core_xfer_fn g_xfer;
-static unsigned g_next_addr = 1;
+static unsigned g_next_addr = 2;
 static uint32_t g_next_hub_poll_tick;
 static uint32_t g_next_kbd_poll_tick;
 static struct usb_core_hub g_hubs[USB_CORE_MAX_HUBS];
@@ -156,7 +156,7 @@ void usb_core_reset_devices(void)
 {
     unsigned i;
 
-    g_next_addr = 1;
+    g_next_addr = 2;
     g_hub_count = 0;
     g_kbd.attached = 0;
     g_kbd.addr = g_kbd.ep = g_kbd.maxp = g_kbd.speed = 0;
@@ -180,7 +180,7 @@ unsigned usb_core_alloc_addr(void)
 {
     unsigned addr = g_next_addr++;
     if (g_next_addr > 127)
-        g_next_addr = 1;
+        g_next_addr = 2;
     return addr;
 }
 
@@ -296,7 +296,8 @@ static int hub_reset_port(unsigned addr, unsigned maxp, unsigned speed,
 static void publish_interface(const struct usb_core_iface *iface,
                               unsigned addr, unsigned vendor,
                               unsigned product, unsigned maxp0,
-                              unsigned speed, unsigned kind)
+                              unsigned speed, unsigned kind,
+                              unsigned device_class, unsigned bcd_device)
 {
     struct sys_usb_dev_info info;
 
@@ -309,6 +310,9 @@ static void publish_interface(const struct usb_core_iface *iface,
     info.interface_protocol = iface->proto;
     info.kind = kind;
     info.low_speed = (speed == USB_CORE_SPEED_LOW) ? 1u : 0u;
+    info.device_class = device_class;
+    info.bcd_device = bcd_device;
+    info.root_hub = 0u;
     info.maxp0 = maxp0;
     info.interface_num = iface->num;
     info.ep_bulk_in = iface->ep_bulk_in;
@@ -334,9 +338,10 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
     unsigned maxp, total, iface_count = 0;
     int kbd_idx = -1, hub_idx = -1, mouse_idx = -1;
     int storage_idx = -1, audio_idx = -1;
-    unsigned vendor, product;
+    unsigned vendor, product, device_class, bcd_device;
     unsigned i;
     int published = 0;
+    int published_iface[8];
     int rc;
 
     if (hub_nports_out)
@@ -346,6 +351,8 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
     if (!g_xfer || !g_dma)
         return 0;
     core_zero(ifs, sizeof(ifs));
+    for (i = 0u; i < 8u; i++)
+        published_iface[i] = 0;
     maxp = (speed == USB_CORE_SPEED_LOW || speed == USB_CORE_SPEED_FULL)
                ? 8u : (speed == USB_CORE_SPEED_HIGH ? 64u : 512u);
 
@@ -372,6 +379,8 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
         return 0;
     vendor = (unsigned)dev[8] | ((unsigned)dev[9] << 8);
     product = (unsigned)dev[10] | ((unsigned)dev[11] << 8);
+    device_class = dev[4];
+    bcd_device = (unsigned)dev[12] | ((unsigned)dev[13] << 8);
 
     req[0] = 0x80; req[1] = 0x06; req[2] = 0x00; req[3] = 0x02;
     req[4] = 0; req[5] = 0; req[6] = 9; req[7] = 0;
@@ -448,10 +457,9 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
             }
         }
     }
-    if (kbd_idx < 0 && hub_idx < 0 && mouse_idx < 0 &&
-        storage_idx < 0 && audio_idx < 0)
-        return 0;
-
+    /* SET_CONFIGURATION обязателен для любого устройства, даже если
+     * подходящий классовый драйвер не найден: lsusb должен показывать
+     * все перечисленные устройства, как в Linux. */
     req[0] = 0x00; req[1] = 0x09; req[2] = g_cfg[5]; req[3] = 0;
     req[4] = 0; req[5] = 0; req[6] = 0; req[7] = 0;
     if (usb_core_control(addr, maxp, speed, req, 0, 0, 0) < 0)
@@ -480,12 +488,14 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
         g_repeat_active = 0;
         g_repeat_next_tick = 0;
         publish_interface(it, addr, vendor, product, maxp, speed,
-                          SYS_USB_KIND_KEYBOARD);
+                          SYS_USB_KIND_KEYBOARD, device_class, bcd_device);
+        published_iface[kbd_idx] = 1;
         published = 1;
     }
     if (mouse_idx >= 0) {
         publish_interface(&ifs[mouse_idx], addr, vendor, product, maxp,
-                          speed, SYS_USB_KIND_MOUSE);
+                          speed, SYS_USB_KIND_MOUSE, device_class, bcd_device);
+        published_iface[mouse_idx] = 1;
         published = 1;
     }
     if (storage_idx >= 0) {
@@ -501,12 +511,32 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
         req[6] = 1; req[7] = 0;
         (void)usb_core_control(addr, maxp, speed, req, &lun, 1, 1);
         publish_interface(&ifs[storage_idx], addr, vendor, product, maxp,
-                          speed, SYS_USB_KIND_STORAGE);
+                          speed, SYS_USB_KIND_STORAGE, device_class,
+                          bcd_device);
+        published_iface[storage_idx] = 1;
         published = 1;
     }
     if (audio_idx >= 0) {
         publish_interface(&ifs[audio_idx], addr, vendor, product, maxp,
-                          speed, SYS_USB_KIND_AUDIO);
+                          speed, SYS_USB_KIND_AUDIO, device_class, bcd_device);
+        published_iface[audio_idx] = 1;
+        published = 1;
+    }
+    for (i = 0u; i < iface_count; i++) {
+        if (!published_iface[i]) {
+            publish_interface(&ifs[i], addr, vendor, product, maxp, speed,
+                              SYS_USB_KIND_UNKNOWN, device_class, bcd_device);
+            published = 1;
+        }
+    }
+    if (iface_count == 0u) {
+        struct usb_core_iface generic;
+        core_zero(&generic, sizeof(generic));
+        generic.cls = device_class;
+        generic.sub = dev[5];
+        generic.proto = dev[6];
+        publish_interface(&generic, addr, vendor, product, maxp, speed,
+                          SYS_USB_KIND_UNKNOWN, device_class, bcd_device);
         published = 1;
     }
     if (hub_idx >= 0) {
@@ -515,7 +545,7 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
         req[0] = 0xA0; req[1] = 0x06; req[2] = 0x00; req[3] = 0x29;
         req[4] = 0; req[5] = 0; req[6] = 7; req[7] = 0;
         if (hub_get_descriptor(addr, maxp, speed, hubdesc) < 7)
-            return published ? SYS_USB_KIND_UNKNOWN : 0;
+            return published ? SYS_USB_KIND_DEVICE : 0;
         nports = hubdesc[2];
         if (nports == 0 || nports > USB_CORE_MAX_HUB_PORTS)
             nports = 0;
@@ -529,7 +559,8 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
             core_delay_ms(wait_ms);
         }
         publish_interface(&ifs[hub_idx], addr, vendor, product, maxp,
-                          speed, SYS_USB_KIND_HUB);
+                          speed, SYS_USB_KIND_HUB, device_class, bcd_device);
+        published_iface[hub_idx] = 1;
         if (hub_nports_out)
             *hub_nports_out = nports;
         return SYS_USB_KIND_HUB;
@@ -542,7 +573,7 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
         return SYS_USB_KIND_STORAGE;
     if (audio_idx >= 0)
         return SYS_USB_KIND_AUDIO;
-    return published ? SYS_USB_KIND_UNKNOWN : 0;
+    return published ? SYS_USB_KIND_DEVICE : 0;
 }
 
 static void hub_scan(struct usb_core_hub *hub, unsigned depth);

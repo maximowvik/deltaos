@@ -53,7 +53,7 @@
 #define USB_DEV_MOUSE      3
 #define USB_DEV_STORAGE    4
 #define USB_DEV_AUDIO      5
-#define USB_DEV_UNKNOWN    0
+#define USB_DEV_UNKNOWN    6
 
 #define USB_PORT_STAT_CONNECTION  0x0001u
 #define USB_PORT_STAT_ENABLE      0x0002u
@@ -211,7 +211,7 @@ struct usb_hub {
 
 static struct usb_hub g_hubs[USB_MAX_HUBS];
 static unsigned g_hub_count;
-static unsigned g_next_addr = 1;
+static unsigned g_next_addr = 2;
 static uint32_t g_next_hub_poll_tick;
 static uint32_t g_next_root_poll_tick;
 static unsigned char g_root_used[2];
@@ -229,7 +229,7 @@ static unsigned usb_alloc_addr(void)
 {
     unsigned addr = g_next_addr++;
     if (g_next_addr > 127)
-        g_next_addr = 1;
+        g_next_addr = 2;
     return addr;
 }
 
@@ -839,7 +839,8 @@ struct usb_iface_info {
 static void usb_publish_interface(const struct usb_iface_info *iface,
                                   unsigned addr, unsigned vendor,
                                   unsigned product, unsigned maxp0,
-                                  int low_speed, unsigned kind)
+                                  int low_speed, unsigned kind,
+                                  unsigned device_class, unsigned bcd_device)
 {
     struct sys_usb_dev_info info;
     unsigned char *p = (unsigned char *)&info;
@@ -855,6 +856,9 @@ static void usb_publish_interface(const struct usb_iface_info *iface,
     info.interface_protocol = iface->proto;
     info.kind = kind;
     info.low_speed = low_speed ? 1u : 0u;
+    info.device_class = device_class;
+    info.bcd_device = bcd_device;
+    info.root_hub = 0u;
     info.maxp0 = maxp0;
     info.interface_num = iface->num;
     info.ep_bulk_in = iface->ep_bulk_in;
@@ -866,6 +870,7 @@ static void usb_publish_interface(const struct usb_iface_info *iface,
     info.ep_iso_out = iface->ep_iso_out;
     info.iso_out_maxp = iface->iso_out_maxp;
     info.reserved[0] = g_hcd_id;
+    info.reserved[1] = low_speed ? 1u : 2u;
     (void)delta_drv_usb_add_device2(&info);
 }
 
@@ -882,9 +887,10 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
     unsigned maxp = 8, total, iface_count = 0;
     int kbd_idx = -1, hub_idx = -1, mouse_idx = -1;
     int storage_idx = -1, audio_idx = -1;
-    unsigned vendor, product;
+    unsigned vendor, product, device_class, bcd_device;
     unsigned i;
     int published = 0;
+    int published_iface[8];
 
     if (hub_nports_out)
         *hub_nports_out = 0;
@@ -897,6 +903,7 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
         unsigned k;
         for (k = 0; k < sizeof(ifs[i]); k++)
             q[k] = 0;
+        published_iface[i] = 0;
     }
 
     req[0] = 0x80; req[1] = 0x06; req[2] = 0x00; req[3] = 0x01;
@@ -918,6 +925,8 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
         return USB_DEV_NONE;
     vendor = (unsigned)dev[8] | ((unsigned)dev[9] << 8);
     product = (unsigned)dev[10] | ((unsigned)dev[11] << 8);
+    device_class = dev[4];
+    bcd_device = (unsigned)dev[12] | ((unsigned)dev[13] << 8);
 
     req[0] = 0x80; req[1] = 0x06; req[2] = 0x00; req[3] = 0x02;
     req[4] = 0; req[5] = 0; req[6] = 9; req[7] = 0;
@@ -976,8 +985,9 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
             mouse_idx = (int)i;
         else if (it->cls == 9 && hub_idx < 0)
             hub_idx = (int)i;
-        else if (it->cls == 8 && it->sub == 6 && it->proto == 0x50 &&
-                 it->ep_bulk_in && it->ep_bulk_out && storage_idx < 0)
+        else if (it->cls == 8 && it->ep_bulk_in && it->ep_bulk_out &&
+                 (it->proto == 0x50 || it->proto == 0 || it->sub == 6) &&
+                 storage_idx < 0)
             storage_idx = (int)i;
         else if (it->cls == 1 && audio_idx < 0)
             audio_idx = (int)i;
@@ -990,10 +1000,8 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
             }
         }
     }
-    if (kbd_idx < 0 && hub_idx < 0 && mouse_idx < 0 &&
-        storage_idx < 0 && audio_idx < 0)
-        return USB_DEV_NONE;
-
+    /* SET_CONFIGURATION выполняем всегда, чтобы устройство без
+     * известного драйвера всё равно было видно в lsusb. */
     req[0] = 0x00; req[1] = 0x09; req[2] = cfg[5]; req[3] = 0;
     req[4] = 0; req[5] = 0; req[6] = 0; req[7] = 0;
     if (uhci_control_transfer(addr, maxp, low_speed, req, NULL, 0, 0) != 0)
@@ -1035,22 +1043,51 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
         a->kbd_qh.element = v2p(&a->kbd_td);
         barrier();
         usb_publish_interface(it, addr, vendor, product, maxp, low_speed,
-                              USB_DEV_KEYBOARD);
+                              USB_DEV_KEYBOARD, device_class, bcd_device);
+        published_iface[kbd_idx] = 1;
         published = 1;
     }
     if (mouse_idx >= 0) {
         usb_publish_interface(&ifs[mouse_idx], addr, vendor, product, maxp,
-                              low_speed, USB_DEV_MOUSE);
+                              low_speed, USB_DEV_MOUSE, device_class,
+                              bcd_device);
+        published_iface[mouse_idx] = 1;
         published = 1;
     }
     if (storage_idx >= 0) {
         usb_publish_interface(&ifs[storage_idx], addr, vendor, product, maxp,
-                              low_speed, USB_DEV_STORAGE);
+                              low_speed, USB_DEV_STORAGE, device_class,
+                              bcd_device);
+        published_iface[storage_idx] = 1;
         published = 1;
     }
     if (audio_idx >= 0) {
         usb_publish_interface(&ifs[audio_idx], addr, vendor, product, maxp,
-                              low_speed, USB_DEV_AUDIO);
+                              low_speed, USB_DEV_AUDIO, device_class,
+                              bcd_device);
+        published_iface[audio_idx] = 1;
+        published = 1;
+    }
+    for (i = 0u; i < iface_count; i++) {
+        if (!published_iface[i]) {
+            usb_publish_interface(&ifs[i], addr, vendor, product, maxp,
+                                  low_speed, USB_DEV_UNKNOWN, device_class,
+                                  bcd_device);
+            published = 1;
+        }
+    }
+    if (iface_count == 0u) {
+        struct usb_iface_info generic;
+        unsigned char *gq = (unsigned char *)&generic;
+        unsigned k;
+        for (k = 0; k < sizeof(generic); k++)
+            gq[k] = 0;
+        generic.cls = device_class;
+        generic.sub = dev[5];
+        generic.proto = dev[6];
+        usb_publish_interface(&generic, addr, vendor, product, maxp,
+                              low_speed, USB_DEV_UNKNOWN, device_class,
+                              bcd_device);
         published = 1;
     }
     if (hub_idx >= 0) {
@@ -1059,8 +1096,7 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
         req[0] = 0xA0; req[1] = 0x06; req[2] = 0x00; req[3] = 0x29;
         req[4] = 0; req[5] = 0; req[6] = 7; req[7] = 0;
         if (uhci_control_transfer(addr, maxp, low_speed, req, hubdesc, 7, 1) != 0)
-            return published ? (kbd_idx >= 0 ? USB_DEV_KEYBOARD : USB_DEV_NONE)
-                             : USB_DEV_NONE;
+            return published ? USB_DEV_UNKNOWN : USB_DEV_NONE;
         nports = hubdesc[2];
         if (nports == 0 || nports > USB_MAX_HUB_PORTS)
             nports = 0;
@@ -1074,7 +1110,8 @@ static int usb_enumerate_device(unsigned addr, int low_speed,
             drv_delay_ms(wait_ms);
         }
         usb_publish_interface(&ifs[hub_idx], addr, vendor, product, maxp,
-                              low_speed, USB_DEV_HUB);
+                              low_speed, USB_DEV_HUB, device_class, bcd_device);
+        published_iface[hub_idx] = 1;
         if (hub_nports_out)
             *hub_nports_out = nports;
         return USB_DEV_HUB;
@@ -1269,7 +1306,7 @@ static int usb_uhci_init(unsigned arg)
     }
 
     /* Stop the kernel's built-in polled UHCI and take ownership. */
-    g_hcd_id = (unsigned)delta_drv_usb_claim();
+    g_hcd_id = (unsigned)delta_drv_usb_claim_kind(1u);
     if (!g_hcd_id || (int)g_hcd_id < 0) {
         delta_serial_print("USB-UHCI: claim failed\n");
         return 0;
@@ -1292,7 +1329,7 @@ static int usb_uhci_init(unsigned arg)
     g_hub_count = 0;
     g_kbd_attached = 0;
     g_kbd_addr = g_kbd_ep = g_kbd_maxp = g_kbd_toggle = 0;
-    g_next_addr = 1;
+    g_next_addr = 2;
     g_next_hub_poll_tick = delta_uptime_ms() + 250u;
     g_next_root_poll_tick = delta_uptime_ms() + 250u;
     g_root_used[0] = 0;

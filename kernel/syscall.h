@@ -403,6 +403,7 @@ struct sys_screen_snapshot {
 #define SYS_USB_KIND_MOUSE           3u
 #define SYS_USB_KIND_STORAGE         4u
 #define SYS_USB_KIND_AUDIO           5u
+#define SYS_USB_KIND_DEVICE          6u /* перечислено, но драйвер не подобран */
 
 #define SYS_USB_XFER_CONTROL         0u
 #define SYS_USB_XFER_BULK            1u
@@ -827,6 +828,9 @@ struct sys_usb_dev_info {
     uint32_t ep_iso_out;
     uint32_t iso_out_maxp;
     uint32_t reserved[2];
+    uint32_t device_class;      /* bDeviceClass */
+    uint32_t bcd_device;        /* bcdDevice */
+    uint32_t root_hub;          /* 1: синтетический root hub контроллера */
 };
 
 /* One synchronous USB transfer submitted by a class driver. `data_phys`

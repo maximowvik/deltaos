@@ -1436,11 +1436,36 @@ static void shell_mv(const char *arg)
     shell_fs_error("mv", "cannot move", src);
 }
 
+static const char *shell_usb_name(unsigned vendor, unsigned product)
+{
+    static const struct {
+        unsigned short vendor, product;
+        const char *name;
+    } names[] = {
+        { 0x1d6b, 0x0001, "Linux Foundation 1.1 root hub" },
+        { 0x1d6b, 0x0002, "Linux Foundation 2.0 root hub" },
+        { 0x1d6b, 0x0003, "Linux Foundation 3.0 root hub" },
+        { 0x05e3, 0x0608, "Genesys Logic, Inc. Hub" },
+        { 0x0bda, 0x0129, "Realtek Semiconductor Corp. RTS5129 Card Reader Controller" },
+        { 0x25a7, 0xfa7b, "Areson Technology Corp. 2.4G Dual Mode Mouse" },
+        { 0x090c, 0x1000, "Silicon Motion, Inc. Flash Drive" },
+        { 0x0bda, 0xc822, "Realtek Semiconductor Corp. Bluetooth Radio" },
+        { 0x0627, 0x0001, "QEMU USB Tablet/Keyboard" },
+        { 0x46f4, 0x0001, "QEMU USB Storage" },
+    };
+    unsigned i;
+
+    for (i = 0; i < (unsigned)(sizeof(names) / sizeof(names[0])); i++)
+        if (names[i].vendor == vendor && names[i].product == product)
+            return names[i].name;
+    return 0;
+}
+
 static void shell_lsusb(void)
 {
-    char buf[192];
+    char buf[256];
     int count;
-    unsigned i;
+    unsigned i, bus;
     int controllers = usb_controller_count();
 
     if (!usb_ready() || controllers <= 0) {
@@ -1448,34 +1473,62 @@ static void shell_lsusb(void)
         return;
     }
     count = usb_device_count();
-    ksnprintf(buf, sizeof(buf),
-              "Bus 001: USB controller, %d device(s), %d controller(s)\n",
-              count, controllers);
-    out(buf, VGA_LIGHTCYAN);
-    for (i = 0; i < (unsigned)count; i++) {
-        usb_device_info_t info;
-        const char *kind = "device";
-        const char *speed;
-        if (!usb_device_get((int)i, &info))
-            continue;
-        if (info.kind == USB_DEVICE_KEYBOARD) kind = "keyboard";
-        else if (info.kind == USB_DEVICE_HUB) kind = "hub";
-        else if (info.kind == USB_DEVICE_MOUSE) kind = "mouse";
-        else if (info.kind == USB_DEVICE_STORAGE) kind = "storage";
-        else if (info.kind == USB_DEVICE_AUDIO) kind = "audio";
-        if (info.speed == 1u || (!info.speed && info.low_speed))
-            speed = "low";
-        else if (info.speed == 3u)
-            speed = "high";
-        else if (info.speed == 4u)
-            speed = "super";
-        else
-            speed = "full";
-        ksnprintf(buf, sizeof(buf),
-                  "Bus 001 Device %03u: ID %04x:%04x class=%02x %s speed=%s\n",
-                  info.addr, info.vendor, info.product,
-                  info.interface_class, kind, speed);
-        out(buf, VGA_LIGHTGRAY);
+    for (bus = 1u; bus <= 8u; bus++) {
+        int shown = 0;
+        for (i = 0; i < (unsigned)count; i++) {
+            usb_device_info_t info;
+            unsigned dev_bus;
+            if (!usb_device_get((int)i, &info))
+                continue;
+            dev_bus = info.hcd ? info.hcd : 1u;
+            if (dev_bus != bus)
+                continue;
+            if (!shown) {
+                int n = 0;
+                unsigned k;
+                for (k = 0; k < (unsigned)count; k++) {
+                    usb_device_info_t tmp;
+                    if (usb_device_get((int)k, &tmp) &&
+                        (tmp.hcd ? tmp.hcd : 1u) == bus)
+                        n++;
+                }
+                ksnprintf(buf, sizeof(buf), "Bus %03u: %d device(s)\n",
+                          bus, n);
+                out(buf, VGA_LIGHTCYAN);
+                shown = 1;
+            }
+            {
+                const char *kind = "device";
+                const char *speed;
+                const char *name;
+                if (info.root_hub) kind = "root hub";
+                else if (info.kind == USB_DEVICE_KEYBOARD) kind = "keyboard";
+                else if (info.kind == USB_DEVICE_HUB) kind = "hub";
+                else if (info.kind == USB_DEVICE_MOUSE) kind = "mouse";
+                else if (info.kind == USB_DEVICE_STORAGE) kind = "storage";
+                else if (info.kind == USB_DEVICE_AUDIO) kind = "audio";
+                if (info.speed == 1u || (!info.speed && info.low_speed))
+                    speed = "low";
+                else if (info.speed == 3u)
+                    speed = "high";
+                else if (info.speed == 4u)
+                    speed = "super";
+                else
+                    speed = "full";
+                name = shell_usb_name(info.vendor, info.product);
+                if (name)
+                    ksnprintf(buf, sizeof(buf),
+                              "Bus %03u Device %03u: ID %04x:%04x %s class=%02x %s speed=%s\n",
+                              bus, info.addr, info.vendor, info.product,
+                              name, info.interface_class, kind, speed);
+                else
+                    ksnprintf(buf, sizeof(buf),
+                              "Bus %03u Device %03u: ID %04x:%04x class=%02x %s speed=%s\n",
+                              bus, info.addr, info.vendor, info.product,
+                              info.interface_class, kind, speed);
+                out(buf, VGA_LIGHTGRAY);
+            }
+        }
     }
 }
 
