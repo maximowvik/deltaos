@@ -4,6 +4,32 @@
 #define MW_WHITE 0xFFFFFFFFu
 #define MW_BLACK 0xFF000000u
 
+static uint32_t mw_d_mix(uint32_t a, uint32_t b, int t);
+
+/* Крупный шрифт для заголовка панели описания (как в Проводнике 98). */
+static DGLFont *mw_d_banner_font(void)
+{
+    static DGLFont *font;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        font = dglFontLoadBuiltin(0);
+        if (font)
+            (void)dglFontLoadTrueType(font,
+                "/system/resources/fonts/OpenSans-Regular.ttf", 20);
+    }
+    if (font && dglFontIsTrueType(font))
+        return font;
+    return 0;
+}
+
+static void mw_d_image_dest(const mw_bitmap_t *bm, const mg_rect_t *area,
+                            int mode, int *dx, int *dy, int *dw, int *dh);
+static void mw_d_blit(mg_canvas_t *cv, const mw_bitmap_t *bm,
+                      int dx, int dy, int dw, int dh, const mg_rect_t *clip);
+static void mw_d_image_placeholder(mg_canvas_t *cv, const mw_context_t *ctx,
+                                   const mg_rect_t *r, int with_text);
+
 static int mw_d_isqrt(int n)
 {
     int x = 0;
@@ -159,6 +185,104 @@ static const char *mw_d_skip_cells(const char *s, int cells)
     return p;
 }
 
+static int mw_d_ttf(const mg_canvas_t *cv)
+{
+    return cv && cv->font && dglFontIsTrueType(cv->font);
+}
+
+static int mw_d_text_w(const mg_canvas_t *cv, const mw_context_t *ctx,
+                       const char *s)
+{
+    int h = 0;
+    if (!s) return 0;
+    if (mw_d_ttf(cv))
+        return dglTextWidth(cv->font, s, &h);
+    return mw_utf8_cells(s) * ((ctx && ctx->cell_w > 0) ? ctx->cell_w : 12);
+}
+
+static int mw_d_fit_chars(const mg_canvas_t *cv, const char *s, int maxw)
+{
+    char buf[256];
+    const char *p = s;
+    int len = 0, n = 0, th = 0;
+    if (!s || !*s || maxw <= 0) return 0;
+    while (*p && len + 5 < (int)sizeof(buf)) {
+        const char *st = p;
+        uint32_t cp = mg_utf8_next(&p);
+        int cl = (int)(p - st), k;
+        if (!cp) break;
+        for (k = 0; k < cl; k++) buf[len + k] = st[k];
+        len += cl;
+        buf[len] = '\0';
+        if (dglTextWidth(cv->font, buf, &th) > maxw) break;
+        n++;
+    }
+    return n;
+}
+
+static int mw_d_split2(const mg_canvas_t *cv, const mw_context_t *ctx,
+                       const char *s, int maxw,
+                       char *l1, int cap1, char *l2, int cap2)
+{
+    const char *p = s, *best = 0;
+    int len, th;
+    if (!s || !*s || cap1 <= 1) return 0;
+    if (mw_d_text_w(cv, ctx, s) <= maxw) {
+        len = 0;
+        while (s[len] && len + 1 < cap1) { l1[len] = s[len]; len++; }
+        l1[len] = '\0';
+        if (l2 && cap2 > 0) l2[0] = '\0';
+        return 1;
+    }
+    if (!mw_d_ttf(cv)) {
+        len = 0;
+        while (s[len] && len + 1 < cap1) { l1[len] = s[len]; len++; }
+        l1[len] = '\0';
+        if (l2 && cap2 > 0) l2[0] = '\0';
+        return 1;
+    }
+    {
+        char buf[256];
+        const char *q = s;
+        int bl = 0;
+        while (*q) {
+            if (*q == ' ') {
+                int k;
+                for (k = 0; k < bl && k + 1 < (int)sizeof(buf); k++)
+                    buf[k] = s[k];
+                buf[bl] = '\0';
+                if (dglTextWidth(cv->font, buf, &th) <= maxw) best = q;
+            }
+            q++;
+            bl++;
+            if (bl >= (int)sizeof(buf) - 1) break;
+        }
+    }
+    if (!best) {
+        len = 0;
+        while (s[len] && len + 1 < cap1) { l1[len] = s[len]; len++; }
+        l1[len] = '\0';
+        if (l2 && cap2 > 0) l2[0] = '\0';
+        return 1;
+    }
+    len = (int)(best - s);
+    if (len > cap1 - 1) len = cap1 - 1;
+    {
+        int k;
+        for (k = 0; k < len; k++) l1[k] = s[k];
+        l1[len] = '\0';
+    }
+    p = best;
+    while (*p == ' ') p++;
+    if (l2 && cap2 > 0) {
+        int k = 0;
+        while (p[k] && k + 1 < cap2) { l2[k] = p[k]; k++; }
+        l2[k] = '\0';
+        if (k > 0) return 2;
+    }
+    return 1;
+}
+
 static void mw_d_txt(mg_canvas_t *cv, const mw_context_t *ctx,
                      int x, int ycenter, const char *s,
                      uint32_t fg, uint32_t bg, int maxw)
@@ -182,12 +306,18 @@ static void mw_d_txt(mg_canvas_t *cv, const mw_context_t *ctx,
     if (!shown || !*shown || x >= cx1) return;
     if (maxw > cx1 - x) maxw = cx1 - x;
     if (maxw <= 0) return;
-    maxc = maxw / cw;
-    if (maxc < 1) maxc = 1;
-    if (maxc > 64) maxc = 64;
-    total = mw_utf8_cells(shown);
-    if (total > maxc) total = maxc;
-    if (total <= 0) return;
+    if (mw_d_ttf(cv)) {
+        total = mw_d_fit_chars(cv, shown, maxw);
+        if (total < 1) return;
+        if (total > 64) total = 64;
+    } else {
+        maxc = maxw / cw;
+        if (maxc < 1) maxc = 1;
+        if (maxc > 64) maxc = 64;
+        total = mw_utf8_cells(shown);
+        if (total > maxc) total = maxc;
+        if (total <= 0) return;
+    }
     (void)bg;
     /* Только буквы: подложка под текстом прозрачная, фон уже нарисован
      * родительским виджетом/панелью. */
@@ -266,7 +396,30 @@ static void mw_d_centered(mg_canvas_t *cv, const mw_context_t *ctx,
     int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
     int cells = mw_utf8_cells(s);
     int maxc = r->w / cw;
-    int x;
+    int x, tw;
+    if (!cv || !r || !s || !*s || r->w <= 0) return;
+    if (mw_d_ttf(cv)) {
+        int fit = mw_d_fit_chars(cv, s, r->w);
+        char sub[256];
+        int len = 0;
+        const char *p = s;
+        int i;
+        for (i = 0; i < fit && *p; i++) {
+            const char *st = p;
+            uint32_t cp = mg_utf8_next(&p);
+            int cl = (int)(p - st), k;
+            if (!cp) break;
+            for (k = 0; k < cl && len + 1 < (int)sizeof(sub); k++)
+                sub[len++] = st[k];
+        }
+        if (i < 1) return;
+        sub[len] = '\0';
+        tw = mw_d_text_w(cv, ctx, sub);
+        x = r->x + (r->w - tw) / 2;
+        if (x < r->x) x = r->x;
+        mw_d_txt(cv, ctx, x, ycenter, sub, fg, bg, r->w - (x - r->x));
+        return;
+    }
     if (maxc < 1) return;
     if (cells > maxc) cells = maxc;
     x = r->x + (r->w - cells * cw) / 2;
@@ -302,6 +455,189 @@ static void draw_static(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
     const mg_theme_t *t = &ctx->theme;
     uint32_t bg = t->window_bg;
     uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : t->window_fg;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    if (w->style == MW_STATIC_EXPLORER) {
+        int i, ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
+        static const uint32_t grad[6] = {
+            0xFFE6F2FD, 0xFFEDF6FE, 0xFFF4FAFF, 0xFFF9FCFF,
+            0xFFFFFFFF, 0xFFFFFFFF
+        };
+        mw_d_fill(cv, x, y, wd, ht, MW_WHITE);
+        {
+            int band = (wd - 2) / 6;
+            if (band < 1) band = 1;
+            for (i = 0; i < 6; i++)
+                mw_d_fill(cv, x + 1 + i * band, y + 1, band + 1, ht - 2,
+                          grad[i]);
+        }
+        mw_d_fill(cv, x + wd - 1, y, 1, ht, t->window_light);
+        if (w->image_path[0]) {
+            mw_bitmap_t *bm = mw_image_ensure(w);
+            if (bm) {
+                mg_rect_t area;
+                int dx, dy, dw, dh;
+                area.x = x + 12; area.y = y + 18;
+                area.w = 44; area.h = 44;
+                mw_d_image_dest(bm, &area, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+                mw_d_blit(cv, bm, dx, dy, dw, dh, &w->rect);
+            }
+        }
+        {
+            int title_bottom = y + 68;
+            if (w->text[0]) {
+                /* Заголовок панели как в Проводнике 98: перенос по словам
+                 * на две-три строки крупным шрифтом, затем полоска под ним. */
+                const char *p = w->text;
+                int ty = y + 64;
+                int lines = 0;
+                DGLFont *bf = mw_d_banner_font();
+                if (bf) {
+                    const int maxpx = wd - 24;
+                    while (*p && lines < 3) {
+                        char line[80];
+                        int ln = 0, th = 0;
+                        while (*p == ' ') p++;
+                        for (;;) {
+                            const char *word = p;
+                            int wl = 0, k;
+                            char cand[128];
+                            int cl = 0;
+                            while (*p && *p != ' ') { p++; wl++; }
+                            for (k = 0; k < ln && cl + 1 < (int)sizeof(cand);
+                                 k++)
+                                cand[cl++] = line[k];
+                            if (ln > 0 && cl + 1 < (int)sizeof(cand))
+                                cand[cl++] = ' ';
+                            for (k = 0; k < wl && cl + 1 < (int)sizeof(cand);
+                                 k++)
+                                cand[cl++] = word[k];
+                            cand[cl] = '\0';
+                            if (ln > 0 &&
+                                dglTextWidth(bf, cand, &th) > maxpx) {
+                                p = word;
+                                break;
+                            }
+                            for (k = 0; k < cl; k++) line[k] = cand[k];
+                            ln = cl;
+                            line[ln] = '\0';
+                            if (*p != ' ') break;
+                        }
+                        if (ln > 0) {
+                            dglMakeCurrent(cv->ctx);
+                            /* Двойной проход — имитация полужирного. */
+                            dglDrawStringGL(bf, x + 12, ty, line, MW_BLACK);
+                            dglDrawStringGL(bf, x + 13, ty, line, MW_BLACK);
+                            ty += 24;
+                            lines++;
+                        }
+                        if (!*p || ln == 0) break;
+                    }
+                } else {
+                    const int max_cells = (wd - 24 + ch / 2) /
+                                          (ctx->cell_w > 0 ? ctx->cell_w : 12);
+                    while (*p && lines < 3) {
+                        char line[80];
+                        int ln = 0, cells = 0;
+                        while (*p == ' ') p++;
+                        for (;;) {
+                            const char *word = p;
+                            int wcells = 0;
+                            while (*p && *p != ' ') { p++; wcells++; }
+                            if (ln == 0) {
+                                int k;
+                                for (k = 0;
+                                     k < wcells && ln + 2 < (int)sizeof(line);
+                                     k++)
+                                    line[ln++] = word[k];
+                                cells = wcells;
+                            } else if (cells + 1 + wcells <= max_cells) {
+                                int k;
+                                line[ln++] = ' ';
+                                for (k = 0;
+                                     k < wcells && ln + 2 < (int)sizeof(line);
+                                     k++)
+                                    line[ln++] = word[k];
+                                cells += 1 + wcells;
+                            } else {
+                                p = word;
+                                break;
+                            }
+                            if (*p != ' ') break;
+                            if (cells + 1 + 1 > max_cells) break;
+                        }
+                        line[ln] = '\0';
+                        mw_d_txt(cv, ctx, x + 12, ty, line, MW_BLACK,
+                                 MW_WHITE, wd - 18);
+                        mw_d_txt(cv, ctx, x + 13, ty, line, MW_BLACK,
+                                 MW_WHITE, wd - 18);
+                        ty += 20;
+                        lines++;
+                        if (!*p) break;
+                    }
+                }
+                title_bottom = ty;
+            }
+            {
+                /* Горизонтальный градиент: красный -> жёлтый -> синий. */
+                int ry = title_bottom + 4, rx = x + 10, rw = wd - 20;
+                for (i = 0; i < rw; i++) {
+                    int t = rw > 1 ? i * 256 / (rw - 1) : 0;
+                    uint32_t c;
+                    if (t < 128)
+                        c = mw_d_mix(0xFFFF3300u, 0xFFFFCC00u, t * 2);
+                    else
+                        c = mw_d_mix(0xFFFFCC00u, 0xFF0099FFu,
+                                     (t - 128) * 2);
+                    mw_d_fill(cv, rx + i, ry, 1, 2, c);
+                }
+            }
+        }
+        if (w->subtext[0]) {
+            char line[MW_TEXT_MAX];
+            int ln = 0, ly = y + ht - 84;
+            const char *p = w->subtext;
+            while (*p && ly < y + ht - 8) {
+                if (*p == '\n' || ln >= MW_TEXT_MAX - 1) {
+                    line[ln] = '\0';
+                    mw_d_txt(cv, ctx, x + 12, ly + ch / 2, line,
+                             MW_BLACK, MW_WHITE, wd - 20);
+                    ln = 0;
+                    ly += ch;
+                    if (*p == '\n') p++;
+                    if (!*p) break;
+                } else {
+                    line[ln++] = *p++;
+                }
+            }
+            if (ln > 0) {
+                line[ln] = '\0';
+                mw_d_txt(cv, ctx, x + 12, ly + ch / 2, line,
+                         MW_BLACK, MW_WHITE, wd - 20);
+            }
+        }
+        return;
+    }
+    if (w->style == MW_STATIC_SEP) {
+        if (ht >= wd) {
+            int cx = x + wd / 2;
+            mw_d_fill(cv, cx - 1, y + 2, 1, ht - 4, t->window_shadow);
+            mw_d_fill(cv, cx, y + 2, 1, ht - 4, t->window_light);
+        } else {
+            int cy = y + ht / 2;
+            mw_d_fill(cv, x + 2, cy - 1, wd - 4, 1, t->window_shadow);
+            mw_d_fill(cv, x + 2, cy, wd - 4, 1, t->window_light);
+        }
+        return;
+    }
+    if (w->style == MW_STATIC_BANNER) {
+        /* Полоса баннера рисуется владельцем меню; здесь только крупная
+         * светлая буква поверх неё, без собственной подложки. */
+        if (w->text[0])
+            mw_d_centered(cv, ctx, &w->rect, w->text,
+                          w->rect.y + w->rect.h / 2,
+                          t->window_light, t->window_shadow);
+        return;
+    }
     if (w->style == MW_STATIC_FRAME) {
         mw_d_panel(cv, t, &w->rect, 1);
     }
@@ -486,23 +822,41 @@ static void draw_combobox_base(mw_context_t *ctx, mg_canvas_t *cv,
     int field_w = wd - aw;
     if (field_w < 4) field_w = 4;
     mw_d_field(cv, ctx, x, y, field_w, ht, bg);
-    if (w->text[0])
-        mw_d_txt(cv, ctx, x + 4, y + ht / 2, w->text, fg, bg, field_w - 8);
-    if (w->focused && !(w->flags & MW_F_READONLY)) {
-        int pos = w->cursor, cells = 0;
-        while (pos > 0) {
-            uint32_t cp;
-            int step;
-            if (w->text_len <= 0) break;
-            pos = mw_i_prev_pos(w->text, pos);
-            step = mw_i_utf8_decode(w->text, w->text_len, pos, &cp);
-            (void)cp; (void)step;
-            cells++;
+    {
+        int text_x = x + 4;
+        int address = (w->style & MW_COMBO_ADDRESS) != 0;
+        if (address) {
+            mw_bitmap_t *bm = mw_image_ensure(w);
+            if (bm) {
+                mg_rect_t ia;
+                int dx, dy, dw, dh;
+                ia.x = x + 4;
+                ia.y = y + (ht - 16) / 2;
+                ia.w = 16; ia.h = 16;
+                mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+                mw_d_blit(cv, bm, dx, dy, dw, dh, &w->rect);
+            }
+            text_x = x + 24;
         }
-        {
-            int cx = x + 4 + cells * cw;
-            if (cx > x + field_w - 4) cx = x + field_w - 4;
-            mw_d_fill(cv, cx, y + 3, 1, ht - 6, MW_BLACK);
+        if (w->text[0])
+            mw_d_txt(cv, ctx, text_x, y + ht / 2, w->text, fg, bg,
+                     x + field_w - 4 - text_x);
+        if (w->focused && !(w->flags & MW_F_READONLY)) {
+            int pos = w->cursor, cells = 0;
+            while (pos > 0) {
+                uint32_t cp;
+                int step;
+                if (w->text_len <= 0) break;
+                pos = mw_i_prev_pos(w->text, pos);
+                step = mw_i_utf8_decode(w->text, w->text_len, pos, &cp);
+                (void)cp; (void)step;
+                cells++;
+            }
+            {
+                int cx = text_x + cells * cw;
+                if (cx > x + field_w - 4) cx = x + field_w - 4;
+                mw_d_fill(cv, cx, y + 3, 1, ht - 6, MW_BLACK);
+            }
         }
     }
     (void)ch;
@@ -574,6 +928,195 @@ static void draw_scrollbar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
             mw_d_bevel(cv, thumb_pos, y + 1, thumb_len, ht - 2, face, 0);
     }
     if (w->focused) mw_d_focus(cv, ctx, &w->rect);
+}
+
+#define MW_ME_MAX_CELLS 256
+
+static void draw_multiedit(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+    int ch = ctx->cell_h > 0 ? ctx->cell_h : 24;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int inner_x = x + 4, inner_y = y + 2;
+    int vis_cols = (wd - 8) / cw;
+    int vis_rows = (ht - 4) / ch;
+    uint32_t bg = (w->flags & MW_F_DISABLED) ? t->window_bg : MW_WHITE;
+    uint32_t fg = (w->flags & MW_F_DISABLED) ? t->disabled_fg : MW_BLACK;
+    const char *buf = w->buf ? w->buf : w->text;
+    int len = w->text_len;
+    int sel_lo = 0, sel_hi = 0, has_sel = w->sel_active;
+    int r, pos = 0, line_no = 0;
+    int maxlen = w->buf ? w->buf_cap : MW_TEXT_MAX;
+    if (len < 0) len = 0;
+    if (len > maxlen) len = maxlen;
+    if (vis_cols < 1) vis_cols = 1;
+    if (vis_rows < 1) vis_rows = 1;
+    if (has_sel) {
+        sel_lo = w->sel_anchor;
+        sel_hi = w->cursor;
+        if (sel_lo > sel_hi) { int tmp = sel_lo; sel_lo = sel_hi; sel_hi = tmp; }
+        if (sel_lo < 0) sel_lo = 0;
+        if (sel_hi > len) sel_hi = len;
+        if (sel_lo >= sel_hi) has_sel = 0;
+    }
+    mw_d_field(cv, ctx, x, y, wd, ht, bg);
+    while (line_no < w->scroll_y && pos < len) {
+        if (buf[pos] == '\n') line_no++;
+        pos++;
+    }
+    for (r = 0; r < vis_rows; r++) {
+        int line_start = pos;
+        int line_end = pos;
+        int p, col = 0, n = 0;
+        dgl_cell_t cells[MW_ME_MAX_CELLS];
+        while (line_end < len && buf[line_end] != '\n') line_end++;
+        p = line_start;
+        while (p < line_end && col - w->scroll_x < MW_ME_MAX_CELLS) {
+            uint32_t cp = 0;
+            int step = mw_i_utf8_decode(buf, len, p, &cp);
+            int next_col;
+            int sel;
+            if (step < 1) step = 1;
+            next_col = col + (cp == '\t'
+                ? ((col / MW_TAB_COLS + 1) * MW_TAB_COLS - col) : 1);
+            sel = has_sel && p >= sel_lo && p < sel_hi;
+            if (next_col > w->scroll_x) {
+                int c0 = col - w->scroll_x;
+                if (cp == '\t') {
+                    int c1 = next_col - w->scroll_x;
+                    int k;
+                    if (c0 < 0) c0 = 0;
+                    if (c1 > MW_ME_MAX_CELLS) c1 = MW_ME_MAX_CELLS;
+                    for (k = c0; k < c1; k++) {
+                        cells[k].ch = ' ';
+                        cells[k].fg = sel ? MW_WHITE : fg;
+                        cells[k].bg = sel ? 0xFF000080u : bg;
+                        cells[k].fg_idx = 0;
+                        cells[k].bg_idx = 0;
+                        if (k + 1 > n) n = k + 1;
+                    }
+                } else if (c0 >= 0 && c0 < MW_ME_MAX_CELLS) {
+                    cells[c0].ch = cp;
+                    cells[c0].fg = sel ? MW_WHITE : fg;
+                    cells[c0].bg = sel ? 0xFF000080u : bg;
+                    cells[c0].fg_idx = 0;
+                    cells[c0].bg_idx = 0;
+                    if (c0 + 1 > n) n = c0 + 1;
+                }
+            }
+            col = next_col;
+            p += step;
+        }
+        if (n > 0)
+            mg_draw_cells(cv, inner_x, inner_y + r * ch, n, 1, cells);
+        pos = line_end;
+        if (pos < len && buf[pos] == '\n')
+            pos++;
+    }
+    if (w->focused && !(w->flags & MW_F_DISABLED) &&
+        !(w->flags & MW_F_READONLY)) {
+        int i = 0, l = 0, c = 0;
+        int limit = w->cursor;
+        if (limit < 0) limit = 0;
+        if (limit > len) limit = len;
+        while (i < limit) {
+            uint32_t cp = 0;
+            int step = mw_i_utf8_decode(buf, len, i, &cp);
+            if (step < 1) step = 1;
+            if (cp == '\n') { l++; c = 0; }
+            else c += (cp == '\t'
+                ? ((c / MW_TAB_COLS + 1) * MW_TAB_COLS - c) : 1);
+            i += step;
+        }
+        if (l >= w->scroll_y && l < w->scroll_y + vis_rows &&
+            c >= w->scroll_x && c < w->scroll_x + vis_cols) {
+            int cx = inner_x + (c - w->scroll_x) * cw;
+            int cy = inner_y + (l - w->scroll_y) * ch;
+            mw_d_fill(cv, cx, cy + 2, 2, ch - 4, MW_BLACK);
+        }
+    }
+}
+
+static void draw_menubar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int i, ix = x + 2;
+    uint32_t face = t->window_bg;
+    mw_d_fill(cv, x, y, wd, ht, face);
+    mw_d_fill(cv, x, y + ht - 1, wd, 1, t->window_shadow);
+    if (w->image_path[0]) {
+        mw_bitmap_t *bm = mw_image_ensure(w);
+        if (bm) {
+            mg_rect_t ia;
+            int dx, dy, dw, dh;
+            ia.x = x + wd - 20;
+            ia.y = y + (ht - 16) / 2;
+            ia.w = 16; ia.h = 16;
+            mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+            mw_d_blit(cv, bm, dx, dy, dw, dh, &w->rect);
+        }
+    }
+    if (!w->items) return;
+    for (i = 0; i < w->count; i++) {
+        int iw = mw_menubar_item_w(ctx, w, i);
+        if (i == w->selected) {
+            mg_rect_t r;
+            r.x = ix; r.y = y + 1; r.w = iw; r.h = ht - 3;
+            mw_d_fill(cv, ix, y + 1, iw, ht - 3, t->selection_bg);
+            mw_d_centered(cv, ctx, &r, w->items[i].label,
+                          y + 1 + (ht - 3) / 2, t->selection_fg,
+                          t->selection_bg);
+        } else {
+            mw_d_txt(cv, ctx, ix + MW_MENU_ITEM_PAD, y + ht / 2,
+                     w->items[i].label,
+                     (w->flags & MW_F_DISABLED) ? t->disabled_fg
+                                                : t->button_fg,
+                     face, iw - 2 * MW_MENU_ITEM_PAD);
+        }
+        ix += iw;
+    }
+}
+
+static void draw_menu(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
+{
+    const mg_theme_t *t = &ctx->theme;
+    int x = w->rect.x, y = w->rect.y, wd = w->rect.w, ht = w->rect.h;
+    int i, ry = y + 2;
+    mw_d_bevel(cv, x, y, wd, ht, t->button_face, 0);
+    mw_d_fill(cv, x + 2, y + 2, wd - 4, ht - 4, t->window_bg);
+    if (!w->items) return;
+    for (i = 0; i < w->count; i++) {
+        mw_item_t *it = &w->items[i];
+        int ih = mw_menu_item_h(ctx, it);
+        if (it->flags & MW_ITEM_SEPARATOR) {
+            mw_d_fill(cv, x + 6, ry + 3, wd - 12, 1, t->window_shadow);
+            mw_d_fill(cv, x + 6, ry + 4, wd - 12, 1, t->window_light);
+        } else {
+            int selected = (i == w->selected);
+            int disabled = (it->flags & MW_ITEM_DISABLED) != 0;
+            uint32_t fg = disabled ? t->disabled_fg :
+                          (selected ? t->selection_fg : t->button_fg);
+            uint32_t bg = selected ? t->selection_bg : t->window_bg;
+            int tx = x + 22;
+            if (selected)
+                mw_d_fill(cv, x + 3, ry, wd - 6, ih, bg);
+            if (it->flags & MW_ITEM_CHECKED)
+                mw_d_txt(cv, ctx, x + 7, ry + ih / 2, "v", fg, bg, 10);
+            mw_d_txt(cv, ctx, tx, ry + ih / 2, it->label, fg, bg,
+                     x + wd - 8 - tx);
+            if (it->detail[0]) {
+                int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+                int dc = mw_utf8_cells(it->detail);
+                int sx = x + wd - 8 - dc * cw;
+                if (sx < tx) sx = tx;
+                mw_d_txt(cv, ctx, sx, ry + ih / 2, it->detail, fg, bg,
+                         x + wd - 8 - sx);
+            }
+        }
+        ry += ih;
+    }
 }
 
 static void draw_mdi(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
@@ -824,7 +1367,8 @@ static void draw_statusbar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
             int flex_parts = 0, j;
             for (j = i; j < parts && j < MW_MAX_PARTS; j++)
                 if (w->part_w[j] <= 0) flex_parts++;
-            pw = flex_parts > 0 ? (wd - 4 - fixed - used) / flex_parts : 0;
+            /* Гибкие части делят остаток после всех фиксированных. */
+            pw = flex_parts > 0 ? (wd - 4 - fixed) / flex_parts : 0;
             if (pw < 20) pw = 20;
         }
         if (cur + pw > x + wd - 2) pw = x + wd - 2 - cur;
@@ -834,8 +1378,24 @@ static void draw_statusbar(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
         mw_d_fill(cv, cur, y + 3, 1, ht - 6, t->window_shadow);
         mw_d_fill(cv, cur, y + ht - 4, pw - 2, 1, t->window_light);
         mw_d_fill(cv, cur + pw - 3, y + 3, 1, ht - 6, t->window_light);
-        mw_d_txt(cv, ctx, cur + 5, y + ht / 2, w->items[i].label,
-                 t->window_fg, t->button_face, pw - 10);
+        {
+            int tx = cur + 5;
+            if (i == parts - 1 && w->image_path[0]) {
+                mw_bitmap_t *bm = mw_image_ensure(w);
+                if (bm) {
+                    mg_rect_t ia;
+                    int dx, dy, dw, dh;
+                    ia.x = cur + 4;
+                    ia.y = y + (ht - 16) / 2;
+                    ia.w = 16; ia.h = 16;
+                    mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+                    mw_d_blit(cv, bm, dx, dy, dw, dh, &w->rect);
+                    tx = cur + 24;
+                }
+            }
+            mw_d_txt(cv, ctx, tx, y + ht / 2, w->items[i].label,
+                     t->window_fg, t->button_face, cur + pw - 5 - tx);
+        }
         cur += pw;
         used += (w->part_w[i] > 0 ? w->part_w[i] : pw);
     }
@@ -926,12 +1486,12 @@ static void draw_datepicker(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
 }
 
 static const char *const mw_month_names[12] = {
-    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
-    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
 };
 
 static const char *const mw_weekday_names[7] = {
-    "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"
+    "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"
 };
 
 static void draw_monthcal(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
@@ -1015,7 +1575,7 @@ static void draw_hotkey(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
         mw_d_txt(cv, ctx, w->rect.x + 5, w->rect.y + w->rect.h / 2,
                  buf, fg, bg, w->rect.w - 10);
     } else {
-        const char *ph = w->focused ? "Нажмите..." : "(не задано)";
+        const char *ph = w->focused ? "Press..." : "(not set)";
         mw_d_txt(cv, ctx, w->rect.x + 5, w->rect.y + w->rect.h / 2,
                  ph, t->disabled_fg, bg, w->rect.w - 10);
     }
@@ -1320,7 +1880,7 @@ static void mw_d_image_placeholder(mg_canvas_t *cv, const mw_context_t *ctx,
                   ctx->theme.window_shadow);
     }
     if (with_text && wd >= 96) {
-        mw_d_centered(cv, ctx, r, "Нет картинки", y + ht - 14,
+        mw_d_centered(cv, ctx, r, "No image", y + ht - 14,
                       ctx->theme.disabled_fg, 0xFFDFDFDFu);
     }
 }
@@ -1350,8 +1910,155 @@ static void draw_image_button(mw_context_t *ctx, mg_canvas_t *cv,
     int disabled = (w->flags & MW_F_DISABLED) != 0;
     int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
     const char *label = (with_text && w->text[0]) ? w->text : 0;
+    int menu_style = (w->style & MW_BUTTON_MENU) != 0;
+    int grid_style = (w->style & MW_BUTTON_GRID) != 0;
+    int toolbar_style = (w->style & MW_BUTTON_TOOLBAR) != 0;
+    int submenu = menu_style && (w->style & MW_BUTTON_SUBMENU) != 0;
+    int selected = menu_style ? (w->pressed || w->focused || w->hover)
+                              : (grid_style && (w->pressed || w->focused));
+    uint32_t face = menu_style ? (selected ? t->selection_bg : t->window_bg)
+                               : t->button_face;
+    uint32_t fg = disabled ? t->disabled_fg :
+                  ((menu_style && selected) ? t->selection_fg : t->button_fg);
 
-    mw_d_button_face(cv, ctx, &w->rect, 0, w->pressed, disabled, w->focused);
+    if (toolbar_style) {
+        int hot = w->pressed || w->hover || w->focused;
+        int isz = w->rect.h >= 50 ? 28 : 16;
+        int has_label = (label != 0);
+        mg_rect_t ia, lr;
+        int dx, dy, dw, dh;
+        mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h,
+                  t->button_face);
+        if (w->pressed)
+            mw_d_bevel(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h,
+                       t->button_face, 1);
+        else if (hot)
+            mw_d_bevel(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h,
+                       t->button_face, 0);
+        if (isz > w->rect.w - 8) isz = w->rect.w - 8;
+        if (isz < 10) isz = 10;
+        ia.x = w->rect.x + (w->rect.w - isz) / 2;
+        ia.y = w->rect.y + (has_label ? 2 : (w->rect.h - isz) / 2);
+        ia.w = isz; ia.h = isz;
+        if (bm) {
+            mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+            mw_d_blit(cv, bm, dx, dy, dw, dh, &w->rect);
+        } else {
+            mw_d_image_placeholder(cv, ctx, &ia, 0);
+        }
+        if (label) {
+            int lh = w->rect.h - (isz + 2) - 1;
+            if (lh < 10) lh = 10;
+            lr.x = w->rect.x + 2;
+            lr.y = w->rect.y + isz + 2;
+            lr.w = w->rect.w - 4;
+            lr.h = lh;
+            if (lr.y + lr.h > w->rect.y + w->rect.h)
+                lr.h = w->rect.y + w->rect.h - lr.y;
+            if (lr.h > 0)
+                mw_d_centered(cv, ctx, &lr, label, lr.y + lr.h / 2,
+                              disabled ? t->disabled_fg : t->button_fg,
+                              t->button_face);
+        }
+        return;
+    }
+
+    if (grid_style) {
+        mg_rect_t ia;
+        int dx, dy, dw, dh;
+        int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
+        uint32_t bg = 0xFFFFFFFFu;
+        int lcy = w->rect.y + w->rect.h - 15;
+        mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h, bg);
+        ia.w = (w->rect.h >= 96) ? 32 : 32;
+        ia.h = ia.w;
+        ia.x = w->rect.x + (w->rect.w - ia.w) / 2;
+        ia.y = w->rect.y + 6;
+        if (ia.x < w->rect.x + 2) ia.x = w->rect.x + 2;
+        if (ia.y + ia.h > lcy - 12) ia.h = lcy - 12 - ia.y;
+        if (ia.h < 8) ia.h = 8;
+        if (bm) {
+            mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
+            mw_d_blit(cv, bm, dx, dy, dw, dh, &ia);
+        } else {
+            mw_d_image_placeholder(cv, ctx, &ia, 0);
+        }
+        if (label) {
+            uint32_t fg2 = disabled ? t->disabled_fg : MW_BLACK;
+            if (mw_d_ttf(cv)) {
+                char l1[128], l2[128];
+                int maxw = w->rect.w - 8;
+                int nl = mw_d_split2(cv, ctx, label, maxw,
+                                     l1, (int)sizeof(l1),
+                                     l2, (int)sizeof(l2));
+                int tw1 = mw_d_text_w(cv, ctx, l1);
+                int tw2 = (nl == 2) ? mw_d_text_w(cv, ctx, l2) : 0;
+                int tw = tw1 > tw2 ? tw1 : tw2;
+                int lcy1, lcy2, lx;
+                if (nl == 2) {
+                    lcy2 = w->rect.y + w->rect.h - 11;
+                    lcy1 = lcy2 - 15;
+                } else {
+                    lcy1 = lcy2 = w->rect.y + w->rect.h - 13;
+                }
+                if (selected) {
+                    int px0 = w->rect.x + (w->rect.w - tw) / 2 - 4;
+                    int py0 = lcy1 - 8;
+                    int rw2 = tw + 8;
+                    int hh = (nl == 2) ? 32 : 18;
+                    int k;
+                    if (px0 < w->rect.x + 1) px0 = w->rect.x + 1;
+                    for (k = 0; k < rw2; k += 4) {
+                        mw_d_fill(cv, px0 + k, py0, 2, 1, MW_BLACK);
+                        mw_d_fill(cv, px0 + k, py0 + hh - 1, 2, 1, MW_BLACK);
+                    }
+                    for (k = 0; k < hh; k += 4) {
+                        mw_d_fill(cv, px0, py0 + k, 1, 2, MW_BLACK);
+                        mw_d_fill(cv, px0 + rw2 - 1, py0 + k, 1, 2, MW_BLACK);
+                    }
+                }
+                lx = w->rect.x + (w->rect.w - tw1) / 2;
+                if (lx < w->rect.x + 2) lx = w->rect.x + 2;
+                mw_d_txt(cv, ctx, lx, lcy1, l1, fg2, bg, maxw);
+                if (nl == 2) {
+                    lx = w->rect.x + (w->rect.w - tw2) / 2;
+                    if (lx < w->rect.x + 2) lx = w->rect.x + 2;
+                    mw_d_txt(cv, ctx, lx, lcy2, l2, fg2, bg, maxw);
+                }
+            } else {
+                int cells = mw_utf8_cells(label);
+                int maxc = (w->rect.w - 8) / cw;
+                int showc = cells;
+                int tw, lx;
+                if (maxc < 1) maxc = 1;
+                if (showc > maxc) showc = maxc;
+                tw = showc * cw;
+                lx = w->rect.x + (w->rect.w - tw) / 2;
+                if (lx < w->rect.x + 2) lx = w->rect.x + 2;
+                if (selected) {
+                    int px0 = lx - 3, py0 = lcy - 11;
+                    int rw2 = tw + 6, hh = 22, k;
+                    for (k = 0; k < rw2; k += 4) {
+                        mw_d_fill(cv, px0 + k, py0, 2, 1, MW_BLACK);
+                        mw_d_fill(cv, px0 + k, py0 + hh - 1, 2, 1, MW_BLACK);
+                    }
+                    for (k = 0; k < hh; k += 4) {
+                        mw_d_fill(cv, px0, py0 + k, 1, 2, MW_BLACK);
+                        mw_d_fill(cv, px0 + rw2 - 1, py0 + k, 1, 2, MW_BLACK);
+                    }
+                }
+                mw_d_txt(cv, ctx, lx, lcy, label,
+                         fg2, bg, w->rect.w - (lx - w->rect.x) - 2);
+            }
+        }
+        return;
+    }
+    if (menu_style)
+        mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h, face);
+    else
+        mw_d_button_face(cv, ctx, &w->rect, 0, w->pressed, disabled,
+                         w->focused);
+
     if (!label) {
         mg_rect_t area;
         int dx, dy, dw, dh;
@@ -1390,14 +2097,27 @@ static void draw_image_button(mw_context_t *ctx, mg_canvas_t *cv,
         tx = w->rect.x + 6 + isz + 6;
         max_label_w = w->rect.x + w->rect.w - 6 - tx;
         label_cells = mw_utf8_cells(label) * cw;
-        if (label_cells < max_label_w && w->rect.w >= label_cells + isz + 18) {
+        if (submenu) {
+            int ax = w->rect.x + w->rect.w - 15;
+            int ay = w->rect.y + w->rect.h / 2;
+            uint32_t ac = disabled ? t->disabled_fg :
+                          (selected ? t->selection_fg : t->button_fg);
+            int r;
+            if (max_label_w > 18) max_label_w -= 16;
+            for (r = 0; r < 6; r++) {
+                int hh = 11 - r * 2;
+                mw_d_fill(cv, ax + r, ay - hh / 2, 1, hh, ac);
+            }
+        }
+        if (!menu_style && label_cells < max_label_w &&
+            w->rect.w >= label_cells + isz + 18) {
             int lx = w->rect.x + (w->rect.w - (isz + 6 + label_cells)) / 2;
             tx = lx + isz + 6;
             if (tx < w->rect.x + 6) tx = w->rect.x + 6;
         }
-        mw_d_txt(cv, ctx, tx, w->rect.y + w->rect.h / 2 + (w->pressed ? 1 : 0),
-                 label, disabled ? t->disabled_fg : t->button_fg,
-                 t->button_face, max_label_w);
+        mw_d_txt(cv, ctx, tx, w->rect.y + w->rect.h / 2 +
+                 ((!menu_style && w->pressed) ? 1 : 0),
+                 label, fg, face, max_label_w);
     }
 }
 
@@ -1741,9 +2461,25 @@ void mw_widget_draw(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
     switch (w->type) {
     case MW_STATIC: draw_static(ctx, cv, w); break;
     case MW_EDIT: draw_edit(ctx, cv, w); break;
+    case MW_MULTIEDIT: draw_multiedit(ctx, cv, w); break;
+    case MW_MENUBAR: draw_menubar(ctx, cv, w); break;
+    case MW_MENU: draw_menu(ctx, cv, w); break;
     case MW_BUTTON:
-        mw_d_button_face(cv, ctx, &w->rect, w->text, w->pressed,
-                         (w->flags & MW_F_DISABLED) != 0, w->focused);
+        if (w->style & MW_BUTTON_MENU) {
+            int selected = w->pressed || w->focused || w->hover;
+            uint32_t face = selected ? ctx->theme.selection_bg
+                                     : ctx->theme.window_bg;
+            uint32_t fg = (w->flags & MW_F_DISABLED) ? ctx->theme.disabled_fg :
+                          (selected ? ctx->theme.selection_fg
+                                    : ctx->theme.button_fg);
+            mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h, face);
+            if (w->text[0])
+                mw_d_centered(cv, ctx, &w->rect, w->text,
+                              w->rect.y + w->rect.h / 2, fg, face);
+        } else {
+            mw_d_button_face(cv, ctx, &w->rect, w->text, w->pressed,
+                             (w->flags & MW_F_DISABLED) != 0, w->focused);
+        }
         break;
     case MW_CHECKBOX: draw_checkbox(ctx, cv, w); break;
     case MW_RADIO: draw_radio(ctx, cv, w); break;

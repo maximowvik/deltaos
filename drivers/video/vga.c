@@ -1489,6 +1489,12 @@ void vga_mouse_get_pos(int *x, int *y)
     if (y) *y = g_gfx ? fb_mouse_y : 0;
 }
 
+void vga_mouse_get_size(int *w, int *h)
+{
+    if (w) *w = g_gfx ? (int)g_w : 0;
+    if (h) *h = g_gfx ? (int)g_h : 0;
+}
+
 void vga_mouse_overlay_hide(void)
 {
     if (g_gfx)

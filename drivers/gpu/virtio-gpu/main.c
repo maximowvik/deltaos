@@ -73,6 +73,11 @@
 #define VG_CMD_RESOURCE_ATTACH_BACKING 0x0106u
 #define VG_CMD_GET_CAPSET_INFO        0x0108u
 #define VG_CMD_GET_CAPSET             0x0109u
+#define VG_CMD_RESOURCE_ASSIGN_UUID   0x010Bu
+#define VG_CMD_RESOURCE_CREATE_BLOB   0x010Cu
+#define VG_CMD_SET_SCANOUT_BLOB       0x010Du
+#define VG_CMD_RESOURCE_MAP_BLOB      0x010Eu
+#define VG_CMD_RESOURCE_UNMAP_BLOB    0x010Fu
 #define VG_CMD_UPDATE_CURSOR          0x0300u
 #define VG_CMD_CTX_CREATE             0x0200u
 #define VG_CMD_CTX_DESTROY            0x0201u
@@ -86,27 +91,39 @@
 #define VG_RESP_OK_DISPLAY_INFO       0x1101u
 #define VG_RESP_OK_CAPSET_INFO        0x1102u
 #define VG_RESP_OK_CAPSET             0x1103u
+#define VG_RESP_OK_RESOURCE_UUID      0x1105u
+#define VG_RESP_OK_MAP_INFO           0x1106u
 #define VG_FMT_B8G8R8A8_UNORM         1u
+/* virtio-gpu feature bits (virtio_gpu.h): VIRGL=0, UUID=1, BLOB=2,
+ * CONTEXT_INIT=3, VENUS=4. */
 #define VG_FEAT_VIRGL                 0x0001u
-#define VG_FEAT_CONTEXT_INIT          0x0010u
+#define VG_FEAT_RESOURCE_UUID         0x0002u
+#define VG_FEAT_RESOURCE_BLOB         0x0004u
+#define VG_FEAT_CONTEXT_INIT          0x0008u
+#define VG_FEAT_VENUS                 0x0010u
 #define VG_CAPSET_VIRGL               1u
 #define VG_CAPSET_VIRGL2              2u
 #define VG_CAPSET_VENUS               4u
 #define VG_CTX_DEFAULT                1u
 #define VG_CTX_VENUS                  2u
+#define VG_FLAG_FENCE                 0x0001u
 
-#define VG_FB_MAX 4
+#define VG_FB_MAX 8
 #define VG_REQ_OFF 0u
-#define VG_REQ_MAX 8192u
+#define VG_REQ_MAX 65536u
 #define VG_RESP_OFF VG_REQ_MAX
-#define VG_RESP_MAX 512u
-#define VG_DMA_SIZE 16384u
+#define VG_RESP_MAX 1024u
+#define VG_DMA_SIZE 131072u
 #define VG_3D_HEADER_SIZE 32u
 #define VG_3D_STREAM_MAX (VG_REQ_MAX - VG_3D_HEADER_SIZE)
+#define VG_VENUS_STREAM_MAX VG_3D_STREAM_MAX
+#define VG_SYNCOBJ_MAX 16
 
 typedef struct vg_fb {
     int used;
     int is_3d;
+    int is_blob;
+    int mapped;
     uint32_t id;
     uint32_t res_id;
     uint32_t width;
@@ -116,7 +133,20 @@ typedef struct vg_fb {
     uint32_t size;
     uint32_t phys;
     unsigned char *pixels;
+    uint32_t ctx_id;
+    uint32_t blob_mem;
+    uint32_t blob_flags;
+    uint32_t map_offset;
+    uint8_t uuid[16];
+    int has_uuid;
 } vg_fb_t;
+
+typedef struct vg_syncobj {
+    int used;
+    uint32_t id;
+    uint32_t value;
+    uint32_t signaled;
+} vg_syncobj_t;
 
 static uint32_t g_io_base;
 static int g_ready;
@@ -152,6 +182,15 @@ static int g_venus_ctx_ready;
 static uint32_t g_venus_capset_id;
 static uint32_t g_venus_capset_version;
 static uint32_t g_venus_capset_size;
+static uint32_t g_venus_feature;
+static uint8_t g_venus_accum[VG_VENUS_STREAM_MAX];
+static uint32_t g_venus_accum_len;
+static uint32_t g_venus_accum_total;
+static uint32_t g_venus_accum_flags;
+static uint32_t g_venus_accum_fence;
+static uint32_t g_venus_next_fence = 1u;
+static uint32_t g_venus_submits;
+static vg_syncobj_t g_syncobjs[VG_SYNCOBJ_MAX];
 
 static uint32_t get32(const unsigned char *p, unsigned off)
 {
@@ -317,7 +356,7 @@ static int vg_create_context(uint32_t ctx_id, uint32_t capset_id,
 
     if (!g_queue_ready || !g_virgl || !capset_id || !ctx_id)
         return -1;
-    if (g_guest_features & VG_FEAT_CONTEXT_INIT)
+    if (g_guest_features & (VG_FEAT_CONTEXT_INIT | VG_FEAT_VENUS))
         context_init = capset_id & 0xFFu;
     else if (!allow_legacy)
         return -1;
@@ -450,6 +489,31 @@ static uint16_t vg_pick_qsize(uint16_t max)
     return q >= 2u ? q : 0u;
 }
 
+/* L2.2: согласование фич 3D/Venus. RESOURCE_BLOB и RESOURCE_UUID нужны
+ * venus-контексту для blob-ресурсов с UUID; VENUS (bit 4) разрешает
+ * context_init = capset_id в CTX_CREATE. */
+static uint32_t vg_negotiate_features(uint32_t host)
+{
+    uint32_t guest = 0u;
+    g_host_features = host;
+    g_venus_feature = (host & VG_FEAT_VENUS) ? 1u : 0u;
+    g_virgl = 0;
+    if (!(host & VG_FEAT_VIRGL))
+        return 0u;
+    guest |= VG_FEAT_VIRGL;
+    g_virgl = 1;
+    if (host & VG_FEAT_RESOURCE_UUID)
+        guest |= VG_FEAT_RESOURCE_UUID;
+    if (host & VG_FEAT_RESOURCE_BLOB)
+        guest |= VG_FEAT_RESOURCE_BLOB;
+    if (host & VG_FEAT_CONTEXT_INIT)
+        guest |= VG_FEAT_CONTEXT_INIT;
+    if (host & VG_FEAT_VENUS)
+        guest |= VG_FEAT_VENUS;
+    delta_serial_print("VIRTIO-GPU: VIRGL offered, negotiating 3D\n");
+    return guest;
+}
+
 /* L2.1: modern virtio-pci (VIRTIO_F_VERSION_1). QEMU 11.2 отдаёт
  * virtio-gpu-pci только как modern-устройство без legacy I/O BAR, поэтому
  * именно этот путь нужен для реального запуска с virtio-gpu/virgl. */
@@ -523,15 +587,7 @@ static int vg_init_modern(uint32_t pci)
     if (!(host_hi & VG_FEAT_VERSION_1_HI))
         return -1;
 
-    guest = 0u;
-    g_host_features = host_lo;
-    if (host_lo & VG_FEAT_VIRGL) {
-        guest |= VG_FEAT_VIRGL;
-        g_virgl = 1;
-        delta_serial_print("VIRTIO-GPU: VIRGL offered, negotiating 3D\n");
-    }
-    if (g_virgl && (host_lo & VG_FEAT_CONTEXT_INIT))
-        guest |= VG_FEAT_CONTEXT_INIT;
+    guest = vg_negotiate_features(host_lo);
     g_guest_features = guest;
     vg_cfg_w32(VG_COMMON_GFSELECT, 0u);
     vg_cfg_w32(VG_COMMON_GF, guest);
@@ -608,15 +664,7 @@ static int vg_init_queue(uint32_t pci)
     {
         uint32_t features = (uint32_t)delta_drv_io_read(
             g_io_base + VIO_REG_FEATURES, 4u);
-        uint32_t guest = 0u;
-        g_host_features = features;
-        if (features & VG_FEAT_VIRGL) {
-            guest |= VG_FEAT_VIRGL;
-            g_virgl = 1;
-            delta_serial_print("VIRTIO-GPU: VIRGL offered, negotiating 3D\n");
-        }
-        if (g_virgl && (features & VG_FEAT_CONTEXT_INIT))
-            guest |= VG_FEAT_CONTEXT_INIT;
+        uint32_t guest = vg_negotiate_features(features);
         g_guest_features = guest;
         (void)delta_drv_io_write(g_io_base + VIO_REG_GUEST_FEATURES, 4u,
                                  guest);
@@ -731,7 +779,8 @@ static int vg_transfer_3d(vg_fb_t *fb, int to_host)
     put32(req, 60u, 0u); /* level */
     put32(req, 64u, fb->pitch);
     put32(req, 68u, 0u); /* layer_stride */
-    return vg_cmd_ctx(cmd, VG_CTX_DEFAULT, 72u, 24u, VG_RESP_OK_NODATA);
+    return vg_cmd_ctx(cmd, fb->ctx_id ? fb->ctx_id : VG_CTX_DEFAULT,
+                      72u, 24u, VG_RESP_OK_NODATA);
 }
 
 static int vg_set_scanout(vg_fb_t *fb)
@@ -825,8 +874,8 @@ static vg_fb_t *vg_alloc_fb3d(uint32_t w, uint32_t h, uint32_t fmt,
     uint32_t pitch, size, res_id, phys;
     unsigned char *pixels;
 
-    if (!g_queue_ready || !g_virgl_ctx_ready || w == 0u || h == 0u ||
-        w > 4096u || h > 2160u)
+    if (!g_queue_ready || !(g_virgl_ctx_ready || g_venus_ctx_ready) ||
+        w == 0u || h == 0u || w > 4096u || h > 2160u)
         return 0;
     for (i = 0; i < VG_FB_MAX; i++) {
         if (!g_fbs[i].used) {
@@ -874,16 +923,20 @@ static vg_fb_t *vg_alloc_fb3d(uint32_t w, uint32_t h, uint32_t fmt,
         delta_serial_print("VIRTIO-GPU: 3D ATTACH_BACKING failed\n");
         return 0;
     }
-    memset(req, 0, 32u);
-    vg_hdr(req, VG_CMD_CTX_ATTACH_RESOURCE);
-    put32(req, 24u, res_id);
-    put32(req, 28u, 0u);
-    if (vg_cmd_ctx(VG_CMD_CTX_ATTACH_RESOURCE, VG_CTX_DEFAULT,
-                   32u, 24u, VG_RESP_OK_NODATA) != 0) {
-        delta_serial_print("VIRTIO-GPU: CTX_ATTACH_RESOURCE failed\n");
-        return 0;
+    {
+        uint32_t ctx_id = g_virgl_ctx_ready ? VG_CTX_DEFAULT : VG_CTX_VENUS;
+        memset(req, 0, 32u);
+        vg_hdr(req, VG_CMD_CTX_ATTACH_RESOURCE);
+        put32(req, 24u, res_id);
+        put32(req, 28u, 0u);
+        if (vg_cmd_ctx(VG_CMD_CTX_ATTACH_RESOURCE, ctx_id,
+                       32u, 24u, VG_RESP_OK_NODATA) != 0) {
+            delta_serial_print("VIRTIO-GPU: CTX_ATTACH_RESOURCE failed\n");
+            return 0;
+        }
+        memset(fb, 0, sizeof(*fb));
+        fb->ctx_id = ctx_id;
     }
-    memset(fb, 0, sizeof(*fb));
     fb->used = 1;
     fb->is_3d = 1;
     fb->id = (uint32_t)(fb - g_fbs) + 1u;
@@ -897,6 +950,189 @@ static vg_fb_t *vg_alloc_fb3d(uint32_t w, uint32_t h, uint32_t fmt,
     fb->pixels = pixels;
     if (id_out) *id_out = fb->id;
     return fb;
+}
+
+static int vg_ctx_attach_res(uint32_t res_id, uint32_t ctx_id)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    if (!g_queue_ready || !res_id) return -1;
+    memset(req, 0, 32u);
+    vg_hdr(req, VG_CMD_CTX_ATTACH_RESOURCE);
+    put32(req, 24u, res_id);
+    put32(req, 28u, 0u);
+    return vg_cmd_ctx(VG_CMD_CTX_ATTACH_RESOURCE, ctx_id, 32u, 24u,
+                      VG_RESP_OK_NODATA);
+}
+
+static int vg_ctx_detach_res(uint32_t res_id, uint32_t ctx_id)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    if (!g_queue_ready || !res_id) return -1;
+    memset(req, 0, 32u);
+    vg_hdr(req, VG_CMD_CTX_DETACH_RESOURCE);
+    put32(req, 24u, res_id);
+    put32(req, 28u, 0u);
+    return vg_cmd_ctx(VG_CMD_CTX_DETACH_RESOURCE, ctx_id, 32u, 24u,
+                      VG_RESP_OK_NODATA);
+}
+
+static int vg_assign_uuid(vg_fb_t *fb, uint8_t *out)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    if (!fb || !fb->res_id) return -1;
+    if (!(g_guest_features & VG_FEAT_RESOURCE_UUID)) {
+        if (out) memcpy(out, fb->uuid, 16u);
+        return 0;
+    }
+    vg_hdr(req, VG_CMD_RESOURCE_ASSIGN_UUID);
+    put32(req, 24u, fb->res_id);
+    put32(req, 28u, 0u);
+    if (vg_cmd(VG_CMD_RESOURCE_ASSIGN_UUID, 32u, 40u,
+               VG_RESP_OK_RESOURCE_UUID) != 0)
+        return -1;
+    memcpy(fb->uuid, g_dma + VG_RESP_OFF + 24u, 16u);
+    fb->has_uuid = 1;
+    if (out) memcpy(out, fb->uuid, 16u);
+    return 0;
+}
+
+static int vg_map_blob(vg_fb_t *fb, uint32_t offset)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    if (!fb || !fb->res_id || !(g_guest_features & VG_FEAT_RESOURCE_BLOB))
+        return -1;
+    vg_hdr(req, VG_CMD_RESOURCE_MAP_BLOB);
+    put32(req, 24u, fb->res_id);
+    put32(req, 28u, 0u);
+    put64(req, 32u, (uint64_t)offset);
+    if (vg_cmd(VG_CMD_RESOURCE_MAP_BLOB, 40u, 32u,
+               VG_RESP_OK_MAP_INFO) != 0)
+        return -1;
+    fb->mapped = 1;
+    fb->map_offset = offset;
+    return 0;
+}
+
+static int vg_unmap_blob(vg_fb_t *fb)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    if (!fb || !fb->res_id) return -1;
+    vg_hdr(req, VG_CMD_RESOURCE_UNMAP_BLOB);
+    put32(req, 24u, fb->res_id);
+    put32(req, 28u, 0u);
+    if (vg_cmd(VG_CMD_RESOURCE_UNMAP_BLOB, 32u, 24u,
+               VG_RESP_OK_NODATA) != 0)
+        return -1;
+    fb->mapped = 0;
+    return 0;
+}
+
+static vg_fb_t *vg_alloc_blob(uint32_t size, uint32_t blob_mem,
+                              uint32_t blob_flags, uint32_t *id_out)
+{
+    unsigned i;
+    vg_fb_t *fb = 0;
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    unsigned char *pixels = 0;
+    uint32_t res_id, phys = 0u, req_len;
+    int guest_backed;
+
+    if (!g_queue_ready || !g_venus_ctx_ready || size == 0u ||
+        size > (64u * 1024u * 1024u))
+        return 0;
+    for (i = 0; i < VG_FB_MAX; i++) {
+        if (!g_fbs[i].used) { fb = &g_fbs[i]; break; }
+    }
+    if (!fb) return 0;
+    if (blob_mem == 0u) blob_mem = GPU3D_BLOB_MEM_GUEST;
+    guest_backed = (blob_mem != GPU3D_BLOB_MEM_HOST3D);
+    if (guest_backed) {
+        pixels = (unsigned char *)delta_drv_dma_alloc(size, &phys);
+        if (!pixels) return 0;
+        memset(pixels, 0, size);
+    }
+    res_id = g_next_res_id++;
+    if (res_id == 0u) res_id = g_next_res_id++;
+    memset(req, 0, 72u);
+    vg_hdr(req, VG_CMD_RESOURCE_CREATE_BLOB);
+    put32(req, 24u, res_id);
+    put32(req, 28u, blob_mem);
+    put32(req, 32u, blob_flags);
+    put32(req, 36u, guest_backed ? 1u : 0u);
+    put64(req, 40u, 0u);
+    put64(req, 48u, (uint64_t)size);
+    if (guest_backed) {
+        put64(req, 56u, (uint64_t)phys);
+        put32(req, 64u, size);
+        put32(req, 68u, 0u);
+        req_len = 72u;
+    } else {
+        req_len = 56u;
+    }
+    if (vg_cmd(VG_CMD_RESOURCE_CREATE_BLOB, req_len, 24u,
+               VG_RESP_OK_NODATA) != 0) {
+        delta_serial_print("VIRTIO-GPU: RESOURCE_CREATE_BLOB failed\n");
+        return 0;
+    }
+    memset(fb, 0, sizeof(*fb));
+    fb->used = 1;
+    fb->is_blob = 1;
+    fb->is_3d = 1;
+    fb->id = (uint32_t)(fb - g_fbs) + 1u;
+    fb->res_id = res_id;
+    fb->width = size;
+    fb->pitch = size;
+    fb->size = size;
+    fb->phys = phys;
+    fb->pixels = pixels;
+    fb->blob_mem = blob_mem;
+    fb->blob_flags = blob_flags;
+    fb->ctx_id = VG_CTX_VENUS;
+    if (vg_ctx_attach_res(res_id, VG_CTX_VENUS) != 0) {
+        delta_serial_print("VIRTIO-GPU: venus attach failed\n");
+        fb->used = 0;
+        return 0;
+    }
+    (void)vg_assign_uuid(fb, 0);
+    if (id_out) *id_out = fb->id;
+    return fb;
+}
+
+static int vg_submit_3d_raw(uint32_t ctx_kind, const void *data, uint32_t len,
+                            uint32_t fence_id, uint32_t *fence_out)
+{
+    unsigned char *req = g_dma + VG_REQ_OFF;
+    unsigned char *resp = g_dma + VG_RESP_OFF;
+    uint32_t ctx_id;
+
+    if (!g_ready || !g_queue_ready || !data || len == 0u ||
+        len > VG_3D_STREAM_MAX)
+        return -1;
+    if (ctx_kind == GPU3D_CTX_VENUS) {
+        if (!g_venus_ctx_ready) return -1;
+        ctx_id = VG_CTX_VENUS;
+    } else {
+        if (!g_virgl_ctx_ready) return -1;
+        ctx_id = VG_CTX_DEFAULT;
+    }
+    memset(req, 0, VG_3D_HEADER_SIZE);
+    put32(req, 0u, VG_CMD_SUBMIT_3D);
+    if (fence_id) {
+        put32(req, 4u, VG_FLAG_FENCE);
+        put32(req, 8u, fence_id);
+    }
+    put32(req, 16u, ctx_id);
+    put32(req, 24u, len);
+    put32(req, 28u, 0u);
+    memcpy(req + VG_3D_HEADER_SIZE, data, len);
+    memset(resp, 0, VG_RESP_MAX);
+    if (vg_submit(VG_3D_HEADER_SIZE + len, 24u) != 0)
+        return -1;
+    if (get32(resp, 0u) != VG_RESP_OK_NODATA)
+        return -1;
+    if (fence_out)
+        *fence_out = get32(resp, 8u) ? get32(resp, 8u) : fence_id;
+    return 0;
 }
 
 static int virtio_gpu_ops_modeset(uint32_t w, uint32_t h, uint32_t bpp)
@@ -1088,31 +1324,8 @@ static int virtio_gpu_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
 static int virtio_gpu_ops_submit_3d(uint32_t cmd, const void *data,
                                     uint32_t len)
 {
-    unsigned char *req = g_dma + VG_REQ_OFF;
-    uint32_t ctx_id;
-
-    if (!g_ready || !g_queue_ready)
-        return -1;
-    /* cmd: GPU3D_CTX_VIRGL (0) или GPU3D_CTX_VENUS (1). */
-    if (cmd == GPU3D_CTX_VIRGL) {
-        if (!g_virgl_ctx_ready)
-            return -1;
-        ctx_id = VG_CTX_DEFAULT;
-    } else if (cmd == GPU3D_CTX_VENUS) {
-        if (!g_venus_ctx_ready)
-            return -1;
-        ctx_id = VG_CTX_VENUS;
-    } else {
-        return -1;
-    }
-    if (!data || len == 0u || len > VG_3D_STREAM_MAX)
-        return -1;
-    memset(req, 0, VG_3D_HEADER_SIZE);
-    put32(req, 24u, len); /* size */
-    put32(req, 28u, 0u);  /* padding */
-    memcpy(req + VG_3D_HEADER_SIZE, data, len);
-    return vg_cmd_ctx(VG_CMD_SUBMIT_3D, ctx_id,
-                      VG_3D_HEADER_SIZE + len, 24u, VG_RESP_OK_NODATA);
+    return vg_submit_3d_raw(cmd == GPU3D_CTX_VENUS ? GPU3D_CTX_VENUS :
+                            GPU3D_CTX_VIRGL, data, len, 0u, 0);
 }
 
 static int virtio_gpu_ops_vblank_wait(uint32_t timeout_ms)
@@ -1212,6 +1425,14 @@ static int virtio_gpu_init(unsigned arg)
     g_venus_capset_id = 0u;
     g_venus_capset_version = 0u;
     g_venus_capset_size = 0u;
+    g_venus_feature = 0u;
+    g_venus_accum_len = 0u;
+    g_venus_accum_total = 0u;
+    g_venus_accum_flags = 0u;
+    g_venus_accum_fence = 0u;
+    g_venus_next_fence = 1u;
+    g_venus_submits = 0u;
+    memset(g_syncobjs, 0, sizeof(g_syncobjs));
     memset(g_fbs, 0, sizeof(g_fbs));
     if (vg_init_modern((uint32_t)pci) != 0) {
         g_modern = 0;
@@ -1339,6 +1560,42 @@ static void vg_rpc_reply(int pid, uint32_t seq, int32_t status,
 
 static uint32_t g_rpc_submit_count;
 
+static vg_syncobj_t *vg_sync_find(uint32_t id)
+{
+    int i;
+    for (i = 0; i < VG_SYNCOBJ_MAX; i++)
+        if (g_syncobjs[i].used && g_syncobjs[i].id == id)
+            return &g_syncobjs[i];
+    return 0;
+}
+
+static uint32_t vg_sync_create(uint32_t want)
+{
+    int i;
+    for (i = 0; i < VG_SYNCOBJ_MAX; i++) {
+        if (!g_syncobjs[i].used) {
+            memset(&g_syncobjs[i], 0, sizeof(g_syncobjs[i]));
+            g_syncobjs[i].used = 1;
+            g_syncobjs[i].id = want ? want : (uint32_t)(i + 1);
+            return g_syncobjs[i].id;
+        }
+    }
+    return 0u;
+}
+
+static int vg_sync_wait(vg_syncobj_t *s, uint32_t value, uint32_t timeout_ms)
+{
+    uint32_t start = delta_uptime_ms();
+    if (!s) return -1;
+    while (s->value < value) {
+        if ((uint32_t)(delta_uptime_ms() - start) >= timeout_ms)
+            return -1;
+        delta_yield();
+        delta_sleep(1u);
+    }
+    return 0;
+}
+
 static void vg_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
 {
     int pid = sender > 0 ? sender : (int)req->pid;
@@ -1361,6 +1618,9 @@ static void vg_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
         info.venus_capset_id = g_venus_capset_id;
         info.venus_capset_version = g_venus_capset_version;
         info.venus_ctx_id = VG_CTX_VENUS;
+        info.venus_blob = (g_guest_features & VG_FEAT_RESOURCE_BLOB) ? 1u : 0u;
+        info.venus_features = g_guest_features;
+        info.venus_capset_size = g_venus_capset_size;
         status = 0;
         vg_rpc_reply(pid, req->seq, status, 0u, &info,
                      (uint32_t)sizeof(info));
@@ -1435,6 +1695,106 @@ static void vg_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
                 delta_serial_print("VIRTIO-GPU: rpc scanout ok\n");
             else
                 delta_serial_print("VIRTIO-GPU: rpc scanout failed\n");
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_CREATE_BLOB: {
+        uint32_t id = 0u;
+        vg_fb_t *fb = vg_alloc_blob(req->args[0], req->args[1], req->args[2],
+                                    &id);
+        if (fb) {
+            uint8_t bd[20];
+            uint32_t rid = fb->res_id;
+            memcpy(bd, &rid, 4u);
+            memcpy(bd + 4u, fb->uuid, 16u);
+            vg_rpc_reply(pid, req->seq, 0, id, bd, (uint32_t)sizeof(bd));
+            return;
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_ASSIGN_UUID: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        uint8_t uuid[16];
+        if (fb && vg_assign_uuid(fb, uuid) == 0) {
+            vg_rpc_reply(pid, req->seq, 0, fb->res_id, uuid, 16u);
+            return;
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_MAP_BLOB: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        if (fb && vg_map_blob(fb, req->args[1]) == 0) {
+            status = 0;
+            value = fb->map_offset;
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_UNMAP_BLOB: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        if (fb) status = vg_unmap_blob(fb);
+        break;
+    }
+    case GPU3D_RPC_OP_CTX_ATTACH:
+    case GPU3D_RPC_OP_CTX_DETACH: {
+        vg_fb_t *fb = vg_fb_by_id(req->args[0]);
+        uint32_t ctx = req->args[1] == GPU3D_CTX_VENUS ? VG_CTX_VENUS :
+                       VG_CTX_DEFAULT;
+        if (fb) {
+            if (req->op == GPU3D_RPC_OP_CTX_ATTACH)
+                status = vg_ctx_attach_res(fb->res_id, ctx);
+            else
+                status = vg_ctx_detach_res(fb->res_id, ctx);
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_VENUS_SUBMIT: {
+        uint32_t off = req->args[0], total = req->args[1];
+        uint32_t flags = req->args[2], fence = req->args[3];
+        if (total > 0u && total <= VG_VENUS_STREAM_MAX && off <= total &&
+            req->len <= total - off) {
+            if (off == 0u) {
+                g_venus_accum_len = 0u;
+                g_venus_accum_total = total;
+                g_venus_accum_flags = flags;
+                g_venus_accum_fence = fence;
+            }
+            if (off == g_venus_accum_len && total == g_venus_accum_total) {
+                memcpy(g_venus_accum + off, req->data, req->len);
+                g_venus_accum_len = off + req->len;
+                if (g_venus_accum_len >= total) {
+                    uint32_t f = 0u;
+                    status = vg_submit_3d_raw(GPU3D_CTX_VENUS, g_venus_accum,
+                                              total,
+                                              (flags & GPU3D_VENUS_SUBMIT_FENCE) ?
+                                              fence : 0u, &f);
+                    value = f;
+                    g_venus_accum_len = 0u;
+                    if (status == 0)
+                        g_venus_submits++;
+                } else {
+                    status = 0;
+                }
+            }
+        }
+        break;
+    }
+    case GPU3D_RPC_OP_SYNCOBJ: {
+        uint32_t id = req->args[0], op = req->args[1];
+        uint32_t val = req->args[2], timeout = req->args[3];
+        vg_syncobj_t *s = vg_sync_find(id);
+        if (op == GPU3D_SYNCOBJ_CREATE) {
+            uint32_t nid = vg_sync_create(id);
+            if (nid) { status = 0; value = nid; }
+        } else if (op == GPU3D_SYNCOBJ_DESTROY && s) {
+            s->used = 0; status = 0;
+        } else if (op == GPU3D_SYNCOBJ_SIGNAL && s) {
+            if (val > s->value) s->value = val;
+            s->signaled = 1; status = 0; value = s->value;
+        } else if (op == GPU3D_SYNCOBJ_WAIT && s) {
+            status = vg_sync_wait(s, val, timeout ? timeout : 1000u);
+            value = s->value;
+        } else if (op == GPU3D_SYNCOBJ_RESET && s) {
+            s->value = val; s->signaled = 0; status = 0; value = s->value;
         }
         break;
     }

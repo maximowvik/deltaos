@@ -511,6 +511,16 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         usb_external_note_report();
         ret = 0;
         break;
+    case SYS_DRV_USB_MOUSE_ABS_EVENT:
+        if (drv_id <= 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        input_usb_mouse_abs_event((int)(int32_t)a1, (int)(int32_t)a2,
+                                  (unsigned)a3, (int)(int32_t)a4);
+        usb_external_note_report();
+        ret = 0;
+        break;
     case SYS_DRV_BLOCK_READ: {
         uint8_t sec[BLOCK_SECTOR_SIZE];
         if (drv_id <= 0 || !a3 ||

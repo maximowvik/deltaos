@@ -1,4 +1,4 @@
 group=utils
 exec=/system/bin/cmd.elf --open=/programs/btop.elf
-icon=/system/resources/icons/btop.ico
-tips="Системный монитор btop"
+icon=/system/resources/icons/TaskManager.png
+tips="System Monitor"

@@ -5,8 +5,10 @@ system/meteoritd/meteoritd_policy.c
 system/meteorit/delta_mem.c
 system/meteorit/delta_mem_os.c
 system/meteorit/src/dgl.c
+system/meteorit/src/llvmpipe.c
 system/meteorit/src/virgl.c
 system/meteoritd/meteoritd_theme.c
+system/meteorit-gui/src/meteorit_lang.c
 programs/common/resources.c
 programs/common/res_codecs.c
 programs/common/res_font.c

@@ -49,6 +49,7 @@
 #define MD_OP_SET_ICON       21u
 #define MD_OP_SET_BUTTONS    22u
 #define MD_OP_GET_STATS_EXT  23u /* v[0]=page -> 6 полей расширенной статистики */
+#define MD_OP_SET_CURSOR     24u /* v[0]=surface_id, v[1]=MD_CURSOR_* */
 
 /* 5.2: протокол клиента политики meteorit-wm <-> сервер meteoritd.
  * ATTACH/COUNT/SURFACE — чтение состояния (SURFACE: v[0]=index,
@@ -73,11 +74,33 @@
 #define MD_OP_WM_BEGIN_RESIZE 43u /* (surface_id, edge) -> 0: начать resize */
 #define MD_OP_WM_CANCEL_GRAB 44u /* () -> 0 */
 #define MD_OP_WM_METRICS     45u /* () -> w,h,taskbar_h,border_w,titlebar_h,title_gap */
+#define MD_OP_WM_LAUNCH      46u /* (program_id) -> 0/-err; запрос на запуск окна через WM */
+#define MD_OP_SERVICE_REGISTER 47u /* (service_id) -> 0; регистрация сервиса в meteoritd */
+
+/* Идентификаторы программ для MD_OP_WM_LAUNCH (единая таблица для shell/WM). */
+#define MD_PROGRAM_TERMINAL     1u
+#define MD_PROGRAM_BTOP         2u
+#define MD_PROGRAM_MC           3u
+#define MD_PROGRAM_GLCUBE       4u
+#define MD_PROGRAM_NOTEPAD      5u
+#define MD_PROGRAM_GALLERY      6u
+#define MD_PROGRAM_ENV_DESKTOP  7u
+#define MD_PROGRAM_SHUTDOWN     8u /* системно-модальный диалог завершения работы */
+#define MD_PROGRAM_FILES        9u /* графический файловый менеджер */
+#define MD_PROGRAM_MAX          9u
+
+/* Идентификаторы сервисов для MD_OP_SERVICE_REGISTER. */
+#define MD_SERVICE_SHELL        1u
+#define MD_SERVICE_WIDGETS      2u
+#define MD_SERVICE_GL           3u
+#define MD_SERVICE_VULKAN       4u
+#define MD_SERVICE_WM           5u
 
 /* События композитор -> WM (MD_IPC_EVENT_TYPE, kind=EVENT). */
 #define MD_EVENT_WM_INPUT    0x0200u /* v[0]=kind(0 move,1 down,2 up,3 key,4 keyup), ... */
 #define MD_EVENT_WM_WINDOW   0x0201u /* v[0]=1 created / 2 destroyed, v[1]=sid, v[2]=owner */
 #define MD_EVENT_WM_OUTPUT   0x0202u /* v[1]=w,v[2]=h,v[3]=taskbar_h,v[4]=border,v[5]=title_h */
+#define MD_EVENT_WM_LAUNCH   0x0203u /* v[0]=program_id, v[1]=requester_pid */
 /* 10.1.1: wire v2 ops (атрибуты вместо v[6]). */
 #define MD_OP_ABI_INFO        METEORIT_WIRE_OP_ABI_INFO
 #define MD_OP_STATS_V2        METEORIT_WIRE_OP_STATS

@@ -188,6 +188,7 @@ int delta_getpgid(int pid);
 int delta_fork(void);
 int delta_exec(const char *path);
 int delta_wait(int pid, int *status);
+int delta_try_wait(int pid, int *status);
 
 /* Threads/TLS helpers (pthreads wrapper is in programs/common/pthread.h). */
 int delta_thread_create(unsigned start, unsigned arg, unsigned trampoline);
@@ -406,6 +407,7 @@ int delta_drv_usb_dev_info(unsigned index, struct sys_usb_dev_info *out);
 int delta_drv_usb_add_device2(const struct sys_usb_dev_info *info);
 int delta_drv_usb_xfer(const struct sys_usb_xfer *req);
 int delta_drv_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel);
+int delta_drv_usb_mouse_abs_event(int x, int y, unsigned buttons, int wheel);
 int delta_drv_block_read(unsigned drive, uint32_t lba, void *buffer);
 int delta_drv_block_write(unsigned drive, uint32_t lba, const void *buffer);
 int delta_drv_acpi_claim(const struct sys_acpi_state *state);
@@ -454,6 +456,16 @@ int delta_drm_lease_acquire(const char *owner, unsigned flags);
 int delta_drm_lease_release(void);
 int delta_drm_lease_info(struct sys_drm_lease_info *out);
 int delta_drm_fence_info(unsigned id, struct sys_drm_fence_info *out);
+/* L2.4: DRM render-node (offscreen BO, без lease/modeset). */
+int delta_drm_render_open(void);
+int delta_drm_render_close(void);
+int delta_drm_render_info(struct sys_drm_render_info *out);
+int delta_drm_render_fb_create(unsigned width, unsigned height, unsigned bpp,
+                               unsigned format, unsigned *id_out);
+int delta_drm_render_fb_destroy(unsigned id);
+int delta_drm_render_fb_info(unsigned id, struct sys_drm_fb_info *out);
+void *delta_drm_render_fb_map(unsigned id);
+int delta_drm_render_fb_unmap(unsigned id, void *addr);
 int delta_drv_event_poll(struct sys_driver_event *out);
 int delta_drv_drm_flip_done(unsigned fence_id, unsigned generation);
 

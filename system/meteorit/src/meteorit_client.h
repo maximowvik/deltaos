@@ -49,6 +49,7 @@
 #define MCL_OP_SET_ICON        21u
 #define MCL_OP_SET_BUTTONS     22u
 #define MCL_OP_GET_STATS_EXT   23u
+#define MCL_OP_SET_CURSOR      24u
 
 #define MCL_INPUT_KEY   1u
 #define MCL_INPUT_REL   2u

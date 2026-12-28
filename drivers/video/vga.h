@@ -100,6 +100,7 @@ void vga_mouse_set_pos(int x, int y);
 void vga_mouse_move(int dx, int dy);
 void vga_mouse_center(void);
 void vga_mouse_get_pos(int *x, int *y);
+void vga_mouse_get_size(int *w, int *h);
 void vga_mouse_overlay_hide(void);
 void vga_mouse_overlay_show(void);
 

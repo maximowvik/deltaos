@@ -1509,6 +1509,11 @@ int md_surface_create(md_compositor_t *c, int32_t owner_pid,
         *id_out = s->id;
     md_surface_damage_bounds(c, s);
     md_taskbar_damage(c);
+    if (flags & MD_SURF_MODAL) {
+        (void)md_focus(c, s->id);
+        c->damage_full = 1;
+        c->damage_serial++;
+    }
     return MD_OK;
 }
 
@@ -1516,8 +1521,10 @@ int md_surface_destroy(md_compositor_t *c, uint32_t id)
 {
     md_surface_t *s = md_surface_find(c, id);
     md_rect_t r;
+    int was_modal;
     if (!s)
         return MD_ERR_NOT_FOUND;
+    was_modal = (s->flags & MD_SURF_MODAL) != 0;
     md_surface_outer_rect(c, s, &r);
     if (s->visible && !s->minimized)
         md_damage_add(c, r);
@@ -1545,6 +1552,15 @@ int md_surface_destroy(md_compositor_t *c, uint32_t id)
     s->deco_valid = 0;
     md_zero(s, (uint32_t)sizeof(*s));
     md_taskbar_damage(c);
+    {
+        uint32_t mid = md_modal_surface_id(c);
+        if (mid && c->focus_surface != mid)
+            (void)md_focus(c, mid);
+    }
+    if (was_modal) {
+        c->damage_full = 1;
+        c->damage_serial++;
+    }
     return MD_OK;
 }
 
@@ -1852,9 +1868,13 @@ int md_focus(md_compositor_t *c, uint32_t id)
 {
     uint32_t i;
     uint32_t old_id;
+    uint32_t modal;
     md_surface_t *s;
     if (!c)
         return MD_ERR_INVALID;
+    modal = md_modal_surface_id(c);
+    if (modal && id != modal)
+        return MD_ERR_DENIED;
     if (id != 0u && !(s = md_surface_find(c, id)))
         return MD_ERR_NOT_FOUND;
     old_id = c->focus_surface;
@@ -1879,6 +1899,50 @@ int md_focus(md_compositor_t *c, uint32_t id)
 uint32_t md_focused(const md_compositor_t *c)
 {
     return c ? c->focus_surface : 0u;
+}
+
+uint32_t md_modal_surface_id(const md_compositor_t *c)
+{
+    int i;
+    if (!c)
+        return 0u;
+    for (i = (int)c->order_count - 1; i >= 0; i--) {
+        const md_surface_t *s = md_surface_find_const(c, c->order[i]);
+        if (s && s->used && s->visible && !s->minimized &&
+            (s->flags & MD_SURF_MODAL))
+            return s->id;
+    }
+    return 0u;
+}
+
+int md_has_modal(const md_compositor_t *c)
+{
+    return md_modal_surface_id(c) != 0u;
+}
+
+static uint32_t md_input_target(md_compositor_t *c)
+{
+    uint32_t mid = md_modal_surface_id(c);
+    if (mid) {
+        const md_surface_t *ms;
+        md_rect_t r;
+        if (c->pointer_grab == mid || c->grab_surface == mid)
+            return mid;
+        ms = md_surface_find_const(c, mid);
+        if (!ms)
+            return 0u;
+        md_surface_outer_rect(c, ms, &r);
+        if (c->pointer_x >= r.x && c->pointer_y >= r.y &&
+            (uint32_t)(c->pointer_x - r.x) < r.w &&
+            (uint32_t)(c->pointer_y - r.y) < r.h)
+            return mid;
+        return 0u;
+    }
+    if (c->pointer_grab)
+        return c->pointer_grab;
+    if (c->grab_surface && c->buttons)
+        return c->grab_surface;
+    return md_surface_at(c, c->pointer_x, c->pointer_y);
 }
 
 uint32_t md_surface_at(const md_compositor_t *c, int32_t x, int32_t y)
@@ -4345,6 +4409,73 @@ static void md_draw_power_dialog(md_compositor_t *c, md_rect_t clip)
     }
 }
 
+static void md_dim_grayscale_rect(md_compositor_t *c, md_rect_t r)
+{
+    uint32_t row, x;
+    if (!c || !c->fb || r.w == 0u || r.h == 0u)
+        return;
+    if (r.x < 0) {
+        if ((uint32_t)(-r.x) >= r.w)
+            return;
+        r.w -= (uint32_t)(-r.x);
+        r.x = 0;
+    }
+    if (r.y < 0) {
+        if ((uint32_t)(-r.y) >= r.h)
+            return;
+        r.h -= (uint32_t)(-r.y);
+        r.y = 0;
+    }
+    if (c->width && (uint32_t)r.x + r.w > c->width)
+        r.w = c->width - (uint32_t)r.x;
+    if (c->height && (uint32_t)r.y + r.h > c->height)
+        r.h = c->height - (uint32_t)r.y;
+    for (row = 0u; row < r.h; row++) {
+        uint32_t *dst = (uint32_t *)((uint8_t *)c->fb +
+            (uint64_t)((uint32_t)r.y + row) * c->pitch) +
+            (uint32_t)r.x;
+        for (x = 0u; x < r.w; x++) {
+            uint32_t p = dst[x];
+            uint32_t rr, gg, bb, gray;
+            if (c->format == DELTA_FMT_XBGR8888_LE) {
+                rr = p & 0xFFu;
+                gg = (p >> 8) & 0xFFu;
+                bb = (p >> 16) & 0xFFu;
+            } else {
+                rr = (p >> 16) & 0xFFu;
+                gg = (p >> 8) & 0xFFu;
+                bb = p & 0xFFu;
+            }
+            gray = (rr * 77u + gg * 150u + bb * 29u) >> 8;
+            gray = (gray * 72u) / 100u;
+            dst[x] = 0xFF000000u | (gray << 16) | (gray << 8) | gray;
+        }
+    }
+}
+
+static void md_draw_modal_overlay(md_compositor_t *c, md_rect_t clip)
+{
+    uint32_t mid = md_modal_surface_id(c);
+    md_surface_t *s;
+    md_rect_t outer, vis;
+    if (!mid)
+        return;
+    s = md_surface_find(c, mid);
+    if (!s || !s->visible || s->minimized)
+        return;
+    md_surface_outer_rect(c, s, &outer);
+    if (!md_rect_intersect(&outer, &clip, &vis))
+        return;
+    if (c->shell_ui && (s->flags & MD_SURF_DECORATED) &&
+        !(s->flags & MD_SURF_FULLSCREEN))
+        md_draw_window(c, s, vis);
+    else if (s->overlay)
+        md_fill_clip(c, (md_rect_t){s->x, s->y, s->width, s->height},
+                     c->theme.window_bg, vis);
+    else
+        md_draw_surface(c, s, vis);
+}
+
 static void md_draw_rect(md_compositor_t *c, md_rect_t r)
 {
     uint32_t j;
@@ -4449,6 +4580,10 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
         md_draw_start_submenu_direct(c, 0, r);
         md_draw_start_submenu_direct(c, 1, r);
         md_draw_power_dialog(c, r);
+    }
+    if (md_has_modal(c)) {
+        md_dim_grayscale_rect(c, r);
+        md_draw_modal_overlay(c, r);
     }
 #ifdef MD_PERF_DEFINED
     uint32_t perf_cur = delta_perf_now_us();
@@ -4624,11 +4759,7 @@ int md_modeset_pending(const md_compositor_t *c)
 
 static uint32_t md_route_target(md_compositor_t *c)
 {
-    if (c->pointer_grab)
-        return c->pointer_grab;
-    if (c->grab_surface && c->buttons)
-        return c->grab_surface;
-    return md_surface_at(c, c->pointer_x, c->pointer_y);
+    return md_input_target(c);
 }
 
 static void md_fill_input(md_compositor_t *c, md_input_event_t *ev,
@@ -4768,16 +4899,12 @@ int md_pointer_button(md_compositor_t *c, uint32_t button, int pressed,
     (void)md_button_damage_at(c, c->pointer_x, c->pointer_y);
     bit = 1u << ((button > 0u ? button - 1u : 0u) & 15u);
     if (pressed) {
-        target = c->pointer_grab ? c->pointer_grab :
-                 (c->grab_surface ? c->grab_surface :
-                  md_surface_at(c, c->pointer_x, c->pointer_y));
+        target = md_input_target(c);
         if (target && c->grab_surface == 0u)
             c->grab_surface = target;
         c->buttons |= bit;
     } else {
-        target = c->pointer_grab ? c->pointer_grab :
-                 (c->grab_surface ? c->grab_surface :
-                  md_surface_at(c, c->pointer_x, c->pointer_y));
+        target = md_input_target(c);
         c->buttons &= ~bit;
         if (c->buttons == 0u && c->pointer_grab == 0u)
             c->grab_surface = 0u;
@@ -4938,9 +5065,12 @@ int md_key_event_ex(md_compositor_t *c, uint32_t key, uint32_t mods,
                     md_input_event_t *ev_text)
 {
     uint32_t target;
+    uint32_t modal;
     if (!c)
         return MD_ERR_INVALID;
-    target = c->keyboard_grab ? c->keyboard_grab : c->focus_surface;
+    modal = md_modal_surface_id(c);
+    target = modal ? modal :
+             (c->keyboard_grab ? c->keyboard_grab : c->focus_surface);
     if (ev_key) {
         uint32_t v = (mods & 0xFFu) |
                      (pressed ? MD_KEY_PRESSED : 0u) |

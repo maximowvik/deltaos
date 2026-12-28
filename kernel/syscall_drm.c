@@ -342,6 +342,124 @@ int syscall_drm_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         ret = drm_kms_vblank_wait((uint32_t)a1, (uint32_t)a2) == 0
                   ? 0u : (uint32_t)-1;
         break;
+    /* L2.4: DRM render-node API (без lease, только offscreen/render BO). */
+    case SYS_DRM_RENDER_OPEN:
+        ret = drm_kms_ready() ? 0u : (uint32_t)-1;
+        break;
+    case SYS_DRM_RENDER_CLOSE:
+        ret = 0u;
+        break;
+    case SYS_DRM_RENDER_INFO: {
+        struct sys_drm_render_info info;
+        struct sys_drm_info di;
+        uint32_t i;
+        if (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1,
+                                         (uint32_t)sizeof(info))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        sys_memzero(&info, (uint32_t)sizeof(info));
+        if (drm_kms_info(0u, &di) != 1) {
+            ret = 0u;
+            break;
+        }
+        info.abi_version = DRM_RENDER_ABI_VERSION;
+        info.card = 0u;
+        info.vram_size = di.vram_size;
+        info.vram_used = di.vram_used;
+        info.max_width = di.max_width;
+        info.max_height = di.max_height;
+        info.max_bo_size = di.vram_size;
+        info.caps = DRM_RENDER_CAP_OFFSCREEN_BO | DRM_RENDER_CAP_MAP;
+        info.flags = 0u;
+        for (i = 0u; i < sizeof(info.driver); i++)
+            info.driver[i] = di.driver[i];
+        for (i = 0u; i < sizeof(info.name); i++)
+            info.name[i] = di.name[i];
+        info.driver[sizeof(info.driver) - 1u] = '\0';
+        info.name[sizeof(info.name) - 1u] = '\0';
+        ret = copy_to_user((uintptr_t)a1, &info, (uint32_t)sizeof(info)) == 0
+                  ? 1u : 0u;
+        break;
+    }
+    case SYS_DRM_RENDER_FB_CREATE: {
+        struct sys_drm_fb_req req;
+        uint32_t id = 0u;
+        if (!a1 ||
+            copy_from_user(&req, (uintptr_t)a1, (uint32_t)sizeof(req)) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (!drm_render_flags_valid(req.flags)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        req.flags = DRM_FB_OFFSCREEN | DRM_FB_RENDER;
+        if (drm_kms_fb_create(0u, &req, &id) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (drm_render_fb_track(id, cur_pid) != 0) {
+            (void)drm_kms_fb_destroy(0u, id);
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = id;
+        break;
+    }
+    case SYS_DRM_RENDER_FB_DESTROY: {
+        uint32_t id = (uint32_t)a1;
+        if (!drm_render_fb_owned(id, cur_pid)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (drm_kms_fb_destroy(0u, id) != 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        drm_render_fb_forget(id);
+        ret = 0u;
+        break;
+    }
+    case SYS_DRM_RENDER_FB_INFO: {
+        struct sys_drm_fb_info info;
+        if (!a2 || !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                         (uint32_t)sizeof(info)) ||
+            !drm_render_fb_owned((uint32_t)a1, cur_pid)) {
+            ret = 0u;
+            break;
+        }
+        sys_memzero(&info, (uint32_t)sizeof(info));
+        if (drm_kms_fb_info(0u, (uint32_t)a1, &info) != 1 ||
+            (info.flags & (DRM_FB_SCANOUT | DRM_FB_CURSOR |
+                           DRM_FB_OVERLAY)) != 0u) {
+            ret = 0u;
+            break;
+        }
+        ret = copy_to_user((uintptr_t)a2, &info, (uint32_t)sizeof(info)) == 0
+                  ? 1u : 0u;
+        break;
+    }
+    case SYS_DRM_RENDER_FB_MAP: {
+        uint32_t id = (uint32_t)a1;
+        uint32_t virt = 0u;
+        if (!drm_render_fb_owned(id, cur_pid)) {
+            ret = 0u;
+            break;
+        }
+        ret = drm_kms_fb_map(0u, id, &virt) == 0 ? virt : 0u;
+        break;
+    }
+    case SYS_DRM_RENDER_FB_UNMAP: {
+        uint32_t id = (uint32_t)a1;
+        if (!drm_render_fb_owned(id, cur_pid)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        ret = drm_kms_fb_unmap(0u, id, (uint32_t)a2) == 0
+                  ? 0u : (uint32_t)-1;
+        break;
+    }
     case SYS_DRV_EVENT_POLL: {
         struct sys_driver_event ev;
         if (!a1 || !is_user_ptr_writable((void *)(uintptr_t)a1,

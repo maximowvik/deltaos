@@ -1,6 +1,7 @@
 system/meteorit-gui/src/meteorit_gui.c
 system/meteorit-tui/src/meteorit_tui.c
 system/meteorit/src/dgl.c
+system/meteorit/src/llvmpipe.c
 system/meteorit/src/virgl.c
 system/meteorit/src/meteorit.c
 system/meteorit/delta_mem.c

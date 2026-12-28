@@ -266,18 +266,24 @@ int md_ipc_recv_exit(int32_t *pid_out, int32_t *status_out)
 int md_ipc_call(int dst_pid, uint16_t op, const uint32_t args[6],
                 int32_t *status_out, uint32_t reply[6], uint32_t timeout_ms)
 {
+    static uint32_t s_call_seq;
     md_ipc_msg_t req, resp;
     uint32_t elapsed = 0;
     unsigned i;
     if (dst_pid <= 0)
         return -1;
+    memset(&req, 0, sizeof(req));
+    memset(&resp, 0, sizeof(resp));
     req.magic = MD_IPC_MAGIC;
     req.kind = MD_IPC_KIND_REQ;
     req.op = op;
     req.pid = delta_getpid();
-    req.seq = (uint32_t)(delta_getpid() * 16 + (int)op);
+    req.seq = (uint32_t)(delta_getpid() * 16777216u + (++s_call_seq));
     req.status = 0;
     req.generation = 0u;
+    req.flags = 0u;
+    req.damage_count = 0u;
+    req.wire_version = 0u;
     for (i = 0; i < 6u; i++)
         req.v[i] = args ? args[i] : 0u;
     if (md_ipc_send_msg(dst_pid, MD_IPC_REQ_TYPE, &req) != 0)

@@ -48,10 +48,18 @@ extern "C" {
 /* Флаги окна (совместимы с DRM_WIN_F_*). */
 #define METEORIT_WINDOW_DECORATED   0x0001u
 #define METEORIT_WINDOW_FULLSCREEN  0x0002u
+/* Системно-модальное окно: блокирует ввод всех остальных окон, а фон под
+ * ним затемняется и переводится в серые оттенки. */
+#define METEORIT_WINDOW_MODAL       0x0004u
 #define METEORIT_WINDOW_BUTTON_MIN   1u
 #define METEORIT_WINDOW_BUTTON_MAX   2u
 #define METEORIT_WINDOW_BUTTON_CLOSE 4u
 #define METEORIT_WINDOW_BUTTON_ALL   7u
+
+/* Форма курсора окна (совпадает с MD_CURSOR_*). */
+#define METEORIT_CURSOR_ARROW 0u
+#define METEORIT_CURSOR_TEXT  1u
+#define METEORIT_CURSOR_HAND  2u
 
 /* Флаги контекста. */
 #define METEORIT_CONTEXT_DEPTH      0x0001u
@@ -202,6 +210,7 @@ int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
 int meteorit_window_set_title(MeteoritWindow *window, const char *title);
 int meteorit_window_set_icon(MeteoritWindow *window, const char *icon);
 int meteorit_window_set_buttons(MeteoritWindow *window, unsigned buttons);
+int meteorit_window_set_cursor(MeteoritWindow *window, unsigned shape);
 MeteoritSurface *meteorit_window_surface(MeteoritWindow *window);
 int meteorit_window_present(MeteoritWindow *window, unsigned frame);
 /* Present only a damaged rectangle (local window coordinates). */

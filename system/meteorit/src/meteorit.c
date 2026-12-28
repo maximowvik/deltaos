@@ -869,6 +869,8 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
         flags |= 2u;
     if (desc->flags & METEORIT_WINDOW_DECORATED)
         flags |= 4u;
+    if (desc->flags & METEORIT_WINDOW_MODAL)
+        flags |= 0x0400u; /* MD_SURF_MODAL */
     flags |= 1u;
     w = (MeteoritWindow *)delta_alloc((unsigned)sizeof(*w));
     if (!w)
@@ -887,6 +889,12 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
             delta_free(w);
             return st;
         }
+    }
+    /* Буферы окна в dmem не гарантируют нулевое содержимое; до первой
+     * отрисовки в новом back-буфере могли показываться мусорные цвета. */
+    for (i = 0u; i < w->buffer_count; i++) {
+        if (w->buffers[i].pixels && w->buffers[i].size)
+            mt_zero(w->buffers[i].pixels, w->buffers[i].size);
     }
     mt_update_surface(w);
     {
@@ -1635,6 +1643,10 @@ int meteorit_window_set_rect(MeteoritWindow *window, int x, int y,
     if (mt_alloc_buffers(nb, width, height, &npitch, &nsize, &ncount,
                          &window->display->dmem) != 0)
         return METEORIT_ERR_NO_RES;
+    for (i = 0u; i < ncount; i++) {
+        if (nb[i].pixels && nb[i].size)
+            mt_zero(nb[i].pixels, nb[i].size);
+    }
     args[0] = window->ipc_surface;
     args[1] = (uint32_t)x;
     args[2] = (uint32_t)y;
@@ -1743,6 +1755,23 @@ int meteorit_window_set_buttons(MeteoritWindow *window, unsigned buttons)
     args[0] = window->ipc_surface;
     args[1] = window->buttons;
     if (mt_ipc_call(window->display, MCL_OP_SET_BUTTONS, args, rep) != MCL_OK)
+        return -1;
+    return 0;
+}
+
+int meteorit_window_set_cursor(MeteoritWindow *window, unsigned shape)
+{
+    uint32_t args[6] = {0, 0, 0, 0, 0, 0};
+    uint32_t rep[6] = {0, 0, 0, 0, 0, 0};
+    if (!window)
+        return -1;
+    if (shape > METEORIT_CURSOR_HAND)
+        shape = METEORIT_CURSOR_ARROW;
+    if (!window->display || !window->display->ipc || !window->ipc_surface)
+        return 0;
+    args[0] = window->ipc_surface;
+    args[1] = shape;
+    if (mt_ipc_call(window->display, MCL_OP_SET_CURSOR, args, rep) != MCL_OK)
         return -1;
     return 0;
 }

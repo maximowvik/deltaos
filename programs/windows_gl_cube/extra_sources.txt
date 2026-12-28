@@ -1,5 +1,6 @@
 system/meteorit-gl/src/meteorit_gl.c
 system/meteorit/src/dgl.c
+system/meteorit/src/llvmpipe.c
 system/meteorit/src/virgl.c
 system/meteorit/src/glu.c
 system/meteorit/src/meteorit.c

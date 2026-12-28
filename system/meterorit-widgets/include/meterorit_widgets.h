@@ -50,6 +50,7 @@
 #define MW_CH_EDIT      0x4000u  /* текст изменён пользователем (edit/ip) */
 #define MW_CH_CLOSE     0x8000u  /* MW_WINDOW: нажата кнопка закрытия */
 #define MW_CH_WINDOW    0x10000u /* MW_WINDOW: перемещено/мин/макс/кнопка */
+#define MW_CH_HOVER     0x20000u /* наведение указателя изменилось */
 
 typedef enum {
     MW_STATIC = 0,
@@ -78,6 +79,10 @@ typedef enum {
     MW_PAGER,
     MW_ANIMATION,
     MW_IPADDRESS,
+    /* Расширение для классических Win32-меню и многострочного редактора. */
+    MW_MULTIEDIT,
+    MW_MENUBAR,
+    MW_MENU,
     /* Расширение: изображения, окно, контейнеры и распорка. */
     MW_IMAGE,
     MW_ICONBUTTON,
@@ -114,12 +119,35 @@ typedef enum {
 #define MW_STATIC_TEXT   0
 #define MW_STATIC_ICON   1  /* value: 0=info, 1=check, 2=warning */
 #define MW_STATIC_FRAME  2  /* утопленная рамка-панель */
+#define MW_STATIC_BANNER 3  /* вертикальная панель классического меню */
+#define MW_STATIC_EXPLORER 4 /* левая панель проводника Windows 98 */
+#define MW_STATIC_SEP    5  /* вертикальный/горизонтальный разделитель */
+
+/* Стиль MW_BUTTON / MW_ICONTEXTBUTTON: плоский пункт меню вместо кнопки. */
+#define MW_BUTTON_MENU   0x10
+/* Стиль MW_ICONTEXTBUTTON: крупная иконка с подписью в сетке файлов. */
+#define MW_BUTTON_GRID   0x20
+/* Стиль меню: справа рисуется треугольная стрелка подменю. */
+#define MW_BUTTON_SUBMENU 0x40
+/* Стиль кнопки панели инструментов: иконка сверху, подпись снизу. */
+#define MW_BUTTON_TOOLBAR 0x80
+
+/* Стиль адресной строки проводника: иконка слева в COMBOBOX. */
+#define MW_COMBO_ADDRESS 0x01
+
+/* Желаемая форма курсора при наведении на виджет (совпадает с MD_CURSOR_*). */
+#define MW_CURSOR_ARROW 0
+#define MW_CURSOR_TEXT  1
+#define MW_CURSOR_HAND  2
 
 /* Стили MW_SCROLLBAR (ориентация задаётся vertical). */
 #define MW_SCROLL_HORZ   0
 #define MW_SCROLL_VERT   1
 
 #define MW_ITEM_HIDDEN   0x1  /* пункт скрыт (MDI-окно закрыто) */
+#define MW_ITEM_SEPARATOR 0x2 /* MW_MENU: разделитель пунктов */
+#define MW_ITEM_DISABLED  0x4 /* MW_MENU: недоступный пункт */
+#define MW_ITEM_CHECKED   0x8 /* MW_MENU: отметка слева от пункта */
 
 /* Один пункт списка/дерева/таблицы/вкладок/панели. */
 typedef struct mw_item {
@@ -142,8 +170,10 @@ typedef struct mw_widget {
     unsigned flags;         /* MW_F_* */
     unsigned changed;       /* MW_CH_* (накапливается до mw_clear_changed) */
     int focused;            /* 1 — виджет в фокусе ввода */
+    int hover;              /* 1 — указатель наведён на виджет */
 
     char text[MW_TEXT_MAX]; /* подпись/буфер EDIT/поле COMBOBOX/др. */
+    char subtext[MW_TEXT_MAX]; /* вторая строка/описание (STATIC_EXPLORER) */
     int text_len;           /* длина буфера в байтах (EDIT/COMBOBOX) */
     int cursor;             /* позиция курсора в байтах (EDIT/IP: сегмент) */
 
@@ -173,6 +203,17 @@ typedef struct mw_widget {
     int sort_dir;           /* HEADER: 0=по возрастанию, 1=по убыванию */
     int buddy_id;           /* UPDOWN: id связанного EDIT (или -1) */
     int part_w[MW_MAX_PARTS]; /* STATUSBAR: ширины частей (0 — авто) */
+
+    /* MW_MULTIEDIT: внешний UTF-8 буфер, выделение и прокрутка.
+     * buf == NULL — используется встроенный text[] (для небольших полей).
+     * vscroll_id/hscroll_id — связанные MW_SCROLLBAR (или -1). */
+    char *buf;
+    int buf_cap;
+    int sel_active;
+    int sel_anchor;
+    int scroll_x, scroll_y;  /* прокрутка в видимых колонках/строках */
+    int vscroll_id, hscroll_id;
+    int goal_col;            /* желаемая колонка при движении вверх/вниз */
 
     /* Изображение: MW_IMAGE, MW_ICONBUTTON, MW_ICONTEXTBUTTON, MW_WINDOW.
      * Путь к файлу (png/jpg/svg/ico), кэш декодера и режим масштабирования
@@ -264,6 +305,7 @@ mw_widget_t *mw_find(mw_context_t *ctx, int id);
 void mw_widget_init(mw_widget_t *w, mw_type_t type, int id,
                     int x, int y, int wd, int ht);
 void mw_set_text(mw_widget_t *w, const char *text);
+void mw_set_subtext(mw_widget_t *w, const char *text);
 void mw_item_init(mw_item_t *item, const char *label,
                   const char *detail, int level);
 void mw_set_items(mw_widget_t *w, mw_item_t *items, int count, int cap);
@@ -273,6 +315,18 @@ void mw_set_readonly(mw_widget_t *w, int readonly);
 void mw_clear_changed(mw_widget_t *w);
 void mw_set_range(mw_widget_t *w, int minv, int maxv, int value);
 void mw_set_focus(mw_context_t *ctx, int id);
+
+/* MW_MULTIEDIT: привязать внешний буфер и работать с выделением/прокруткой. */
+void mw_multiedit_bind(mw_widget_t *w, char *buf, int cap, int len);
+void mw_multiedit_set_length(mw_widget_t *w, int len);
+void mw_multiedit_select_all(mw_widget_t *w);
+int  mw_multiedit_selection(const mw_widget_t *w, int *lo, int *hi);
+int  mw_multiedit_delete_selection(mw_widget_t *w);
+int  mw_multiedit_insert(mw_widget_t *w, const char *data, int len);
+int  mw_multiedit_copy(const mw_widget_t *w, char *out, int cap);
+int  mw_multiedit_line_count(const mw_widget_t *w);
+void mw_multiedit_ensure_visible(mw_context_t *ctx, mw_widget_t *w);
+void mw_multiedit_sync_scroll(mw_context_t *ctx, mw_widget_t *w);
 void mw_statusbar_set(mw_widget_t *w, int part, const char *text);
 void mw_date_set(mw_widget_t *w, int year, int month, int day);
 void mw_ip_set(mw_widget_t *w, int a, int b, int c, int d);
@@ -317,6 +371,9 @@ void mw_key_name(int key, char *out, int cap);
 /* Обработать одно событие. Возвращает виджет, состояние которого
  * изменилось (или NULL). Биты changed выставлены на этом виджете. */
 mw_widget_t *mw_ctx_event(mw_context_t *ctx, const mw_input_t *in);
+/* Форма курсора в точке (x,y): рука над кнопками/ссылками/пунктами,
+ * текстовый курсор над полями ввода, иначе стрелка. */
+int mw_cursor_at(const mw_context_t *ctx, int x, int y);
 void mw_ctx_tick(mw_context_t *ctx, int dt_ms);
 int mw_ctx_is_animating(const mw_context_t *ctx);
 

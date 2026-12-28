@@ -1,4 +1,4 @@
-# meteorit-wm — отдельный оконный менеджер (Wayland-роль WM): политика окон
-# по MD_IPC к meteorit-compositor (фокус, стек, move/resize, состояние окон).
-level=graphics
+# meteorit-wm — дочерний процесс meteoritd: политика окон и запуск приложений
+# по MD_IPC (фокус, стек, move/resize, состояние окон).
+level=manual
 exec=/system/bin/meteorit-wm.elf

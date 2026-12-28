@@ -142,6 +142,11 @@ void input_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel)
     mouse_inject_usb(dx, dy, buttons, wheel);
 }
 
+void input_usb_mouse_abs_event(int x, int y, unsigned buttons, int wheel)
+{
+    mouse_inject_usb_abs(x, y, buttons, wheel);
+}
+
 uint32_t input_keycode_from_delta(int key)
 {
     if (key <= 0)
@@ -277,11 +282,14 @@ static void in_poll_pointer(input_device_t *d)
     unsigned buttons = 0;
     uint32_t packets;
     int dx = 0, dy = 0, wheel;
+    int ax = 0, ay = 0, has_abs;
     uint32_t changed;
 
+    (void)mouse_poll();
     mouse_get_state(&mx, &my, &buttons);
     packets = mouse_packet_count();
     (void)mouse_take_delta(&dx, &dy);
+    has_abs = mouse_take_abs(&ax, &ay);
     if (!d->have_last) {
         d->last_x = mx;
         d->last_y = my;
@@ -291,7 +299,14 @@ static void in_poll_pointer(input_device_t *d)
         dx = 0;
         dy = 0;
     }
-    if (dx != 0 || dy != 0) {
+    if (has_abs) {
+        in_push(d, INPUT_EV_ABS, 0u, ax);
+        in_push(d, INPUT_EV_SYN, INPUT_SYN_REPORT, 0);
+        in_push(d, INPUT_EV_ABS, 1u, ay);
+        in_push(d, INPUT_EV_SYN, INPUT_SYN_REPORT, 0);
+        d->last_x = ax;
+        d->last_y = ay;
+    } else if (dx != 0 || dy != 0) {
         if (dx != 0) {
             in_push(d, INPUT_EV_REL, INPUT_REL_X, dx);
             in_push(d, INPUT_EV_SYN, INPUT_SYN_REPORT, 0);

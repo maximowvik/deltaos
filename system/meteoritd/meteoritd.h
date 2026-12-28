@@ -79,11 +79,14 @@
 #define MD_SURF_MAXIMIZED   0x0080u
 #define MD_SURF_MINIMIZED   0x0100u
 #define MD_SURF_TRANSIENT   0x0200u
+#define MD_SURF_MODAL       0x0400u /* системно-модальное окно: блокирует ввод
+                                     * остальных окон и затемняет фон */
 #define MD_SURF_ALL_FLAGS   (MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN | \
                              MD_SURF_DECORATED | MD_SURF_DIALOG | \
                              MD_SURF_POPUP | MD_SURF_MENU | \
                              MD_SURF_OVERRIDE_REDIRECT | MD_SURF_MAXIMIZED | \
-                             MD_SURF_MINIMIZED | MD_SURF_TRANSIENT)
+                             MD_SURF_MINIMIZED | MD_SURF_TRANSIENT | \
+                             MD_SURF_MODAL)
 
 /* L1.2 / 5.3: типы и API region вынесены в libmeteorit2d
  * (system/meteorit2d); md_* — совместимые имена композитора. */
@@ -130,6 +133,7 @@ typedef struct md_surface {
     char title[32];
     char icon[32];
     uint32_t buttons;      /* MD_BUTTON_* */
+    uint32_t cursor_shape; /* MD_CURSOR_* для содержимого окна */
 
     md_buffer_t buffers[MD_MAX_BUFFERS];
     uint32_t buffer_count;
@@ -539,6 +543,11 @@ int md_surface_place_above(md_compositor_t *c, uint32_t id, uint32_t ref);
 int md_surface_place_below(md_compositor_t *c, uint32_t id, uint32_t ref);
 int md_focus(md_compositor_t *c, uint32_t id);
 uint32_t md_focused(const md_compositor_t *c);
+/* Системно-модальное окно (MD_SURF_MODAL): верхняя видимая модальная
+ * поверхность или 0. Пока оно активно, ввод идёт только ему, а композитор
+ * затемняет и обесцвечивает всё, что находится под ним. */
+uint32_t md_modal_surface_id(const md_compositor_t *c);
+int md_has_modal(const md_compositor_t *c);
 uint32_t md_surface_z(const md_compositor_t *c, uint32_t id);
 
 /* --- Буферы, коммиты, fence и backpressure ----------------------------- */

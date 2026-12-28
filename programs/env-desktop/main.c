@@ -133,7 +133,7 @@ int delta_main(unsigned drive)
         wd.height = hh;
     }
     copy_str(wd.title, sizeof(wd.title), "DeltaOS Desktop");
-    copy_str(wd.icon, sizeof(wd.icon), "my_computer.ico");
+    copy_str(wd.icon, sizeof(wd.icon), "MyComputer.png");
     wd.buttons = METEORIT_WINDOW_BUTTON_MIN | METEORIT_WINDOW_BUTTON_MAX |
                  METEORIT_WINDOW_BUTTON_CLOSE;
     if (meteorit_window_create(dpy, &wd, &win) != 0 || !win) {
@@ -142,7 +142,7 @@ int delta_main(unsigned drive)
         return 1;
     }
     (void)meteorit_window_set_title(win, "DeltaOS Desktop");
-    (void)meteorit_window_set_icon(win, "my_computer.ico");
+    (void)meteorit_window_set_icon(win, "MyComputer.png");
     (void)meteorit_window_set_buttons(win, METEORIT_WINDOW_BUTTON_MIN |
                                            METEORIT_WINDOW_BUTTON_MAX |
                                            METEORIT_WINDOW_BUTTON_CLOSE);
@@ -201,14 +201,14 @@ int delta_main(unsigned drive)
             "Files", "Settings", "Mail", "Apps"
         };
         static const char *icon_paths[] = {
-            "/system/resources/icons/my_computer.ico",
-            "/system/resources/icons/recycle_bin.ico",
-            "/system/resources/icons/network.ico",
-            "/system/resources/icons/terminal.ico",
-            "/system/resources/icons/files.ico",
-            "/system/resources/icons/settings.ico",
-            "/system/resources/icons/mail.ico",
-            "/system/resources/icons/apps.ico"
+            "/system/resources/icons/MyComputer.png",
+            "/system/resources/icons/RecycleBin(empty).png",
+            "/system/resources/icons/MyNetworkPlaces.png",
+            "/system/resources/icons/CommandPrompt.png",
+            "/system/resources/icons/Explorer.png",
+            "/system/resources/icons/ControlPanel.png",
+            "/system/resources/icons/Email.png",
+            "/system/resources/icons/ApplicationWindow.png"
         };
         int cols = (w > 900) ? 2 : 1;
         for (i = 0; i < 8; i++) {

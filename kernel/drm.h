@@ -43,4 +43,10 @@ int drm_kms_release_owner(int pid);
 /* Снять записи о framebuffer-маппингах завершившегося процесса. */
 void drm_map_release_pid(int pid);
 
+/* L2.4: владение offscreen/render BO для render-node клиентов. */
+int drm_render_fb_track(uint32_t id, int owner_pid);
+int drm_render_fb_owned(uint32_t id, int owner_pid);
+void drm_render_fb_forget(uint32_t id);
+void drm_render_release_owner(int pid);
+
 #endif /* DELTA_DRM_H */

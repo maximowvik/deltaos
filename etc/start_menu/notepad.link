@@ -1,4 +1,4 @@
 group=utils
 exec=/programs/notepad.elf
-icon=/system/resources/icons/notepad.ico
-tips="Текстовый редактор Notepad"
+icon=/system/resources/icons/Notepad.png
+tips="Notepad"

@@ -190,7 +190,7 @@ int sys_hw_fs_match(const char *spec, int kind)
 
 int sys_hw_match(const char *spec)
 {
-    char buf[64];
+    char buf[128];
     unsigned n = 0;
     const char *p;
 

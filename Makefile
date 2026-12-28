@@ -46,7 +46,7 @@ program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_D
 # если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
 program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
-PROGRAM_NAMES    := $(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d))))))
+PROGRAM_NAMES    := $(filter-out mc,$(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d)))))))
 # Системные артефакты живут в system/: bin/ (ELF), services/ (сервисы),
 # lib/ (библиотеки *.dlib). Пользовательские программы остаются в programs/.
 SYSTEM_OUT_DIR := $(SRC_DIR)/system
@@ -57,7 +57,7 @@ define program_elf_path
 $(if $(filter deltaos_comand_line_interpretator cmd env-desktop meteorit-wm deltainit delta-driver log_system delta-debug,$(1)),$(SYSTEM_BIN_OUT)/$(1).elf,$(if $(filter meteorit-compositor,$(1)),$(SYSTEM_SERVICES_OUT)/meteorit-compositor/$(1).elf,$(if $(filter meteoritd,$(1)),$(SYSTEM_SERVICES_OUT)/meteoritd/$(1).elf,$(if $(filter compositor,$(1)),$(SYSTEM_SERVICES_OUT)/compositor/$(1).elf,$(PROGRAMS_DIR)/$(1).elf))))
 endef
 BUILT_PROGRAM_ELFS    := $(foreach p,$(PROGRAM_NAMES),$(call program_elf_path,$(p)))
-PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteorit-compositor.elf $(PROGRAMS_DIR)/meteoritd.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
+PREBUILT_PROGRAM_ELFS := $(filter-out $(PROGRAMS_DIR)/deltaos_comand_line_interpretator.elf $(PROGRAMS_DIR)/cmd.elf $(PROGRAMS_DIR)/env-desktop.elf $(PROGRAMS_DIR)/meteorit-wm.elf $(PROGRAMS_DIR)/deltainit.elf $(PROGRAMS_DIR)/delta-driver.elf $(PROGRAMS_DIR)/compositor.elf $(PROGRAMS_DIR)/meteorit-compositor.elf $(PROGRAMS_DIR)/meteoritd.elf $(PROGRAMS_DIR)/mc.elf,$(sort $(wildcard $(PROGRAMS_DIR)/*.elf)))
 ALL_PROGRAM_ELFS      := $(sort $(BUILT_PROGRAM_ELFS) $(PREBUILT_PROGRAM_ELFS))
 SYSTEM_INTERPRETER_ELF := $(call program_elf_path,deltaos_comand_line_interpretator)
 SYSTEM_CMD_ELF := $(call program_elf_path,cmd)
@@ -86,11 +86,15 @@ SYSTEM_FONTS := $(SYSTEM_FONTS_DIR)/latin.dfnt $(SYSTEM_FONTS_DIR)/cyrillic.dfnt
 SYSTEM_AUDIO_DIR := $(SRC_DIR)/system/resources/audio
 SYSTEM_AUDIO_FILES := $(sort $(wildcard $(SYSTEM_AUDIO_DIR)/*))
 SYSTEM_ICONS_DIR := $(SRC_DIR)/system/resources/icons
-SYSTEM_ICONS_FILES := $(sort $(wildcard $(SYSTEM_ICONS_DIR)/*))
+# Имена с пробелами/двоеточиями нельзя безопасно передавать в prerequisites make
+# и циклы for без дополнительного экранирования — исключаем их из списка образа.
+SYSTEM_ICONS_FILES := $(shell find $(SYSTEM_ICONS_DIR) -maxdepth 1 -type f ! -name '* *' ! -name '*:*' -print 2>/dev/null | sort)
 SYSTEM_CURSOR_DIR := $(SRC_DIR)/system/resources/cursors
 SYSTEM_CURSOR_FILES := $(sort $(shell find $(SYSTEM_CURSOR_DIR) -type f 2>/dev/null))
 SYSTEM_RES_FONTS_DIR := $(SRC_DIR)/system/resources/fonts
 SYSTEM_RES_FONTS := $(sort $(wildcard $(SYSTEM_RES_FONTS_DIR)/*))
+SYSTEM_LANGUAGE_DIR := $(SRC_DIR)/system/resources/language
+SYSTEM_LANGUAGE_FILES := $(sort $(wildcard $(SYSTEM_LANGUAGE_DIR)/*))
 SYSTEM_METEORIT_SRC := $(SRC_DIR)/system/meteorit
 SYSTEM_METEORIT_GL_SRC := $(SRC_DIR)/system/meteorit-gl
 SYSTEM_METEORIT_VULKAN_SRC := $(SRC_DIR)/system/meteorit-vulkan
@@ -101,7 +105,7 @@ SYSTEM_GRAPHICS_LIB := $(SYSTEM_LIB_OUT)/libGL.dlib
 SYSTEM_METEORIT_GL_LIB := $(SYSTEM_LIB_OUT)/libmeteorit-gl.dlib
 SYSTEM_METEORIT_VULKAN_LIB := $(SYSTEM_LIB_OUT)/libmeteorit-vulkan.dlib
 SYSTEM_METEORIT_STAMP := $(SYSTEM_METEORIT_DIR)/.meteorit.stamp
-SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/virgl.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o $(SYSTEM_METEORIT_BUILD)/backend.o
+SYSTEM_METEORIT_OBJS := $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/llvmpipe.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/virgl.o $(SYSTEM_METEORIT_BUILD)/meteorit.o $(SYSTEM_METEORIT_BUILD)/meteorit_client.o $(SYSTEM_METEORIT_BUILD)/mgl.o $(SYSTEM_METEORIT_BUILD)/delta_mem.o $(SYSTEM_METEORIT_BUILD)/delta_mem_os.o $(SYSTEM_METEORIT_BUILD)/compute.o $(SYSTEM_METEORIT_BUILD)/backend.o
 SYSTEM_METEORIT_COMPOSITOR_ELF := $(call program_elf_path,meteorit-compositor)
 SYSTEM_METEORITD_ELF := $(SYSTEM_METEORIT_COMPOSITOR_ELF)
 SYSTEM_METEORITD_DIR := $(BUILD_DIR)/system/services/meteoritd
@@ -612,7 +616,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
 	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-process test-threads test-ipc \
 	test-deltaipc test-meteorit-ipc test-wayland test-ringpolicy meteoritd-test test-meteorit-memory \
-	test-meteorit-compute test-gpu-contract test-meteorit-sdk test-abi test-meteoritd-qemu
+	test-meteorit-compute test-gpu-contract test-svga3 test-drm-render test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu
 
 # Aggregate test targets. Host tests need only GCC/Python; QEMU tests use the
 # remaining guest applications and boot/ISO checks.
@@ -625,8 +629,8 @@ test-host: \
 	test-panic test-printk test-physmem test-vmem test-heap test-ringpolicy test-sched \
 	test-smp test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
-	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-meteorit-sdk \
-	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-client-damage test-meteorit-registry test-delta-fmt
+	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-svga3 test-meteorit-sdk \
+	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-llvmpipe test-drm-render test-client-damage test-meteorit-registry test-delta-fmt
 
 test-qemu: \
 	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
@@ -1045,7 +1049,7 @@ $(KERNEL_BIN): $(KERNEL_ELF)
 	@ls -lh $@
 
 # Сначала форматируем раздел, затем устанавливаем код VBR, не затирая BPB.
-$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(SYSTEM_LANGUAGE_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating exFAT disk image..."
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
 	    : > "$$img"; \
@@ -1071,9 +1075,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 	    put "$(SYSTEM_FONTS_DIR)/symbols.dfnt" /system/fonts/symbols.dfnt; \
 	    put "$(SYSTEM_FONTS_DIR)/emoji.dfnt" /system/fonts/emoji.dfnt; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do put "$$audio" "/system/resources/audio/$$(basename $$audio)"; done; \
-	    for ic in $(SYSTEM_ICONS_FILES); do put "$$ic" "/system/resources/icons/$$(basename $$ic)"; done; \
+	    find "$(SYSTEM_ICONS_DIR)" -maxdepth 1 -type f ! -name '* *' ! -name '*:*' -print | while IFS= read -r ic; do put "$$ic" "/system/resources/icons/$$(basename "$$ic")"; done; \
 	    for cu in $(SYSTEM_CURSOR_FILES); do rel=$${cu#$(SYSTEM_CURSOR_DIR)/}; put "$$cu" "/system/resources/cursors/$$rel"; done; \
 	    for fo in $(SYSTEM_RES_FONTS); do put "$$fo" "/system/resources/fonts/$$(basename $$fo)"; done; \
+	    for la in $(SYSTEM_LANGUAGE_FILES); do put "$$la" "/system/resources/language/$$(basename $$la)"; done; \
 	    put "$(ETC_DRIVERS_CONF)" /etc/drivers.conf; \
 	    put "$(ETC_DTTY_CONF)" /etc/dtty.conf; \
 	    put "$(ETC_WM_CSS)" /etc/wm.css; \
@@ -1112,10 +1117,10 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 # ISO9660 + El Torito. Собирает tools/make_iso.py только средствами python3:
 # xorriso/genisoimage не требуются, поэтому `make iso` работает везде, где
 # есть python3. Скрипт сам вписывает в boot-образ LBA ядра внутри ISO.
-$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(SYSTEM_LANGUAGE_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-interpreter "$(SYSTEM_INTERPRETER_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --system-debug "$(SYSTEM_DEBUG_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --etc-start-menu-dir "$(ETC_START_MENU_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-interpreter "$(SYSTEM_INTERPRETER_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --system-debug "$(SYSTEM_DEBUG_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --etc-start-menu-dir "$(ETC_START_MENU_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-language-dir "$(SYSTEM_LANGUAGE_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1137,7 +1142,7 @@ $(EFI_APP): $(BUILD_DIR)/efi_main.o $(BUILD_DIR)/efi_pm32.o | $(BUILD_DIR)
 # и корневым KERNEL.BIN. Разметка нужна для VirtualBox/реальных UEFI-
 # прошивок, которые не загружают «суперфлоппи» FAT-образ без таблицы
 # разделов. ESP начинается с 1 МиБ (LBA 2048).
-$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(SYSTEM_LANGUAGE_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating UEFI GPT/ESP image..."
 	@command -v parted >/dev/null 2>&1 || { echo "Нужен parted для GPT-разметки UEFI-диска"; exit 1; }
 	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
@@ -1175,10 +1180,12 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYS
 	    mmd -i "$$img@@1048576" ::system/resources/cursors/windows10 </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/cursors/default </dev/null || true; \
 	    mmd -i "$$img@@1048576" ::system/resources/fonts </dev/null || true; \
+	    mmd -i "$$img@@1048576" ::system/resources/language </dev/null || true; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img@@1048576" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
-	    for ic in $(SYSTEM_ICONS_FILES); do mcopy -o -i "$$img@@1048576" "$$ic" "::system/resources/icons/$$(basename $$ic)" </dev/null; done; \
+	    find "$(SYSTEM_ICONS_DIR)" -maxdepth 1 -type f ! -name '* *' ! -name '*:*' -print | while IFS= read -r ic; do mcopy -o -i "$$img@@1048576" "$$ic" "::system/resources/icons/$$(basename "$$ic")" </dev/null; done; \
 	    for cu in $(SYSTEM_CURSOR_FILES); do rel=$${cu#$(SYSTEM_CURSOR_DIR)/}; mcopy -o -i "$$img@@1048576" "$$cu" "::system/resources/cursors/$$rel" </dev/null; done; \
 	    for fo in $(SYSTEM_RES_FONTS); do mcopy -o -i "$$img@@1048576" "$$fo" "::system/resources/fonts/$$(basename $$fo)" </dev/null; done; \
+	    for la in $(SYSTEM_LANGUAGE_FILES); do mcopy -o -i "$$img@@1048576" "$$la" "::system/resources/language/$$(basename $$la)" </dev/null; done; \
 	    mmd -i "$$img@@1048576" ::etc </dev/null || true; \
 	    mcopy -o -i "$$img@@1048576" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
 	    mcopy -o -i "$$img@@1048576" "$(ETC_DTTY_CONF)" ::etc/dtty.conf </dev/null; \
@@ -1201,13 +1208,13 @@ $(ESP_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYS
 	    mv "$$img" "$@"
 	@echo "UEFI GPT/ESP-образ создан: $@"
 
-# Маленький ESP для EFI-секции гибридного ISO: 16 МиБ FAT16. Отдельный
+# Маленький ESP для EFI-секции гибридного ISO: 30 МиБ FAT16. Отдельный
 # от $(ESP_IMG) (64 МиБ): поле числа секторов boot-записи El Torito
 # 16-битное в 512-байтных секторах — образ обязан влезать в 32 МиБ.
-$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
+$(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_LANGUAGE_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "📀 Creating small EFI boot image for ISO..."
-	@set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
-	    : > "$$img"; truncate -s 16M "$$img"; \
+	    @set -eu; img="$@.tmp"; trap 'rm -f "$$img"' EXIT; \
+	    : > "$$img"; truncate -s 30M "$$img"; \
 	    mkfs.fat -F 16 "$$img" >/dev/null; \
 	    mmd -i "$$img" ::EFI </dev/null; \
 	    mmd -i "$$img" ::EFI/BOOT </dev/null; \
@@ -1240,10 +1247,12 @@ $(ISO_EFI_IMG): $(EFI_APP) $(BOOT_BIN) $(KERNEL_BIN) $(SYSTEM_INTERPRETER_ELF) $
 	    mmd -i "$$img" ::system/resources/cursors/windows10 </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/cursors/default </dev/null || true; \
 	    mmd -i "$$img" ::system/resources/fonts </dev/null || true; \
+	    mmd -i "$$img" ::system/resources/language </dev/null || true; \
 	    for audio in $(SYSTEM_AUDIO_FILES); do mcopy -o -i "$$img" "$$audio" "::system/resources/audio/$$(basename $$audio)" </dev/null; done; \
-	    for ic in $(SYSTEM_ICONS_FILES); do mcopy -o -i "$$img" "$$ic" "::system/resources/icons/$$(basename $$ic)" </dev/null; done; \
+	    find "$(SYSTEM_ICONS_DIR)" -maxdepth 1 -type f ! -name '* *' ! -name '*:*' -print | while IFS= read -r ic; do mcopy -o -i "$$img" "$$ic" "::system/resources/icons/$$(basename "$$ic")" </dev/null; done; \
 	    for cu in $(SYSTEM_CURSOR_FILES); do rel=$${cu#$(SYSTEM_CURSOR_DIR)/}; mcopy -o -i "$$img" "$$cu" "::system/resources/cursors/$$rel" </dev/null; done; \
 	    for fo in $(SYSTEM_RES_FONTS); do mcopy -o -i "$$img" "$$fo" "::system/resources/fonts/$$(basename $$fo)" </dev/null; done; \
+	    for la in $(SYSTEM_LANGUAGE_FILES); do mcopy -o -i "$$img" "$$la" "::system/resources/language/$$(basename $$la)" </dev/null; done; \
 	    mmd -i "$$img" ::etc </dev/null || true; \
 	    mcopy -o -i "$$img" "$(ETC_DRIVERS_CONF)" ::etc/drivers.conf </dev/null; \
 	    mcopy -o -i "$$img" "$(ETC_DTTY_CONF)" ::etc/dtty.conf </dev/null; \
@@ -1343,7 +1352,10 @@ test-driver-packages: $(TEST_DRIVER_TARGETS)
 
 # =============================================================================
 # Meteorit: /system/meteorit (unified API + OpenGL/MGL + headers + docs)
-$(SYSTEM_METEORIT_BUILD)/dgl.o: $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/virgl.h | $(SYSTEM_METEORIT_BUILD)
+$(SYSTEM_METEORIT_BUILD)/dgl.o: $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/virgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/llvmpipe.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
+$(SYSTEM_METEORIT_BUILD)/llvmpipe.o: $(SYSTEM_METEORIT_SRC)/src/llvmpipe.c $(SYSTEM_METEORIT_SRC)/include/meteorit/llvmpipe.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
 $(SYSTEM_METEORIT_BUILD)/virgl.o: $(SYSTEM_METEORIT_SRC)/src/virgl.c $(SYSTEM_METEORIT_SRC)/include/meteorit/virgl.h $(SRC_DIR)/kernel/gpu3d_rpc.h | $(SYSTEM_METEORIT_BUILD)
@@ -1353,6 +1365,9 @@ $(SYSTEM_METEORIT_BUILD)/meteorit_gl.o: $(SYSTEM_METEORIT_GL_SRC)/src/meteorit_g
 	$(CC) -I$(SYSTEM_METEORIT_SRC)/include -I$(SYSTEM_METEORIT_GL_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
 $(SYSTEM_METEORIT_BUILD)/meteorit_vulkan.o: $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_vulkan.c $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_vulkan.h $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SRC_DIR)/programs/common/libdelta.h $(SRC_DIR)/kernel/gpu3d_rpc.h | $(SYSTEM_METEORIT_BUILD)
+	$(CC) -I$(SYSTEM_METEORIT_VULKAN_SRC)/include -I$(SYSTEM_METEORIT_SRC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
+
+$(SYSTEM_METEORIT_BUILD)/meteorit_venus.o: $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_venus.c $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_venus.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_VULKAN_SRC)/include -I$(SYSTEM_METEORIT_SRC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
 $(SYSTEM_METEORIT_BUILD)/glu.o: $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h | $(SYSTEM_METEORIT_BUILD)
@@ -1386,9 +1401,9 @@ $(SYSTEM_METEORIT_BUILD):
 $(SYSTEM_LIB_OUT) $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib:
 	@mkdir -p $@
 
-$(SYSTEM_GRAPHICS_LIB): $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/virgl.o | $(SYSTEM_LIB_OUT)
+$(SYSTEM_GRAPHICS_LIB): $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/llvmpipe.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/virgl.o | $(SYSTEM_LIB_OUT)
 	@echo "📚 Archiving libGL.dlib..."
-	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/virgl.o
+	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/dgl.o $(SYSTEM_METEORIT_BUILD)/llvmpipe.o $(SYSTEM_METEORIT_BUILD)/glu.o $(SYSTEM_METEORIT_BUILD)/res_font.o $(SYSTEM_METEORIT_BUILD)/virgl.o
 
 $(SYSTEM_METEORIT_LIB): $(SYSTEM_METEORIT_OBJS) | $(SYSTEM_LIB_OUT)
 	@echo "📚 Archiving libmeteorit.dlib..."
@@ -1398,19 +1413,20 @@ $(SYSTEM_METEORIT_GL_LIB): $(SYSTEM_METEORIT_BUILD)/meteorit_gl.o | $(SYSTEM_LIB
 	@echo "📚 Archiving libmeteorit-gl.dlib..."
 	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/meteorit_gl.o
 
-$(SYSTEM_METEORIT_VULKAN_LIB): $(SYSTEM_METEORIT_BUILD)/meteorit_vulkan.o | $(SYSTEM_LIB_OUT)
+$(SYSTEM_METEORIT_VULKAN_LIB): $(SYSTEM_METEORIT_BUILD)/meteorit_vulkan.o $(SYSTEM_METEORIT_BUILD)/meteorit_venus.o | $(SYSTEM_LIB_OUT)
 	@echo "📚 Archiving libmeteorit-vulkan.dlib..."
-	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/meteorit_vulkan.o
+	$(AR) rcs $@ $(SYSTEM_METEORIT_BUILD)/meteorit_vulkan.o $(SYSTEM_METEORIT_BUILD)/meteorit_venus.o
 
-$(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_GL_LIB) $(SYSTEM_METEORIT_VULKAN_LIB) $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_GL_SRC)/include/meteorit_gl.h $(SYSTEM_METEORIT_GL_SRC)/src/meteorit_gl.c $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_vulkan.h $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_vulkan.c $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/virgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h $(SYSTEM_METEORIT_SRC)/include/meteorit/wire.h $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/virgl.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/delta_mem.c $(SYSTEM_METEORIT_SRC)/delta_mem_os.c $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/include/meteorit/memobj.h $(SYSTEM_METEORIT_SRC)/README.md $(wildcard $(SYSTEM_METEORIT_SRC)/mesa/include/GL/*.h $(SYSTEM_METEORIT_SRC)/mesa/include/KHR/*.h $(SYSTEM_METEORIT_SRC)/mesa/*) $(MAKEFILE_DIR)/Makefile | $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib
+$(SYSTEM_METEORIT_STAMP): $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_GL_LIB) $(SYSTEM_METEORIT_VULKAN_LIB) $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_GL_SRC)/include/meteorit_gl.h $(SYSTEM_METEORIT_GL_SRC)/src/meteorit_gl.c $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_vulkan.h $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_venus.h $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_vulkan.c $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_venus.c $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/virgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h $(SYSTEM_METEORIT_SRC)/include/meteorit/wire.h $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_SRC)/include/meteorit/llvmpipe.h $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/llvmpipe.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/virgl.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_SRC)/delta_mem.c $(SYSTEM_METEORIT_SRC)/delta_mem_os.c $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_SRC)/include/meteorit/memobj.h $(SYSTEM_METEORIT_SRC)/README.md $(wildcard $(SYSTEM_METEORIT_SRC)/mesa/include/GL/*.h $(SYSTEM_METEORIT_SRC)/mesa/include/KHR/*.h $(SYSTEM_METEORIT_SRC)/mesa/*) $(MAKEFILE_DIR)/Makefile | $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib
 	@cp $(SYSTEM_METEORIT_SRC)/include/GL/gl.h $(SYSTEM_METEORIT_SRC)/include/GL/glu.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_DIR)/include/GL/
-	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/virgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h $(SYSTEM_METEORIT_SRC)/include/meteorit/wire.h $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_DIR)/include/meteorit/
+	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/meteorit/mgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/llvmpipe.h $(SYSTEM_METEORIT_SRC)/include/meteorit/virgl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/delta_compute.h $(SYSTEM_METEORIT_SRC)/include/meteorit/vulkan.h $(SYSTEM_METEORIT_SRC)/include/meteorit/opencl.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h $(SYSTEM_METEORIT_SRC)/include/meteorit/wire.h $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_DIR)/include/meteorit/
 	@cp $(SYSTEM_METEORIT_GL_SRC)/include/meteorit_gl.h $(SYSTEM_METEORIT_DIR)/include/meteorit/meteorit_gl.h
+	@cp $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_vulkan.h $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_venus.h $(SYSTEM_METEORIT_DIR)/include/meteorit/
 	@cp $(SYSTEM_METEORIT_VULKAN_SRC)/include/meteorit_vulkan.h $(SYSTEM_METEORIT_DIR)/include/meteorit/meteorit_vulkan.h
 	@cp $(SYSTEM_METEORIT_SRC)/delta_mem.h $(SYSTEM_METEORIT_DIR)/include/meteorit/delta_mem.h
 	@cp $(SYSTEM_METEORIT_SRC)/include/meteorit/memobj.h $(SYSTEM_METEORIT_DIR)/include/meteorit/memobj.h
-	@cp $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/virgl.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_DIR)/src/meteorit/
-	@cp $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_vulkan.c $(SYSTEM_METEORIT_DIR)/src/meteorit/
+	@cp $(SYSTEM_METEORIT_SRC)/src/dgl.c $(SYSTEM_METEORIT_SRC)/src/llvmpipe.c $(SYSTEM_METEORIT_SRC)/src/glu.c $(SYSTEM_METEORIT_SRC)/src/virgl.c $(SYSTEM_METEORIT_SRC)/src/meteorit.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.c $(SYSTEM_METEORIT_SRC)/src/meteorit_client.h $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTEM_METEORIT_SRC)/src/mgl.c $(SYSTEM_METEORIT_DIR)/src/meteorit/
+	@cp $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_vulkan.c $(SYSTEM_METEORIT_VULKAN_SRC)/src/meteorit_venus.c $(SYSTEM_METEORIT_DIR)/src/meteorit/
 	@cp -R $(SYSTEM_METEORIT_SRC)/mesa/. $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa/
 	@cp $(SYSTEM_METEORIT_SRC)/README.md $(SYSTEM_METEORIT_DIR)/src/meteorit/README.md
 	@cp $(SYSTEM_METEORIT_LIB) $(SYSTEM_GRAPHICS_LIB) $(SYSTEM_METEORIT_GL_LIB) $(SYSTEM_METEORIT_VULKAN_LIB) $(SYSTEM_METEORIT_DIR)/lib/
@@ -1445,11 +1461,15 @@ $(BUILD_DIR)/delta-fmt-test: $(SRC_DIR)/tests/test_delta_fmt.c $(SRC_DIR)/driver
 test-meteorit-compute: $(BUILD_DIR)/meteorit-compute-test
 	$<
 $(BUILD_DIR)/meteorit-compute-test: $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h $(SRC_DIR)/system/meteorit/include/meteorit/vulkan.h $(SRC_DIR)/system/meteorit/include/meteorit/opencl.h $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_vulkan.h $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 test-gpu-contract: $(BUILD_DIR)/gpu-contract-test
 	$<
 $(BUILD_DIR)/gpu-contract-test: $(SRC_DIR)/tests/test_gpu_contract.c $(SRC_DIR)/drivers/gpu/gpu_driver.h $(SRC_DIR)/drivers/gpu/gpu_plane.h $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/drivers/gpu/drm-kms/vram_alloc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/drm_ring.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_gpu_contract.c -o $@
+test-svga3: $(BUILD_DIR)/svga3-test
+	$<
+$(BUILD_DIR)/svga3-test: $(SRC_DIR)/tests/test_svga3.c $(SRC_DIR)/drivers/gpu/vboxvideo/svga3.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_svga3.c -o $@
 test-meteorit-sdk: $(BUILD_DIR)/meteorit-sdk-test
 	$<
 $(BUILD_DIR)/meteorit-sdk-test: $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteorit/src/meteorit_client.h | $(BUILD_DIR)
@@ -1489,8 +1509,8 @@ $(BUILD_DIR)/meteorit-gl-test: $(SRC_DIR)/tests/test_meteorit_gl.c $(SRC_DIR)/sy
 
 test-meteorit-vulkan: $(BUILD_DIR)/meteorit-vulkan-test
 	$<
-$(BUILD_DIR)/meteorit-vulkan-test: $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_vulkan.h $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h $(SRC_DIR)/kernel/gpu3d_rpc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
+$(BUILD_DIR)/meteorit-vulkan-test: $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_vulkan.h $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_venus.h $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h $(SRC_DIR)/kernel/gpu3d_rpc.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
 
 test-client-damage: $(BUILD_DIR)/client-damage-test
 	$<
@@ -1499,8 +1519,18 @@ $(BUILD_DIR)/client-damage-test: $(SRC_DIR)/tests/test_client_damage.c $(SRC_DIR
 
 test-dgl-host: $(BUILD_DIR)/dgl-host-test
 	$<
-$(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/virgl.c $(SRC_DIR)/system/meteorit/include/meteorit/virgl.h $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h $(PROG_COMMON_DIR)/res_font.c $(PROG_COMMON_DIR)/resources.h | $(BUILD_DIR)
-	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/virgl.c $(PROG_COMMON_DIR)/res_font.c -o $@
+$(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(SRC_DIR)/system/meteorit/include/meteorit/llvmpipe.h $(SRC_DIR)/system/meteorit/include/meteorit/virgl.h $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h $(PROG_COMMON_DIR)/res_font.c $(PROG_COMMON_DIR)/resources.h | $(BUILD_DIR)
+	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(PROG_COMMON_DIR)/res_font.c -o $@
+
+test-llvmpipe: $(BUILD_DIR)/llvmpipe-test
+	$<
+$(BUILD_DIR)/llvmpipe-test: $(SRC_DIR)/tests/test_llvmpipe.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/include/meteorit/llvmpipe.h | $(BUILD_DIR)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_llvmpipe.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c -o $@
+
+test-drm-render: $(BUILD_DIR)/drm-render-test
+	$<
+$(BUILD_DIR)/drm-render-test: $(SRC_DIR)/tests/test_drm_render.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/drivers/gpu/delta_fmt.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_drm_render.c -o $@
 
 test-meteoritd-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteoritd_qemu.py

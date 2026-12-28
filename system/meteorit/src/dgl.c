@@ -1,4 +1,5 @@
 #include "meteorit/blitter.h"
+#include "meteorit/llvmpipe.h"
 /* system/meteorit/src/dgl.c — программная реализация OpenGL 1.1-совместимого
  * конвейера DeltaOS: матрицы, освещение, текстуры, z-буфер, blending,
  * клиппинг, immediate mode, vertex arrays, display lists, 2D-ускоритель.
@@ -731,8 +732,12 @@ void dgl2dClear(DGLContext *c, uint32_t argb)
     u32 raw = dgl_argb_raw(argb, s->format);
     u32 *p = (u32 *)s->pixels;
     u32 stride = s->pitch / 4u;
-    for (int y = 0; y < s->height; y++)
-        dgl_fill_row(p + (u64)y * stride, 0, s->width, raw);
+    if (llvmpipe_fill_rect(p, s->width, s->height, stride,
+                           0, 0, (uint32_t)s->width, (uint32_t)s->height,
+                           raw) != 0) {
+        for (int y = 0; y < s->height; y++)
+            dgl_fill_row(p + (u64)y * stride, 0, s->width, raw);
+    }
     dgl_stats_pixel(c, (unsigned)s->width * (unsigned)s->height);
     if (c->virgl) {
         float r = (float)((argb >> 16) & 255u) / 255.0f;
@@ -1060,9 +1065,13 @@ void glClear(GLbitfield mask)
             u32 stride = s->pitch / 4u;
             u32 *p = (u32 *)s->pixels;
             int top = s->height - (sy + sh);
-            for (int yy = 0; yy < sh; yy++) {
-                u32 *row = p + (u64)(top + yy) * stride;
-                dgl_fill_row(row, sx, sx + sw, raw);
+            if (llvmpipe_fill_rect(p, s->width, s->height, stride,
+                                   sx, top, (uint32_t)sw, (uint32_t)sh,
+                                   raw) != 0) {
+                for (int yy = 0; yy < sh; yy++) {
+                    u32 *row = p + (u64)(top + yy) * stride;
+                    dgl_fill_row(row, sx, sx + sw, raw);
+                }
             }
             dgl_stats_pixel(c, (unsigned)sw * (unsigned)sh);
         } else {
@@ -3611,10 +3620,13 @@ static dgl_ttf_glyph_t *dgl_ttf_glyph(DGLFont *font, uint32_t cp)
 {
     int i, w = 0, h = 0, adv = 0, bx = 0, by = 0;
     dgl_ttf_glyph_t *e;
-    if (!font || !font->ttf) return NULL;
+    if (!font || !font->ttf || cp == 0u) return NULL;
+    /* Кэш ищем по cp, включая пустые глифы (пробел): раньше условие
+     * e->alpha не давало закэшировать пробел, каждый пробел занимал новый
+     * слот и вытеснял настоящие буквы, из-за чего текст пропадал. */
     for (i = 0; i < DGL_TTF_CACHE_MAX; i++) {
         e = &font->ttf_cache[i];
-        if (e->alpha && e->cp == cp)
+        if (e->cp == cp)
             return e;
     }
     if (!res_font_glyph(font->ttf, cp, font->ttf_px,
@@ -3622,31 +3634,34 @@ static dgl_ttf_glyph_t *dgl_ttf_glyph(DGLFont *font, uint32_t cp)
         return NULL;
     {
         int slot = font->ttf_cache_slot % DGL_TTF_CACHE_MAX;
-        font->ttf_cache_slot = (slot + 1) % DGL_TTF_CACHE_MAX;
         e = &font->ttf_cache[slot];
-        if (e->alpha && !e->pooled) delta_free(e->alpha);
+        if (e->alpha && !e->pooled)
+            delta_free(e->alpha);
         e->alpha = NULL;
         e->pooled = 0;
-        e->cp = cp;
-        e->w = w; e->h = h; e->adv = adv; e->bx = bx; e->by = by;
+        e->cp = 0u;
+        e->w = 0; e->h = 0; e->adv = 0; e->bx = 0; e->by = 0;
         if (w > 0 && h > 0 && w <= 128 && h <= 128) {
             unsigned n = (unsigned)w * (unsigned)h;
-            if (w <= DGL_TTF_GLYPH_W && h <= DGL_TTF_GLYPH_H) {
-                if (!font->ttf_pool)
-                    font->ttf_pool = (unsigned char *)delta_alloc(
-                        (unsigned)(DGL_TTF_CACHE_MAX * DGL_TTF_GLYPH_BYTES));
-                if (font->ttf_pool) {
-                    e->alpha = font->ttf_pool +
-                               (unsigned)slot * DGL_TTF_GLYPH_BYTES;
-                    e->pooled = 1;
-                }
+            unsigned char *dst = NULL;
+            int pooled = 0;
+            if (w <= DGL_TTF_GLYPH_W && h <= DGL_TTF_GLYPH_H && font->ttf_pool) {
+                dst = font->ttf_pool +
+                      (unsigned)slot * DGL_TTF_GLYPH_BYTES;
+                pooled = 1;
             }
-            if (!e->alpha) {
-                e->alpha = (unsigned char *)delta_alloc(n);
-                if (!e->alpha) return NULL;
+            if (!dst) {
+                dst = (unsigned char *)delta_alloc(n);
+                if (!dst)
+                    return NULL;
             }
-            memcpy(e->alpha, g_dgl_ttf_tmp, n);
+            memcpy(dst, g_dgl_ttf_tmp, n);
+            e->alpha = dst;
+            e->pooled = pooled;
         }
+        e->cp = cp;
+        e->w = w; e->h = h; e->adv = adv; e->bx = bx; e->by = by;
+        font->ttf_cache_slot = (slot + 1) % DGL_TTF_CACHE_MAX;
     }
     return e;
 }
@@ -3685,6 +3700,12 @@ DGLFont *dglFontLoadTrueType(DGLFont *font, const char *path, int pixel_size)
     if (font->ttf_ascent < 1) font->ttf_ascent = font->ttf_px;
     if (font->ttf_descent < 0) font->ttf_descent = -font->ttf_descent;
     font->ttf_cache_slot = 0;
+    /* Пул масок глифов выделяем сразу при загрузке шрифта, до загрузки
+     * картинок/иконок приложением: иначе один большой блок мог не найтись
+     * в куче позже, и каждый глиф занимал отдельный блок. */
+    if (!font->ttf_pool)
+        font->ttf_pool = (unsigned char *)delta_alloc(
+            (unsigned)(DGL_TTF_CACHE_MAX * DGL_TTF_GLYPH_BYTES));
     if (!g_dgl_font) g_dgl_font = font;
     return font;
 }

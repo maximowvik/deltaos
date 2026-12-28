@@ -2,6 +2,6 @@
 # Формат: group=, exec=, icon=, tips= (tips в кавычках).
 group=
 exec=/system/bin/cmd.elf
-icon=/system/resources/icons/terminal.ico
-tips="Terminal DeltaOS"
+icon=/system/resources/icons/CommandPrompt.png
+tips="Terminal"
 ​

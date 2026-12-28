@@ -3,6 +3,7 @@
  * ICO/CUR (BMP DIB и встроенный PNG), простой SVG (rect). */
 #include "libdelta.h"
 #include "resources.h"
+#include "delta_media_decoder.h"
 
 static int memcmp_p(const void *a, const void *b, unsigned n);
 static unsigned rd16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
@@ -224,24 +225,21 @@ static int png_decode_mem(const unsigned char *data, unsigned size, res_image_t 
     }
     delta_free(idat);
     /* unfilter */
-    {
-        unsigned prev = 0;
-        for (y = 0; y < h; y++) {
-            unsigned char *row = raw + y * (rowbytes + 1u);
-            unsigned ftype = row[0];
-            unsigned char *cur = row + 1;
-            unsigned i;
-            for (i = 0; i < rowbytes; i++) {
-                int a = i >= bpp ? cur[i - bpp] : 0;
-                int b = prev ? raw[(y-1)*(rowbytes+1u)+1u+i] : 0;
-                int c = (prev && i >= bpp) ? raw[(y-1)*(rowbytes+1u)+1u+i-bpp] : 0;
-                int v = cur[i];
-                if (ftype == 1) v += a;
-                else if (ftype == 2) v += b;
-                else if (ftype == 3) v += (a + b) / 2;
-                else if (ftype == 4) { int p = a + b - c, pa = p > a ? p-a : a-p, pb = p > b ? p-b : b-p, pc = p > c ? p-c : c-p; v += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c); }
-                cur[i] = (unsigned char)v;
-            }
+    for (y = 0; y < h; y++) {
+        unsigned char *row = raw + y * (rowbytes + 1u);
+        unsigned ftype = row[0];
+        unsigned char *cur = row + 1;
+        unsigned i;
+        for (i = 0; i < rowbytes; i++) {
+            int a = i >= bpp ? cur[i - bpp] : 0;
+            int b = y > 0 ? raw[(y - 1) * (rowbytes + 1u) + 1u + i] : 0;
+            int c = (y > 0 && i >= bpp) ? raw[(y - 1) * (rowbytes + 1u) + 1u + i - bpp] : 0;
+            int v = cur[i];
+            if (ftype == 1) v += a;
+            else if (ftype == 2) v += b;
+            else if (ftype == 3) v += (a + b) / 2;
+            else if (ftype == 4) { int p = a + b - c, pa = p > a ? p-a : a-p, pb = p > b ? p-b : b-p, pc = p > c ? p-c : c-p; v += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c); }
+            cur[i] = (unsigned char)v;
         }
     }
     if (!alloc_image(out, (int)w, (int)h)) { delta_free(raw); return 0; }
@@ -742,8 +740,14 @@ int res_load_image(const char *path, res_image_t *out)
 {
     unsigned char *buf = 0; unsigned size = 0;
     unsigned i = 0; const char *dot = 0;
+    unsigned dmd_kind;
     if (!path || !out) return 0;
     while (path[i]) { if (path[i] == '.') dot = path + i + 1; i++; }
+    /* Сначала спрашиваем внешний ELF-декодер подсистемы deltaMediaDecoder;
+     * если сервис не запущен или не ответил — работаем локальным кодеком. */
+    dmd_kind = dmd_kind_from_path(path);
+    if (dmd_kind && dmd_decode_file(dmd_kind, path, out))
+        return 1;
     if (dot && ((dot[0]=='s'||dot[0]=='S') && (dot[1]=='v'||dot[1]=='V') && (dot[2]=='g'||dot[2]=='G'))) {
         res_shape_t sh[64];
         int n, k;

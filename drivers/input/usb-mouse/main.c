@@ -90,7 +90,18 @@ static void mouse_poll(void)
     actual = delta_drv_usb_xfer(&x);
     if (actual < 3)
         return;
-    {
+    if (actual >= 5) {
+        /* USB Tablet (VirtualBox/QEMU): [buttons, x_lo, x_hi, y_lo, y_hi,
+         * wheel]. Абсолютные координаты 0..32767. */
+        unsigned x = (unsigned)g_buf[1] | ((unsigned)g_buf[2] << 8);
+        unsigned y = (unsigned)g_buf[3] | ((unsigned)g_buf[4] << 8);
+        unsigned buttons = (unsigned)(g_buf[0] & 0x07u);
+        int wheel = actual >= 6 ? (int8_t)g_buf[5] : 0;
+        (void)delta_drv_usb_mouse_abs_event((int)(x & 0x7FFFu),
+                                            (int)(y & 0x7FFFu),
+                                            buttons, wheel);
+        g_reports++;
+    } else {
         int dx = (int8_t)g_buf[1];
         int dy = (int8_t)g_buf[2];
         unsigned buttons = (unsigned)(g_buf[0] & 0x07u);

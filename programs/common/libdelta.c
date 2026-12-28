@@ -485,6 +485,12 @@ int delta_wait(int pid, int *status)
     return sys_call2(SYS_WAIT, (uint32_t)pid, (uint32_t)(uintptr_t)status);
 }
 
+int delta_try_wait(int pid, int *status)
+{
+    return sys_call2(SYS_WAIT_NOHANG, (uint32_t)pid,
+                     (uint32_t)(uintptr_t)status);
+}
+
 void delta_sleep(unsigned milliseconds)
 {
     (void)sys_call1(SYS_SLEEP, milliseconds);
@@ -1581,6 +1587,12 @@ int delta_drv_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel)
                      (uint32_t)(int32_t)dy, buttons, (uint32_t)(int32_t)wheel);
 }
 
+int delta_drv_usb_mouse_abs_event(int x, int y, unsigned buttons, int wheel)
+{
+    return sys_call4(SYS_DRV_USB_MOUSE_ABS_EVENT, (uint32_t)(int32_t)x,
+                     (uint32_t)(int32_t)y, buttons, (uint32_t)(int32_t)wheel);
+}
+
 int delta_drv_block_read(unsigned drive, uint32_t lba, void *buffer)
 {
     return sys_call3(SYS_DRV_BLOCK_READ, drive, lba,
@@ -1877,6 +1889,69 @@ int delta_drm_lease_info(struct sys_drm_lease_info *out)
 int delta_drm_fence_info(unsigned id, struct sys_drm_fence_info *out)
 {
     return sys_call2(SYS_DRM_FENCE_INFO, id, (uint32_t)(uintptr_t)out);
+}
+
+int delta_drm_render_open(void)
+{
+    return sys_call1(SYS_DRM_RENDER_OPEN, 0u) == 0 ? 0 : -1;
+}
+
+int delta_drm_render_close(void)
+{
+    (void)sys_call1(SYS_DRM_RENDER_CLOSE, 0u);
+    return 0;
+}
+
+int delta_drm_render_info(struct sys_drm_render_info *out)
+{
+    if (!out)
+        return 0;
+    return (int)sys_call1(SYS_DRM_RENDER_INFO, (uint32_t)(uintptr_t)out);
+}
+
+int delta_drm_render_fb_create(unsigned width, unsigned height, unsigned bpp,
+                               unsigned format, unsigned *id_out)
+{
+    struct sys_drm_fb_req req;
+    uint32_t id;
+
+    req.width = width;
+    req.height = height;
+    req.bpp = bpp;
+    req.format = format;
+    req.flags = DRM_FB_OFFSCREEN | DRM_FB_RENDER;
+    id = (uint32_t)sys_call1(SYS_DRM_RENDER_FB_CREATE,
+                             (uint32_t)(uintptr_t)&req);
+    if (id == (uint32_t)-1)
+        return -1;
+    if (id_out)
+        *id_out = id;
+    return 0;
+}
+
+int delta_drm_render_fb_destroy(unsigned id)
+{
+    return sys_call1(SYS_DRM_RENDER_FB_DESTROY, id) == 0 ? 0 : -1;
+}
+
+int delta_drm_render_fb_info(unsigned id, struct sys_drm_fb_info *out)
+{
+    if (!out)
+        return 0;
+    return (int)sys_call2(SYS_DRM_RENDER_FB_INFO, id,
+                          (uint32_t)(uintptr_t)out);
+}
+
+void *delta_drm_render_fb_map(unsigned id)
+{
+    uint32_t addr = (uint32_t)sys_call1(SYS_DRM_RENDER_FB_MAP, id);
+    return (void *)(uintptr_t)addr;
+}
+
+int delta_drm_render_fb_unmap(unsigned id, void *addr)
+{
+    return sys_call2(SYS_DRM_RENDER_FB_UNMAP, id,
+                     (uint32_t)(uintptr_t)addr) == 0 ? 0 : -1;
 }
 
 int delta_drv_event_poll(struct sys_driver_event *out)

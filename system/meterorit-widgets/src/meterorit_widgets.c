@@ -369,6 +369,9 @@ void mw_widget_init(mw_widget_t *w, mw_type_t type, int id,
     w->pad = 4;
     w->gap = 4;
     w->image_state = 0;
+    w->vscroll_id = -1;
+    w->hscroll_id = -1;
+    w->goal_col = -1;
     if (type == MW_WINDOW)
         w->style = MW_WIN_ALL;
     if (type == MW_SCROLLBAR)
@@ -389,6 +392,7 @@ void mw_ctx_init(mw_context_t *ctx, const mg_theme_t *theme)
     else mg_theme_init_default(&ctx->theme);
     ctx->cell_w = 12;
     ctx->cell_h = 24;
+    ctx->hover_id = -1;
 }
 
 void mw_ctx_set_metrics(mw_context_t *ctx, int cell_w, int cell_h)
@@ -425,6 +429,12 @@ void mw_set_text(mw_widget_t *w, const char *text)
     mw_scpy(w->text, MW_TEXT_MAX, text ? text : "");
     w->text_len = mw_slen(w->text);
     if (w->cursor > w->text_len) w->cursor = w->text_len;
+}
+
+void mw_set_subtext(mw_widget_t *w, const char *text)
+{
+    if (!w) return;
+    mw_scpy(w->subtext, MW_TEXT_MAX, text ? text : "");
 }
 
 void mw_item_init(mw_item_t *item, const char *label,
@@ -655,6 +665,28 @@ static void mw_measure_depth(const mw_context_t *ctx, const mw_widget_t *w,
         wd = mw_pref_text_w(ctx, w->text) + 20;
         if (wd < 120) wd = 120;
         ht = ch + 4;
+        if (w->rect.w > wd) wd = w->rect.w;
+        if (w->rect.h > ht) ht = w->rect.h;
+        break;
+    case MW_MULTIEDIT:
+        wd = w->rect.w > 0 ? w->rect.w : 360;
+        ht = w->rect.h > 0 ? w->rect.h : 200;
+        break;
+    case MW_MENUBAR: {
+        int k;
+        wd = 4;
+        if (w->items)
+            for (k = 0; k < w->count; k++)
+                wd += mw_menubar_item_w(ctx, w, k);
+        if (wd < 80) wd = 80;
+        ht = ch + 4;
+        if (w->rect.w > wd) wd = w->rect.w;
+        if (w->rect.h > ht) ht = w->rect.h;
+        break;
+    }
+    case MW_MENU:
+        wd = mw_menu_total_w(ctx, w);
+        ht = mw_menu_total_h(ctx, w);
         if (w->rect.w > wd) wd = w->rect.w;
         if (w->rect.h > ht) ht = w->rect.h;
         break;
@@ -896,6 +928,44 @@ static mw_widget_t *mw_hit(mw_context_t *ctx, int x, int y)
     return 0;
 }
 
+int mw_cursor_at(const mw_context_t *ctx, int x, int y)
+{
+    mw_widget_t *w;
+    if (!ctx) return MW_CURSOR_ARROW;
+    w = mw_hit((mw_context_t *)ctx, x, y);
+    if (!w) return MW_CURSOR_ARROW;
+    switch (w->type) {
+    case MW_EDIT:
+    case MW_MULTIEDIT:
+    case MW_IPADDRESS:
+        return MW_CURSOR_TEXT;
+    case MW_MENUBAR:
+    case MW_MENU:
+        return MW_CURSOR_HAND;
+    case MW_BUTTON:
+    case MW_CHECKBOX:
+    case MW_RADIO:
+    case MW_ICONBUTTON:
+    case MW_ICONTEXTBUTTON:
+    case MW_TOOLBAR:
+    case MW_COMBOBOX:
+    case MW_TABCONTROL:
+    case MW_LISTBOX:
+    case MW_LISTVIEW:
+    case MW_TREEVIEW:
+    case MW_MONTHCAL:
+    case MW_DATEPICKER:
+    case MW_UPDOWN:
+    case MW_HEADER:
+    case MW_REBAR:
+    case MW_PAGER:
+    case MW_ANIMATION:
+        return MW_CURSOR_HAND;
+    default:
+        return MW_CURSOR_ARROW;
+    }
+}
+
 static mw_widget_t *mw_open_combo(mw_context_t *ctx)
 {
     int i;
@@ -962,6 +1032,370 @@ static int mw_edit_cursor_from_x(const mw_context_t *ctx,
         cells++;
     }
     return pos;
+}
+
+/* --- MW_MULTIEDIT: многострочный редактор ------------------------------- */
+
+static char *mw_me_buf(mw_widget_t *w)
+{
+    if (!w) return 0;
+    return w->buf ? w->buf : w->text;
+}
+
+static const char *mw_me_cbuf(const mw_widget_t *w)
+{
+    if (!w) return 0;
+    return w->buf ? w->buf : w->text;
+}
+
+static int mw_me_cap(const mw_widget_t *w)
+{
+    if (!w) return 0;
+    return w->buf ? w->buf_cap : MW_TEXT_MAX;
+}
+
+static int mw_me_len(const mw_widget_t *w)
+{
+    int n;
+    if (!w) return 0;
+    n = w->text_len;
+    if (n < 0) n = 0;
+    if (n > mw_me_cap(w)) n = mw_me_cap(w);
+    return n;
+}
+
+static int mw_me_line_start(const char *s, int len, int pos)
+{
+    if (!s) return 0;
+    if (pos > len) pos = len;
+    if (pos < 0) pos = 0;
+    while (pos > 0 && s[pos - 1] != '\n') pos--;
+    return pos;
+}
+
+static int mw_me_line_end(const char *s, int len, int pos)
+{
+    if (!s) return 0;
+    if (pos < 0) pos = 0;
+    while (pos < len && s[pos] != '\n') pos++;
+    return pos;
+}
+
+static int mw_me_line_count_buf(const char *s, int len)
+{
+    int i, n = 1;
+    if (!s) return 1;
+    for (i = 0; i < len; i++)
+        if (s[i] == '\n') n++;
+    return n;
+}
+
+static int mw_me_next_col(int col, uint32_t cp)
+{
+    if (cp == '\t')
+        return (col / MW_TAB_COLS + 1) * MW_TAB_COLS;
+    return col + 1;
+}
+
+static void mw_me_line_col(const char *s, int len, int pos,
+                           int *line, int *col)
+{
+    int i = 0, l = 0, c = 0;
+    if (!s) { if (line) *line = 0; if (col) *col = 0; return; }
+    if (pos > len) pos = len;
+    if (pos < 0) pos = 0;
+    while (i < pos) {
+        uint32_t cp = 0;
+        int step = mw_utf8_decode(s, len, i, &cp);
+        if (step < 1) step = 1;
+        if (cp == '\n') { l++; c = 0; }
+        else c = mw_me_next_col(c, cp);
+        i += step;
+    }
+    if (line) *line = l;
+    if (col) *col = c;
+}
+
+static int mw_me_max_cols(const mw_widget_t *w)
+{
+    const char *s = mw_me_cbuf(w);
+    int len = mw_me_len(w), i = 0, col = 0, maxc = 0;
+    while (i < len) {
+        uint32_t cp = 0;
+        int step = mw_utf8_decode(s, len, i, &cp);
+        if (step < 1) step = 1;
+        if (cp == '\n') {
+            if (col > maxc) maxc = col;
+            col = 0;
+        } else {
+            col = mw_me_next_col(col, cp);
+        }
+        i += step;
+    }
+    if (col > maxc) maxc = col;
+    return maxc;
+}
+
+static int mw_me_pos_at_line_col(const char *s, int len, int line,
+                                 int target)
+{
+    int i = 0, l = 0;
+    if (!s) return 0;
+    if (line < 0) line = 0;
+    while (i <= len) {
+        int start = i;
+        int end = mw_me_line_end(s, len, i);
+        if (l == line) {
+            int pos = start, col = 0;
+            while (pos < end) {
+                uint32_t cp = 0;
+                int step = mw_utf8_decode(s, len, pos, &cp);
+                int next;
+                if (step < 1) step = 1;
+                next = mw_me_next_col(col, cp);
+                if (target < next) return pos;
+                col = next;
+                pos += step;
+            }
+            return end;
+        }
+        if (end >= len) break;
+        i = end + 1;
+        l++;
+    }
+    return len;
+}
+
+static int mw_me_remove_range(mw_widget_t *w, int from, int to)
+{
+    char *s = mw_me_buf(w);
+    int len = mw_me_len(w), i;
+    if (!s) return 0;
+    if (from < 0) from = 0;
+    if (to > len) to = len;
+    if (to <= from) return 0;
+    for (i = to; i < len; i++)
+        s[from + (i - to)] = s[i];
+    len -= to - from;
+    if (len < mw_me_cap(w)) s[len] = '\0';
+    w->text_len = len;
+    if (w->cursor >= to) w->cursor -= to - from;
+    else if (w->cursor > from) w->cursor = from;
+    if (w->sel_anchor >= to) w->sel_anchor -= to - from;
+    else if (w->sel_anchor > from) w->sel_anchor = from;
+    return 1;
+}
+
+static int mw_me_insert_bytes(mw_widget_t *w, int pos, const char *data, int n)
+{
+    char *s = mw_me_buf(w);
+    int len = mw_me_len(w), cap = mw_me_cap(w), i;
+    if (!s || !data || n <= 0 || pos < 0) return 0;
+    if (pos > len) pos = len;
+    if (len + n >= cap) return 0;
+    for (i = len; i > pos; i--)
+        s[i + n - 1] = s[i - 1];
+    for (i = 0; i < n; i++)
+        s[pos + i] = data[i];
+    len += n;
+    s[len] = '\0';
+    w->text_len = len;
+    w->cursor = pos + n;
+    return 1;
+}
+
+int mw_multiedit_selection(const mw_widget_t *w, int *lo, int *hi)
+{
+    int a, b, len;
+    if (!w) return 0;
+    len = mw_me_len(w);
+    if (!w->sel_active) {
+        if (lo) *lo = w->cursor;
+        if (hi) *hi = w->cursor;
+        return 0;
+    }
+    a = mw_i_clamp(w->sel_anchor, 0, len);
+    b = mw_i_clamp(w->cursor, 0, len);
+    if (a > b) { int t = a; a = b; b = t; }
+    if (lo) *lo = a;
+    if (hi) *hi = b;
+    return b > a;
+}
+
+int mw_multiedit_delete_selection(mw_widget_t *w)
+{
+    int lo, hi;
+    if (!w || (w->flags & MW_F_READONLY)) return 0;
+    if (!mw_multiedit_selection(w, &lo, &hi)) {
+        w->sel_active = 0;
+        return 0;
+    }
+    if (!mw_me_remove_range(w, lo, hi)) return 0;
+    w->sel_active = 0;
+    w->goal_col = -1;
+    return 1;
+}
+
+int mw_multiedit_insert(mw_widget_t *w, const char *data, int len)
+{
+    if (!w || !data || len <= 0 || (w->flags & MW_F_READONLY)) return 0;
+    if (w->sel_active)
+        (void)mw_multiedit_delete_selection(w);
+    if (!mw_me_insert_bytes(w, w->cursor, data, len)) return 0;
+    w->sel_active = 0;
+    w->goal_col = -1;
+    return 1;
+}
+
+int mw_multiedit_copy(const mw_widget_t *w, char *out, int cap)
+{
+    int lo, hi, n, i;
+    const char *s;
+    if (!w || !out || cap <= 0) return 0;
+    if (!mw_multiedit_selection(w, &lo, &hi)) return 0;
+    s = mw_me_cbuf(w);
+    n = hi - lo;
+    if (n > cap - 1) n = cap - 1;
+    for (i = 0; i < n; i++) out[i] = s[lo + i];
+    out[n] = '\0';
+    return n;
+}
+
+void mw_multiedit_select_all(mw_widget_t *w)
+{
+    int len;
+    if (!w) return;
+    len = mw_me_len(w);
+    w->sel_anchor = 0;
+    w->cursor = len;
+    w->sel_active = (len > 0);
+    w->goal_col = -1;
+}
+
+int mw_multiedit_line_count(const mw_widget_t *w)
+{
+    return mw_me_line_count_buf(mw_me_cbuf(w), mw_me_len(w));
+}
+
+void mw_multiedit_bind(mw_widget_t *w, char *buf, int cap, int len)
+{
+    if (!w) return;
+    w->buf = buf;
+    w->buf_cap = cap > 0 ? cap : 0;
+    if (len < 0) len = 0;
+    if (len > w->buf_cap) len = w->buf_cap;
+    if (w->buf && w->buf_cap > 0 && len < w->buf_cap) w->buf[len] = '\0';
+    w->text_len = len;
+    w->cursor = 0;
+    w->sel_anchor = 0;
+    w->sel_active = 0;
+    w->scroll_x = 0;
+    w->scroll_y = 0;
+    w->goal_col = -1;
+}
+
+void mw_multiedit_set_length(mw_widget_t *w, int len)
+{
+    int cap;
+    if (!w) return;
+    cap = mw_me_cap(w);
+    if (len < 0) len = 0;
+    if (len > cap) len = cap;
+    w->text_len = len;
+    if (w->cursor > len) w->cursor = len;
+    if (w->cursor < 0) w->cursor = 0;
+    if (w->sel_anchor > len) w->sel_anchor = len;
+    if (w->sel_anchor < 0) w->sel_anchor = 0;
+}
+
+void mw_multiedit_ensure_visible(mw_context_t *ctx, mw_widget_t *w)
+{
+    int ch = (ctx && ctx->cell_h > 0) ? ctx->cell_h : 24;
+    int cw = (ctx && ctx->cell_w > 0) ? ctx->cell_w : 12;
+    int rows, cols, line = 0, col = 0, total, max_y;
+    if (!w) return;
+    rows = (w->rect.h - 4) / ch;
+    if (rows < 1) rows = 1;
+    cols = (w->rect.w - 8) / cw;
+    if (cols < 1) cols = 1;
+    total = mw_multiedit_line_count(w);
+    mw_me_line_col(mw_me_cbuf(w), mw_me_len(w), w->cursor, &line, &col);
+    if (line < w->scroll_y) w->scroll_y = line;
+    if (line >= w->scroll_y + rows) w->scroll_y = line - rows + 1;
+    max_y = total > rows ? total - rows : 0;
+    if (w->scroll_y > max_y) w->scroll_y = max_y;
+    if (w->scroll_y < 0) w->scroll_y = 0;
+    if (col < w->scroll_x) w->scroll_x = col;
+    if (col >= w->scroll_x + cols) w->scroll_x = col - cols + 1;
+    if (w->scroll_x < 0) w->scroll_x = 0;
+}
+
+void mw_multiedit_sync_scroll(mw_context_t *ctx, mw_widget_t *w)
+{
+    int ch = (ctx && ctx->cell_h > 0) ? ctx->cell_h : 24;
+    int cw = (ctx && ctx->cell_w > 0) ? ctx->cell_w : 12;
+    int rows, cols, lines, maxcols;
+    mw_widget_t *vsb, *hsb;
+    if (!ctx || !w) return;
+    rows = (w->rect.h - 4) / ch;
+    if (rows < 1) rows = 1;
+    cols = (w->rect.w - 8) / cw;
+    if (cols < 1) cols = 1;
+    lines = mw_multiedit_line_count(w);
+    maxcols = mw_me_max_cols(w);
+    if (w->vscroll_id >= 0) {
+        vsb = mw_find(ctx, w->vscroll_id);
+        if (vsb) {
+            int maxy = lines > rows ? lines - rows : 0;
+            if (w->scroll_y > maxy) w->scroll_y = maxy;
+            if (w->scroll_y < 0) w->scroll_y = 0;
+            vsb->minv = 0;
+            vsb->maxv = maxy;
+            vsb->page = rows;
+            vsb->value = w->scroll_y;
+        }
+    }
+    if (w->hscroll_id >= 0) {
+        hsb = mw_find(ctx, w->hscroll_id);
+        if (hsb) {
+            int maxx = maxcols > cols ? maxcols - cols : 0;
+            if (w->scroll_x > maxx) w->scroll_x = maxx;
+            if (w->scroll_x < 0) w->scroll_x = 0;
+            hsb->minv = 0;
+            hsb->maxv = maxx;
+            hsb->page = cols;
+            hsb->value = w->scroll_x;
+        }
+    }
+}
+
+static int mw_multiedit_insert_cp(mw_widget_t *w, uint32_t cp)
+{
+    char tmp[4];
+    int n = mw_utf8_encode(cp, tmp);
+    return mw_multiedit_insert(w, tmp, n);
+}
+
+static void mw_me_cursor_from_point(mw_context_t *ctx, mw_widget_t *w,
+                                    int x, int y)
+{
+    int cw = (ctx && ctx->cell_w > 0) ? ctx->cell_w : 12;
+    int ch = (ctx && ctx->cell_h > 0) ? ctx->cell_h : 24;
+    int px = x - (w->rect.x + 4);
+    int py = y - (w->rect.y + 2);
+    int row, col, line, total;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    row = py / ch;
+    col = px / cw;
+    line = w->scroll_y + row;
+    total = mw_multiedit_line_count(w);
+    if (line >= total) line = total > 0 ? total - 1 : 0;
+    if (line < 0) line = 0;
+    col += w->scroll_x;
+    w->cursor = mw_me_pos_at_line_col(mw_me_cbuf(w), mw_me_len(w),
+                                      line, col);
+    w->goal_col = -1;
 }
 
 static void mw_date_part_add(mw_widget_t *w, int dir)
@@ -1179,6 +1613,45 @@ static mw_widget_t *mw_ev_down(mw_context_t *ctx, const mw_input_t *in)
         w->cursor = mw_edit_cursor_from_x(ctx, w, x);
         w->drag_active = 1;
         return changed ? changed : w;
+    case MW_MULTIEDIT:
+        if (w->flags & MW_F_READONLY) return changed ? changed : w;
+        mw_me_cursor_from_point(ctx, w, x, y);
+        w->sel_anchor = w->cursor;
+        w->sel_active = 0;
+        w->goal_col = -1;
+        w->drag_active = 1;
+        ctx->active = w;
+        return changed ? changed : w;
+    case MW_MENUBAR: {
+        int i, ix = w->rect.x + 2;
+        if (!w->items) return changed ? changed : w;
+        for (i = 0; i < w->count; i++) {
+            int iw = mw_menubar_item_w(ctx, w, i);
+            if (x >= ix && x < ix + iw) {
+                w->selected = i;
+                return mw_changed(w, MW_CH_CLICK | MW_CH_SELECT);
+            }
+            ix += iw;
+        }
+        return changed ? changed : w;
+    }
+    case MW_MENU: {
+        int i, ry = w->rect.y + 2;
+        if (!w->items) return changed ? changed : w;
+        for (i = 0; i < w->count; i++) {
+            int ih = mw_menu_item_h(ctx, &w->items[i]);
+            if (y >= ry && y < ry + ih) {
+                if (!(w->items[i].flags &
+                      (MW_ITEM_SEPARATOR | MW_ITEM_DISABLED))) {
+                    w->selected = i;
+                    return mw_changed(w, MW_CH_CLICK | MW_CH_SELECT);
+                }
+                return changed ? changed : w;
+            }
+            ry += ih;
+        }
+        return changed ? changed : w;
+    }
     case MW_COMBOBOX:
         if (!w->pressed) {
             w->pressed = 1;
@@ -1516,9 +1989,13 @@ static mw_widget_t *mw_ev_up(mw_context_t *ctx, const mw_input_t *in)
     case MW_TRACKBAR:
     case MW_SCROLLBAR:
     case MW_EDIT:
+    case MW_MULTIEDIT:
     case MW_LISTBOX:
     case MW_LISTVIEW:
         w->drag_active = 0;
+        if (w->type == MW_MULTIEDIT && w->sel_active &&
+            w->cursor == w->sel_anchor)
+            w->sel_active = 0;
         return w;
     case MW_TOOLBAR: {
         int idx, ix, iw;
@@ -1545,11 +2022,52 @@ static mw_widget_t *mw_ev_up(mw_context_t *ctx, const mw_input_t *in)
 
 static mw_widget_t *mw_ev_move(mw_context_t *ctx, const mw_input_t *in)
 {
-    mw_widget_t *w = ctx->active;
+    mw_widget_t *w;
+    mw_widget_t *hit;
+    int i;
+    int hover_changed = 0;
+    if (!ctx || !in) return 0;
     ctx->px = in->x;
     ctx->py = in->y;
-    if (!w) return 0;
+    hit = mw_hit(ctx, in->x, in->y);
+    for (i = 0; i < ctx->count; i++) {
+        mw_widget_t *wi = &ctx->widgets[i];
+        int hv = (wi == hit) ? 1 : 0;
+        if (wi->hover != hv) {
+            wi->hover = hv;
+            wi->changed |= MW_CH_HOVER;
+            hover_changed = 1;
+        }
+    }
+    if (hit && hit->type == MW_MENU && hit->items && hit->count > 0) {
+        int i, ry = hit->rect.y + 2;
+        for (i = 0; i < hit->count; i++) {
+            int ih = mw_menu_item_h(ctx, &hit->items[i]);
+            if (in->y >= ry && in->y < ry + ih) {
+                if (!(hit->items[i].flags &
+                      (MW_ITEM_SEPARATOR | MW_ITEM_DISABLED)) &&
+                    hit->selected != i) {
+                    hit->selected = i;
+                    hit->changed |= MW_CH_SELECT;
+                    return hit;
+                }
+                break;
+            }
+            ry += ih;
+        }
+    }
+    ctx->hover_id = hit ? hit->id : -1;
+    w = ctx->active;
+    if (!w) return hover_changed ? hit : 0;
     switch (w->type) {
+    case MW_MULTIEDIT:
+        if (w->drag_active && !(w->flags & MW_F_READONLY)) {
+            w->sel_active = 1;
+            mw_me_cursor_from_point(ctx, w, in->x, in->y);
+            mw_multiedit_ensure_visible(ctx, w);
+            return mw_changed(w, MW_CH_SELECT);
+        }
+        return 0;
     case MW_TRACKBAR:
         mw_track_set_pos(w, in->x, in->y);
         return mw_changed(w, MW_CH_VALUE);
@@ -1679,6 +2197,18 @@ static mw_widget_t *mw_ev_wheel(mw_context_t *ctx, const mw_input_t *in)
         w->value = mw_i_clamp(w->value - up * step, w->minv, w->maxv);
         return mw_changed(w, MW_CH_VALUE | MW_CH_SCROLL);
     }
+    case MW_MULTIEDIT: {
+        int ch = (ctx && ctx->cell_h > 0) ? ctx->cell_h : 24;
+        int rows = (w->rect.h - 4) / ch;
+        int total = mw_multiedit_line_count(w);
+        int maxy;
+        if (rows < 1) rows = 1;
+        maxy = total > rows ? total - rows : 0;
+        if (w->scroll_y - up * 3 < 0) w->scroll_y = 0;
+        else if (w->scroll_y - up * 3 > maxy) w->scroll_y = maxy;
+        else w->scroll_y -= up * 3;
+        return mw_changed(w, MW_CH_VALUE | MW_CH_SCROLL);
+    }
     case MW_TRACKBAR:
         w->value = mw_i_clamp(w->value + up, w->minv, w->maxv);
         return mw_changed(w, MW_CH_VALUE);
@@ -1782,6 +2312,126 @@ static mw_widget_t *mw_ev_key(mw_context_t *ctx, const mw_input_t *in)
         if (key == MW_KEY_HOME) { w->cursor = 0; return w; }
         if (key == MW_KEY_END) { w->cursor = w->text_len; return w; }
         return 0;
+    case MW_MULTIEDIT: {
+        char *buf = mw_me_buf(w);
+        int len = mw_me_len(w);
+        int shift = (in->mods & MW_MOD_SHIFT) != 0;
+        int ctrl = (in->mods & MW_MOD_CTRL) != 0;
+        if (w->flags & MW_F_READONLY) return 0;
+        if (key == MW_KEY_BACKSPACE || key == MW_KEY_DELETE) {
+            int lo, hi;
+            if (w->sel_active && mw_multiedit_selection(w, &lo, &hi)) {
+                if (mw_me_remove_range(w, lo, hi)) {
+                    w->sel_active = 0;
+                    w->goal_col = -1;
+                    mw_multiedit_ensure_visible(ctx, w);
+                    return mw_changed(w, MW_CH_TEXT | MW_CH_EDIT);
+                }
+                return 0;
+            }
+            if (key == MW_KEY_BACKSPACE) {
+                if (w->cursor <= 0) return 0;
+                lo = mw_prev_pos(buf, w->cursor);
+                if (!mw_me_remove_range(w, lo, w->cursor)) return 0;
+            } else {
+                if (w->cursor >= len) return 0;
+                hi = mw_next_pos(buf, len, w->cursor);
+                if (!mw_me_remove_range(w, w->cursor, hi)) return 0;
+            }
+            w->sel_active = 0;
+            w->goal_col = -1;
+            mw_multiedit_ensure_visible(ctx, w);
+            return mw_changed(w, MW_CH_TEXT | MW_CH_EDIT);
+        }
+        if (key == MW_KEY_ENTER || key == MW_KEY_TAB) {
+            char c = key == MW_KEY_ENTER ? '\n' : '\t';
+            if (!mw_multiedit_insert(w, &c, 1)) return 0;
+            mw_multiedit_ensure_visible(ctx, w);
+            return mw_changed(w, MW_CH_TEXT | MW_CH_EDIT);
+        }
+        if (key == MW_KEY_LEFT || key == MW_KEY_RIGHT ||
+            key == MW_KEY_UP || key == MW_KEY_DOWN ||
+            key == MW_KEY_HOME || key == MW_KEY_END ||
+            key == MW_KEY_PAGEUP || key == MW_KEY_PAGEDOWN) {
+            int line = 0, col = 0;
+            if (shift) {
+                if (!w->sel_active) {
+                    w->sel_anchor = w->cursor;
+                    w->sel_active = 1;
+                }
+            } else {
+                w->sel_active = 0;
+            }
+            if (key == MW_KEY_LEFT) {
+                w->cursor = mw_prev_pos(buf, w->cursor);
+                w->goal_col = -1;
+            } else if (key == MW_KEY_RIGHT) {
+                w->cursor = mw_next_pos(buf, len, w->cursor);
+                w->goal_col = -1;
+            } else if (key == MW_KEY_HOME) {
+                w->cursor = ctrl ? 0 : mw_me_line_start(buf, len, w->cursor);
+                w->goal_col = -1;
+            } else if (key == MW_KEY_END) {
+                w->cursor = ctrl ? len : mw_me_line_end(buf, len, w->cursor);
+                w->goal_col = -1;
+            } else {
+                int delta = 0, target, ch, rows, total;
+                mw_me_line_col(buf, len, w->cursor, &line, &col);
+                if (w->goal_col < 0) w->goal_col = col;
+                target = w->goal_col;
+                ch = (ctx && ctx->cell_h > 0) ? ctx->cell_h : 24;
+                rows = (w->rect.h - 4) / ch;
+                if (rows < 1) rows = 1;
+                if (key == MW_KEY_UP) delta = -1;
+                else if (key == MW_KEY_DOWN) delta = 1;
+                else if (key == MW_KEY_PAGEUP) delta = -rows;
+                else if (key == MW_KEY_PAGEDOWN) delta = rows;
+                line += delta;
+                total = mw_multiedit_line_count(w);
+                if (line < 0) line = 0;
+                if (line >= total) line = total > 0 ? total - 1 : 0;
+                w->cursor = mw_me_pos_at_line_col(buf, len, line, target);
+            }
+            if (shift && w->cursor == w->sel_anchor)
+                w->sel_active = 0;
+            if (!shift)
+                w->goal_col = -1;
+            mw_multiedit_ensure_visible(ctx, w);
+            return w;
+        }
+        return 0;
+    }
+    case MW_MENU: {
+        int n = w->count;
+        int old = w->selected;
+        int i, tries;
+        if (n <= 0 || !w->items) return 0;
+        if (key == MW_KEY_UP || key == MW_KEY_DOWN) {
+            int dir = key == MW_KEY_UP ? -1 : 1;
+            i = w->selected;
+            for (tries = 0; tries < n; tries++) {
+                i += dir;
+                if (i < 0) i = n - 1;
+                if (i >= n) i = 0;
+                if (!(w->items[i].flags &
+                      (MW_ITEM_SEPARATOR | MW_ITEM_DISABLED))) {
+                    w->selected = i;
+                    break;
+                }
+            }
+            if (w->selected != old)
+                return mw_changed(w, MW_CH_SELECT);
+            return w;
+        }
+        if (key == MW_KEY_ENTER) {
+            if (w->selected >= 0 && w->selected < n &&
+                !(w->items[w->selected].flags &
+                  (MW_ITEM_SEPARATOR | MW_ITEM_DISABLED)))
+                return mw_changed(w, MW_CH_CLICK | MW_CH_SELECT);
+            return 0;
+        }
+        return 0;
+    }
     case MW_COMBOBOX:
         if (key == MW_KEY_DOWN) {
             if (!w->pressed) {
@@ -2113,6 +2763,12 @@ static mw_widget_t *mw_ev_text(mw_context_t *ctx, const mw_input_t *in)
         if (w->flags & MW_F_READONLY) return 0;
         if (cp < 32u) return 0;
         if (!mw_insert_cp(w, cp)) return 0;
+        return mw_changed(w, MW_CH_TEXT | MW_CH_EDIT);
+    case MW_MULTIEDIT:
+        if (w->flags & MW_F_READONLY) return 0;
+        if (cp < 32u) return 0;
+        if (!mw_multiedit_insert_cp(w, cp)) return 0;
+        mw_multiedit_ensure_visible(ctx, w);
         return mw_changed(w, MW_CH_TEXT | MW_CH_EDIT);
     case MW_COMBOBOX:
         if (w->flags & MW_F_READONLY) return 0;

@@ -33,5 +33,8 @@ void ps2_mouse_handle_byte(uint8_t byte);
 
 /* Report from an external USB HID mouse driver. */
 void mouse_inject_usb(int dx, int dy, unsigned buttons, int wheel);
+/* Absolute report (USB tablet, x/y normalized 0..32767). */
+void mouse_inject_usb_abs(int x, int y, unsigned buttons, int wheel);
+int  mouse_take_abs(int *x, int *y);
 
 #endif /* DRIVERS_INPUT_MOUSE_MOUSE_H */

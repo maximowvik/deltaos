@@ -9,7 +9,14 @@ int md_policy_generation_allowed(uint16_t op, uint32_t req_gen,
         return 0;
     if (op == MD_OP_PING || op == MD_OP_GET_INFO || op == MD_OP_GET_STATS ||
         op == MD_OP_ABI_INFO || op == MD_OP_STATS_V2 ||
-        op == MD_OP_WM_ATTACH)
+        op == MD_OP_WM_ATTACH || op == MD_OP_WM_LAUNCH ||
+        op == MD_OP_SERVICE_REGISTER ||
+        /* Чтение списка окон и управление ими из внешнего shell:
+         * доступ проверяется в обработчике (md_wm_may_manage). */
+        op == MD_OP_WM_COUNT || op == MD_OP_WM_SURFACE ||
+        op == MD_OP_WM_FOCUS || op == MD_OP_WM_RAISE ||
+        op == MD_OP_WM_MINIMIZE || op == MD_OP_WM_MAXIMIZE ||
+        op == MD_OP_WM_CLOSE)
         return 1;
     return req_gen != 0u && req_gen == server_gen;
 }
@@ -29,6 +36,7 @@ static uint32_t md_policy_right_for_op(uint16_t op)
     case MD_OP_SET_TITLE:
     case MD_OP_SET_ICON:
     case MD_OP_SET_BUTTONS:
+    case MD_OP_SET_CURSOR:
     case MD_OP_REQUEST_FRAME:
         return MD_RIGHT_WRITE;
     case MD_OP_FRAME_DONE:
@@ -73,6 +81,8 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_WM_BEGIN_RESIZE:
     case MD_OP_WM_CANCEL_GRAB:
     case MD_OP_WM_METRICS:
+    case MD_OP_WM_LAUNCH:
+    case MD_OP_SERVICE_REGISTER:
     case MD_OP_ACQUIRE_DISPLAY:
     case MD_OP_CREATE_SURFACE:
     case MD_OP_SET_RESOLUTION:
@@ -93,6 +103,7 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_SET_TITLE:
     case MD_OP_SET_ICON:
     case MD_OP_SET_BUTTONS:
+    case MD_OP_SET_CURSOR:
     case MD_OP_REQUEST_FRAME:
         s = md_surface_get_const(c, surface_id);
         if (!s)
@@ -140,7 +151,8 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     case MD_OP_WM_COUNT:
         return MD_OK;
     case MD_OP_WM_SURFACE:
-        return req->v[1] <= 1u ? MD_OK : MD_ERR_INVALID;
+        /* page 0/1 — геометрия/флаги, page 2/3 — заголовок/иконка окна. */
+        return req->v[1] <= 3u ? MD_OK : MD_ERR_INVALID;
     case MD_OP_WM_FOCUS:
     case MD_OP_WM_RAISE:
         return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
@@ -178,13 +190,19 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     case MD_OP_WM_CANCEL_GRAB:
     case MD_OP_WM_METRICS:
         return MD_OK;
+    case MD_OP_WM_LAUNCH:
+        return (req->v[0] >= MD_PROGRAM_TERMINAL &&
+                req->v[0] <= MD_PROGRAM_MAX) ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_SERVICE_REGISTER:
+        return (req->v[0] >= MD_SERVICE_SHELL &&
+                req->v[0] <= MD_SERVICE_WM) ? MD_OK : MD_ERR_INVALID;
     case MD_OP_ACQUIRE_DISPLAY:
         return MD_OK;
     case MD_OP_CREATE_SURFACE:
         if (!md_policy_size_ok(req->v[0], req->v[1]))
             return MD_ERR_INVALID;
         if (req->v[2] & ~(MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN |
-                          MD_SURF_DECORATED))
+                          MD_SURF_DECORATED | MD_SURF_MODAL))
             return MD_ERR_INVALID;
         if (req->v[3] > DELTA_FMT_ARGB8888_LE)
             return MD_ERR_INVALID;
@@ -247,6 +265,9 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     case MD_OP_MINIMIZE:
         return (req->v[0] != 0u && req->v[1] <= 1u) ? MD_OK
                                                        : MD_ERR_INVALID;
+    case MD_OP_SET_CURSOR:
+        return (req->v[0] != 0u && req->v[1] < MD_CURSOR_COUNT) ? MD_OK :
+               MD_ERR_INVALID;
     case MD_OP_SET_RESOLUTION:
         return md_policy_size_ok(req->v[0], req->v[1]) ? MD_OK
                                                         : MD_ERR_INVALID;

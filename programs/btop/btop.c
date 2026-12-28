@@ -2654,7 +2654,7 @@ int delta_main(unsigned drive)
             need_redraw = 0;
         }
         if (!key) {
-            delta_sleep_idle(tui ? 5 : 5);
+            delta_sleep_idle(20);
         }
     }
     serial_line("BTOP QUIT\n");

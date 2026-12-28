@@ -22,8 +22,12 @@
   опрос VMMDev каждые 250 мс; host-resize публикуется событием `DRIVER_EVENT_DISPLAY_CHANGE`.
   2D `fill/copy/blit_locked`, software `cursor_set` и `vblank_wait` по
   отображённому framebuffer (`ACCEL2D | CURSOR_PLANE`); VBVA/VBoxVideo
-  host-команды в VBE-режиме недоступны, аппаратный 3D не объявляется.
-  Документация: `Documents/os/2.3.4-vbox-drivers.md`.
+  host-команды в VBE-режиме недоступны. Для VMSVGA добавлен SVGA3 FIFO
+  (`svga3.{h,c}`): BAR0/BAR1/BAR2, SVGA2/3 ID, FIFO кольцо с reserve/slow
+  commit, `UPDATE`/`RECT_COPY` (2D blit) и raw SVGA3D `submit_3d` с
+  контекстом 0; `ACCEL3D` выставляется только при готовом 3D-контексте.
+  Документация: `Documents/os/2.3.4-vbox-drivers.md`,
+  `Documents/os/4.5-meteorit-gpu.md`.
 - `drivers/gpu/drm-kms/` — внешний DRM/KMS-сервис `drm-kms` (Bochs VBE
   modeset/page flip, пул VRAM-буферов, IPC-RPC с `kernel/drm_rpc.h`,
   planes primary/cursor, cursor BO 64x64 ARGB, 2D fill/copy/blit по

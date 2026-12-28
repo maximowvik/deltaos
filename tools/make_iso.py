@@ -1611,6 +1611,7 @@ def main(argv=None):
     )
     parser.add_argument("--system-icon-dir", default=None, help="каталог иконок для /system/resources/icons")
     parser.add_argument("--system-cursor-dir", default=None, help="каталог курсоров для /system/resources/cursor")
+    parser.add_argument("--system-language-dir", default=None, help="каталог переводов для /system/resources/language")
     parser.add_argument(
         "--meteoritd-dir",
         default=None,
@@ -1725,7 +1726,13 @@ def main(argv=None):
                 for f in sorted(p for p in d.rglob("*") if p.is_file()):
                     rel = f.relative_to(d).as_posix()
                     cursor_files.append((f"cursors/{rel}", f.read_bytes()))
-        resource_files = audio_files + icon_files + cursor_files
+        language_files = []
+        if args.system_language_dir:
+            d = Path(args.system_language_dir)
+            if d.is_dir():
+                for f in sorted(p for p in d.iterdir() if p.is_file()):
+                    language_files.append((f"language/{f.name}", f.read_bytes()))
+        resource_files = audio_files + icon_files + cursor_files + language_files
         for name, data in system_fonts:
             resource_files.append((f"fonts/{name}", data))
         system_boot_files = []

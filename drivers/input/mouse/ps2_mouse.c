@@ -91,6 +91,8 @@ static unsigned g_buttons;
 static unsigned g_packets;
 static int g_x, g_y;
 static int g_delta_x, g_delta_y;
+static int g_abs_pending;
+static int g_abs_x, g_abs_y;
 
 static void mouse_process_packet(void)
 {
@@ -285,6 +287,45 @@ void mouse_inject_usb(int dx, int dy, unsigned buttons, int wheel)
         g_x = g_usb_x;
         g_y = g_usb_y;
     }
+}
+
+int mouse_take_abs(int *x, int *y)
+{
+    if (!g_abs_pending)
+        return 0;
+    g_abs_pending = 0;
+    if (x) *x = g_abs_x;
+    if (y) *y = g_abs_y;
+    return 1;
+}
+
+void mouse_inject_usb_abs(int x, int y, unsigned buttons, int wheel)
+{
+    int sw = 0, sh = 0;
+
+    g_usb_present = 1;
+    g_buttons = buttons & 0x07u;
+    g_wheel += wheel;
+    g_packets++;
+    if (x < 0) x = 0;
+    if (x > 32767) x = 32767;
+    if (y < 0) y = 0;
+    if (y > 32767) y = 32767;
+    vga_mouse_get_size(&sw, &sh);
+    if (sw > 0 && sh > 0) {
+        g_abs_x = (x * (sw - 1)) / 32767;
+        g_abs_y = (y * (sh - 1)) / 32767;
+    } else {
+        g_abs_x = x;
+        g_abs_y = y;
+    }
+    g_abs_pending = 1;
+    if (vga_mouse_supported())
+        vga_mouse_set_pos(g_abs_x, g_abs_y);
+    g_usb_x = g_abs_x;
+    g_usb_y = g_abs_y;
+    g_x = g_abs_x;
+    g_y = g_abs_y;
 }
 
 unsigned mouse_packet_count(void)

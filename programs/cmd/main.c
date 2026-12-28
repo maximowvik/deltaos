@@ -283,6 +283,19 @@ static void dtty_insert_char(char c)
     dtty_serial_char(c);
 }
 
+/* Интерактивные запуски ELF (track=0), вложенные терминалы и оболочка —
+ * дочерние процессы DeltaTerminal; пожинаем их, чтобы не копились зомби. */
+static void dtty_reap_children(void)
+{
+    int status = 0;
+    int guard = 0;
+    while (guard++ < 16) {
+        int pid = delta_try_wait(0, &status);
+        if (pid <= 0)
+            break;
+    }
+}
+
 static int dtty_spawn_shell(void)
 {
     shell_pid = 0;
@@ -448,7 +461,7 @@ static int dtty_is_standalone_ui(const char *path)
 {
     const char *b = dtty_base_name(path);
     return dtty_same_text(b, "btop.elf") ||
-           dtty_same_text(b, "mc.elf") ||
+           dtty_same_text(b, "meteorit-files.elf") ||
            dtty_same_text(b, "notepad.elf") ||
            dtty_same_text(b, "windows_gl_cube.elf") ||
            dtty_same_text(b, "env-desktop.elf") ||
@@ -984,6 +997,7 @@ static void dtty_gfx_loop(void)
     while (!g_close_requested && !meteorit_tui_close_requested()) {
         int handled = 0;
         int done;
+        dtty_reap_children();
         /* 9.6.4: забираем весь всплеск клавиш за один кадр и не спим
          * 8 мс между нажатиями/опросами — иначе ввод ждёт до 8 мс. */
         while (handled < 256) {
@@ -1052,7 +1066,7 @@ static void dtty_gfx_loop(void)
         } else {
             /* Приглашение: событие ввода/IPC разбудит poll_key, а этот сон
              * лишь ограничивает частоту холостых циклов. */
-            delta_sleep_idle(5u);
+            delta_sleep_idle(20u);
         }
     }
     meteorit_tui_shutdown();
@@ -1224,6 +1238,7 @@ int delta_main(unsigned drive)
         int key;
         int wheel;
         int done;
+        dtty_reap_children();
         if (!shell_busy && g_app_pid <= 0) {
             key = keyboard_poll_key();
             if (key)

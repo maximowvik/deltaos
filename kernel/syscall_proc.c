@@ -147,6 +147,29 @@ int syscall_proc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, ui
         }
         break;
     }
+    case SYS_WAIT_NOHANG: {
+        int pid = proc_current_pid();
+        int target = (int)a1;
+        int status_out = 0;
+        int r;
+        if (a2 && !is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(int))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        r = proc_wait_nohang(pid, target, &status_out);
+        if (r > 0) {
+            if (a2 &&
+                copy_to_user((uintptr_t)a2, &status_out,
+                             sizeof(status_out)) != 0) {
+                ret = (uint32_t)-1;
+                break;
+            }
+            ret = (uint32_t)r;
+        } else {
+            ret = r == 0 ? 0u : (uint32_t)-1;
+        }
+        break;
+    }
     case SYS_DELTA_SPAWN: {
         char path[FS_PATH_CAP];
         if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {

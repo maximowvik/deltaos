@@ -45,6 +45,16 @@ int res_load_image_mem(const unsigned char *data, unsigned size,
                        const char *hint_name, res_image_t *out);
 void res_free_image(res_image_t *img);
 int res_load_cursor(const char *path, res_image_t *out);
+/* Публичные точки входа форматов для модульных ELF-декодеров
+ * подсистемы deltaMediaDecoder (decoders-png/ico/svg/jpg). */
+int res_decode_png_mem(const unsigned char *data, unsigned size,
+                       res_image_t *out);
+int res_decode_jpeg_mem(const unsigned char *data, unsigned size,
+                        res_image_t *out);
+int res_decode_ico_mem(const unsigned char *data, unsigned size,
+                       res_image_t *out, int *hot_x, int *hot_y);
+int res_decode_svg_mem(const unsigned char *data, unsigned size,
+                       res_image_t *out);
 int res_cursor_advance(res_image_t *img, uint32_t now_ms);
 /* TrueType/OpenType font decoder and glyph rasterizer. */
 res_font_t *res_font_load(const char *path);

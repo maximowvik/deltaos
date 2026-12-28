@@ -1,55 +1,147 @@
 /* programs/notepad/main.c — графический Notepad для DeltaOS.
  *
- * Полностью построен на Meteorit GUI/DGL и системных виджетах
- * libmeteorit-gui (mg_*), без TUI/VGA. Классический интерфейс Windows
- * Notepad: меню File/Edit/View/Help, область редактирования, полосы
- * прокрутки, диалоги открытия/сохранения/подтверждения, динамический
- * заголовок с именем файла и признаком несохранённых изменений (*).
+ * Классический Windows Notepad: строка меню File/Edit/Search/Help,
+ * белая область редактирования с полосами прокрутки, диалоги и работа
+ * с файлами. Весь интерфейс построен на системной библиотеке виджетов
+ * meterorit-widgets (MW_MENUBAR, MW_MENU, MW_MULTIEDIT, MW_SCROLLBAR,
+ * MW_WINDOW, MW_EDIT, MW_BUTTON, MW_STATIC, MW_CHECKBOX), без ручной
+ * отрисовки контролов.
  */
 #include "libdelta.h"
 #include "meteorit/meteorit.h"
 #include "GL/dgl.h"
 #include "resources.h"
 #include "meteorit_gui.h"
+#include "meterorit_widgets.h"
 
 #define NP_MAX       262144u
 #define NP_CLIP_MAX  32768u
 #define NP_PATH_MAX  256u
 #define NP_TITLE_MAX 128u
 
-#define MENU_FILE 1
-#define MENU_EDIT 2
-#define MENU_VIEW 3
-#define MENU_HELP 4
+/* Идентификаторы виджетов. */
+#define ID_MENUBAR       10
+#define ID_EDIT          11
+#define ID_VSCROLL       12
+#define ID_HSCROLL       13
+#define ID_MENU_POPUP    20
+#define ID_DLG_WIN       30
+#define ID_DLG_LABEL     31
+#define ID_DLG_EDIT      32
+#define ID_DLG_CHECK     33
+#define ID_DLG_OK        34
+#define ID_DLG_NO        35
+#define ID_DLG_CANCEL    36
 
+/* Действия пунктов меню (хранятся в mw_item_t.level). */
+#define MA_NONE          0
+#define MA_FILE_NEW      1
+#define MA_FILE_OPEN     2
+#define MA_FILE_SAVE     3
+#define MA_FILE_SAVEAS   4
+#define MA_FILE_EXIT     5
+#define MA_EDIT_UNDO     6
+#define MA_EDIT_CUT      7
+#define MA_EDIT_COPY     8
+#define MA_EDIT_PASTE    9
+#define MA_EDIT_DELETE   10
+#define MA_EDIT_SELALL   11
+#define MA_EDIT_TIME     12
+#define MA_SEARCH_FIND   13
+#define MA_SEARCH_NEXT   14
+#define MA_HELP_TOPICS   15
+#define MA_HELP_ABOUT    16
+
+/* Состояния диалогов. */
 #define DLG_NONE    0
 #define DLG_OPEN    1
 #define DLG_SAVEAS  2
-#define DLG_CONFIRM 3
-#define DLG_MESSAGE 4
+#define DLG_FIND    3
+#define DLG_CONFIRM 4
+#define DLG_MESSAGE 5
+#define DLG_ABOUT   6
 
+/* Действия после диалога/подтверждения. */
 #define ACT_NONE 0
 #define ACT_NEW  1
 #define ACT_OPEN 2
 #define ACT_EXIT 3
 
+typedef struct np_menu_def {
+    const char *label;
+    const char *detail;
+    int flags;
+    int action;
+} np_menu_def_t;
+
+static const np_menu_def_t g_file_def[] = {
+    { "New",       "Ctrl+N",      0,                MA_FILE_NEW },
+    { "Open...",   "Ctrl+O",      0,                MA_FILE_OPEN },
+    { "Save",      "Ctrl+S",      0,                MA_FILE_SAVE },
+    { "Save As...", "Ctrl+Shift+S", 0,              MA_FILE_SAVEAS },
+    { "",          "",            MW_ITEM_SEPARATOR, MA_NONE },
+    { "Exit",      "",            0,                MA_FILE_EXIT }
+};
+
+static const np_menu_def_t g_edit_def[] = {
+    { "Undo",      "Ctrl+Z",      0, MA_EDIT_UNDO },
+    { "",          "",            MW_ITEM_SEPARATOR, MA_NONE },
+    { "Cut",       "Ctrl+X",      0, MA_EDIT_CUT },
+    { "Copy",      "Ctrl+C",      0, MA_EDIT_COPY },
+    { "Paste",     "Ctrl+V",      0, MA_EDIT_PASTE },
+    { "Delete",    "Del",         0, MA_EDIT_DELETE },
+    { "",          "",            MW_ITEM_SEPARATOR, MA_NONE },
+    { "Select All", "Ctrl+A",     0, MA_EDIT_SELALL },
+    { "",          "",            MW_ITEM_SEPARATOR, MA_NONE },
+    { "Time/Date", "F5",          0, MA_EDIT_TIME }
+};
+
+static const np_menu_def_t g_search_def[] = {
+    { "Find...",   "Ctrl+F",      0, MA_SEARCH_FIND },
+    { "Find Next", "F3",          0, MA_SEARCH_NEXT }
+};
+
+static const np_menu_def_t g_help_def[] = {
+    { "Help Topics", "F1",        0, MA_HELP_TOPICS },
+    { "",          "",            MW_ITEM_SEPARATOR, MA_NONE },
+    { "About Notepad", "",        0, MA_HELP_ABOUT }
+};
+
+static mw_item_t g_mb_items[4];
+static mw_item_t g_file_items[sizeof(g_file_def) / sizeof(g_file_def[0])];
+static mw_item_t g_edit_items[sizeof(g_edit_def) / sizeof(g_edit_def[0])];
+static mw_item_t g_search_items[sizeof(g_search_def) / sizeof(g_search_def[0])];
+static mw_item_t g_help_items[sizeof(g_help_def) / sizeof(g_help_def[0])];
+
 static char *g_buf;
 static unsigned g_len;
-static unsigned g_cursor;
-static unsigned g_top_line;
-static unsigned g_left_col;
-static int g_dirty;
-static int g_sel_active;
-static unsigned g_sel_anchor;
-static char g_path[NP_PATH_MAX];
-static char g_title[NP_TITLE_MAX];
-
 static char *g_clip;
 static unsigned g_clip_len;
 static char *g_undo;
 static unsigned g_undo_len;
-static unsigned g_undo_cursor;
+static int g_undo_cursor, g_undo_anchor, g_undo_sel;
+static int g_undo_scroll_x, g_undo_scroll_y;
 static int g_undo_valid;
+
+static char g_path[NP_PATH_MAX];
+static char g_title[NP_TITLE_MAX];
+static int g_dirty;
+static char g_find[MW_TEXT_MAX];
+static int g_find_case;
+
+static mw_context_t g_widgets;
+static mw_widget_t *g_mb;
+static mw_widget_t *g_edit;
+static mw_widget_t *g_vsb;
+static mw_widget_t *g_hsb;
+static mw_widget_t *g_popup;
+static mw_widget_t *g_dlg_win;
+static mw_widget_t *g_dlg_label;
+static mw_widget_t *g_dlg_edit;
+static mw_widget_t *g_dlg_check;
+static mw_widget_t *g_dlg_ok;
+static mw_widget_t *g_dlg_no;
+static mw_widget_t *g_dlg_cancel;
 
 static MeteoritWindow *g_win;
 static MeteoritDisplay *g_dpy;
@@ -57,22 +149,18 @@ static DGLContext *g_ctx;
 static DGLFont *g_font;
 static mg_canvas_t g_cv;
 static mg_theme_t g_theme;
-static int g_win_w = 720, g_win_h = 480;
+static int g_win_w = 760, g_win_h = 520;
 static int g_cell_w = 12, g_cell_h = 24;
 static int g_running = 1;
 static unsigned g_frame;
 static int g_redraw = 1;
-
-static int g_menu;
-static int g_menu_sel;
+static int g_menu_open;
 static int g_dialog;
-static char g_prompt[NP_PATH_MAX];
-static unsigned g_prompt_len;
 static int g_after_action;
 static int g_confirm_action;
 static char g_message[NP_PATH_MAX];
 
-/* --- строки и UTF-8 ------------------------------------------------------ */
+/* --- строковые помощники ------------------------------------------------ */
 
 static unsigned np_slen(const char *s)
 {
@@ -96,67 +184,6 @@ static void np_append(char *dst, unsigned cap, unsigned *pos, const char *src)
     dst[*pos] = '\0';
 }
 
-static int np_starts_with(const char *s, const char *pre)
-{
-    if (!s || !pre) return 0;
-    while (*pre) { if (*s != *pre) return 0; s++; pre++; }
-    return 1;
-}
-
-static unsigned np_utf8_size(unsigned char c)
-{
-    if (c < 0x80u) return 1u;
-    if ((c & 0xE0u) == 0xC0u) return 2u;
-    if ((c & 0xF0u) == 0xE0u) return 3u;
-    if ((c & 0xF8u) == 0xF0u) return 4u;
-    return 1u;
-}
-
-static unsigned np_utf8_encode(int cp, char *out)
-{
-    unsigned n = 0u;
-    if (cp < 0) cp = '?';
-    if (cp < 0x80) out[n++] = (char)cp;
-    else if (cp < 0x800) {
-        out[n++] = (char)(0xC0 | (cp >> 6));
-        out[n++] = (char)(0x80 | (cp & 0x3F));
-    } else if (cp < 0x10000) {
-        out[n++] = (char)(0xE0 | (cp >> 12));
-        out[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
-        out[n++] = (char)(0x80 | (cp & 0x3F));
-    } else {
-        out[n++] = (char)(0xF0 | (cp >> 18));
-        out[n++] = (char)(0x80 | ((cp >> 12) & 0x3F));
-        out[n++] = (char)(0x80 | ((cp >> 6) & 0x3F));
-        out[n++] = (char)(0x80 | (cp & 0x3F));
-    }
-    return n;
-}
-
-static uint32_t np_utf8_decode(const char *s, unsigned len, unsigned *used)
-{
-    const unsigned char *p = (const unsigned char *)s;
-    unsigned n = 1u;
-    uint32_t cp;
-    if (!len) { if (used) *used = 0u; return 0u; }
-    if (p[0] < 0x80u) cp = p[0];
-    else if ((p[0] & 0xE0u) == 0xC0u && len >= 2u && (p[1] & 0xC0u) == 0x80u) {
-        cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu); n = 2u;
-    } else if ((p[0] & 0xF0u) == 0xE0u && len >= 3u && (p[1] & 0xC0u) == 0x80u &&
-               (p[2] & 0xC0u) == 0x80u) {
-        cp = ((uint32_t)(p[0] & 0x0Fu) << 12) |
-             ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu); n = 3u;
-    } else if ((p[0] & 0xF8u) == 0xF0u && len >= 4u && (p[1] & 0xC0u) == 0x80u &&
-               (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) {
-        cp = ((uint32_t)(p[0] & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) |
-             ((uint32_t)(p[2] & 0x3Fu) << 6) | (uint32_t)(p[3] & 0x3Fu); n = 4u;
-    } else { cp = '?'; }
-    if (used) *used = n;
-    return cp;
-}
-
-/* --- заголовок и файл ---------------------------------------------------- */
-
 static const char *np_basename(const char *path)
 {
     const char *base = path ? path : "";
@@ -166,60 +193,44 @@ static const char *np_basename(const char *path)
     return base;
 }
 
+static unsigned np_current_len(void)
+{
+    int n;
+    if (!g_edit) return g_len;
+    n = g_edit->text_len;
+    if (n < 0) n = 0;
+    if (n > (int)NP_MAX) n = (int)NP_MAX;
+    return (unsigned)n;
+}
+
+/* --- заголовок и файл ---------------------------------------------------- */
+
 static void np_update_title(void)
 {
     const char *base = np_basename(g_path);
     char full[NP_TITLE_MAX];
     unsigned pos = 0u;
-    if (!base || !base[0]) base = "Untitled.txt";
+    if (!base || !base[0]) base = "Untitled";
     full[0] = '\0';
     np_append(full, sizeof(full), &pos, base);
-    if (g_dirty) np_append(full, sizeof(full), &pos, "*");
     np_append(full, sizeof(full), &pos, " - Notepad");
     np_copy(g_title, sizeof(g_title), full);
-    if (g_win) {
-        char t[32];
-        np_copy(t, sizeof(t), g_title);
-        (void)meteorit_window_set_title(g_win, t);
-    }
+    if (g_win)
+        (void)meteorit_window_set_title(g_win, g_title);
     (void)delta_set_process_name(g_title);
-}
-
-static void np_mark_dirty(void)
-{
-    if (!g_dirty) { g_dirty = 1; np_update_title(); }
-}
-
-static void np_capture_undo(void)
-{
-    unsigned i;
-    if (!g_undo) return;
-    for (i = 0u; i < g_len; i++) g_undo[i] = g_buf[i];
-    g_undo_len = g_len;
-    g_undo_cursor = g_cursor;
-    g_undo_valid = 1;
-}
-
-static void np_restore_undo(void)
-{
-    unsigned i;
-    if (!g_undo_valid || !g_undo) return;
-    for (i = 0u; i < g_undo_len; i++) g_buf[i] = g_undo[i];
-    g_len = g_undo_len;
-    g_cursor = g_undo_cursor;
-    g_dirty = 1;
-    g_sel_active = 0;
-    g_undo_valid = 0;
-    np_update_title();
-    g_redraw = 1;
 }
 
 static void np_reset_view(void)
 {
-    g_cursor = 0u;
-    g_top_line = 0u;
-    g_left_col = 0u;
-    g_sel_active = 0;
+    if (g_edit) {
+        g_edit->cursor = 0;
+        g_edit->sel_anchor = 0;
+        g_edit->sel_active = 0;
+        g_edit->scroll_x = 0;
+        g_edit->scroll_y = 0;
+        g_edit->goal_col = -1;
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
+    }
     g_undo_valid = 0;
 }
 
@@ -228,12 +239,17 @@ static void np_replace_buffer(const char *data, unsigned len, int dirty,
 {
     unsigned i;
     if (len > NP_MAX) len = NP_MAX;
-    for (i = 0u; i < len; i++) g_buf[i] = data[i];
+    for (i = 0u; i < len; i++) g_buf[i] = data ? data[i] : '\0';
+    if (len < NP_MAX) g_buf[len] = '\0';
     g_len = len;
-    np_reset_view();
+    if (g_edit) {
+        mw_multiedit_bind(g_edit, g_buf, (int)NP_MAX, (int)len);
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
+    }
     g_dirty = dirty ? 1 : 0;
     if (path) np_copy(g_path, sizeof(g_path), path);
     else g_path[0] = '\0';
+    g_undo_valid = 0;
     np_update_title();
     g_redraw = 1;
 }
@@ -245,6 +261,11 @@ static int np_load_path(const char *path)
     if (!fs_file_read(path, g_buf, NP_MAX, &len)) return 0;
     if (len > NP_MAX) len = NP_MAX;
     g_len = len;
+    if (g_buf && len < NP_MAX) g_buf[len] = '\0';
+    if (g_edit) {
+        mw_multiedit_bind(g_edit, g_buf, (int)NP_MAX, (int)len);
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
+    }
     np_reset_view();
     g_dirty = 0;
     np_copy(g_path, sizeof(g_path), path);
@@ -255,12 +276,21 @@ static int np_load_path(const char *path)
 
 static int np_save_path(const char *path)
 {
+    unsigned len = np_current_len();
     if (!path || !path[0]) return 0;
-    if (!fs_file_write(path, g_buf, g_len)) return 0;
+    if (!fs_file_write(path, g_buf, len)) return 0;
+    g_len = len;
     np_copy(g_path, sizeof(g_path), path);
     g_dirty = 0;
     np_update_title();
     g_redraw = 1;
+    return 1;
+}
+
+static int np_starts_with(const char *s, const char *pre)
+{
+    if (!s || !pre) return 0;
+    while (*pre) { if (*s != *pre) return 0; s++; pre++; }
     return 1;
 }
 
@@ -287,647 +317,658 @@ static void np_parse_args(void)
         g_path[i] = '\0';
     }
     if (g_path[0] && !np_load_path(g_path)) {
-        /* Новый файл с именем united.txt: до сохранения он считается
-         * изменённым и в заголовке стоит звёздочка. */
         np_replace_buffer("", 0u, 1, g_path);
     }
 }
 
-/* --- редактирование буфера ----------------------------------------------- */
+/* --- буфер/выделение/undo ------------------------------------------------ */
 
-static unsigned np_prev_pos(unsigned pos)
+static void np_capture_undo(void)
 {
-    if (pos == 0u) return 0u;
-    pos--;
-    while (pos > 0u && ((unsigned char)g_buf[pos] & 0xC0u) == 0x80u) pos--;
-    return pos;
+    unsigned len = np_current_len(), i;
+    if (!g_undo) return;
+    if (len > NP_MAX) len = NP_MAX;
+    for (i = 0u; i < len; i++) g_undo[i] = g_buf[i];
+    g_undo_len = len;
+    g_undo_cursor = g_edit ? g_edit->cursor : 0;
+    g_undo_anchor = g_edit ? g_edit->sel_anchor : 0;
+    g_undo_sel = g_edit ? g_edit->sel_active : 0;
+    g_undo_scroll_x = g_edit ? g_edit->scroll_x : 0;
+    g_undo_scroll_y = g_edit ? g_edit->scroll_y : 0;
+    g_undo_valid = 1;
 }
 
-static unsigned np_next_pos(unsigned pos)
-{
-    if (pos >= g_len) return g_len;
-    pos += np_utf8_size((unsigned char)g_buf[pos]);
-    if (pos > g_len) pos = g_len;
-    return pos;
-}
-
-static void np_sel_bounds(unsigned *lo, unsigned *hi)
-{
-    if (!g_sel_active) { *lo = *hi = g_cursor; return; }
-    if (g_sel_anchor < g_cursor) { *lo = g_sel_anchor; *hi = g_cursor; }
-    else { *lo = g_cursor; *hi = g_sel_anchor; }
-}
-
-static void np_delete_range(unsigned lo, unsigned hi)
+static void np_restore_undo(void)
 {
     unsigned i;
-    if (lo >= hi || hi > g_len) return;
+    if (!g_undo_valid || !g_undo || !g_edit) return;
+    for (i = 0u; i < g_undo_len; i++) g_buf[i] = g_undo[i];
+    if (g_undo_len < NP_MAX) g_buf[g_undo_len] = '\0';
+    g_len = g_undo_len;
+    g_edit->text_len = (int)g_undo_len;
+    g_edit->cursor = g_undo_cursor;
+    g_edit->sel_anchor = g_undo_anchor;
+    g_edit->sel_active = g_undo_sel;
+    g_edit->scroll_x = g_undo_scroll_x;
+    g_edit->scroll_y = g_undo_scroll_y;
+    g_edit->goal_col = -1;
+    g_undo_valid = 0;
+    g_dirty = 1;
+    mw_multiedit_ensure_visible(&g_widgets, g_edit);
+    mw_multiedit_sync_scroll(&g_widgets, g_edit);
+    g_redraw = 1;
+}
+
+static void np_edit_copy(void)
+{
+    int n;
+    if (!g_edit) return;
+    n = mw_multiedit_copy(g_edit, g_clip, (int)NP_CLIP_MAX);
+    if (n > 0) g_clip_len = (unsigned)n;
+}
+
+static void np_edit_cut(void)
+{
+    int lo, hi;
+    if (!g_edit) return;
+    if (!mw_multiedit_selection(g_edit, &lo, &hi)) return;
     np_capture_undo();
-    for (i = hi; i < g_len; i++) g_buf[lo + (i - hi)] = g_buf[i];
-    g_len -= hi - lo;
-    if (g_cursor >= hi) g_cursor -= hi - lo;
-    else if (g_cursor > lo) g_cursor = lo;
-    g_sel_active = 0;
-    np_mark_dirty();
-    g_redraw = 1;
+    np_edit_copy();
+    if (mw_multiedit_delete_selection(g_edit)) {
+        g_dirty = 1;
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
+        g_redraw = 1;
+    }
 }
 
-static void np_insert_bytes(unsigned pos, const char *s, unsigned n)
+static void np_edit_paste(void)
 {
-    unsigned i;
-    if (!s || !n || pos > g_len) return;
-    if (g_len + n > NP_MAX) return;
+    if (!g_edit || g_clip_len == 0u) return;
     np_capture_undo();
-    for (i = g_len; i > pos; i--) g_buf[i + n - 1u] = g_buf[i - 1u];
-    for (i = 0u; i < n; i++) g_buf[pos + i] = s[i];
-    g_len += n;
-    if (g_cursor >= pos) g_cursor += n;
-    np_mark_dirty();
+    if (mw_multiedit_insert(g_edit, g_clip, (int)g_clip_len)) {
+        g_dirty = 1;
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
+        g_redraw = 1;
+    }
+}
+
+static void np_edit_delete(void)
+{
+    int lo, hi;
+    if (!g_edit) return;
+    if (!mw_multiedit_selection(g_edit, &lo, &hi)) return;
+    np_capture_undo();
+    if (mw_multiedit_delete_selection(g_edit)) {
+        g_dirty = 1;
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
+        g_redraw = 1;
+    }
+}
+
+static void np_edit_select_all(void)
+{
+    if (!g_edit) return;
+    mw_multiedit_select_all(g_edit);
     g_redraw = 1;
 }
 
-static void np_delete_selection_or(void)
+static void np_edit_time_date(void)
 {
-    unsigned lo, hi;
-    np_sel_bounds(&lo, &hi);
-    if (g_sel_active && lo < hi) np_delete_range(lo, hi);
-}
-
-static void np_insert_codepoint(int cp)
-{
-    char tmp[4];
-    unsigned n;
-    np_delete_selection_or();
-    n = np_utf8_encode(cp, tmp);
-    np_insert_bytes(g_cursor, tmp, n);
-}
-
-static void np_backspace(void)
-{
-    unsigned lo, hi;
-    if (g_sel_active) {
-        np_sel_bounds(&lo, &hi);
-        if (lo < hi) np_delete_range(lo, hi);
-        return;
-    }
-    if (g_cursor == 0u) return;
-    lo = np_prev_pos(g_cursor);
-    np_delete_range(lo, g_cursor);
-}
-
-static void np_delete_key(void)
-{
-    unsigned lo, hi;
-    if (g_sel_active) {
-        np_sel_bounds(&lo, &hi);
-        if (lo < hi) np_delete_range(lo, hi);
-        return;
-    }
-    if (g_cursor >= g_len) return;
-    hi = np_next_pos(g_cursor);
-    np_delete_range(g_cursor, hi);
-}
-
-static void np_copy_selection(void)
-{
-    unsigned lo, hi, n, i;
-    if (!g_sel_active) return;
-    np_sel_bounds(&lo, &hi);
-    n = hi - lo;
-    if (n > NP_CLIP_MAX) n = NP_CLIP_MAX;
-    for (i = 0u; i < n; i++) g_clip[i] = g_buf[lo + i];
-    g_clip_len = n;
-}
-
-static void np_cut_selection(void)
-{
-    unsigned lo, hi;
-    if (!g_sel_active) return;
-    np_sel_bounds(&lo, &hi);
-    if (lo >= hi) return;
-    np_copy_selection();
-    np_delete_range(lo, hi);
-}
-
-static void np_paste_clipboard(void)
-{
-    if (!g_clip_len) return;
-    np_delete_selection_or();
-    np_insert_bytes(g_cursor, g_clip, g_clip_len);
-}
-
-static void np_select_all(void)
-{
-    g_sel_anchor = 0u;
-    g_cursor = g_len;
-    g_sel_active = (g_len > 0u);
-    g_redraw = 1;
-}
-
-/* --- строки и курсор ----------------------------------------------------- */
-
-static unsigned np_line_start(unsigned pos)
-{
-    unsigned s = pos;
-    if (s > g_len) s = g_len;
-    while (s > 0u && g_buf[s - 1u] != '\n') s--;
-    return s;
-}
-
-static unsigned np_line_end(unsigned pos)
-{
-    unsigned e = pos;
-    if (e > g_len) e = g_len;
-    while (e < g_len && g_buf[e] != '\n') e++;
-    return e;
-}
-
-static unsigned np_line_index(unsigned pos)
-{
-    unsigned i, line = 0u;
-    if (pos > g_len) pos = g_len;
-    for (i = 0u; i < pos; i++) if (g_buf[i] == '\n') line++;
-    return line;
-}
-
-static unsigned np_col_index(unsigned pos)
-{
-    unsigned i = np_line_start(pos);
-    unsigned col = 0u;
-    while (i < pos && i < g_len) { i = np_next_pos(i); col++; }
-    return col;
-}
-
-static void np_find_line(unsigned target, unsigned *start, unsigned *end)
-{
-    unsigned pos = 0u, line = 0u;
-    while (pos <= g_len) {
-        unsigned s = pos;
-        if (line == target) {
-            while (pos < g_len && g_buf[pos] != '\n') pos++;
-            *start = s; *end = pos; return;
-        }
-        while (pos < g_len && g_buf[pos] != '\n') pos++;
-        if (pos >= g_len) break;
-        pos++; line++;
-    }
-    *start = g_len; *end = g_len;
-}
-
-static unsigned np_pos_at_line_col(unsigned line, unsigned col)
-{
-    unsigned s, e, pos, c = 0u;
-    np_find_line(line, &s, &e);
-    pos = s;
-    while (pos < e && c < col) { pos = np_next_pos(pos); c++; }
-    return pos;
-}
-
-static unsigned np_line_count(void)
-{
-    return np_line_index(g_len) + 1u;
-}
-
-static int np_text_cols(void)
-{
-    int w = g_win_w - 4 - 18;
-    int c = w / (g_cell_w > 0 ? g_cell_w : 12);
-    if (c < 1) c = 1;
-    return c;
-}
-
-static int np_text_rows(void)
-{
-    int h = g_win_h - g_cell_h - 20 - 4;
-    int r = h / (g_cell_h > 0 ? g_cell_h : 24);
-    if (r < 1) r = 1;
-    return r;
-}
-
-static void np_ensure_visible(void)
-{
-    unsigned line = np_line_index(g_cursor);
-    unsigned col = np_col_index(g_cursor);
-    unsigned rows = (unsigned)np_text_rows();
-    unsigned cols = (unsigned)np_text_cols();
-    if (line < g_top_line) g_top_line = line;
-    if (line >= g_top_line + rows) g_top_line = line - rows + 1u;
-    if (col < g_left_col) g_left_col = col;
-    if (col >= g_left_col + cols) g_left_col = col - cols + 1u;
-    if (g_top_line > 0u && g_top_line + rows > np_line_count())
-        g_top_line = np_line_count() > rows ? np_line_count() - rows : 0u;
-}
-
-static void np_move_home(int ctrl)
-{
-    g_cursor = ctrl ? 0u : np_line_start(g_cursor);
-    g_sel_active = 0;
-    np_ensure_visible();
-    g_redraw = 1;
-}
-
-static void np_move_end(int ctrl)
-{
-    g_cursor = ctrl ? g_len : np_line_end(g_cursor);
-    g_sel_active = 0;
-    np_ensure_visible();
-    g_redraw = 1;
-}
-
-static void np_move_vertical(int delta)
-{
-    unsigned line = np_line_index(g_cursor);
-    unsigned col = np_col_index(g_cursor);
-    long target = (long)line + delta;
-    unsigned total = np_line_count();
-    if (target < 0) target = 0;
-    if ((unsigned)target >= total) target = (long)(total - 1u);
-    g_cursor = np_pos_at_line_col((unsigned)target, col);
-    g_sel_active = 0;
-    np_ensure_visible();
-    g_redraw = 1;
-}
-
-/* --- рисование через системные виджеты mg_* ------------------------------ */
-
-static void np_draw_text(int x, int y, const char *s, uint32_t fg, uint32_t bg,
-                         int max_cells)
-{
-    if (!s || max_cells <= 0) return;
-    (void)mg_draw_text(&g_cv, x, y, s, fg, bg, max_cells);
-}
-
-static int np_menu_count(int menu)
-{
-    switch (menu) {
-    case MENU_FILE: return 5;
-    case MENU_EDIT: return 5;
-    case MENU_VIEW: return 1;
-    case MENU_HELP: return 1;
-    default: return 0;
-    }
-}
-
-static const char *const *np_menu_items(int menu)
-{
-    static const char *const fi[] = { "New", "Open...", "Save", "Save As...", "Exit" };
-    static const char *const ei[] = { "Undo", "Cut", "Copy", "Paste", "Select All" };
-    static const char *const vi[] = { "Refresh" };
-    static const char *const hi[] = { "About Notepad" };
-    switch (menu) {
-    case MENU_FILE: return fi;
-    case MENU_EDIT: return ei;
-    case MENU_VIEW: return vi;
-    case MENU_HELP: return hi;
-    default: return 0;
-    }
-}
-
-static int np_menu_bar_h(void) { return g_cell_h + 4; }
-static int np_menu_title_x(int i)
-{
-    static const int off[4] = { 6, 70, 134, 206 };
-    return off[i];
-}
-
-static void np_menu_popup_rect(int *x, int *y, int *w, int *h)
-{
-    int menu = g_menu;
-    int count = np_menu_count(menu);
-    const char *const *items = np_menu_items(menu);
-    int mw = 8, i;
-    for (i = 0; i < count; i++) {
-        int len = (int)np_slen(items[i]) * g_cell_w + 28;
-        if (len > mw) mw = len;
-    }
-    if (mw > g_win_w - 3) mw = g_win_w - 3;
-    *x = np_menu_title_x(menu - 1);
-    if (*x + mw > g_win_w - 2) *x = g_win_w - mw - 2;
-    if (*x < 0) *x = 0;
-    *y = np_menu_bar_h();
-    *w = mw;
-    *h = count * (g_cell_h + 2) + 4;
-}
-
-static void np_draw_text_area(void)
-{
-    int menu_h = np_menu_bar_h();
-    int sb_w = 16, sb_h = 16;
-    int tx = 2, ty = menu_h + 1;
-    int tw = g_win_w - tx - sb_w - 2;
-    int th = g_win_h - ty - sb_h - 2;
-    int cols = np_text_cols(), rows = np_text_rows();
-    unsigned line, lo = 0u, hi = 0u;
-    mg_rect_t r;
-    if (g_sel_active) np_sel_bounds(&lo, &hi);
-    r.x = tx - 1; r.y = ty - 1; r.w = tw + 2; r.h = th + 2;
-    mg_draw_panel(&g_cv, &g_theme, &r, 1);
-    (void)mg_fill_rect(&g_cv, tx, ty, tw, th, 0xFFFFFFFFu);
-    for (line = g_top_line; line < g_top_line + (unsigned)rows && line < np_line_count(); line++) {
-        unsigned s, e, pos;
-        unsigned col = 0u;
-        dgl_cell_t cells[96];
-        int n = 0;
-        int y = ty + (int)(line - g_top_line) * g_cell_h;
-        np_find_line(line, &s, &e);
-        pos = s;
-        while (pos < e) {
-            unsigned used = 0u;
-            uint32_t cp = np_utf8_decode(g_buf + pos, e - pos, &used);
-            int selected = (g_sel_active && pos >= lo && pos < hi);
-            if (col >= g_left_col && col < g_left_col + (unsigned)cols) {
-                if (n < 96) {
-                    cells[n].ch = cp;
-                    cells[n].fg = selected ? 0xFFFFFFFFu : 0xFF000000u;
-                    cells[n].bg = selected ? 0xFF000080u : 0xFFFFFFFFu;
-                    cells[n].fg_idx = 0u;
-                    cells[n].bg_idx = 0u;
-                    n++;
-                }
-            }
-            if (!used) used = 1u;
-            pos += used;
-            col++;
-        }
-        if (n > 0)
-            mg_draw_cells(&g_cv, tx + (int)(g_left_col > 0u ? 0u : 0u), y, n, 1, cells);
-        (void)cols;
-    }
-    /* Курсор: вертикальная чёрная полоска в позиции ввода. */
-    if (!g_dialog) {
-        unsigned cl = np_line_index(g_cursor);
-        unsigned cc = np_col_index(g_cursor);
-        if (cl >= g_top_line && cl < g_top_line + (unsigned)rows &&
-            cc >= g_left_col && cc < g_left_col + (unsigned)cols) {
-            int cx = tx + (int)(cc - g_left_col) * g_cell_w;
-            int cy = ty + (int)(cl - g_top_line) * g_cell_h;
-            mg_fill_rect(&g_cv, cx, cy + 2, 2, g_cell_h - 4, 0xFF000000u);
-        }
-    }
-    /* Полосы прокрутки (системные bevel-панели + бегунки). */
+    struct sys_datetime dt;
+    char out[48];
+    unsigned pos = 0u;
+    if (!g_edit) return;
+    if (!delta_datetime(&dt)) return;
+    np_capture_undo();
     {
-        mg_rect_t vs = { g_win_w - sb_w - 1, ty, sb_w, g_win_h - ty - sb_h - 2 };
-        mg_rect_t hs = { tx, g_win_h - sb_h - 1, tw, sb_h };
-        mg_rect_t vthumb, hthumb;
-        int total = (int)np_line_count(), vis = rows;
-        int track = vs.h - 4;
-        int th2 = total > 0 ? track * vis / total : track;
-        if (th2 < 14) th2 = 14;
-        if (th2 > track) th2 = track;
-        int vpos = total > vis ? (int)(g_top_line * (unsigned)(track - th2)) / (total - vis) : 0;
-        mg_draw_panel(&g_cv, &g_theme, &vs, 1);
-        vthumb.x = vs.x + 2; vthumb.y = vs.y + 2 + vpos; vthumb.w = vs.w - 4; vthumb.h = th2;
-        mg_fill_rect(&g_cv, vthumb.x, vthumb.y, vthumb.w, vthumb.h, 0xFFC0C0C0u);
-        mg_draw_bevel(&g_cv, vthumb.x, vthumb.y, vthumb.w, vthumb.h, 0xFFC0C0C0u, 0);
-        mg_draw_panel(&g_cv, &g_theme, &hs, 1);
-        hthumb.x = hs.x + 2; hthumb.y = hs.y + 2; hthumb.h = hs.h - 4;
-        hthumb.w = (int)np_text_cols() > 0 ? (cols * hs.w) / (cols + 20) : 20;
-        if (hthumb.w < 14) hthumb.w = 14;
-        if (hthumb.w > hs.w - 4) hthumb.w = hs.w - 4;
-        mg_draw_bevel(&g_cv, hthumb.x, hthumb.y, hthumb.w, hthumb.h, 0xFFC0C0C0u, 0);
+        char hh[3], mm[3], dd[3], mo[3], yy[5];
+        hh[0] = (char)('0' + (dt.hour / 10) % 10);
+        hh[1] = (char)('0' + dt.hour % 10);
+        hh[2] = '\0';
+        mm[0] = (char)('0' + (dt.minute / 10) % 10);
+        mm[1] = (char)('0' + dt.minute % 10);
+        mm[2] = '\0';
+        dd[0] = (char)('0' + (dt.day / 10) % 10);
+        dd[1] = (char)('0' + dt.day % 10);
+        dd[2] = '\0';
+        mo[0] = (char)('0' + (dt.month / 10) % 10);
+        mo[1] = (char)('0' + dt.month % 10);
+        mo[2] = '\0';
+        yy[0] = (char)('0' + (dt.year / 1000) % 10);
+        yy[1] = (char)('0' + (dt.year / 100) % 10);
+        yy[2] = (char)('0' + (dt.year / 10) % 10);
+        yy[3] = (char)('0' + dt.year % 10);
+        yy[4] = '\0';
+        np_append(out, sizeof(out), &pos, hh);
+        np_append(out, sizeof(out), &pos, ":");
+        np_append(out, sizeof(out), &pos, mm);
+        np_append(out, sizeof(out), &pos, " ");
+        np_append(out, sizeof(out), &pos, dd);
+        np_append(out, sizeof(out), &pos, ".");
+        np_append(out, sizeof(out), &pos, mo);
+        np_append(out, sizeof(out), &pos, ".");
+        np_append(out, sizeof(out), &pos, yy);
+    }
+    if (mw_multiedit_insert(g_edit, out, (int)np_slen(out))) {
+        g_dirty = 1;
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
+        g_redraw = 1;
     }
 }
 
-static void np_draw_menu_bar(void)
+/* --- поиск --------------------------------------------------------------- */
+
+static int np_char_eq(unsigned char a, unsigned char b, int cs)
 {
-    static const char *titles[4] = { "File", "Edit", "View", "Help" };
-    int h = np_menu_bar_h();
+    if (cs) return a == b;
+    if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+    return a == b;
+}
+
+static int np_match_at(const char *buf, unsigned pos, const char *needle,
+                       unsigned nlen)
+{
+    unsigned i;
+    for (i = 0u; i < nlen; i++)
+        if (!np_char_eq((unsigned char)buf[pos + i],
+                        (unsigned char)needle[i], g_find_case))
+            return 0;
+    return 1;
+}
+
+static int np_find_next(int show_message)
+{
+    unsigned len = np_current_len();
+    unsigned nlen = np_slen(g_find);
+    unsigned start = 0u;
+    int lo = 0, hi = 0;
+
+    if (!nlen) {
+        np_copy(g_message, sizeof(g_message), "Cannot find text");
+        return 0;
+    }
+    if (g_edit) {
+        if (mw_multiedit_selection(g_edit, &lo, &hi))
+            start = (unsigned)hi;
+        else
+            start = (unsigned)(g_edit->cursor > 0 ? g_edit->cursor : 0);
+    }
+    if (start > len) start = 0u;
+    {
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            unsigned s = pass == 0 ? start : 0u;
+            unsigned e = pass == 0 ? len : start;
+            unsigned p;
+            if (e < nlen) continue;
+            for (p = s; p + nlen <= e; p++) {
+                if (!np_match_at(g_buf, p, g_find, nlen)) continue;
+                if (g_edit) {
+                    g_edit->sel_anchor = (int)p;
+                    g_edit->cursor = (int)(p + nlen);
+                    g_edit->sel_active = 1;
+                    g_edit->goal_col = -1;
+                    mw_multiedit_ensure_visible(&g_widgets, g_edit);
+                    mw_multiedit_sync_scroll(&g_widgets, g_edit);
+                }
+                g_redraw = 1;
+                return 1;
+            }
+            if (start == 0u) break;
+        }
+    }
+    (void)show_message;
+    return 0;
+}
+
+/* --- меню ---------------------------------------------------------------- */
+
+static void np_init_items(mw_item_t *dst, const np_menu_def_t *def, int n)
+{
     int i;
-    mg_fill_rect(&g_cv, 0, 0, g_win_w, h, 0xFFC0C0C0u);
-    mg_fill_rect(&g_cv, 0, h - 2, g_win_w, 2, 0xFF808080u);
-    for (i = 0; i < 4; i++) {
-        int x = np_menu_title_x(i);
-        int w = (int)np_slen(titles[i]) * g_cell_w + 12;
-        if (g_menu == i + 1) {
-            mg_fill_rect(&g_cv, x, 1, w, h - 3, 0xFF000080u);
-            np_draw_text(x + 6, 2, titles[i], 0xFFFFFFFFu, 0xFF000080u, 16);
-        } else {
-            np_draw_text(x + 6, 2, titles[i], 0xFF000000u, 0xFFC0C0C0u, 16);
-        }
+    for (i = 0; i < n; i++) {
+        mw_item_init(&dst[i], def[i].label, def[i].detail, def[i].action);
+        dst[i].flags = def[i].flags;
     }
 }
 
-static void np_draw_popup(void)
+static void np_init_menus(void)
 {
-    int px, py, pw, ph, i, count;
-    const char *const *items;
-    if (!g_menu) return;
-    items = np_menu_items(g_menu);
-    count = np_menu_count(g_menu);
-    np_menu_popup_rect(&px, &py, &pw, &ph);
-    mg_draw_bevel(&g_cv, px, py, pw, ph, 0xFFC0C0C0u, 0);
-    for (i = 0; i < count; i++) {
-        int row_h = g_cell_h + 2;
-        int ry = py + 2 + i * row_h;
-        uint32_t fg = 0xFF000000u, bg = 0xFFC0C0C0u;
-        if (i == g_menu_sel) { fg = 0xFFFFFFFFu; bg = 0xFF000080u; mg_fill_rect(&g_cv, px + 2, ry, pw - 4, row_h, bg); }
-        np_draw_text(px + 8, ry + 1, items[i], fg, bg, 40);
-    }
+    static const char *titles[4] = { "File", "Edit", "Search", "Help" };
+    int i;
+    for (i = 0; i < 4; i++)
+        mw_item_init(&g_mb_items[i], titles[i], "", 0);
+    np_init_items(g_file_items, g_file_def,
+                  (int)(sizeof(g_file_def) / sizeof(g_file_def[0])));
+    np_init_items(g_edit_items, g_edit_def,
+                  (int)(sizeof(g_edit_def) / sizeof(g_edit_def[0])));
+    np_init_items(g_search_items, g_search_def,
+                  (int)(sizeof(g_search_def) / sizeof(g_search_def[0])));
+    np_init_items(g_help_items, g_help_def,
+                  (int)(sizeof(g_help_def) / sizeof(g_help_def[0])));
 }
 
-static void np_draw_dialog(void)
+static void np_menu_get(int which, mw_item_t **items, int *count)
 {
-    int w = 470, h = 170;
-    int x = (g_win_w - w) / 2, y = (g_win_h - h) / 2;
-    int bw = 82, bh = 28, by;
-    mg_rect_t br;
-    if (!g_dialog) return;
-    if (g_dialog == DLG_CONFIRM || g_dialog == DLG_MESSAGE) h = 160;
-    y = (g_win_h - h) / 2;
-    mg_fill_rect(&g_cv, 0, 0, g_win_w, g_win_h, 0xFF808080u);
-    mg_draw_bevel(&g_cv, x, y, w, h, 0xFFC0C0C0u, 0);
-    mg_fill_rect(&g_cv, x + 3, y + 3, w - 6, 26, 0xFF000080u);
-    np_draw_text(x + 10, y + 5, g_dialog == DLG_OPEN ? "Open" :
-                 g_dialog == DLG_SAVEAS ? "Save As" :
-                 g_dialog == DLG_CONFIRM ? "Notepad" : "About Notepad",
-                 0xFFFFFFFFu, 0xFF000080u, 30);
-    if (g_dialog == DLG_OPEN || g_dialog == DLG_SAVEAS) {
-        np_draw_text(x + 12, y + 46,
-                     g_dialog == DLG_OPEN ? "File name:" : "File name:",
-                     0xFF000000u, 0xFFC0C0C0u, 30);
-        {
-            mg_rect_t er = { x + 12, y + 74, w - 24, 28 };
-            mg_draw_panel(&g_cv, &g_theme, &er, 1);
-            mg_fill_rect(&g_cv, er.x + 1, er.y + 1, er.w - 2, er.h - 2, 0xFFFFFFFFu);
-            np_draw_text(er.x + 4, er.y + 2, g_prompt, 0xFF000000u, 0xFFFFFFFFu, 48);
-            mg_fill_rect(&g_cv, er.x + 4 + (int)g_prompt_len * g_cell_w,
-                         er.y + 4, 2, g_cell_h - 4, 0xFF000000u);
-        }
-        by = y + h - 42;
-        br.x = x + w - bw * 2 - 24; br.y = by; br.w = bw; br.h = bh;
-        mg_draw_button_ex(&g_cv, &g_theme, &br, "OK", 0, 8);
-        br.x = x + w - bw - 12;
-        mg_draw_button_ex(&g_cv, &g_theme, &br, "Cancel", 0, 10);
-    } else if (g_dialog == DLG_CONFIRM) {
-        np_draw_text(x + 18, y + 52, g_message, 0xFF000000u, 0xFFC0C0C0u, 48);
-        np_draw_text(x + 18, y + 82, "Save changes before closing?", 0xFF000000u, 0xFFC0C0C0u, 48);
-        by = y + h - 42;
-        br.x = x + 18; br.y = by; br.w = bw; br.h = bh;
-        mg_draw_button_ex(&g_cv, &g_theme, &br, "Yes", 0, 8);
-        br.x = x + 18 + bw + 10;
-        mg_draw_button_ex(&g_cv, &g_theme, &br, "No", 0, 8);
-        br.x = x + 18 + (bw + 10) * 2;
-        mg_draw_button_ex(&g_cv, &g_theme, &br, "Cancel", 0, 10);
+    if (which == 1) {
+        *items = g_file_items;
+        *count = (int)(sizeof(g_file_def) / sizeof(g_file_def[0]));
+    } else if (which == 2) {
+        *items = g_edit_items;
+        *count = (int)(sizeof(g_edit_def) / sizeof(g_edit_def[0]));
+    } else if (which == 3) {
+        *items = g_search_items;
+        *count = (int)(sizeof(g_search_def) / sizeof(g_search_def[0]));
     } else {
-        np_draw_text(x + 18, y + 52, g_message, 0xFF000000u, 0xFFC0C0C0u, 48);
-        np_draw_text(x + 18, y + 80, "DeltaOS Notepad — Meteorit GUI", 0xFF000000u, 0xFFC0C0C0u, 48);
-        by = y + h - 42;
-        br.x = x + (w - bw) / 2; br.y = by; br.w = bw; br.h = bh;
-        mg_draw_button_ex(&g_cv, &g_theme, &br, "OK", 0, 8);
+        *items = g_help_items;
+        *count = (int)(sizeof(g_help_def) / sizeof(g_help_def[0]));
     }
 }
 
-static void np_draw_status(void)
+static void np_layout_main(void)
 {
-    /* Небольшая строка состояния под меню не нужна: поле редактирования
-     * занимает всё окно, как в классическом Notepad. */
+    int menu_h = g_cell_h + 4;
+    int sb = 16;
+    int edit_x = 2, edit_y = menu_h + 2;
+    int edit_w = g_win_w - 4 - sb;
+    int edit_h = g_win_h - edit_y - 2 - sb;
+    if (edit_w < 20) edit_w = 20;
+    if (edit_h < 20) edit_h = 20;
+    if (g_mb) {
+        g_mb->rect.x = 0; g_mb->rect.y = 0;
+        g_mb->rect.w = g_win_w; g_mb->rect.h = menu_h;
+    }
+    if (g_edit) {
+        g_edit->rect.x = edit_x;
+        g_edit->rect.y = edit_y;
+        g_edit->rect.w = edit_w;
+        g_edit->rect.h = edit_h;
+    }
+    if (g_vsb) {
+        g_vsb->rect.x = edit_x + edit_w;
+        g_vsb->rect.y = edit_y;
+        g_vsb->rect.w = sb;
+        g_vsb->rect.h = edit_h;
+    }
+    if (g_hsb) {
+        g_hsb->rect.x = edit_x;
+        g_hsb->rect.y = edit_y + edit_h;
+        g_hsb->rect.w = edit_w;
+        g_hsb->rect.h = sb;
+    }
+    if (g_edit)
+        mw_multiedit_sync_scroll(&g_widgets, g_edit);
 }
 
-static void np_render(void)
+static void np_place_dialog(void)
 {
-    if (!g_dialog) {
-        mg_fill_rect(&g_cv, 0, np_menu_bar_h(), g_win_w,
-                     g_win_h - np_menu_bar_h(), 0xFFC0C0C0u);
-    }
-    np_draw_text_area();
-    np_draw_menu_bar();
-    np_draw_popup();
-    if (g_dialog) np_draw_dialog();
-    np_draw_status();
-    (void)meteorit_window_present(g_win, g_frame++);
+    int w = 440, h = 170;
+    int x, y, client_y, bw = 82, bh = 28, by;
+    int cancel_x, no_x, ok_x;
+    mg_rect_t r;
+    if (!g_dlg_win || g_dialog == DLG_NONE) return;
+    if (g_dialog == DLG_FIND) h = 184;
+    else if (g_dialog == DLG_CONFIRM || g_dialog == DLG_MESSAGE ||
+             g_dialog == DLG_ABOUT) h = 160;
+    x = (g_win_w - w) / 2;
+    y = (g_win_h - h) / 2;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    g_dlg_win->rect.x = x;
+    g_dlg_win->rect.y = y;
+    g_dlg_win->rect.w = w;
+    g_dlg_win->rect.h = h;
+    client_y = y + 3 + 24;
+    r.x = x + 14; r.y = client_y + 14; r.w = w - 28; r.h = 26;
+    g_dlg_label->rect = r;
+    r.x = x + 14; r.y = client_y + 42; r.w = w - 28; r.h = g_cell_h + 4;
+    g_dlg_edit->rect = r;
+    r.x = x + 14; r.y = client_y + 76; r.w = 180; r.h = 22;
+    g_dlg_check->rect = r;
+    by = y + h - 40;
+    cancel_x = x + w - 14 - bw;
+    no_x = cancel_x - 10 - bw;
+    ok_x = no_x - 10 - bw;
+    if (g_dialog != DLG_CONFIRM)
+        ok_x = cancel_x - 10 - bw;
+    g_dlg_ok->rect.x = ok_x;
+    g_dlg_ok->rect.y = by;
+    g_dlg_ok->rect.w = bw;
+    g_dlg_ok->rect.h = bh;
+    g_dlg_no->rect.x = no_x;
+    g_dlg_no->rect.y = by;
+    g_dlg_no->rect.w = bw;
+    g_dlg_no->rect.h = bh;
+    g_dlg_cancel->rect.x = cancel_x;
+    g_dlg_cancel->rect.y = by;
+    g_dlg_cancel->rect.w = bw;
+    g_dlg_cancel->rect.h = bh;
 }
 
-/* --- диалоги и действия -------------------------------------------------- */
-
-static void np_do_action(int action)
+static void np_layout(void)
 {
-    g_menu = 0;
-    if (action == ACT_NEW) {
-        np_replace_buffer("", 0u, 0, 0);
-        g_dialog = DLG_NONE;
-    } else if (action == ACT_OPEN) {
-        g_dialog = DLG_OPEN;
-        np_copy(g_prompt, sizeof(g_prompt), g_path[0] ? g_path : "");
-        g_prompt_len = np_slen(g_prompt);
-    } else if (action == ACT_EXIT) {
-        g_running = 0;
-    }
+    np_layout_main();
+    if (g_dialog != DLG_NONE)
+        np_place_dialog();
+}
+
+static void np_close_menu(void)
+{
+    if (g_popup) mw_set_visible(g_popup, 0);
+    if (g_mb) g_mb->selected = -1;
+    g_menu_open = 0;
+    if (g_dialog == DLG_NONE)
+        mw_set_focus(&g_widgets, ID_EDIT);
     g_redraw = 1;
+}
+
+static void np_open_menu(int which)
+{
+    mw_item_t *items = 0;
+    int count = 0, i;
+    int px, py, pw, ph;
+    if (!g_popup || !g_mb) return;
+    np_menu_get(which + 1, &items, &count);
+    mw_set_items(g_popup, items, count, count);
+    g_popup->selected = 0;
+    for (i = 0; i < count; i++) {
+        if (!(items[i].flags & (MW_ITEM_SEPARATOR | MW_ITEM_DISABLED))) {
+            g_popup->selected = i;
+            break;
+        }
+    }
+    px = g_mb->rect.x + 2;
+    for (i = 0; i < which; i++) {
+        int cells = 0;
+        const char *s = g_mb_items[i].label;
+        while (s && *s) { cells++; s++; }
+        if (cells < 1) cells = 1;
+        px += cells * g_cell_w + 16;
+    }
+    py = g_mb->rect.y + g_mb->rect.h;
+    pw = 120;
+    for (i = 0; i < count; i++) {
+        int lc = 0, dc = 0;
+        const char *s = items[i].label;
+        while (s && *s) { lc++; s++; }
+        s = items[i].detail;
+        while (s && *s) { dc++; s++; }
+        {
+            int iw = (lc > 0 ? lc : 1) * g_cell_w + 28;
+            if (dc > 0) iw += dc * g_cell_w + 16;
+            if (iw > pw) pw = iw;
+        }
+    }
+    ph = 4;
+    for (i = 0; i < count; i++)
+        ph += (items[i].flags & MW_ITEM_SEPARATOR) ? 8 : (g_cell_h + 4);
+    g_popup->rect.x = px;
+    g_popup->rect.y = py;
+    g_popup->rect.w = pw;
+    g_popup->rect.h = ph;
+    mw_set_visible(g_popup, 1);
+    g_mb->selected = which;
+    g_menu_open = which + 1;
+    mw_set_focus(&g_widgets, ID_MENU_POPUP);
+    g_redraw = 1;
+}
+
+static int np_menubar_index_at(int x)
+{
+    int i, ix;
+    if (!g_mb) return -1;
+    ix = g_mb->rect.x + 2;
+    for (i = 0; i < g_mb->count; i++) {
+        const char *s = g_mb_items[i].label;
+        int cells = 0;
+        int iw;
+        while (s && *s) { cells++; s++; }
+        if (cells < 1) cells = 1;
+        iw = cells * g_cell_w + 16;
+        if (x >= ix && x < ix + iw) return i;
+        ix += iw;
+    }
+    return -1;
+}
+
+/* --- диалоги ------------------------------------------------------------- */
+
+static void np_set_dialog_visible(int visible)
+{
+    if (!g_dlg_win) return;
+    if (visible) {
+        mw_set_visible(g_dlg_win, 1);
+        mw_set_visible(g_dlg_label, 1);
+        mw_set_visible(g_dlg_ok, 1);
+    } else {
+        mw_set_visible(g_dlg_win, 0);
+        mw_set_visible(g_dlg_label, 0);
+        mw_set_visible(g_dlg_edit, 0);
+        mw_set_visible(g_dlg_check, 0);
+        mw_set_visible(g_dlg_ok, 0);
+        mw_set_visible(g_dlg_no, 0);
+        mw_set_visible(g_dlg_cancel, 0);
+    }
+}
+
+static void np_set_main_enabled(int enabled)
+{
+    if (g_mb) mw_set_enabled(g_mb, enabled);
+    if (g_edit) mw_set_enabled(g_edit, enabled);
+    if (g_vsb) mw_set_enabled(g_vsb, enabled);
+    if (g_hsb) mw_set_enabled(g_hsb, enabled);
+}
+
+static void np_show_dialog(int kind, const char *title, const char *label,
+                           const char *edit_text)
+{
+    if (!g_dlg_win) return;
+    if (g_menu_open) np_close_menu();
+    g_dialog = kind;
+    g_dlg_win->style = MW_WIN_CLOSE;
+    mw_set_text(g_dlg_win, title ? title : "Notepad");
+    mw_set_text(g_dlg_label, label ? label : "");
+    np_set_dialog_visible(1);
+    mw_set_visible(g_dlg_edit, 0);
+    mw_set_visible(g_dlg_check, 0);
+    mw_set_visible(g_dlg_no, 0);
+    mw_set_visible(g_dlg_cancel, 0);
+    if (kind == DLG_OPEN || kind == DLG_SAVEAS || kind == DLG_FIND) {
+        mw_set_visible(g_dlg_edit, 1);
+        mw_set_text(g_dlg_edit, edit_text ? edit_text : "");
+        g_dlg_edit->cursor = g_dlg_edit->text_len;
+        mw_set_visible(g_dlg_cancel, 1);
+        mw_set_text(g_dlg_ok, kind == DLG_OPEN ? "Open" :
+                              kind == DLG_SAVEAS ? "Save" : "Find Next");
+        if (kind == DLG_FIND) {
+            mw_set_visible(g_dlg_check, 1);
+            g_dlg_check->checked = g_find_case ? 1 : 0;
+            mw_set_text(g_dlg_label, "Find what:");
+        } else {
+            mw_set_text(g_dlg_label, "File name:");
+        }
+    } else if (kind == DLG_CONFIRM) {
+        mw_set_visible(g_dlg_no, 1);
+        mw_set_visible(g_dlg_cancel, 1);
+        mw_set_text(g_dlg_ok, "Yes");
+        mw_set_text(g_dlg_no, "No");
+        mw_set_text(g_dlg_cancel, "Cancel");
+    } else {
+        mw_set_text(g_dlg_ok, "OK");
+        if (kind == DLG_ABOUT)
+            mw_set_text(g_dlg_label, "DeltaOS Notepad 1.0");
+    }
+    np_set_main_enabled(0);
+    np_place_dialog();
+    if (g_dlg_edit && (g_dlg_edit->flags & MW_F_VISIBLE))
+        mw_set_focus(&g_widgets, ID_DLG_EDIT);
+    else
+        mw_set_focus(&g_widgets, ID_DLG_OK);
+    g_redraw = 1;
+}
+
+static void np_close_dialog(void)
+{
+    np_set_dialog_visible(0);
+    g_dialog = DLG_NONE;
+    g_after_action = ACT_NONE;
+    g_confirm_action = ACT_NONE;
+    np_set_main_enabled(1);
+    mw_set_focus(&g_widgets, ID_EDIT);
+    g_redraw = 1;
+}
+
+static void np_do_action(int action);
+static void np_save(void);
+
+static void np_dialog_ok(void)
+{
+    if (g_dialog == DLG_OPEN) {
+        char path[NP_PATH_MAX];
+        np_copy(path, sizeof(path), g_dlg_edit ? g_dlg_edit->text : "");
+        if (!path[0]) return;
+        if (np_load_path(path)) {
+            np_close_dialog();
+        } else {
+            np_show_dialog(DLG_MESSAGE, "Notepad", "File not found", 0);
+        }
+    } else if (g_dialog == DLG_SAVEAS) {
+        char path[NP_PATH_MAX];
+        int action = g_after_action;
+        np_copy(path, sizeof(path), g_dlg_edit ? g_dlg_edit->text : "");
+        if (!path[0]) return;
+        if (np_save_path(path)) {
+            g_after_action = ACT_NONE;
+            np_close_dialog();
+            if (action) np_do_action(action);
+        } else {
+            np_show_dialog(DLG_MESSAGE, "Notepad", "Cannot save file", 0);
+        }
+    } else if (g_dialog == DLG_FIND) {
+        np_copy(g_find, sizeof(g_find), g_dlg_edit ? g_dlg_edit->text : "");
+        g_find_case = g_dlg_check ? (g_dlg_check->checked ? 1 : 0) : 0;
+        np_close_dialog();
+        if (g_find[0] && !np_find_next(1)) {
+            np_show_dialog(DLG_MESSAGE, "Notepad", "Cannot find text", 0);
+        }
+    } else if (g_dialog == DLG_CONFIRM) {
+        int action = g_confirm_action;
+        if (g_path[0]) {
+            if (!np_save_path(g_path)) {
+                np_show_dialog(DLG_MESSAGE, "Notepad", "Cannot save file", 0);
+                return;
+            }
+            g_confirm_action = ACT_NONE;
+            np_close_dialog();
+            np_do_action(action);
+        } else {
+            g_after_action = action;
+            np_show_dialog(DLG_SAVEAS, "Save As", "File name:", "Untitled.txt");
+        }
+    } else {
+        np_close_dialog();
+    }
+}
+
+static void np_dialog_no(void)
+{
+    int action = g_confirm_action;
+    if (g_dialog != DLG_CONFIRM) return;
+    g_confirm_action = ACT_NONE;
+    np_close_dialog();
+    np_do_action(action);
+}
+
+static void np_dialog_cancel(void)
+{
+    np_close_dialog();
 }
 
 static void np_request(int action)
 {
-    if (g_dirty && (action == ACT_EXIT || action == ACT_NEW || action == ACT_OPEN)) {
-        g_dialog = DLG_CONFIRM;
+    if (g_dirty && (action == ACT_EXIT || action == ACT_NEW ||
+                    action == ACT_OPEN)) {
+        char msg[NP_PATH_MAX];
+        const char *base = np_basename(g_path);
+        unsigned pos = 0u;
+        if (!base || !base[0]) base = "Untitled";
+        msg[0] = '\0';
+        np_append(msg, sizeof(msg), &pos, "Save changes to ");
+        np_append(msg, sizeof(msg), &pos, base);
+        np_append(msg, sizeof(msg), &pos, "?");
+        np_copy(g_message, sizeof(g_message), msg);
         g_confirm_action = action;
-        np_copy(g_message, sizeof(g_message),
-                action == ACT_EXIT ? "Exit Notepad?" :
-                action == ACT_NEW ? "Start a new document?" : "Open another file?");
-        g_redraw = 1;
+        np_show_dialog(DLG_CONFIRM, "Notepad", g_message, 0);
     } else {
         np_do_action(action);
     }
 }
 
-static void np_open_dialog_confirm(void)
+static void np_do_action(int action)
 {
-    if (g_confirm_action == ACT_EXIT) np_do_action(ACT_EXIT);
-    else if (g_confirm_action == ACT_NEW) np_do_action(ACT_NEW);
-    else if (g_confirm_action == ACT_OPEN) np_do_action(ACT_OPEN);
-}
-
-static void np_confirm_yes(void)
-{
-    g_dialog = DLG_NONE;
-    if (g_path[0]) {
-        if (!np_save_path(g_path)) {
-            g_dialog = DLG_MESSAGE;
-            np_copy(g_message, sizeof(g_message), "Cannot save file");
-            return;
-        }
-        np_open_dialog_confirm();
-    } else {
-        g_dialog = DLG_SAVEAS;
-        g_prompt[0] = '\0';
-        g_prompt_len = 0u;
-        g_after_action = g_confirm_action;
+    if (action == ACT_NEW) {
+        np_replace_buffer("", 0u, 0, 0);
+        if (g_dialog != DLG_NONE) np_close_dialog();
+    } else if (action == ACT_OPEN) {
+        np_show_dialog(DLG_OPEN, "Open", "File name:",
+                       g_path[0] ? g_path : "");
+    } else if (action == ACT_EXIT) {
+        g_running = 0;
     }
-    g_redraw = 1;
 }
 
 static void np_save(void)
 {
     if (g_path[0]) {
         if (!np_save_path(g_path)) {
-            g_dialog = DLG_MESSAGE;
-            np_copy(g_message, sizeof(g_message), "Cannot save file");
+            np_show_dialog(DLG_MESSAGE, "Notepad", "Cannot save file", 0);
         }
     } else {
-        g_dialog = DLG_SAVEAS;
-        g_prompt[0] = '\0';
-        g_prompt_len = 0u;
-    }
-    g_redraw = 1;
-}
-
-static void np_save_as_done(void)
-{
-    if (!g_prompt[0]) return;
-    if (!np_save_path(g_prompt)) {
-        g_dialog = DLG_MESSAGE;
-        np_copy(g_message, sizeof(g_message), "Cannot save file");
         g_after_action = ACT_NONE;
-        return;
+        np_show_dialog(DLG_SAVEAS, "Save As", "File name:", "Untitled.txt");
     }
-    g_dialog = DLG_NONE;
-    if (g_after_action) {
-        int a = g_after_action;
+}
+
+static void np_menu_action(int action)
+{
+    switch (action) {
+    case MA_FILE_NEW: np_request(ACT_NEW); break;
+    case MA_FILE_OPEN: np_request(ACT_OPEN); break;
+    case MA_FILE_SAVE: np_save(); break;
+    case MA_FILE_SAVEAS:
         g_after_action = ACT_NONE;
-        np_do_action(a);
+        np_show_dialog(DLG_SAVEAS, "Save As", "File name:",
+                       g_path[0] ? g_path : "Untitled.txt");
+        break;
+    case MA_FILE_EXIT: np_request(ACT_EXIT); break;
+    case MA_EDIT_UNDO: np_restore_undo(); break;
+    case MA_EDIT_CUT: np_edit_cut(); break;
+    case MA_EDIT_COPY: np_edit_copy(); break;
+    case MA_EDIT_PASTE: np_edit_paste(); break;
+    case MA_EDIT_DELETE: np_edit_delete(); break;
+    case MA_EDIT_SELALL: np_edit_select_all(); break;
+    case MA_EDIT_TIME: np_edit_time_date(); break;
+    case MA_SEARCH_FIND:
+        np_show_dialog(DLG_FIND, "Find", "Find what:", g_find);
+        break;
+    case MA_SEARCH_NEXT:
+        if (!g_find[0]) {
+            np_show_dialog(DLG_FIND, "Find", "Find what:", g_find);
+        } else if (!np_find_next(1)) {
+            np_show_dialog(DLG_MESSAGE, "Notepad", "Cannot find text", 0);
+        }
+        break;
+    case MA_HELP_TOPICS:
+    case MA_HELP_ABOUT:
+        np_show_dialog(DLG_ABOUT, "About Notepad", "DeltaOS Notepad 1.0", 0);
+        break;
+    default: break;
     }
-}
-
-static void np_open_done(void)
-{
-    if (!g_prompt[0]) return;
-    if (!np_load_path(g_prompt)) {
-        g_dialog = DLG_MESSAGE;
-        np_copy(g_message, sizeof(g_message), "File not found");
-        return;
-    }
-    g_dialog = DLG_NONE;
     g_redraw = 1;
 }
 
-static void np_menu_action(int menu, int item)
-{
-    if (menu == MENU_FILE) {
-        if (item == 0) np_request(ACT_NEW);
-        else if (item == 1) np_request(ACT_OPEN);
-        else if (item == 2) np_save();
-        else if (item == 3) {
-            g_dialog = DLG_SAVEAS;
-            np_copy(g_prompt, sizeof(g_prompt), g_path);
-            g_prompt_len = np_slen(g_prompt);
-            g_after_action = ACT_NONE;
-        } else if (item == 4) np_request(ACT_EXIT);
-    } else if (menu == MENU_EDIT) {
-        if (item == 0) np_restore_undo();
-        else if (item == 1) np_cut_selection();
-        else if (item == 2) np_copy_selection();
-        else if (item == 3) np_paste_clipboard();
-        else if (item == 4) np_select_all();
-    } else if (menu == MENU_VIEW) {
-        g_redraw = 1;
-    } else if (menu == MENU_HELP) {
-        g_dialog = DLG_MESSAGE;
-        np_copy(g_message, sizeof(g_message), "Notepad 1.0 — DeltaOS");
-    }
-    if (g_dialog == DLG_NONE) g_menu = 0;
-    g_redraw = 1;
-}
-
-/* --- ввод ---------------------------------------------------------------- */
+/* --- ввод событий -------------------------------------------------------- */
 
 static int np_ctrl_letter(unsigned key)
 {
@@ -945,208 +986,311 @@ static int np_ctrl_letter(unsigned key)
     }
 }
 
-static void np_prompt_key(unsigned key, unsigned mods, uint32_t cp, int text_ev)
+static int np_is_edit_key(unsigned key)
 {
-    if (text_ev) {
-        if (cp >= 32u && cp < 127u || cp >= 128u) {
-            if (g_prompt_len + 1u < sizeof(g_prompt)) {
-                if (cp < 127u) g_prompt[g_prompt_len++] = (char)cp;
-                else g_prompt_len += np_utf8_encode((int)cp, g_prompt + g_prompt_len);
-                g_prompt[g_prompt_len] = '\0';
-                g_redraw = 1;
+    return key == MW_KEY_BACKSPACE || key == MW_KEY_DELETE ||
+           key == MW_KEY_ENTER || key == MW_KEY_TAB;
+}
+
+static void np_clear_changed(void)
+{
+    int i;
+    for (i = 0; i < g_widgets.count; i++)
+        mw_clear_changed(&g_widgets.widgets[i]);
+}
+
+static mw_widget_t *np_dispatch(const mw_input_t *in)
+{
+    mw_widget_t *w;
+    unsigned ch;
+    w = mw_ctx_event(&g_widgets, in);
+    if (w) {
+        ch = w->changed;
+        if (w->id == ID_MENUBAR && (ch & MW_CH_CLICK)) {
+            int idx = w->selected;
+            if (idx >= 0 && idx < g_mb->count) {
+                if (g_menu_open == idx + 1) np_close_menu();
+                else np_open_menu(idx);
             }
+        } else if (w->id == ID_MENU_POPUP && (ch & MW_CH_CLICK)) {
+            int idx = w->selected;
+            int action = MA_NONE;
+            if (w->items && idx >= 0 && idx < w->count)
+                action = w->items[idx].level;
+            np_close_menu();
+            if (action) np_menu_action(action);
+        } else if ((w->id == ID_VSCROLL || w->id == ID_HSCROLL) &&
+                   (ch & (MW_CH_SCROLL | MW_CH_VALUE))) {
+            if (g_edit) {
+                if (w->id == ID_VSCROLL) g_edit->scroll_y = w->value;
+                else g_edit->scroll_x = w->value;
+                mw_multiedit_sync_scroll(&g_widgets, g_edit);
+            }
+            mw_set_focus(&g_widgets, ID_EDIT);
+        } else if (w->id == ID_DLG_WIN && (ch & MW_CH_CLOSE)) {
+            np_dialog_cancel();
+        } else if (w->id == ID_DLG_WIN && g_dialog != DLG_NONE) {
+            if (g_dlg_edit && (g_dlg_edit->flags & MW_F_VISIBLE))
+                mw_set_focus(&g_widgets, ID_DLG_EDIT);
+            else
+                mw_set_focus(&g_widgets, ID_DLG_OK);
+        } else if (w->id == ID_DLG_OK && (ch & MW_CH_CLICK)) {
+            np_dialog_ok();
+        } else if (w->id == ID_DLG_NO && (ch & MW_CH_CLICK)) {
+            np_dialog_no();
+        } else if (w->id == ID_DLG_CANCEL && (ch & MW_CH_CLICK)) {
+            np_dialog_cancel();
+        } else if (w->id == ID_EDIT && g_edit) {
+            mw_multiedit_sync_scroll(&g_widgets, g_edit);
         }
-        return;
     }
-    if (key == 14) { /* Backspace */
-        if (g_prompt_len > 0u) {
-            unsigned p = g_prompt_len - 1u;
-            while (p > 0u && ((unsigned char)g_prompt[p] & 0xC0u) == 0x80u) p--;
-            g_prompt_len = p;
-            g_prompt[p] = '\0';
-            g_redraw = 1;
-        }
-    } else if (key == 28) { /* Enter */
-        if (g_dialog == DLG_OPEN) np_open_done();
-        else if (g_dialog == DLG_SAVEAS) np_save_as_done();
-    }
-    (void)mods;
+    np_clear_changed();
+    g_redraw = 1;
+    return w;
 }
 
 static void np_handle_key(unsigned key, unsigned mods)
 {
+    mw_input_t in;
     int ctrl = (mods & METEORIT_MOD_CTRL) != 0u;
     int shift = (mods & METEORIT_MOD_SHIFT) != 0u;
-    unsigned old_cursor = g_cursor;
-    if (g_dialog == DLG_CONFIRM) {
-        if (key == 1) { g_dialog = DLG_NONE; g_redraw = 1; }
-        else if (key == 21 || key == 49) { np_confirm_yes(); }
-        else if (key == 48 || key == 14) { g_dialog = DLG_NONE; np_do_action(g_confirm_action); }
+
+    if (g_dialog != DLG_NONE) {
+        if (key == MW_KEY_ESC) { np_dialog_cancel(); return; }
+        if (key == MW_KEY_ENTER) { np_dialog_ok(); return; }
+        memset(&in, 0, sizeof(in));
+        in.type = MW_EV_KEY;
+        in.key = (int)key;
+        in.mods = mods;
+        np_dispatch(&in);
         return;
     }
-    if (g_dialog == DLG_MESSAGE) {
-        if (key == 1 || key == 28 || key == 57) { g_dialog = DLG_NONE; g_redraw = 1; }
+    if (g_menu_open) {
+        if (key == MW_KEY_ESC) { np_close_menu(); return; }
+        if (key == MW_KEY_LEFT || key == MW_KEY_RIGHT) {
+            int next = g_menu_open - 1 + (key == MW_KEY_LEFT ? -1 : 1);
+            if (next < 0) next = 3;
+            if (next > 3) next = 0;
+            np_open_menu(next);
+            return;
+        }
+        memset(&in, 0, sizeof(in));
+        in.type = MW_EV_KEY;
+        in.key = (int)key;
+        in.mods = mods;
+        np_dispatch(&in);
         return;
     }
-    if (g_dialog == DLG_OPEN || g_dialog == DLG_SAVEAS) return;
     if (ctrl) {
         int ch = np_ctrl_letter(key);
-        if (ch == 'q') { np_request(ACT_EXIT); return; }
         if (ch == 'n') { np_request(ACT_NEW); return; }
         if (ch == 'o') { np_request(ACT_OPEN); return; }
-        if (ch == 's') { np_save(); return; }
-        if (ch == 'a') { np_select_all(); return; }
-        if (ch == 'c') { np_copy_selection(); return; }
-        if (ch == 'x') { np_cut_selection(); return; }
-        if (ch == 'v') { np_paste_clipboard(); return; }
+        if (ch == 's') {
+            if (shift) {
+                g_after_action = ACT_NONE;
+                np_show_dialog(DLG_SAVEAS, "Save As", "File name:",
+                               g_path[0] ? g_path : "Untitled.txt");
+            } else np_save();
+            return;
+        }
         if (ch == 'z') { np_restore_undo(); return; }
+        if (ch == 'x') { np_edit_cut(); return; }
+        if (ch == 'c') { np_edit_copy(); return; }
+        if (ch == 'v') { np_edit_paste(); return; }
+        if (ch == 'a') { np_edit_select_all(); return; }
+        if (ch == 'f') {
+            np_show_dialog(DLG_FIND, "Find", "Find what:", g_find);
+            return;
+        }
     }
-    if (key == 59) { /* F1 */
-        g_menu = 0; np_menu_action(MENU_HELP, 0); return;
-    }
-    if (key == 68) { /* F10 */
-        g_menu = MENU_FILE; g_menu_sel = 0; g_redraw = 1; return;
-    }
-    if (key == 1) {
-        if (g_dialog == DLG_OPEN || g_dialog == DLG_SAVEAS) { g_dialog = DLG_NONE; g_after_action = ACT_NONE; }
-        else if (g_menu) g_menu = 0;
-        g_redraw = 1;
+    if (key == 59) { np_menu_action(MA_HELP_TOPICS); return; } /* F1 */
+    if (key == 61) { np_menu_action(MA_SEARCH_NEXT); return; } /* F3 */
+    if (key == 63) { np_menu_action(MA_EDIT_TIME); return; }   /* F5 */
+    if (key == MW_KEY_ESC) {
+        if (g_edit && g_edit->sel_active) {
+            g_edit->sel_active = 0;
+            g_redraw = 1;
+        }
         return;
     }
-    if (g_menu) {
-        int count = np_menu_count(g_menu);
-        if (key == 103) { if (g_menu_sel > 0) g_menu_sel--; g_redraw = 1; return; }
-        if (key == 108) { if (g_menu_sel + 1 < count) g_menu_sel++; g_redraw = 1; return; }
-        if (key == 28) { np_menu_action(g_menu, g_menu_sel); return; }
-        g_menu = 0;
-    }
-    if (key == 14) { np_backspace(); return; }
-    if (key == 111) { np_delete_key(); return; }
-    if (key == 28) { np_insert_codepoint('\n'); return; }
-    if (key == 15) { np_insert_codepoint('\t'); return; }
-    if (key == 105 || key == 106 || key == 103 || key == 108 ||
-        key == 102 || key == 107 || key == 104 || key == 109) {
-        if (shift) { if (!g_sel_active) { g_sel_active = 1; g_sel_anchor = old_cursor; } }
-        else g_sel_active = 0;
-        if (key == 105) g_cursor = np_prev_pos(g_cursor);
-        else if (key == 106) g_cursor = np_next_pos(g_cursor);
-        else if (key == 103) { np_move_vertical(-1); return; }
-        else if (key == 108) { np_move_vertical(1); return; }
-        else if (key == 102) { np_move_home(ctrl); return; }
-        else if (key == 107) { np_move_end(ctrl); return; }
-        else if (key == 104) { np_move_vertical(-(int)np_text_rows()); return; }
-        else if (key == 109) { np_move_vertical((int)np_text_rows()); return; }
-        if (g_cursor > g_len) g_cursor = g_len;
-        np_ensure_visible();
-        g_redraw = 1;
-        return;
-    }
+    if (np_is_edit_key(key)) np_capture_undo();
+    memset(&in, 0, sizeof(in));
+    in.type = MW_EV_KEY;
+    in.key = (int)key;
+    in.mods = mods;
+    np_dispatch(&in);
 }
 
 static void np_handle_text(uint32_t cp)
 {
-    if (g_dialog == DLG_OPEN || g_dialog == DLG_SAVEAS) {
-        np_prompt_key(0, 0, cp, 1);
+    mw_input_t in;
+    if (!cp) return;
+    if (g_dialog != DLG_NONE) {
+        memset(&in, 0, sizeof(in));
+        in.type = MW_EV_TEXT;
+        in.codepoint = cp;
+        np_dispatch(&in);
         return;
     }
-    if (g_dialog == DLG_CONFIRM) {
-        if (cp == 'y' || cp == 'Y') { np_confirm_yes(); }
-        else if (cp == 'n' || cp == 'N') { g_dialog = DLG_NONE; np_do_action(g_confirm_action); }
-        return;
+    if (g_menu_open) np_close_menu();
+    if (cp >= 32u) np_capture_undo();
+    memset(&in, 0, sizeof(in));
+    in.type = MW_EV_TEXT;
+    in.codepoint = cp;
+    np_dispatch(&in);
+}
+
+static void np_handle_mouse_button(int x, int y, int pressed, unsigned button)
+{
+    mw_input_t in;
+    if (!(button == 0u || button == 1u)) return;
+    if (pressed && g_menu_open) {
+        int inside = 0;
+        if (g_popup && x >= g_popup->rect.x &&
+            x < g_popup->rect.x + g_popup->rect.w &&
+            y >= g_popup->rect.y &&
+            y < g_popup->rect.y + g_popup->rect.h)
+            inside = 1;
+        if (!inside) {
+            if (g_mb && y >= g_mb->rect.y &&
+                y < g_mb->rect.y + g_mb->rect.h) {
+                int idx = np_menubar_index_at(x);
+                if (idx >= 0 && idx != g_menu_open - 1) {
+                    np_open_menu(idx);
+                    return;
+                }
+            }
+            np_close_menu();
+            return;
+        }
     }
-    if (g_dialog == DLG_MESSAGE) {
-        if (cp == '\n' || cp == '\r' || cp == 27u) { g_dialog = DLG_NONE; g_redraw = 1; }
-        return;
-    }
-    if (g_menu) { g_menu = 0; }
-    if (cp == '\n' || cp == '\r') { np_insert_codepoint('\n'); return; }
-    if (cp == '\t') { np_insert_codepoint('\t'); return; }
-    if (cp >= 32u) {
-        if (g_sel_active) np_delete_selection_or();
-        np_insert_codepoint((int)cp);
+    memset(&in, 0, sizeof(in));
+    in.type = pressed ? MW_EV_DOWN : MW_EV_UP;
+    in.x = x;
+    in.y = y;
+    in.button = 1;
+    np_dispatch(&in);
+}
+
+static void np_handle_mouse_move(int x, int y)
+{
+    mw_input_t in;
+    int shape;
+    shape = mw_cursor_at(&g_widgets, x, y);
+    (void)meteorit_window_set_cursor(g_win, (unsigned)shape);
+    memset(&in, 0, sizeof(in));
+    in.type = MW_EV_MOVE;
+    in.x = x;
+    in.y = y;
+    np_dispatch(&in);
+    if (g_menu_open && g_mb && y >= g_mb->rect.y &&
+        y < g_mb->rect.y + g_mb->rect.h) {
+        int idx = np_menubar_index_at(x);
+        if (idx >= 0 && idx != g_menu_open - 1) np_open_menu(idx);
     }
 }
 
-static void np_handle_mouse(int x, int y, int pressed)
+/* --- создание виджетов --------------------------------------------------- */
+
+static void np_create_widgets(void)
 {
-    if (!pressed) return;
-    if (g_dialog == DLG_OPEN || g_dialog == DLG_SAVEAS) {
-        int w = 470, h = 170;
-        int dx = (g_win_w - w) / 2, dy = (g_win_h - h) / 2;
-        int bw = 82, bh = 28, by = dy + h - 42;
-        if (y >= by && y <= by + bh) {
-            if (x >= dx + w - bw * 2 - 24 && x <= dx + w - bw - 24) {
-                if (g_dialog == DLG_OPEN) np_open_done(); else np_save_as_done();
-            } else if (x >= dx + w - bw - 12 && x <= dx + w - 12) {
-                g_dialog = DLG_NONE; g_after_action = ACT_NONE; g_redraw = 1;
-            }
-        }
-        return;
+    int menu_h = g_cell_h + 4;
+    int sb = 16;
+    int edit_x = 2, edit_y = menu_h + 2;
+    int edit_w = g_win_w - 4 - sb;
+    int edit_h = g_win_h - edit_y - 2 - sb;
+    mg_rect_t r;
+
+    np_init_menus();
+    g_mb = mw_add(&g_widgets, MW_MENUBAR, ID_MENUBAR, 0, 0, g_win_w, menu_h);
+    if (g_mb) {
+        mw_set_items(g_mb, g_mb_items, 4, 4);
+        g_mb->selected = -1;
     }
-    if (g_dialog == DLG_CONFIRM) {
-        int w = 470, h = 160;
-        int dx = (g_win_w - w) / 2, dy = (g_win_h - h) / 2;
-        int bw = 82, bh = 28, by = dy + h - 42;
-        if (y >= by && y <= by + bh) {
-            if (x >= dx + 18 && x <= dx + 18 + bw) { np_confirm_yes(); }
-            else if (x >= dx + 18 + bw + 10 && x <= dx + 18 + bw * 2 + 10) {
-                g_dialog = DLG_NONE; np_do_action(g_confirm_action);
-            } else if (x >= dx + 18 + (bw + 10) * 2 && x <= dx + 18 + (bw + 10) * 2 + bw) {
-                g_dialog = DLG_NONE; g_redraw = 1;
-            }
-        }
-        return;
+    g_edit = mw_add(&g_widgets, MW_MULTIEDIT, ID_EDIT, edit_x, edit_y,
+                    edit_w, edit_h);
+    if (g_edit) {
+        g_edit->vscroll_id = ID_VSCROLL;
+        g_edit->hscroll_id = ID_HSCROLL;
+        mw_multiedit_bind(g_edit, g_buf, (int)NP_MAX, (int)g_len);
     }
-    if (g_dialog == DLG_MESSAGE) {
-        int w = 470, h = 160;
-        int dx = (g_win_w - w) / 2, dy = (g_win_h - h) / 2;
-        int bw = 82, bh = 28, by = dy + h - 42;
-        if (y >= by && y <= by + bh && x >= dx + (w - bw) / 2 && x <= dx + (w + bw) / 2) {
-            g_dialog = DLG_NONE; g_redraw = 1;
-        }
-        return;
+    g_vsb = mw_add(&g_widgets, MW_SCROLLBAR, ID_VSCROLL,
+                   edit_x + edit_w, edit_y, sb, edit_h);
+    if (g_vsb) g_vsb->vertical = MW_SCROLL_VERT;
+    g_hsb = mw_add(&g_widgets, MW_SCROLLBAR, ID_HSCROLL,
+                   edit_x, edit_y + edit_h, edit_w, sb);
+    if (g_hsb) g_hsb->vertical = MW_SCROLL_HORZ;
+    g_popup = mw_add(&g_widgets, MW_MENU, ID_MENU_POPUP, 0, menu_h, 120, 80);
+    if (g_popup) mw_set_visible(g_popup, 0);
+
+    r.x = 100; r.y = 100; r.w = 440; r.h = 170;
+    g_dlg_win = mw_add(&g_widgets, MW_WINDOW, ID_DLG_WIN,
+                       r.x, r.y, r.w, r.h);
+    if (g_dlg_win) g_dlg_win->style = MW_WIN_CLOSE;
+    g_dlg_label = mw_add(&g_widgets, MW_STATIC, ID_DLG_LABEL,
+                         110, 130, 420, 26);
+    g_dlg_edit = mw_add(&g_widgets, MW_EDIT, ID_DLG_EDIT,
+                        110, 158, 420, g_cell_h + 4);
+    g_dlg_check = mw_add(&g_widgets, MW_CHECKBOX, ID_DLG_CHECK,
+                         110, 192, 180, 22);
+    if (g_dlg_check) mw_set_text(g_dlg_check, "Match case");
+    g_dlg_ok = mw_add(&g_widgets, MW_BUTTON, ID_DLG_OK, 220, 230, 82, 28);
+    g_dlg_no = mw_add(&g_widgets, MW_BUTTON, ID_DLG_NO, 310, 230, 82, 28);
+    g_dlg_cancel = mw_add(&g_widgets, MW_BUTTON, ID_DLG_CANCEL,
+                          310, 230, 82, 28);
+    if (g_dlg_ok) mw_set_text(g_dlg_ok, "OK");
+    if (g_dlg_no) mw_set_text(g_dlg_no, "No");
+    if (g_dlg_cancel) mw_set_text(g_dlg_cancel, "Cancel");
+    if (g_dlg_win) {
+        mw_layout_add(g_dlg_win, ID_DLG_LABEL);
+        mw_layout_add(g_dlg_win, ID_DLG_EDIT);
+        mw_layout_add(g_dlg_win, ID_DLG_CHECK);
+        mw_layout_add(g_dlg_win, ID_DLG_OK);
+        mw_layout_add(g_dlg_win, ID_DLG_NO);
+        mw_layout_add(g_dlg_win, ID_DLG_CANCEL);
     }
-    if (y < np_menu_bar_h()) {
-        int i;
-        for (i = 0; i < 4; i++) {
-            int mx = np_menu_title_x(i);
-            int mw = (int)np_slen(i == 0 ? "File" : i == 1 ? "Edit" : i == 2 ? "View" : "Help") * g_cell_w + 12;
-            if (x >= mx && x < mx + mw) {
-                if (g_menu == i + 1) g_menu = 0;
-                else { g_menu = i + 1; g_menu_sel = 0; }
-                g_redraw = 1;
-                return;
-            }
-        }
-        g_menu = 0;
-        g_redraw = 1;
-        return;
-    }
-    if (g_menu) {
-        int px, py, pw, ph, item;
-        np_menu_popup_rect(&px, &py, &pw, &ph);
-        if (x >= px && x < px + pw && y >= py && y < py + ph) {
-            item = (y - py - 2) / (g_cell_h + 2);
-            if (item >= 0 && item < np_menu_count(g_menu)) np_menu_action(g_menu, item);
-        } else g_menu = 0;
-        g_redraw = 1;
-        return;
-    }
-    /* Клик по области текста — поставить курсор. */
-    {
-        int tx = 2, ty = np_menu_bar_h() + 1;
-        int tw = g_win_w - tx - 16 - 2;
-        int th = g_win_h - ty - 16 - 2;
-        if (x >= tx && x < tx + tw && y >= ty && y < ty + th) {
-            unsigned line = g_top_line + (unsigned)((y - ty) / (g_cell_h > 0 ? g_cell_h : 24));
-            unsigned col = g_left_col + (unsigned)((x - tx) / (g_cell_w > 0 ? g_cell_w : 12));
-            if (line >= np_line_count()) line = np_line_count() - 1u;
-            g_cursor = np_pos_at_line_col(line, col);
-            if (g_cursor > g_len) g_cursor = g_len;
-            g_sel_active = 0;
-            g_redraw = 1;
-        }
-    }
+    np_set_dialog_visible(0);
+    mw_set_focus(&g_widgets, ID_EDIT);
+    np_layout();
+}
+
+/* --- поверхность и отрисовка --------------------------------------------- */
+
+static int np_sync_surface(void)
+{
+    MeteoritSurface *s;
+    dgl_surface_t ds;
+    if (!g_win || !g_ctx) return -1;
+    s = meteorit_window_surface(g_win);
+    if (!s || !s->pixels || s->width <= 0 || s->height <= 0)
+        return -1;
+    if (g_cv.pixels == s->pixels && g_cv.width == s->width &&
+        g_cv.height == s->height && g_cv.pitch == s->pitch &&
+        g_cv.format == s->format)
+        return 0;
+    memset(&ds, 0, sizeof(ds));
+    ds.pixels = s->pixels;
+    ds.width = s->width;
+    ds.height = s->height;
+    ds.pitch = s->pitch;
+    ds.format = s->format;
+    (void)dglAttachSurface(g_ctx, &ds, 0);
+    dglMakeCurrent(g_ctx);
+    mg_canvas_set_context(&g_cv, g_ctx, g_font, s->pixels,
+                          s->width, s->height, s->pitch, s->format);
+    g_win_w = s->width;
+    g_win_h = s->height;
+    mg_prepare_2d(g_ctx, s->width, s->height);
+    return 0;
+}
+
+static void np_render(void)
+{
+    if (np_sync_surface() != 0) return;
+    dglMakeCurrent(g_ctx);
+    mg_fill_rect(&g_cv, 0, 0, g_win_w, g_win_h, 0xFFC0C0C0u);
+    mw_ctx_draw(&g_widgets, &g_cv);
+    (void)meteorit_window_present(g_win, g_frame++);
 }
 
 /* --- основной цикл ------------------------------------------------------- */
@@ -1159,6 +1303,7 @@ int delta_main(unsigned drive)
     dgl_surface_t ds;
     int want_w, want_h;
     (void)drive;
+
     g_buf = (char *)delta_alloc(NP_MAX);
     g_clip = (char *)delta_alloc(NP_CLIP_MAX);
     g_undo = (char *)delta_alloc(NP_MAX);
@@ -1167,17 +1312,16 @@ int delta_main(unsigned drive)
         return 1;
     }
     g_buf[0] = '\0';
-    g_clip_len = 0u;
     g_len = 0u;
-    g_cursor = 0u;
+    g_clip_len = 0u;
     g_dirty = 0;
     g_path[0] = '\0';
-    g_sel_active = 0;
-    g_menu = 0;
+    g_find[0] = '\0';
+    g_find_case = 0;
+    g_menu_open = 0;
     g_dialog = DLG_NONE;
     np_parse_args();
-    if (!g_path[0]) np_replace_buffer("", 0u, 0, 0);
-    else np_update_title();
+    if (!g_path[0]) np_update_title();
 
     if (meteorit_init(&g_dpy) != 0 || !g_dpy ||
         meteorit_get_display_info(g_dpy, &di) != 0 ||
@@ -1200,7 +1344,7 @@ int delta_main(unsigned drive)
     wd.height = (unsigned)want_h;
     np_update_title();
     np_copy(wd.title, sizeof(wd.title), g_title);
-    np_copy(wd.icon, sizeof(wd.icon), "notepad.ico");
+    np_copy(wd.icon, sizeof(wd.icon), "Notepad.png");
     wd.buttons = METEORIT_WINDOW_BUTTON_MIN | METEORIT_WINDOW_BUTTON_MAX |
                  METEORIT_WINDOW_BUTTON_CLOSE;
     if (meteorit_window_create(g_dpy, &wd, &g_win) != 0 || !g_win) {
@@ -1209,7 +1353,7 @@ int delta_main(unsigned drive)
         return 1;
     }
     (void)meteorit_window_set_title(g_win, wd.title);
-    (void)meteorit_window_set_icon(g_win, "notepad.ico");
+    (void)meteorit_window_set_icon(g_win, "Notepad.png");
     (void)meteorit_window_set_buttons(g_win, METEORIT_WINDOW_BUTTON_MIN |
                                       METEORIT_WINDOW_BUTTON_MAX |
                                       METEORIT_WINDOW_BUTTON_CLOSE);
@@ -1250,10 +1394,13 @@ int delta_main(unsigned drive)
                    ws->pitch, ws->format);
     g_win_w = ws->width;
     g_win_h = ws->height;
+    mw_ctx_init(&g_widgets, &g_theme);
+    mw_ctx_set_metrics(&g_widgets, g_cell_w, g_cell_h);
+    np_create_widgets();
     np_update_title();
-    np_ensure_visible();
-    delta_serial_print("NOTEPAD READY\n");
+    g_redraw = 1;
 
+    delta_serial_print("NOTEPAD READY\n");
     while (g_running) {
         MeteoritEvent ev;
         int got = 0;
@@ -1262,52 +1409,34 @@ int delta_main(unsigned drive)
             if (ev.type == METEORIT_EVENT_CLOSE) {
                 np_request(ACT_EXIT);
             } else if (ev.type == METEORIT_EVENT_CONFIGURE) {
-                ws = meteorit_window_surface(g_win);
-                if (ws && ws->pixels) {
-                    g_win_w = ws->width;
-                    g_win_h = ws->height;
-                    mg_canvas_set_context(&g_cv, g_ctx, g_font, ws->pixels,
-                                          ws->width, ws->height, ws->pitch,
-                                          ws->format);
-                    mg_prepare_2d(g_ctx, ws->width, ws->height);
-                }
+                (void)np_sync_surface();
+                np_layout();
                 g_redraw = 1;
             } else if (ev.type == METEORIT_EVENT_KEY) {
-                if (ev.pressed) {
-                    if (g_dialog == DLG_OPEN || g_dialog == DLG_SAVEAS) {
-                        np_prompt_key((unsigned)ev.key, ev.mods, 0u, 0);
-                        if (ev.key == 1) { g_dialog = DLG_NONE; g_after_action = ACT_NONE; g_redraw = 1; }
-                    } else {
-                        np_handle_key((unsigned)ev.key, ev.mods);
-                    }
-                    g_redraw = 1;
-                }
+                if (ev.pressed) np_handle_key((unsigned)ev.key, ev.mods);
             } else if (ev.type == METEORIT_EVENT_TEXT) {
-                np_handle_text(ev.codepoint ? ev.codepoint : (uint32_t)(unsigned char)ev.text[0]);
-                g_redraw = 1;
+                uint32_t cp = ev.codepoint ? ev.codepoint :
+                              (uint32_t)(unsigned char)ev.text[0];
+                np_handle_text(cp);
             } else if (ev.type == METEORIT_EVENT_MOUSE_BUTTON) {
-                if (ev.pressed && (ev.button == 1 || ev.button == 0)) {
-                    np_handle_mouse(ev.x, ev.y, 1);
-                    g_redraw = 1;
-                }
+                np_handle_mouse_button(ev.x, ev.y, ev.pressed, ev.button);
+            } else if (ev.type == METEORIT_EVENT_MOUSE_MOVE) {
+                np_handle_mouse_move(ev.x, ev.y);
             } else if (ev.type == METEORIT_EVENT_MOUSE_WHEEL) {
-                if (ev.wheel > 0) np_move_vertical(-3);
-                else if (ev.wheel < 0) np_move_vertical(3);
-            } else if (ev.type == METEORIT_EVENT_MOUSE_MOVE && g_menu) {
-                int px, py, pw, ph;
-                np_menu_popup_rect(&px, &py, &pw, &ph);
-                if (ev.x >= px && ev.x < px + pw && ev.y >= py && ev.y < py + ph) {
-                    int item = (ev.y - py - 2) / (g_cell_h + 2);
-                    if (item >= 0 && item < np_menu_count(g_menu) && item != g_menu_sel) {
-                        g_menu_sel = item;
-                        g_redraw = 1;
-                    }
+                mw_input_t in;
+                if (g_dialog == DLG_NONE && !g_menu_open) {
+                    memset(&in, 0, sizeof(in));
+                    in.type = MW_EV_WHEEL;
+                    in.x = ev.x;
+                    in.y = ev.y;
+                    in.wheel = ev.wheel;
+                    np_dispatch(&in);
                 }
             }
         }
         if (g_redraw || !got) {
             if (g_redraw) { np_render(); g_redraw = 0; }
-            else delta_sleep_idle(10);
+            else (void)delta_ipc_wait(0u, 250u);
         }
     }
     delta_serial_print("NOTEPAD: QUIT\n");

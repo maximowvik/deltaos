@@ -29,11 +29,43 @@
 #define GPU3D_RPC_OP_FLUSH       7u /* (res) -> 0; transfer+flush scanout */
 #define GPU3D_RPC_OP_SCANOUT     8u /* (res, w, h) -> 0; SET_SCANOUT */
 
+/* L2.2 Venus: blob-ресурсы с UUID, привязка к контексту, чанкованный
+ * execbuffer и syncobj. */
+#define GPU3D_RPC_OP_CREATE_BLOB 9u  /* (size, blob_mem, blob_flags, flags) +
+                                      * optional uuid[16]; -> value=res id */
+#define GPU3D_RPC_OP_ASSIGN_UUID 10u /* (res) -> data uuid[16] */
+#define GPU3D_RPC_OP_MAP_BLOB    11u /* (res, offset, size) -> value=map_off */
+#define GPU3D_RPC_OP_UNMAP_BLOB  12u /* (res) -> 0 */
+#define GPU3D_RPC_OP_CTX_ATTACH  13u /* (res, ctx) -> 0 */
+#define GPU3D_RPC_OP_CTX_DETACH  14u /* (res, ctx) -> 0 */
+#define GPU3D_RPC_OP_VENUS_SUBMIT 15u /* (offset, total, flags, fence) + chunk */
+#define GPU3D_RPC_OP_SYNCOBJ     16u /* (sync, op, value, timeout) -> value */
+
 #define GPU3D_FMT_B8G8R8A8_UNORM 1u
 
-/* Селектор контекста для GPU3D_RPC_OP_SUBMIT (args[0]). */
+/* Селектор контекста для GPU3D_RPC_OP_SUBMIT / CTX_ATTACH / DETACH. */
 #define GPU3D_CTX_VIRGL          0u
 #define GPU3D_CTX_VENUS          1u
+
+/* Значения blob_mem из virtio-gpu (Linux virtgpu_drm.h). */
+#define GPU3D_BLOB_MEM_GUEST         1u
+#define GPU3D_BLOB_MEM_HOST3D        2u
+#define GPU3D_BLOB_MEM_HOST3D_GUEST  3u
+
+/* Флаги blob-ресурса (VIRTGPU_BLOB_FLAG_USE_*). */
+#define GPU3D_BLOB_FLAG_USE_MAPPABLE      1u
+#define GPU3D_BLOB_FLAG_USE_CROSS_DEVICE  2u
+#define GPU3D_BLOB_FLAG_USE_SHAREABLE     4u
+
+/* Флаги GPU3D_RPC_OP_VENUS_SUBMIT (args[2]). */
+#define GPU3D_VENUS_SUBMIT_FENCE 1u
+
+/* Операции syncobj (args[1] GPU3D_RPC_OP_SYNCOBJ). */
+#define GPU3D_SYNCOBJ_CREATE  0u
+#define GPU3D_SYNCOBJ_DESTROY 1u
+#define GPU3D_SYNCOBJ_SIGNAL  2u
+#define GPU3D_SYNCOBJ_WAIT    3u
+#define GPU3D_SYNCOBJ_RESET   4u
 
 /* capset id virtio-gpu (совпадают с virtio_gpu.h). */
 #define GPU3D_CAPSET_VIRGL       1u
@@ -57,6 +89,10 @@ typedef struct gpu3d_info {
     uint32_t venus_capset_id;     /* 4 = VENUS */
     uint32_t venus_capset_version;
     uint32_t venus_ctx_id;        /* id контекста virtio-gpu для submit */
+    uint32_t venus_blob;          /* 1: negotiated RESOURCE_BLOB */
+    uint32_t venus_features;      /* negotiated guest feature mask */
+    uint32_t venus_capset_size;   /* размер capset VENUS */
+    uint32_t reserved2;
 } gpu3d_info_t;
 
 typedef struct gpu3d_rpc_request {

@@ -128,5 +128,5 @@ void mglGetStats(MGLContext *context, MGLStats *out)
 
 const char *mglVersion(void)
 {
-    return "MGL 1.1 (Meteorit; OpenGL 1.1 compatible, Mesa headers vendored)";
+    return "MGL 1.1 (Meteorit; OpenGL 1.1, Mesa headers, llvmpipe SIMD backend)";
 }

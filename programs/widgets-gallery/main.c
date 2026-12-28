@@ -18,7 +18,7 @@
 #include "meterorit_widgets.h"
 
 #define GW_TITLE "Widgets - meterorit-widgets"
-#define GW_ICON  "my_computer.ico"
+#define GW_ICON  "MyComputer.png"
 #define GW_MAX_W 980
 #define GW_MAX_H 640
 #define GW_MIN_W 900
@@ -148,12 +148,12 @@ static mw_item_t g_header_items[2];
 static mw_item_t g_pager_items[3];
 
 static const char *const g_lv_name[6] = {
-    "Отчёт.docx", "Таблица.xlsx", "Фото.png",
-    "Музыка.mp3", "Архив.zip", "readme.txt"
+    "Report.docx", "Sheet.xlsx", "Photo.png",
+    "Music.mp3", "Archive.zip", "readme.txt"
 };
 static const char *const g_lv_type[6] = {
-    "Документ", "Таблица", "Изображение",
-    "Аудио", "Архив", "Текст"
+    "Document", "Sheet", "Image",
+    "Audio", "Archive", "Text"
 };
 
 /* --- строковые/числовые хелперы (freestanding, без snprintf) ------------- */
@@ -320,76 +320,76 @@ static void gallery_init_items(void)
 {
     int i;
 
-    mw_item_init(&g_rebar_items[0], "Главная", "", 0);
+    mw_item_init(&g_rebar_items[0], "Home", "", 0);
     g_rebar_items[0].width = 100;
-    mw_item_init(&g_rebar_items[1], "Виджеты", "", 0);
+    mw_item_init(&g_rebar_items[1], "Widgets", "", 0);
     g_rebar_items[1].width = 120;
-    mw_item_init(&g_rebar_items[2], "Справка", "", 0);
+    mw_item_init(&g_rebar_items[2], "Help", "", 0);
     g_rebar_items[2].width = 100;
 
-    mw_item_init(&g_toolbar_items[0], "Новое", "", 0);
-    mw_item_init(&g_toolbar_items[1], "Открыть", "", 0);
-    mw_item_init(&g_toolbar_items[2], "Сохранить", "", 0);
-    mw_item_init(&g_toolbar_items[3], "|", "", 1); /* разделитель */
-    mw_item_init(&g_toolbar_items[4], "Правка", "", 0);
-    mw_item_init(&g_toolbar_items[5], "Справка", "", 0);
+    mw_item_init(&g_toolbar_items[0], "New", "", 0);
+    mw_item_init(&g_toolbar_items[1], "Open", "", 0);
+    mw_item_init(&g_toolbar_items[2], "Save", "", 0);
+    mw_item_init(&g_toolbar_items[3], "|", "", 1); /* separator */
+    mw_item_init(&g_toolbar_items[4], "Edit", "", 0);
+    mw_item_init(&g_toolbar_items[5], "Help", "", 0);
 
-    mw_item_init(&g_tab_items[0], "Стандарт", "", 0);
+    mw_item_init(&g_tab_items[0], "Standard", "", 0);
     mw_item_init(&g_tab_items[1], "Common", "", 0);
-    mw_item_init(&g_tab_items[2], "Панели", "", 0);
-    mw_item_init(&g_tab_items[3], "Картинки", "", 0);
+    mw_item_init(&g_tab_items[2], "Panels", "", 0);
+    mw_item_init(&g_tab_items[3], "Images", "", 0);
 
-    mw_item_init(&g_sb_items[0], "Готово", "", 0);
+    mw_item_init(&g_sb_items[0], "Ready", "", 0);
     mw_item_init(&g_sb_items[1], "-", "", 0);
     mw_item_init(&g_sb_items[2], "meterorit-widgets", "", 0);
 
-    mw_item_init(&g_list_items[0], "Первый пункт", "", 0);
-    mw_item_init(&g_list_items[1], "Второй пункт", "", 0);
-    mw_item_init(&g_list_items[2], "Третий пункт", "", 0);
-    mw_item_init(&g_list_items[3], "Четвёртый пункт", "", 0);
-    mw_item_init(&g_list_items[4], "Пятый пункт", "", 0);
-    mw_item_init(&g_list_items[5], "Шестой пункт", "", 0);
+    mw_item_init(&g_list_items[0], "First item", "", 0);
+    mw_item_init(&g_list_items[1], "Second item", "", 0);
+    mw_item_init(&g_list_items[2], "Third item", "", 0);
+    mw_item_init(&g_list_items[3], "Fourth item", "", 0);
+    mw_item_init(&g_list_items[4], "Fifth item", "", 0);
+    mw_item_init(&g_list_items[5], "Sixth item", "", 0);
 
-    mw_item_init(&g_combo_items[0], "Строка 1", "", 0);
-    mw_item_init(&g_combo_items[1], "Строка 2", "", 0);
-    mw_item_init(&g_combo_items[2], "Строка 3", "", 0);
-    mw_item_init(&g_combo_items[3], "Строка 4", "", 0);
-    mw_item_init(&g_combo_items[4], "Строка 5", "", 0);
-    mw_item_init(&g_combo_items[5], "Строка 6", "", 0);
+    mw_item_init(&g_combo_items[0], "Line 1", "", 0);
+    mw_item_init(&g_combo_items[1], "Line 2", "", 0);
+    mw_item_init(&g_combo_items[2], "Line 3", "", 0);
+    mw_item_init(&g_combo_items[3], "Line 4", "", 0);
+    mw_item_init(&g_combo_items[4], "Line 5", "", 0);
+    mw_item_init(&g_combo_items[5], "Line 6", "", 0);
 
-    mw_item_init(&g_mdi_items[0], "Окно 1", "Привет из MDI!", 0);
+    mw_item_init(&g_mdi_items[0], "Window 1", "Hello from MDI!", 0);
     g_mdi_items[0].x = 10;  g_mdi_items[0].y = 4;
     g_mdi_items[0].w = 210; g_mdi_items[0].h = 78;
-    mw_item_init(&g_mdi_items[1], "Окно 2", "Перетащите мышью", 0);
+    mw_item_init(&g_mdi_items[1], "Window 2", "Drag with the mouse", 0);
     g_mdi_items[1].x = 236; g_mdi_items[1].y = 12;
     g_mdi_items[1].w = 200; g_mdi_items[1].h = 76;
-    mw_item_init(&g_mdi_items[2], "Окно 3", "Крестик закрывает", 0);
+    mw_item_init(&g_mdi_items[2], "Window 3", "Close via the X button", 0);
     g_mdi_items[2].x = 452; g_mdi_items[2].y = 2;
     g_mdi_items[2].w = 180; g_mdi_items[2].h = 82;
 
-    mw_item_init(&g_tree_items[0], "Рабочий стол", "", 0);
+    mw_item_init(&g_tree_items[0], "Desktop", "", 0);
     g_tree_items[0].expanded = 1;
-    mw_item_init(&g_tree_items[1], "Документы", "", 1);
+    mw_item_init(&g_tree_items[1], "Documents", "", 1);
     g_tree_items[1].expanded = 1;
-    mw_item_init(&g_tree_items[2], "Отчёт.docx", "", 2);
-    mw_item_init(&g_tree_items[3], "Таблица.xlsx", "", 2);
-    mw_item_init(&g_tree_items[4], "Изображения", "", 1);
+    mw_item_init(&g_tree_items[2], "Report.docx", "", 2);
+    mw_item_init(&g_tree_items[3], "Sheet.xlsx", "", 2);
+    mw_item_init(&g_tree_items[4], "Images", "", 1);
     g_tree_items[4].expanded = 0;
-    mw_item_init(&g_tree_items[5], "Фото.png", "", 2);
-    mw_item_init(&g_tree_items[6], "Загрузки", "", 0);
+    mw_item_init(&g_tree_items[5], "Photo.png", "", 2);
+    mw_item_init(&g_tree_items[6], "Downloads", "", 0);
     g_tree_items[6].expanded = 0;
 
     for (i = 0; i < 6; i++)
         mw_item_init(&g_lv_items[i], g_lv_name[i], g_lv_type[i], 0);
 
-    mw_item_init(&g_header_items[0], "Имя", "", 0);
+    mw_item_init(&g_header_items[0], "Name", "", 0);
     g_header_items[0].width = 180;
-    mw_item_init(&g_header_items[1], "Тип", "", 0);
-    g_header_items[1].width = 0; /* авто */
+    mw_item_init(&g_header_items[1], "Type", "", 0);
+    g_header_items[1].width = 0; /* auto */
 
-    mw_item_init(&g_pager_items[0], "Страница 1", "", 0);
-    mw_item_init(&g_pager_items[1], "Страница 2", "", 0);
-    mw_item_init(&g_pager_items[2], "Страница 3", "", 0);
+    mw_item_init(&g_pager_items[0], "Page 1", "", 0);
+    mw_item_init(&g_pager_items[1], "Page 2", "", 0);
+    mw_item_init(&g_pager_items[2], "Page 3", "", 0);
 }
 
 /* --- создание виджетов --------------------------------------------------- */
@@ -420,51 +420,51 @@ static void gallery_create(void)
         w->part_w[0] = 0;
         w->part_w[1] = 140;
         w->part_w[2] = 180;
-        mw_statusbar_set(w, 0, "Готово");
+        mw_statusbar_set(w, 0, "Ready");
         mw_statusbar_set(w, 1, "-");
         mw_statusbar_set(w, 2, "meterorit-widgets");
     }
 
-    /* --- Вкладка 0: Win32 Standard --- */
+    /* --- Tab 0: Win32 Standard --- */
     w = mk(0, MW_STATIC, ID_HINT, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Витрина виджетов: Win32 Standard"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Widgets Gallery: Win32 Standard"); }
 
     w = mk(0, MW_STATIC, ID_ICON, 0, 0, 10, 10);
     if (w) { w->style = MW_STATIC_ICON; w->value = 0; }
 
     w = mk(0, MW_STATIC, ID_ICON_TEXT, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Статический значок и текст (Static)"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Static icon and text (Static)"); }
 
     w = mk(0, MW_STATIC, ID_LBL_EDIT, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Поле ввода (Edit):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Edit field (Edit):"); }
 
     w = mk(0, MW_EDIT, ID_EDIT, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Введите текст...");
+        mw_set_text(w, "Type text...");
         w->text_len = gw_slen(w->text);
     }
 
     w = mk(0, MW_BUTTON, ID_BUTTON, 0, 0, 10, 10);
-    if (w) mw_set_text(w, "Нажмите меня");
+    if (w) mw_set_text(w, "Click me");
 
     w = mk(0, MW_STATIC, ID_COUNTER, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Нажатий: 0"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Clicks: 0"); }
 
     w = mk(0, MW_CHECKBOX, ID_CHECK, 0, 0, 10, 10);
-    if (w) { mw_set_text(w, "Флажок (CheckBox)"); w->checked = 1; }
+    if (w) { mw_set_text(w, "CheckBox"); w->checked = 1; }
 
     w = mk(0, MW_GROUPBOX, ID_GROUP, 0, 0, 10, 10);
-    if (w) mw_set_text(w, "Группа (GroupBox):");
+    if (w) mw_set_text(w, "GroupBox:");
 
     w = mk(0, MW_RADIO, ID_RADIO1, 0, 0, 10, 10);
-    if (w) { mw_set_text(w, "Вариант 1"); w->group = 1; w->checked = 1; }
+    if (w) { mw_set_text(w, "Option 1"); w->group = 1; w->checked = 1; }
     w = mk(0, MW_RADIO, ID_RADIO2, 0, 0, 10, 10);
-    if (w) { mw_set_text(w, "Вариант 2"); w->group = 1; }
+    if (w) { mw_set_text(w, "Option 2"); w->group = 1; }
     w = mk(0, MW_RADIO, ID_RADIO3, 0, 0, 10, 10);
-    if (w) { mw_set_text(w, "Вариант 3"); w->group = 1; }
+    if (w) { mw_set_text(w, "Option 3"); w->group = 1; }
 
     w = mk(0, MW_STATIC, ID_LBL_LIST, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Список (ListBox):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "ListBox:"); }
 
     w = mk(0, MW_LISTBOX, ID_LISTBOX, 0, 0, 10, 10);
     if (w) {
@@ -474,7 +474,7 @@ static void gallery_create(void)
     }
 
     w = mk(0, MW_STATIC, ID_LBL_SCROLL, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Полоса прокрутки (ScrollBar):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "ScrollBar:"); }
 
     w = mk(0, MW_SCROLLBAR, ID_SCROLL, 0, 0, 10, 10);
     if (w) {
@@ -485,7 +485,7 @@ static void gallery_create(void)
     }
 
     w = mk(0, MW_STATIC, ID_SCROLLVAL, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Значение: 50"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Value: 50"); }
 
     w = mk(0, MW_MDI_CLIENT, ID_MDI, 0, 0, 10, 10);
     if (w) {
@@ -494,7 +494,7 @@ static void gallery_create(void)
     }
 
     w = mk(0, MW_STATIC, ID_LBL_COMBO, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Выпадающий список (ComboBox):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "ComboBox:"); }
 
     /* ComboBox создаём последним на странице, чтобы раскрытый список
      * рисовался поверх соседних виджетов. */
@@ -502,15 +502,15 @@ static void gallery_create(void)
     if (w) {
         mw_set_items(w, g_combo_items, 6, 6);
         w->selected = 0;
-        mw_set_text(w, "Строка 1");
+        mw_set_text(w, "Line 1");
         w->text_len = gw_slen(w->text);
     }
 
-    /* --- Вкладка 1: Common Controls --- */
+    /* --- Tab 1: Common Controls --- */
     w = mk(1, MW_STATIC, ID_LBL_PROG, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Ползунок (TrackBar) и Прогресс:");
+        mw_set_text(w, "TrackBar and Progress:");
     }
 
     w = mk(1, MW_TRACKBAR, ID_TRACK, 0, 0, 10, 10);
@@ -526,7 +526,7 @@ static void gallery_create(void)
     }
 
     w = mk(1, MW_STATIC, ID_LBL_TREE, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Дерево (TreeView):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "TreeView:"); }
 
     w = mk(1, MW_TREEVIEW, ID_TREE, 0, 0, 10, 10);
     if (w) {
@@ -538,7 +538,7 @@ static void gallery_create(void)
     w = mk(1, MW_STATIC, ID_LBL_LV, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Таблица (ListView) и заголовок:");
+        mw_set_text(w, "ListView and header:");
     }
 
     w = mk(1, MW_HEADER, ID_HEADER, 0, 0, 10, 10);
@@ -558,7 +558,7 @@ static void gallery_create(void)
     w = mk(1, MW_STATIC, ID_LBL_DATE, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Дата (DatePicker) и календарь:");
+        mw_set_text(w, "DatePicker and calendar:");
     }
 
     w = mk(1, MW_DATEPICKER, ID_DATEPICKER, 0, 0, 10, 10);
@@ -571,7 +571,7 @@ static void gallery_create(void)
     if (w) mw_date_set(w, 2026, 1, 15);
 
     w = mk(1, MW_STATIC, ID_LBL_UPDOWN, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Счётчик (UpDown) и поле (Edit):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "UpDown and Edit field:"); }
 
     w = mk(1, MW_EDIT, ID_EDIT_NUM, 0, 0, 10, 10);
     if (w) {
@@ -586,18 +586,18 @@ static void gallery_create(void)
     }
 
     w = mk(1, MW_STATIC, ID_LBL_HOTKEY, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Горячая клавиша (HotKey):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "HotKey:"); }
 
     w = mk(1, MW_HOTKEY, ID_HOTKEY, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Нажмите...");
+        mw_set_text(w, "Press...");
         w->text_len = gw_slen(w->text);
         w->mods = 0u;
         w->key = 0;
     }
 
     w = mk(1, MW_STATIC, ID_LBL_IP, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "IP-адрес (IPAddress):"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "IPAddress:"); }
 
     w = mk(1, MW_IPADDRESS, ID_IP, 0, 0, 10, 10);
     if (w) mw_ip_set(w, 192, 168, 0, 1);
@@ -610,7 +610,7 @@ static void gallery_create(void)
     }
 
     w = mk(2, MW_STATIC, ID_LBL_PAGER, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Пейджер (Pager), 3 страницы:"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Pager, 3 pages:"); }
 
     w = mk(2, MW_PAGER, ID_PAGER, 0, 0, 10, 10);
     if (w) {
@@ -623,12 +623,12 @@ static void gallery_create(void)
     }
 
     w = mk(2, MW_STATIC, ID_PAGER_VAL, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Страница: 1 из 3"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Page: 1 of 3"); }
 
     w = mk(2, MW_STATIC, ID_LBL_ANIM, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Анимация (Animation): пауза");
+        mw_set_text(w, "Animation: paused");
     }
 
     w = mk(2, MW_ANIMATION, ID_ANIM, 0, 0, 10, 10);
@@ -639,11 +639,11 @@ static void gallery_create(void)
         w->minv = 0;
         w->maxv = 8;
         w->value = 8;
-        mw_set_text(w, "Анимация");
+        mw_set_text(w, "Animation");
     }
 
     w = mk(2, MW_STATIC, ID_ANIM_VAL, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Анимация: играет"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Animation: playing"); }
 
     w = mk(2, MW_STATIC, ID_FRAME, 0, 0, 10, 10);
     if (w) { w->style = MW_STATIC_FRAME; w->value = 0; }
@@ -658,17 +658,17 @@ static void gallery_create(void)
     w = mk(3, MW_STATIC, ID_IMG_NOTE, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Картинки PNG/JPG/SVG/ICO, кнопки, окно, Layout и Spacer");
+        mw_set_text(w, "PNG/JPG/SVG/ICO images, buttons, window, Layout and Spacer");
     }
 
     w = mk(3, MW_IMAGE, ID_IMG_PNG, 0, 0, 10, 10);
-    if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/demo.png"); }
+    if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/MyComputer.png"); }
     w = mk(3, MW_IMAGE, ID_IMG_JPG, 0, 0, 10, 10);
     if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/demo.jpg"); }
     w = mk(3, MW_IMAGE, ID_IMG_SVG, 0, 0, 10, 10);
     if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/apps.svg"); }
     w = mk(3, MW_IMAGE, ID_IMG_ICO, 0, 0, 10, 10);
-    if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/demo.ico"); }
+    if (w) { w->style = MW_IMAGE_FIT; mw_set_image(w, "/system/resources/icons/ICON15_1.ico"); }
 
     w = mk(3, MW_STATIC, ID_LBL_PNG, 0, 0, 10, 10);
     if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "PNG"); }
@@ -682,75 +682,75 @@ static void gallery_create(void)
     w = mk(3, MW_STATIC, ID_LBL_IMG_BTN, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Кнопки с картинкой (без текста и с текстом):");
+        mw_set_text(w, "Image buttons (icon only and icon with text):");
     }
     w = mk(3, MW_ICONBUTTON, ID_ICONBTN1, 0, 0, 10, 10);
-    if (w) mw_set_image(w, "/system/resources/icons/folder.ico");
+    if (w) mw_set_image(w, "/system/resources/icons/FolderClosed.png");
     w = mk(3, MW_ICONBUTTON, ID_ICONBTN2, 0, 0, 10, 10);
-    if (w) mw_set_image(w, "/system/resources/icons/help.ico");
+    if (w) mw_set_image(w, "/system/resources/icons/HelpandSupport.png");
     w = mk(3, MW_ICONTEXTBUTTON, ID_TXTBTN1, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Открыть");
-        mw_set_image(w, "/system/resources/icons/notepad.ico");
+        mw_set_text(w, "Open");
+        mw_set_image(w, "/system/resources/icons/Notepad.png");
     }
     w = mk(3, MW_ICONTEXTBUTTON, ID_TXTBTN2, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Настройки");
-        mw_set_image(w, "/system/resources/icons/settings.ico");
+        mw_set_text(w, "Settings");
+        mw_set_image(w, "/system/resources/icons/ControlPanel.png");
     }
 
     w = mk(3, MW_WINDOW, ID_WIN, 0, 0, 10, 10);
     if (w) {
         w->style = MW_WIN_ALL;
-        mw_set_text(w, "Окно (Window)");
+        mw_set_text(w, "Window");
     }
     w = mk(3, MW_VLAYOUT, ID_VLAYOUT, 0, 0, 10, 10);
     if (w) { w->pad = 6; w->gap = 6; w->style = MW_LAYOUT_FRAME; }
     w = mk(3, MW_STATIC, ID_VLBL, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Вертикальный Layout:");
+        mw_set_text(w, "Vertical Layout:");
     }
     w = mk(3, MW_BUTTON, ID_VBTN1, 0, 0, 10, 10);
-    if (w) mw_set_text(w, "Кнопка V1");
+    if (w) mw_set_text(w, "Button V1");
     w = mk(3, MW_BUTTON, ID_VBTN2, 0, 0, 10, 10);
-    if (w) mw_set_text(w, "Кнопка V2");
+    if (w) mw_set_text(w, "Button V2");
     w = mk(3, MW_SPACER, ID_VSPACER, 0, 0, 10, 10);
     if (w) { w->value = 1; w->style = MW_SPACER_VISIBLE; }
     w = mk(3, MW_BUTTON, ID_VBTN3, 0, 0, 10, 10);
-    if (w) mw_set_text(w, "Кнопка V3");
+    if (w) mw_set_text(w, "Button V3");
 
     w = mk(3, MW_STATIC, ID_HLBL, 0, 0, 10, 10);
     if (w) {
         w->style = MW_STATIC_TEXT;
-        mw_set_text(w, "Горизонтальный Layout:");
+        mw_set_text(w, "Horizontal Layout:");
     }
     w = mk(3, MW_HLAYOUT, ID_HLAYOUT, 0, 0, 10, 10);
     if (w) { w->pad = 6; w->gap = 6; w->style = MW_LAYOUT_FRAME; }
     w = mk(3, MW_BUTTON, ID_HBTN1, 0, 0, 10, 10);
-    if (w) mw_set_text(w, "Кнопка H1");
+    if (w) mw_set_text(w, "Button H1");
     w = mk(3, MW_SPACER, ID_HSPACER, 0, 0, 10, 10);
     if (w) { w->value = 1; w->style = MW_SPACER_VISIBLE; }
     w = mk(3, MW_BUTTON, ID_HBTN2, 0, 0, 10, 10);
-    if (w) mw_set_text(w, "Кнопка H2");
+    if (w) mw_set_text(w, "Button H2");
 
     w = mk(3, MW_STATIC, ID_IMG_FOOTER, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Spacer раздвигает кнопки"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Spacer pushes buttons apart"); }
     w = mk(3, MW_STATIC, ID_IMG_FOOTER2, 0, 0, 10, 10);
-    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Окно тащат за заголовок"); }
+    if (w) { w->style = MW_STATIC_TEXT; mw_set_text(w, "Drag the window by its title"); }
     w = mk(3, MW_CHECKBOX, ID_TOGGLE_MIN, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Свернуть");
+        mw_set_text(w, "Minimize");
         w->checked = 1;
     }
     w = mk(3, MW_CHECKBOX, ID_TOGGLE_MAX, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Развернуть");
+        mw_set_text(w, "Maximize");
         w->checked = 1;
     }
     w = mk(3, MW_CHECKBOX, ID_TOGGLE_ICON, 0, 0, 10, 10);
     if (w) {
-        mw_set_text(w, "Иконка");
+        mw_set_text(w, "Icon");
         w->checked = 0;
     }
 
@@ -1162,7 +1162,7 @@ static void gallery_sync(mw_widget_t *w)
             pr->value = w->value;
             mw_clear_changed(pr);
         }
-        gw_fmt_int(buf, (int)sizeof(buf), "Значение: ", w->value);
+        gw_fmt_int(buf, (int)sizeof(buf), "Value: ", w->value);
         sb_set(1, buf);
         break;
 
@@ -1191,11 +1191,11 @@ static void gallery_sync(mw_widget_t *w)
         if (m & MW_CH_CLICK) {
             g_clicks++;
             if (g_w[ID_COUNTER]) {
-                gw_fmt_int(buf, (int)sizeof(buf), "Нажатий: ", g_clicks);
+                gw_fmt_int(buf, (int)sizeof(buf), "Clicks: ", g_clicks);
                 mw_set_text(g_w[ID_COUNTER], buf);
                 mw_clear_changed(g_w[ID_COUNTER]);
             }
-            gw_fmt_int(buf, (int)sizeof(buf), "Кнопка нажата (раз): ", g_clicks);
+            gw_fmt_int(buf, (int)sizeof(buf), "Button pressed (times): ", g_clicks);
             sb_set(0, buf);
         }
         break;
@@ -1203,8 +1203,8 @@ static void gallery_sync(mw_widget_t *w)
     case MW_ICONBUTTON:
         if (m & MW_CH_CLICK) {
             g_clicks++;
-            sb_set(0, "Кнопка с картинкой (без текста) нажата");
-            gw_fmt_int(buf, (int)sizeof(buf), "Нажатий с картинкой: ", g_clicks);
+            sb_set(0, "Icon-only button pressed");
+            gw_fmt_int(buf, (int)sizeof(buf), "Icon button clicks: ", g_clicks);
             sb_set(1, buf);
         }
         break;
@@ -1212,24 +1212,24 @@ static void gallery_sync(mw_widget_t *w)
     case MW_ICONTEXTBUTTON:
         if (m & MW_CH_CLICK) {
             g_clicks++;
-            gw_fmt_pair(buf, (int)sizeof(buf), "Кнопка с картинкой: ",
+            gw_fmt_pair(buf, (int)sizeof(buf), "Icon button: ",
                         w->text, 0, 0);
             sb_set(0, buf);
-            gw_fmt_int(buf, (int)sizeof(buf), "Нажатий с картинкой: ", g_clicks);
+            gw_fmt_int(buf, (int)sizeof(buf), "Icon button clicks: ", g_clicks);
             sb_set(1, buf);
         }
         break;
 
     case MW_WINDOW:
         if (m & MW_CH_CLOSE) {
-            sb_set(0, "Window: нажата кнопка закрытия");
+            sb_set(0, "Window: close button clicked");
         } else if (m & MW_CH_WINDOW) {
             if (w->selected == MW_WINDOW_BTN_MIN)
-                sb_set(0, "Window: свернуть");
+                sb_set(0, "Window: minimize");
             else if (w->selected == MW_WINDOW_BTN_MAX)
-                sb_set(0, "Window: развернуть");
+                sb_set(0, "Window: maximize");
             else
-                sb_set(0, "Window: перемещено");
+                sb_set(0, "Window: moved");
         }
         break;
 
@@ -1238,13 +1238,13 @@ static void gallery_sync(mw_widget_t *w)
             mw_widget_t *win = g_w[ID_WIN];
             if (win) {
                 if (w->checked)
-                    mw_set_image(win, "/system/resources/icons/folder.ico");
+                    mw_set_image(win, "/system/resources/icons/FolderClosed.png");
                 else
                     mw_set_image(win, "");
                 mw_clear_changed(win);
             }
-            sb_set(0, w->checked ? "Иконка окна показана"
-                                 : "Иконка окна скрыта");
+            sb_set(0, w->checked ? "Window icon shown"
+                                 : "Window icon hidden");
             break;
         }
         if (w->id == ID_TOGGLE_MIN || w->id == ID_TOGGLE_MAX) {
@@ -1260,13 +1260,13 @@ static void gallery_sync(mw_widget_t *w)
                     win->style &= ~MW_WIN_MAX;
                 mw_clear_changed(win);
             }
-            sb_set(0, w->checked ? "Кнопка окна показана"
-                                 : "Кнопка окна скрыта");
+            sb_set(0, w->checked ? "Window button shown"
+                                 : "Window button hidden");
             break;
         }
         if (g_w[ID_CHECK]) {
-            sb_set(0, g_w[ID_CHECK]->checked ? "Флажок: включён"
-                                            : "Флажок: выключен");
+            sb_set(0, g_w[ID_CHECK]->checked ? "CheckBox: checked"
+                                            : "CheckBox: unchecked");
         }
         break;
 
@@ -1274,7 +1274,7 @@ static void gallery_sync(mw_widget_t *w)
         for (i = 0; i < 3; i++) {
             mw_widget_t *r = g_w[ID_RADIO1 + i];
             if (r && r->checked) {
-                gw_fmt_pair(buf, (int)sizeof(buf), "Выбрано: ", r->text, 0, 0);
+                gw_fmt_pair(buf, (int)sizeof(buf), "Selected: ", r->text, 0, 0);
                 sb_set(0, buf);
                 break;
             }
@@ -1303,7 +1303,7 @@ static void gallery_sync(mw_widget_t *w)
         break;
 
     case MW_SCROLLBAR:
-        gw_fmt_int(buf, (int)sizeof(buf), "Значение: ", w->value);
+        gw_fmt_int(buf, (int)sizeof(buf), "Value: ", w->value);
         if (g_w[ID_SCROLLVAL]) {
             mw_set_text(g_w[ID_SCROLLVAL], buf);
             mw_clear_changed(g_w[ID_SCROLLVAL]);
@@ -1316,14 +1316,14 @@ static void gallery_sync(mw_widget_t *w)
             int sel = w->selected;
             if (w->items && sel >= 0 && sel < w->count) {
                 if (w->items[sel].flags & MW_ITEM_HIDDEN)
-                    sb_set(0, "MDI: окно закрыто");
+                    sb_set(0, "MDI: window closed");
                 else {
                     gw_fmt_pair(buf, (int)sizeof(buf), "MDI: ",
                                 w->items[sel].label, 0, 0);
                     sb_set(0, buf);
                 }
             } else {
-                sb_set(0, "MDI: нет активного окна");
+                sb_set(0, "MDI: no active window");
             }
         }
         break;
@@ -1350,14 +1350,14 @@ static void gallery_sync(mw_widget_t *w)
         {
             int col = w->selected;
             if (col < 0 || col >= w->count) col = 0;
-            gw_copy(buf, (int)sizeof(buf), "Сортировка: ");
+            gw_copy(buf, (int)sizeof(buf), "Sort: ");
             if (w->items && col < w->count) {
                 int pos = gw_slen(buf);
                 gw_append(buf, (int)sizeof(buf), &pos, w->items[col].label);
             }
             sb_set(1, buf);
-            gw_copy(buf, (int)sizeof(buf), w->sort_dir ? "по убыванию"
-                                                       : "по возрастанию");
+            gw_copy(buf, (int)sizeof(buf), w->sort_dir ? "descending"
+                                                       : "ascending");
             sb_set(0, buf);
         }
         break;
@@ -1367,7 +1367,7 @@ static void gallery_sync(mw_widget_t *w)
             mw_date_set(g_w[ID_MONTHCAL], w->year, w->month, w->day);
             mw_clear_changed(g_w[ID_MONTHCAL]);
         }
-        gw_fmt_date(buf, (int)sizeof(buf), "Дата: ",
+        gw_fmt_date(buf, (int)sizeof(buf), "Date: ",
                     w->year, w->month, w->day);
         sb_set(1, buf);
         break;
@@ -1377,7 +1377,7 @@ static void gallery_sync(mw_widget_t *w)
             mw_date_set(g_w[ID_DATEPICKER], w->year, w->month, w->day);
             mw_clear_changed(g_w[ID_DATEPICKER]);
         }
-        gw_fmt_date(buf, (int)sizeof(buf), "Дата: ",
+        gw_fmt_date(buf, (int)sizeof(buf), "Date: ",
                     w->year, w->month, w->day);
         sb_set(1, buf);
         break;
@@ -1393,7 +1393,7 @@ static void gallery_sync(mw_widget_t *w)
             ed->text_len = gw_slen(ed->text);
             mw_clear_changed(ed);
         }
-        gw_fmt_int(buf, (int)sizeof(buf), "Счётчик: ", v);
+        gw_fmt_int(buf, (int)sizeof(buf), "UpDown: ", v);
         sb_set(1, buf);
         break;
     }
@@ -1406,13 +1406,13 @@ static void gallery_sync(mw_widget_t *w)
                 mw_hotkey_format(w->mods, w->key, kb, (int)sizeof(kb));
                 mw_set_text(w, kb);
                 w->text_len = gw_slen(w->text);
-                gw_fmt_pair(buf, (int)sizeof(buf), "Горячая клавиша: ",
+                gw_fmt_pair(buf, (int)sizeof(buf), "HotKey: ",
                             kb, 0, 0);
                 sb_set(1, buf);
             } else {
-                mw_set_text(w, "Нажмите...");
+                mw_set_text(w, "Press...");
                 w->text_len = gw_slen(w->text);
-                sb_set(1, "Горячая клавиша не задана");
+                sb_set(1, "HotKey not set");
             }
         }
         break;
@@ -1430,11 +1430,11 @@ static void gallery_sync(mw_widget_t *w)
             int pg = w->value;
             if (pg < 0) pg = 0;
             if (pg > 2) pg = 2;
-            gw_copy(buf, (int)sizeof(buf), "Страница: ");
+            gw_copy(buf, (int)sizeof(buf), "Page: ");
             {
                 int pos = gw_slen(buf);
                 gw_append_int(buf, (int)sizeof(buf), &pos, pg + 1);
-                gw_append(buf, (int)sizeof(buf), &pos, " из 3");
+                gw_append(buf, (int)sizeof(buf), &pos, " of 3");
             }
             if (g_w[ID_PAGER_VAL]) {
                 mw_set_text(g_w[ID_PAGER_VAL], buf);
@@ -1448,12 +1448,12 @@ static void gallery_sync(mw_widget_t *w)
         if (m & MW_CH_ANIM) {
             if (g_w[ID_ANIM_VAL]) {
                 mw_set_text(g_w[ID_ANIM_VAL],
-                            w->playing ? "Анимация: играет"
-                                       : "Анимация: пауза");
+                            w->playing ? "Animation: playing"
+                                       : "Animation: paused");
                 mw_clear_changed(g_w[ID_ANIM_VAL]);
             }
-            sb_set(1, w->playing ? "Анимация: воспроизведение"
-                                 : "Анимация: пауза");
+            sb_set(1, w->playing ? "Animation: playing"
+                                 : "Animation: paused");
         }
         break;
 
@@ -1464,7 +1464,7 @@ static void gallery_sync(mw_widget_t *w)
                 gw_fmt_pair(buf, (int)sizeof(buf), "ReBar: ",
                             w->items[idx].label, 0, 0);
                 sb_set(0, buf);
-                gw_fmt_int(buf, (int)sizeof(buf), "Банд: ", idx + 1);
+                gw_fmt_int(buf, (int)sizeof(buf), "Band: ", idx + 1);
                 sb_set(1, buf);
             }
         }
@@ -1478,9 +1478,9 @@ static void gallery_sync(mw_widget_t *w)
                 const char *lbl = w->items[idx].label;
                 if (w->items[idx].level == 1 ||
                     (lbl[0] == '|' && lbl[1] == '\0')) {
-                    sb_set(0, "Toolbar: разделитель");
+                    sb_set(0, "Toolbar: separator");
                 } else {
-                    gw_fmt_pair(buf, (int)sizeof(buf), "Инструмент: ",
+                    gw_fmt_pair(buf, (int)sizeof(buf), "Tool: ",
                                 lbl, 0, 0);
                     sb_set(0, buf);
                 }
@@ -1496,7 +1496,7 @@ static void gallery_sync(mw_widget_t *w)
             g_page = sel;
             gallery_apply_page();
             if (w->items && sel < w->count) {
-                gw_fmt_pair(buf, (int)sizeof(buf), "Вкладка: ",
+                gw_fmt_pair(buf, (int)sizeof(buf), "Tab: ",
                             w->items[sel].label, 0, 0);
                 sb_set(0, buf);
             }

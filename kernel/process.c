@@ -738,6 +738,39 @@ int proc_wait(int parent_pid, int target, int *status_out)
     return -1;
 }
 
+int proc_wait_nohang(int parent_pid, int target, int *status_out)
+{
+    process_t *parent = proc_find_mut(parent_pid);
+    int live = 0;
+
+    if (!parent || parent->state == PROC_STATE_FREE)
+        return -1;
+    for (int i = 0; i < PROC_MAX; i++) {
+        process_t *p = &g_procs[i];
+        int matches;
+        if (p->state == PROC_STATE_FREE || p->ppid != parent_pid)
+            continue;
+        if (target > 0)
+            matches = (p->pid == target);
+        else if (target < 0)
+            matches = (p->pgid == -target);
+        else
+            matches = 1;
+        if (!matches)
+            continue;
+        if (p->state == PROC_STATE_ZOMBIE) {
+            int cpid = p->pid;
+            if (status_out)
+                *status_out = p->exit_code;
+            proc_release_user_vm(p);
+            proc_clear_slot(p);
+            return cpid;
+        }
+        live = 1;
+    }
+    return live ? 0 : -1;
+}
+
 int proc_getppid(int pid)
 {
     process_t *p = proc_find_mut(pid);

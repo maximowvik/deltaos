@@ -430,8 +430,8 @@ static void test_images_window_layouts(void)
     mw_ctx_init(&ctx, 0);
     img = mw_add(&ctx, MW_IMAGE, 1, 10, 10, 100, 72);
     img->style = MW_IMAGE_FIT;
-    mw_set_image(img, "/system/resources/icons/demo.png");
-    check(strcmp(img->image_path, "/system/resources/icons/demo.png") == 0,
+    mw_set_image(img, "/system/resources/icons/MyComputer.png");
+    check(strcmp(img->image_path, "/system/resources/icons/MyComputer.png") == 0,
           "image path stored");
     click(20, 20);
     check(ctx.focus == 0, "image widget is not interactive");
@@ -580,6 +580,89 @@ static void test_layout_preferred(void)
     (void)ph2;
 }
 
+static void test_multiedit_and_menus(void)
+{
+    mw_widget_t *ed, *vs, *hs, *mbw, *mn;
+    mw_item_t mb[3], mi[4];
+    char buf[256], out[64];
+    int lo = 0, hi = 0;
+
+    mw_ctx_init(&ctx, 0);
+    buf[0] = '\0';
+    ed = mw_add(&ctx, MW_MULTIEDIT, 1, 10, 10, 400, 200);
+    vs = mw_add(&ctx, MW_SCROLLBAR, 2, 410, 10, 16, 200);
+    hs = mw_add(&ctx, MW_SCROLLBAR, 3, 10, 210, 400, 16);
+    vs->vertical = MW_SCROLL_VERT;
+    hs->vertical = MW_SCROLL_HORZ;
+    mw_multiedit_bind(ed, buf, (int)sizeof(buf), 0);
+    ed->vscroll_id = 2;
+    ed->hscroll_id = 3;
+    mw_set_focus(&ctx, 1);
+    textp('H');
+    textp('i');
+    keyp(MW_KEY_ENTER, 0);
+    textp('x');
+    check(ed->text_len == 4 && strcmp(buf, "Hi\nx") == 0,
+          "multiedit typing and enter");
+    check(mw_multiedit_line_count(ed) == 2, "multiedit line count");
+    mw_multiedit_sync_scroll(&ctx, ed);
+    check(vs->page == 8 && hs->page == 32, "multiedit scrollbar pages");
+    keyp(MW_KEY_UP, 0);
+    check(ed->cursor == 1, "multiedit up keeps column");
+    keyp(MW_KEY_END, 0);
+    check(ed->cursor == 2, "multiedit line end before newline");
+    keyp(MW_KEY_HOME, 0);
+    check(ed->cursor == 0, "multiedit line home");
+    keyp(MW_KEY_RIGHT, 2u); /* Shift+Right */
+    check(ed->sel_active && mw_multiedit_selection(ed, &lo, &hi) &&
+          lo == 0 && hi == 1, "multiedit shift selection");
+    textp('Z');
+    check(strcmp(buf, "Zi\nx") == 0 && ed->cursor == 1,
+          "multiedit replaces selection");
+    mw_multiedit_select_all(ed);
+    check(mw_multiedit_copy(ed, out, (int)sizeof(out)) == 4 &&
+          strcmp(out, "Zi\nx") == 0, "multiedit select all + copy");
+    check(mw_multiedit_delete_selection(ed) && ed->text_len == 0 &&
+          buf[0] == '\0', "multiedit delete selection");
+    check(mw_multiedit_insert(ed, "abc", 3) && ed->text_len == 3 &&
+          strcmp(buf, "abc") == 0, "multiedit insert");
+
+    mw_ctx_init(&ctx, 0);
+    mw_item_init(&mb[0], "File", "", 0);
+    mw_item_init(&mb[1], "Edit", "", 0);
+    mw_item_init(&mb[2], "Help", "", 0);
+    mbw = mw_add(&ctx, MW_MENUBAR, 10, 0, 0, 400, 28);
+    mw_set_items(mbw, mb, 3, 3);
+    mw_item_init(&mi[0], "New", "Ctrl+N", 1);
+    mi[0].flags = 0;
+    mw_item_init(&mi[1], "", "", 0);
+    mi[1].flags = MW_ITEM_SEPARATOR;
+    mw_item_init(&mi[2], "Exit", "", 2);
+    mi[2].flags = 0;
+    mw_item_init(&mi[3], "Disabled", "", 3);
+    mi[3].flags = MW_ITEM_DISABLED;
+    mn = mw_add(&ctx, MW_MENU, 20, 10, 28, 160, 80);
+    mw_set_items(mn, mi, 4, 4);
+    mw_set_focus(&ctx, 20);
+    mw_clear_changed(mbw);
+    click(20, 14);
+    check(mbw->selected == 0 && (mbw->changed & MW_CH_CLICK) != 0,
+          "menubar click selects and emits click");
+    mn->selected = 0;
+    mw_clear_changed(mn);
+    click(30, 40);
+    check(mn->selected == 0 && (mn->changed & MW_CH_CLICK) != 0,
+          "menu item click");
+    mn->selected = 0;
+    keyp(MW_KEY_DOWN, 0);
+    check(mn->selected == 2, "menu keyboard skips separator");
+    keyp(MW_KEY_DOWN, 0);
+    check(mn->selected == 0, "menu keyboard skips disabled item and wraps");
+    mw_clear_changed(mn);
+    keyp(MW_KEY_ENTER, 0);
+    check((mn->changed & MW_CH_CLICK) != 0, "menu enter activates item");
+}
+
 int main(void)
 {
     test_basic_controls();
@@ -589,6 +672,7 @@ int main(void)
     test_dates_hotkey_panels();
     test_images_window_layouts();
     test_layout_preferred();
+    test_multiedit_and_menus();
     if (fails) {
         printf("METERORIT WIDGETS TEST: FAIL (%d)\n", fails);
         return 1;

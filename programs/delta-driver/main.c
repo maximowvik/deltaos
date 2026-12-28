@@ -6,13 +6,14 @@
 #include "kernel/drv_ipc.h"
 
 #define DRV_CFG_PATH   "/etc/drivers.conf"
-#define DRV_CFG_CAP    4096u
-#define DRV_MAX_POLICY 32u
+#define DRV_CFG_CAP    8192u
+#define DRV_CFG_LINE_CAP 256u
+#define DRV_MAX_POLICY 64u
 #define DRV_NAME_CAP   20u
-#define DRV_MATCH_CAP  64u
+#define DRV_MATCH_CAP  256u
 #define DRV_OUT_CAP    320u
 #define DRV_PKG_MAX    64u
-#define DRV_HOTPLUG_POLL_MS 500u
+#define DRV_HOTPLUG_POLL_MS 1000u
 
 typedef struct drv_policy {
     char name[DRV_NAME_CAP];
@@ -167,6 +168,7 @@ static void drv_policy_defaults(void)
     drv_policy_add("qemu-ac97", "pci:8086:2415", 1);
     drv_policy_add("sb16", "sb16:0x220", 1);
     drv_policy_add("qemu-vga", "pci:1234:1111", 1);
+    drv_policy_add("virtio-gpu", "pci:1af4:1050", 1);
     drv_policy_add("e1000", "pci:8086:100e|pci:8086:100f|pci:8086:1004", 1);
     drv_policy_add("vboxguest", "pci:80ee:cafe", 1);
     drv_policy_add("vboxvideo", "pci:80ee:beef|pci:15ad:0405", 1);
@@ -266,7 +268,7 @@ static void drv_cfg_load(void)
 {
     unsigned len = 0;
     unsigned start = 0, i;
-    char line[128];
+    char line[DRV_CFG_LINE_CAP];
 
     g_cfg[0] = '\0';
     g_cfg_len = 0;
@@ -294,7 +296,7 @@ static void drv_cfg_load(void)
 
 static int drv_cfg_save(void)
 {
-    char buf[DRV_CFG_CAP];
+    static char buf[DRV_CFG_CAP];
     unsigned pos = 0;
     unsigned i;
 
@@ -834,7 +836,7 @@ static int drv_cmd_autoload(int to_vga, int to_serial)
             skipped++;
             continue;
         }
-        if (delta_drv_pkg_load(info.name, 1) != 0) {
+        if (delta_drv_pkg_load(info.name, 0) != 0) {
             drv_append(line, sizeof(line), &pos, "DELTA-DRIVER: failed ");
             drv_append(line, sizeof(line), &pos, info.name);
             drv_append_char(line, sizeof(line), &pos, '\n');

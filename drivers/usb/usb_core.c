@@ -429,8 +429,7 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
         if (it->cls == 3 && it->sub == 1 && it->proto == 1 &&
             it->ep_intr_in && kbd_idx < 0)
             kbd_idx = (int)i;
-        else if (it->cls == 3 && it->sub == 1 && it->proto == 2 &&
-                 it->ep_intr_in && mouse_idx < 0)
+        else if (it->cls == 3 && it->ep_intr_in && mouse_idx < 0)
             mouse_idx = (int)i;
         else if (it->cls == 9 && hub_idx < 0)
             hub_idx = (int)i;

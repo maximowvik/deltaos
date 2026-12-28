@@ -82,9 +82,11 @@ static uint32_t g_demotions;
 static uint32_t g_promotions;
 static uint32_t g_aging;
 static uint32_t g_balance_moves;
-static uint32_t g_load1;
-static uint32_t g_load5;
-static uint32_t g_load15;
+static uint32_t g_load1_q; /* Q16.16: среднее число готовых задач */
+static uint32_t g_load5_q;
+static uint32_t g_load15_q;
+static uint32_t g_load_acc_active;
+static uint32_t g_load_samples;
 static uint64_t *g_irq_frame;
 
 volatile uint64_t sched_switch_cr3;
@@ -693,9 +695,11 @@ void sched_init(void)
     g_promotions = 0;
     g_aging = 0;
     g_balance_moves = 0;
-    g_load1 = 0;
-    g_load5 = 0;
-    g_load15 = 0;
+    g_load1_q = 0;
+    g_load5_q = 0;
+    g_load15_q = 0;
+    g_load_acc_active = 0u;
+    g_load_samples = 0u;
     g_irq_frame = 0;
     sched_switch_esp = 0;
     sched_switch_cr3 = 0;
@@ -1097,22 +1101,33 @@ static uint32_t sched_active_tasks(void)
     return active;
 }
 
-/* Экспоненциальное среднее числа готовых/исполняемых задач (сотые доли)
- * обновляется раз в секунду по тикам CPU 0. */
+/* Экспоненциальное среднее числа готовых/исполняемых задач.
+ * Интегрируем по 1000 тикам (1 с): точечная выборка раз в секунду давала
+ * ложные всплески из-за фазы периодических пробуждений GUI-задач, а
+ * целочисленное деление в сотых долях обнуляло load5/load15. Внутри
+ * храним Q16.16, наружу отдаём сотые доли. */
 static void sched_update_loadavg(void)
 {
     uint32_t active;
 
     if (!g_initialized || g_cpu_count <= 0)
         return;
-    if ((g_cpus[0].total_ticks % 1000u) != 0u)
-        return;
     active = sched_active_tasks();
     if (active > 1000u)
         active = 1000u;
-    g_load1 = (g_load1 * 59u + active * 100u) / 60u;
-    g_load5 = (g_load5 * 299u + active * 100u) / 300u;
-    g_load15 = (g_load15 * 899u + active * 100u) / 900u;
+    g_load_acc_active += active;
+    g_load_samples++;
+    if (g_load_samples < 1000u)
+        return;
+    {
+        uint64_t avg_q = ((uint64_t)g_load_acc_active << 16) /
+                         (uint64_t)g_load_samples;
+        g_load1_q = (uint32_t)(((uint64_t)g_load1_q * 59u + avg_q + 30u) / 60u);
+        g_load5_q = (uint32_t)(((uint64_t)g_load5_q * 299u + avg_q + 150u) / 300u);
+        g_load15_q = (uint32_t)(((uint64_t)g_load15_q * 899u + avg_q + 450u) / 900u);
+    }
+    g_load_acc_active = 0u;
+    g_load_samples = 0u;
 }
 
 static void sched_wake_slot_locked(int slot)
@@ -1689,11 +1704,11 @@ void sched_loadavg(uint32_t *load1, uint32_t *load5, uint32_t *load15,
     if (g_initialized)
         active = sched_active_tasks();
     if (load1)
-        *load1 = g_load1;
+        *load1 = (uint32_t)(((uint64_t)g_load1_q * 100u + 32768u) >> 16);
     if (load5)
-        *load5 = g_load5;
+        *load5 = (uint32_t)(((uint64_t)g_load5_q * 100u + 32768u) >> 16);
     if (load15)
-        *load15 = g_load15;
+        *load15 = (uint32_t)(((uint64_t)g_load15_q * 100u + 32768u) >> 16);
     if (running)
         *running = active;
 }

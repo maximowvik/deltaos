@@ -4,6 +4,7 @@
 #include "gpu/gpu_plane.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
+#include "svga3.h"
 
 #define VBOXVIDEO_VENDOR 0x80EEu
 #define VBOXVIDEO_DEVICE 0xBEEFu
@@ -278,59 +279,89 @@ static char *append_hex32(char *p, uint32_t value)
 static int vboxvideo_ops_fill(uint32_t x, uint32_t y, uint32_t w,
                               uint32_t h, uint32_t argb)
 {
+    int rc;
+
     if (!g_fb_map)
         return -1;
-    return gpu_plane_fill(g_fb_map, g_fb_map_width, g_fb_map_height,
-                          g_fb_map_pitch, GPU_PLANE_FMT_BGR,
-                          (int32_t)x, (int32_t)y, w, h, argb);
+    rc = gpu_plane_fill(g_fb_map, g_fb_map_width, g_fb_map_height,
+                        g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                        (int32_t)x, (int32_t)y, w, h, argb);
+    if (rc == 0 && svga3_ready())
+        (void)svga3_present((int32_t)x, (int32_t)y, w, h);
+    return rc;
 }
 
 static int vboxvideo_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
                               uint32_t dy, uint32_t w, uint32_t h)
 {
+    int rc;
+
     if (!g_fb_map)
         return -1;
-    return gpu_plane_copy(g_fb_map, g_fb_map_width, g_fb_map_height,
-                          g_fb_map_pitch, GPU_PLANE_FMT_BGR,
-                          sx, sy, dx, dy, w, h);
+    if (svga3_rect_copy(sx, sy, dx, dy, w, h) == 0)
+        return 0;
+    rc = gpu_plane_copy(g_fb_map, g_fb_map_width, g_fb_map_height,
+                        g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                        sx, sy, dx, dy, w, h);
+    if (rc == 0 && svga3_ready())
+        (void)svga3_present((int32_t)dx, (int32_t)dy, w, h);
+    return rc;
 }
 
 static int vboxvideo_ops_submit_3d(uint32_t cmd, const void *data, uint32_t len)
 {
-    (void)cmd;
-    (void)data;
-    (void)len;
-    /* Аппаратный 3D-протокол VBoxSVGA/VMSVGA в драйвере не реализован;
-     * не притворяемся, что команда исполнена. */
-    return -1;
+    if (!svga3_has_3d())
+        return -1;
+    return svga3_submit_3d(cmd, data, len);
 }
 
 static int vboxvideo_ops_blit_locked(uint32_t dx, uint32_t dy,
                                      const uint32_t *src, uint32_t w,
                                      uint32_t h)
 {
+    int rc;
+
     if (!g_fb_map)
         return -1;
-    return gpu_plane_blit(g_fb_map, g_fb_map_width, g_fb_map_height,
-                          g_fb_map_pitch, GPU_PLANE_FMT_BGR,
-                          dx, dy, src, w, h);
+    rc = gpu_plane_blit(g_fb_map, g_fb_map_width, g_fb_map_height,
+                        g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                        dx, dy, src, w, h);
+    if (rc == 0 && svga3_ready())
+        (void)svga3_present((int32_t)dx, (int32_t)dy, w, h);
+    return rc;
 }
 
 static int vboxvideo_ops_cursor_set(uint32_t x, uint32_t y, uint32_t w,
                                     uint32_t h, const uint32_t *argb)
 {
+    int had_old;
+    int32_t old_x = g_sw_cursor.saved_x;
+    int32_t old_y = g_sw_cursor.saved_y;
+    uint32_t old_w = g_sw_cursor.saved_w;
+    uint32_t old_h = g_sw_cursor.saved_h;
+    int rc;
+
     if (!g_fb_map)
         return -1;
+    had_old = g_sw_cursor.saved;
     if (!argb || w == 0u || h == 0u) {
         (void)gpu_sw_cursor_restore(g_fb_map, g_fb_map_width,
                                     g_fb_map_height, g_fb_map_pitch,
                                     &g_sw_cursor);
+        if (svga3_ready() && had_old)
+            (void)svga3_present(old_x, old_y, old_w, old_h);
         return 0;
     }
-    return gpu_sw_cursor_update(g_fb_map, g_fb_map_width, g_fb_map_height,
-                                g_fb_map_pitch, GPU_PLANE_FMT_BGR,
-                                &g_sw_cursor, (int32_t)x, (int32_t)y,
-                                w, h, 0, 0, argb);
+    rc = gpu_sw_cursor_update(g_fb_map, g_fb_map_width, g_fb_map_height,
+                              g_fb_map_pitch, GPU_PLANE_FMT_BGR,
+                              &g_sw_cursor, (int32_t)x, (int32_t)y,
+                              w, h, 0, 0, argb);
+    if (rc == 0 && svga3_ready()) {
+        if (had_old)
+            (void)svga3_present(old_x, old_y, old_w, old_h);
+        (void)svga3_present((int32_t)x, (int32_t)y, w, h);
+    }
+    return rc;
 }
 
 static int vboxvideo_ops_vblank_wait(uint32_t timeout_ms)
@@ -424,6 +455,11 @@ static int vboxvideo_init(unsigned arg)
     uint32_t vram;
     uint64_t fb_phys;
     uint64_t fb_size;
+    uint64_t fb_bar_phys = 0;
+    uint64_t fifo_phys = 0;
+    uint32_t io_base = 0;
+    int svga3_ok = 0;
+    svga3_mode_t svga3_m;
     struct sys_drv_fb_info info;
     char line[256];
     char *p;
@@ -449,14 +485,35 @@ static int vboxvideo_init(unsigned arg)
     bar0 = delta_drv_pci_read((unsigned)pci, 0x10);
     bar1 = delta_drv_pci_read((unsigned)pci, 0x14);
     if (g_is_vmsvga) {
-        /* У VMware SVGA II BAR0 — порты FIFO, BAR1 — framebuffer. */
-        if ((bar1 & 1u) != 0) {
-            delta_serial_print("VBOXVIDEO ERROR: invalid VMSVGA BAR1\n");
+        /* У VMware SVGA II BAR0 — порты регистров/индекса, BAR1 — framebuffer,
+         * BAR2 — FIFO-память SVGA3. */
+        if ((bar0 & 1u) == 0u || (bar1 & 1u) != 0u) {
+            delta_serial_print("VBOXVIDEO ERROR: invalid VMSVGA BAR0/BAR1\n");
             return 1;
         }
+        io_base = bar0 & ~3u;
         fb_phys = (uint64_t)(bar1 & ~0xFu);
-        if ((bar1 & 0x6u) == 0x4u)
+        if ((bar1 & 0x6u) == 0x4u) {
             fb_phys |= (uint64_t)delta_drv_pci_read((unsigned)pci, 0x18) << 32;
+            {
+                uint32_t bar2 = delta_drv_pci_read((unsigned)pci, 0x1Cu);
+                if ((bar2 & 1u) == 0u) {
+                    fifo_phys = (uint64_t)(bar2 & ~0xFu);
+                    if ((bar2 & 0x6u) == 0x4u)
+                        fifo_phys |= (uint64_t)delta_drv_pci_read((unsigned)pci,
+                                                                  0x20u) << 32;
+                }
+            }
+        } else {
+            uint32_t bar2 = delta_drv_pci_read((unsigned)pci, 0x18u);
+            if ((bar2 & 1u) == 0u) {
+                fifo_phys = (uint64_t)(bar2 & ~0xFu);
+                if ((bar2 & 0x6u) == 0x4u)
+                    fifo_phys |= (uint64_t)delta_drv_pci_read((unsigned)pci,
+                                                              0x1Cu) << 32;
+            }
+        }
+        fb_bar_phys = fb_phys;
     } else {
         if ((bar0 & 1u) != 0) {
             delta_serial_print("VBOXVIDEO ERROR: invalid PCI BAR0\n");
@@ -573,6 +630,41 @@ static int vboxvideo_init(unsigned arg)
         mode_us = (delta_uptime_ms() - mt0) * 1000u;
     }
 
+    if (g_is_vmsvga && io_base && fb_bar_phys && fifo_phys) {
+        uint32_t want_w = (width >= VBOXVIDEO_MIN_WIDTH &&
+                           width <= VBOXVIDEO_MAX_WIDTH) ?
+                          width : VBOXVIDEO_DEFAULT_WIDTH;
+        uint32_t want_h = (height >= VBOXVIDEO_MIN_HEIGHT &&
+                           height <= VBOXVIDEO_MAX_HEIGHT) ?
+                          height : VBOXVIDEO_DEFAULT_HEIGHT;
+        uint32_t t0 = delta_uptime_ms();
+        svga3_mode_t sm;
+        if (svga3_init(io_base, fb_bar_phys, fifo_phys,
+                       want_w, want_h, &sm) == 0) {
+            struct sys_drv_fb_info out;
+            svga3_ok = 1;
+            svga3_m = sm;
+            width = sm.width;
+            height = sm.height;
+            bpp = 32u;
+            pitch = sm.pitch;
+            fb_phys = fb_bar_phys + sm.fb_offset;
+            vram = sm.vram_size;
+            g_video_width = width;
+            g_video_height = height;
+            out.addr_lo = (uint32_t)fb_phys;
+            out.addr_hi = (uint32_t)(fb_phys >> 32);
+            out.pitch = pitch;
+            out.width = width;
+            out.height = height;
+            out.bpp = 32u;
+            out.format = FB_FORMAT_BGR;
+            if (delta_drv_fb_set(&out) == 0)
+                set_ok = 1;
+            mode_us = (delta_uptime_ms() - t0) * 1000u;
+        }
+    }
+
     if (width && height && pitch && bpp == 32u && fb_phys != 0) {
         uint64_t map_size = (uint64_t)pitch * height;
         if (map_size != 0 && map_size <= (64ull * 1024ull * 1024ull)) {
@@ -587,6 +679,8 @@ static int vboxvideo_init(unsigned arg)
                 g_fb_map_pitch = pitch;
                 g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL2D |
                                              GPU_DRIVER_CAP_CURSOR_PLANE;
+                if (svga3_has_3d())
+                    g_vboxvideo_gpu_desc.caps |= GPU_DRIVER_CAP_ACCEL3D;
                 gpu_sw_cursor_reset(&g_sw_cursor);
                 gpu_vblank_init(&g_vblank, GPU_PLANE_REFRESH_DEFAULT_HZ);
             }
@@ -606,7 +700,8 @@ static int vboxvideo_init(unsigned arg)
     p = append_str(p, g_is_vmsvga ? "vmsvga" : "vbox-vbe");
     p = append_str(p, " accel2d=");
     p = append_uint(p, (g_vboxvideo_gpu_desc.caps & GPU_DRIVER_CAP_ACCEL2D) ? 1u : 0u);
-    p = append_str(p, " accel3d=0");
+    p = append_str(p, " accel3d=");
+    p = append_uint(p, (g_vboxvideo_gpu_desc.caps & GPU_DRIVER_CAP_ACCEL3D) ? 1u : 0u);
     p = append_str(p, " mode=");
     p = append_uint(p, width);
     p = append_str(p, "x");
@@ -631,6 +726,25 @@ static int vboxvideo_init(unsigned arg)
     delta_serial_print(g_fb_map ?
         "VBOXVIDEO 2D: accel2d=1 blit=1 cursor=sw resize=event vblank=sw\n" :
         "VBOXVIDEO 2D: accel2d=0 blit=0 cursor=0 resize=event vblank=sw\n");
+    if (g_is_vmsvga) {
+        char sline[192];
+        char *q = sline;
+        if (svga3_ok) {
+            q = append_str(q, "VMSVGA SVGA3: ready=1 id=0x");
+            q = append_hex32(q, svga3_m.id);
+            q = append_str(q, " fifo_caps=0x");
+            q = append_hex32(q, svga3_m.fifo_caps);
+            q = append_str(q, " hwver=0x");
+            q = append_hex32(q, svga3_m.hwversion);
+            q = append_str(q, " 3d=");
+            q = append_uint(q, svga3_m.has_3d);
+            q = append_str(q, "\n");
+        } else {
+            q = append_str(q, "VMSVGA SVGA3: ready=0 (VBE fallback)\n");
+        }
+        *q = '\0';
+        delta_serial_print(sline);
+    }
     {
         char perf[176];
         char *q = perf;

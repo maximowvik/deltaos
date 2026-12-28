@@ -333,6 +333,74 @@ static inline int mw_i_prev_pos(const char *s, int pos)
     return p;
 }
 
+/* --- меню и многострочный редактор -------------------------------------- */
+
+#define MW_MENU_SEP_H     8
+#define MW_MENU_ITEM_PAD  8
+#define MW_TAB_COLS       8
+
+static inline int mw_menubar_item_w(const mw_context_t *ctx,
+                                    const mw_widget_t *w, int idx)
+{
+    int cw = (ctx && ctx->cell_w > 0) ? ctx->cell_w : 12;
+    int cells = 0;
+    if (w && w->items && idx >= 0 && idx < w->count)
+        cells = mw_utf8_cells(w->items[idx].label);
+    if (cells < 1) cells = 1;
+    return cells * cw + 16;
+}
+
+static inline int mw_menubar_item_x(const mw_context_t *ctx,
+                                    const mw_widget_t *w, int idx)
+{
+    int k, x = w ? w->rect.x + 2 : 0;
+    for (k = 0; k < idx; k++)
+        x += mw_menubar_item_w(ctx, w, k);
+    return x;
+}
+
+static inline int mw_menu_item_h(const mw_context_t *ctx,
+                                 const mw_item_t *it)
+{
+    int ch = (ctx && ctx->cell_h > 0) ? ctx->cell_h : 24;
+    if (it && (it->flags & MW_ITEM_SEPARATOR))
+        return MW_MENU_SEP_H;
+    return ch + 4;
+}
+
+static inline int mw_menu_item_w(const mw_context_t *ctx,
+                                 const mw_item_t *it)
+{
+    int cw = (ctx && ctx->cell_w > 0) ? ctx->cell_w : 12;
+    int lc = it ? mw_utf8_cells(it->label) : 0;
+    int dc = (it && it->detail[0]) ? mw_utf8_cells(it->detail) : 0;
+    int wd = (lc > 0 ? lc : 1) * cw + 28;
+    if (dc > 0) wd += dc * cw + 16;
+    return wd;
+}
+
+static inline int mw_menu_total_h(const mw_context_t *ctx,
+                                  const mw_widget_t *w)
+{
+    int i, h = 4;
+    if (!w || !w->items) return h;
+    for (i = 0; i < w->count; i++)
+        h += mw_menu_item_h(ctx, &w->items[i]);
+    return h;
+}
+
+static inline int mw_menu_total_w(const mw_context_t *ctx,
+                                  const mw_widget_t *w)
+{
+    int i, wd = 80;
+    if (!w || !w->items) return wd;
+    for (i = 0; i < w->count; i++) {
+        int iw = mw_menu_item_w(ctx, &w->items[i]);
+        if (iw > wd) wd = iw;
+    }
+    return wd;
+}
+
 /* Какая кнопка заголовка окна под точкой (x,y), 0 — не кнопка. */
 static inline int mw_window_btn_at(const mw_widget_t *w, int x, int y)
 {

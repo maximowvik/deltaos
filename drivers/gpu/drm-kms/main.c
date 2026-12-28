@@ -747,6 +747,63 @@ static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
 
     if (!g_drm.ready || !g_drm.has_fb)
         return -1;
+    /* L2.4: offscreen/render BO (render-node FB_CREATE). */
+    if (flags & (DRM_FB_OFFSCREEN | DRM_FB_RENDER)) {
+        if ((flags & ~(DRM_FB_OFFSCREEN | DRM_FB_RENDER)) != 0u ||
+            bpp != 32u || width == 0u || height == 0u ||
+            width > 4096u || height > 2160u ||
+            format > DELTA_FMT_ARGB8888_LE)
+            return -1;
+        if (drm_fb_size(width, height, bpp, &pitch, &size) != 0)
+            return -1;
+        bytes_step = (DRM_PAGE_SIZE / drm_gcd(pitch, DRM_PAGE_SIZE)) * pitch;
+        if (bytes_step == 0u || size > g_drm.vram_size)
+            return -1;
+        for (i = 1u; i < DRM_MAX_FBS; i++) {
+            if (!g_drm.fbs[i].used) {
+                slot = &g_drm.fbs[i];
+                break;
+            }
+        }
+        if (!slot)
+            return -1;
+        while ((uint64_t)offset + size <= g_drm.vram_size) {
+            uint32_t next = 0u;
+            int conflict = 0;
+            for (i = 0u; i < DRM_MAX_FBS; i++) {
+                drm_fb_slot_t *used = &g_drm.fbs[i];
+                uint32_t end;
+                if (!used->used)
+                    continue;
+                end = used->offset + used->size;
+                if (offset < end &&
+                    (uint64_t)offset + size > used->offset) {
+                    conflict = 1;
+                    if (end > next)
+                        next = end;
+                }
+            }
+            if (!conflict)
+                break;
+            if (next <= offset)
+                return -1;
+            offset = drm_align_up(next, bytes_step);
+        }
+        if ((uint64_t)offset + size > g_drm.vram_size)
+            return -1;
+        drm_zero(slot, sizeof(*slot));
+        slot->used = 1;
+        slot->width = width;
+        slot->height = height;
+        slot->bpp = bpp;
+        slot->pitch = pitch;
+        slot->format = format;
+        slot->offset = offset;
+        slot->size = size;
+        slot->owner = owner;
+        slot->flags = flags;
+        return (int32_t)((uint32_t)(slot - g_drm.fbs) + 1u);
+    }
     if (flags & DRM_FB_OVERLAY) {
         if ((flags & ~(DRM_FB_OVERLAY | DRM_FB_OFFSCREEN)) != 0u ||
             !drm_overlay_available() || g_drm.bpp != 32u || bpp != 32u ||

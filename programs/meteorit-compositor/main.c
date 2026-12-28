@@ -22,6 +22,7 @@
 #include "GL/dgl.h"
 #include "meteorit/accel.h"
 #include "resources.h"
+#include "meteorit_lang.h"
 #include "kernel/meteorit_perf.h"
 
 #define MD_EVENT_CLOSE      0x0103u
@@ -138,6 +139,7 @@ static uint32_t g_card_format;
 static int32_t g_clients[MD_MAX_CLIENTS];
 static uint32_t g_client_count;
 static int32_t g_wm_client_pid;
+static int32_t g_shell_client_pid;
 static uint32_t g_drag_id;
 static int32_t g_drag_dx, g_drag_dy;
 static uint32_t g_resize_id;
@@ -605,6 +607,8 @@ static int wm_icon_resolve_cb(void *ctx, const char *name,
     }
     return 0;
 }
+static uint32_t g_wm_cursor_applied_shape = 0xFFFFFFFFu;
+static int g_wm_cursor_applied_im = -1;
 static void md_wm_apply_cursor_shape(uint32_t shape)
 {
     res_image_t *im = 0;
@@ -614,8 +618,11 @@ static void md_wm_apply_cursor_shape(uint32_t shape)
         im = &g_wm_cursors[shape];
         changed = res_cursor_advance(im, delta_uptime_ms());
     }
-    if (g_comp.cursor.shape == shape && g_comp.cursor.has_pixels && !changed)
+    if (g_wm_cursor_applied_shape == shape &&
+        g_wm_cursor_applied_im == (im != 0) && !changed)
         return;
+    g_wm_cursor_applied_shape = shape;
+    g_wm_cursor_applied_im = (im != 0);
     md_cursor_set_shape(&g_comp, shape);
     if (im) {
         md_cursor_set_bitmap(&g_comp, im->pixels, (uint32_t)im->width,
@@ -677,7 +684,8 @@ static void md_wm_load_cursor_config(void)
             line[e-1] = 0;
             v++;
         }
-        if (wm_ncmp(line + k, "theme_cursor", 12) == 0 && !line[k+12])
+        if (((wm_ncmp(line + k, "theme_cursor", 12) == 0 && !line[k+12]) ||
+             (wm_ncmp(line + k, "cursor_theme", 12) == 0 && !line[k+12])))
             wm_copy(g_wm_cursor_theme, sizeof(g_wm_cursor_theme), line + v);
     }
     path[0] = 0;
@@ -1508,7 +1516,7 @@ static void wm_sync_overlay_planes(void)
     uint32_t i, oi;
     int count = 0, k, p;
 
-    if (!g_drm_active || !g_overlay_enabled) {
+    if (!g_drm_active || !g_overlay_enabled || md_has_modal(&g_comp)) {
         wm_overlay_cleanup_all();
         return;
     }
@@ -3095,10 +3103,12 @@ static void wm_start_close_submenus(void)
 static void wm_start_build_main(void)
 {
     uint32_t count = 0u;
-    wm_start_add(&count, "Programs >", "@programs", "Программы",
-                 "/system/resources/icons/apps.ico");
-    wm_start_add(&count, "Power >", "@power", "Завершение работы",
-                 "/system/resources/icons/settings.ico");
+    wm_start_add(&count, ml_get("menu_programs", "Programs"), "@programs",
+                 ml_get("tip_programs", "Programs"),
+                 "/system/resources/icons/Programs.png");
+    wm_start_add(&count, ml_get("menu_shutdown", "Shut Down..."), "@shutdown",
+                 ml_get("tip_shutdown", "Shut down the computer"),
+                 "/system/resources/icons/Power.png");
     g_start_count = count;
     md_set_start_menu_items(&g_comp, g_start_ptr, count);
     md_set_start_menu_tips(&g_comp, g_start_tip_ptr, count);
@@ -3120,7 +3130,7 @@ static void wm_start_show_programs(int parent)
         wm_append(glab, sizeof(glab), " >");
         wm_copy(gpath, sizeof(gpath), "@group:");
         wm_append(gpath, sizeof(gpath), g_groups[i]);
-        wm_sub_add(0, &count, glab, gpath, "/system/resources/icons/folder.ico");
+        wm_sub_add(0, &count, glab, gpath, "/system/resources/icons/FolderClosed.png");
     }
     g_sub_count[0] = count;
     g_sub_count[1] = 0u;
@@ -3147,8 +3157,8 @@ static void wm_start_show_group(int parent, int gi)
 static void wm_start_show_power(int parent)
 {
     uint32_t count = 0u;
-    wm_sub_add(0, &count, "Shut down", "@poweroff", "/system/resources/icons/poweroff.ico");
-    wm_sub_add(0, &count, "Reboot", "@reboot", "/system/resources/icons/reboot.ico");
+    wm_sub_add(0, &count, "Shut down", "@poweroff", "/system/resources/icons/Power.png");
+    wm_sub_add(0, &count, "Reboot", "@reboot", "/system/resources/icons/Restart.png");
     g_sub_count[0] = count;
     g_sub_count[1] = 0u;
     md_set_start_submenu(&g_comp, 0, 1, parent, g_sub_ptr[0], count);
@@ -3164,11 +3174,6 @@ static void wm_start_hover_main(int row)
             g_comp.start_submenu_parent[0] == 0)
             return;
         wm_start_show_programs(0);
-    } else if (row == 1) {
-        if (g_comp.start_submenu_open[0] &&
-            g_comp.start_submenu_parent[0] == 1)
-            return;
-        wm_start_show_power(1);
     } else {
         wm_start_close_submenus();
     }
@@ -3198,6 +3203,10 @@ static void wm_start_activate(const char *path)
     if (!path || !path[0])
         return;
     md_set_start_menu_open(&g_comp, 0);
+    if (wm_ncmp(path, "@shutdown", 9) == 0 && !path[8]) {
+        md_wm_launch_path("@shutdown");
+        return;
+    }
     if (wm_ncmp(path, "@poweroff", 10) == 0 && !path[9]) {
         md_set_power_dialog(&g_comp, 1, 0);
         return;
@@ -3244,7 +3253,7 @@ static void md_wm_load_programs(void)
     }
     if (g_link_count == 0u) {
         /* Fallback, если .link-файлов ещё нет. */
-        wm_link_add("DeltaTerminal", "/system/bin/cmd.elf", "", "/system/resources/icons/terminal.ico", "Терминал DeltaOS");
+        wm_link_add("DeltaTerminal", "/system/bin/cmd.elf", "", "/system/resources/icons/CommandPrompt.png", ml_get("app_terminal", "Terminal"));
         n = delta_read_dir("/programs", ents, 64);
         if (n < 0) n = 0;
         for (i = 0; i < n && g_link_count < WM_LINK_MAX; i++) {
@@ -3285,57 +3294,123 @@ static int wm_path_is_gui_or_tui(const char *path)
 static int wm_path_is_terminal(const char *path)
 {
     return wm_ends_with(path, "deltaterminal.elf") ||
-           wm_ends_with(path, "cmd.elf");
+           wm_ends_with(path, "cmd.elf") ||
+           wm_ends_with(path, "cmd");
 }
 
-static void md_wm_launch_path(const char *line)
+static int wm_contains(const char *s, const char *needle)
 {
-    char saved[160];
+    if (!s || !needle || !needle[0])
+        return 0;
+    while (*s) {
+        const char *a = s, *b = needle;
+        while (*a && *b && *a == *b) { a++; b++; }
+        if (!*b)
+            return 1;
+        s++;
+    }
+    return 0;
+}
+
+static uint32_t md_program_id_for_path(const char *line)
+{
     char token[96];
-    char argbuf[160];
-    char cmd[160];
     const char *p = line;
-    unsigned n = 0u, an = 0u;
+    unsigned n = 0u;
     if (!line || !*line)
-        return;
+        return 0u;
     while (*p == ' ' || *p == '\t') p++;
     while (*p && *p != ' ' && *p != '\t' && n + 1u < sizeof(token))
         token[n++] = *p++;
     token[n] = '\0';
-    while (*p == ' ' || *p == '\t') p++;
-    while (*p && an + 1u < sizeof(argbuf)) argbuf[an++] = *p++;
-    argbuf[an] = '\0';
-    if (!n) return;
-    n = delta_prog_args(saved, (unsigned)sizeof(saved) - 1u);
-    if (n >= sizeof(saved)) n = (unsigned)sizeof(saved) - 1u;
-    saved[n] = '\0';
-
     if (wm_path_is_terminal(token)) {
-        /* Каждый запуск DeltaTerminal — отдельный процесс со своим окном. */
-        wm_copy(cmd, sizeof(cmd), argbuf);
-        (void)delta_set_prog_args(cmd);
-        (void)delta_spawn("/system/bin/cmd.elf", 0);
-        (void)delta_set_prog_args(saved);
+        if (wm_contains(line, "--open=/programs/btop.elf"))
+            return MD_PROGRAM_BTOP;
+        if (wm_contains(line, "--open=/programs/mc.elf"))
+            return MD_PROGRAM_MC;
+        if (wm_contains(line, "meteorit-files.elf"))
+            return MD_PROGRAM_FILES;
+        if (wm_contains(line, "--open="))
+            return MD_PROGRAM_TERMINAL;
+        return MD_PROGRAM_TERMINAL;
+    }
+    if (wm_ends_with(token, "meteorit-files.elf"))
+        return MD_PROGRAM_FILES;
+    if (wm_ends_with(token, "windows_gl_cube.elf"))
+        return MD_PROGRAM_GLCUBE;
+    if (wm_ends_with(token, "notepad.elf"))
+        return MD_PROGRAM_NOTEPAD;
+    if (wm_ends_with(token, "widgets-gallery.elf"))
+        return MD_PROGRAM_GALLERY;
+    if (wm_ends_with(token, "env-desktop.elf"))
+        return MD_PROGRAM_ENV_DESKTOP;
+    if ((wm_ncmp(token, "@shutdown", 9) == 0 && !token[8]) ||
+        wm_ends_with(token, "meteorit-power-dialog.elf"))
+        return MD_PROGRAM_SHUTDOWN;
+    return 0u;
+}
+
+static void md_wm_send_launch(uint32_t program_id, uint32_t requester);
+
+static void md_wm_launch_path(const char *line)
+{
+    uint32_t program_id;
+    if (!line || !*line)
+        return;
+    program_id = md_program_id_for_path(line);
+    if (program_id == 0u) {
+        md_log("METEORITD LAUNCH: unsupported program\n");
         return;
     }
-    if (wm_path_is_gui_or_tui(token)) {
-        wm_copy(cmd, sizeof(cmd), argbuf);
-        (void)delta_set_prog_args(cmd);
-        (void)delta_spawn(token, 0);
-        (void)delta_set_prog_args(saved);
+    if (g_wm_client_pid <= 0) {
+        md_log("METEORITD LAUNCH: meteorit-wm not attached\n");
         return;
     }
-    /* TUI/консоль из графического режима: отдельный процесс терминала
-     * DeltaTerminal-<app> и приложение внутри его viewport. */
-    wm_copy(cmd, sizeof(cmd), "--open=");
-    wm_append(cmd, sizeof(cmd), token);
-    if (argbuf[0]) {
-        wm_append(cmd, sizeof(cmd), " ");
-        wm_append(cmd, sizeof(cmd), argbuf);
+    md_wm_send_launch(program_id, (uint32_t)delta_getpid());
+    md_log("METEORITD LAUNCH: forwarded to meteorit-wm\n");
+}
+
+/* meteoritd — родитель сервисных процессов (WM, shell, рантаймы): их
+ * завершения нужно пожинать, иначе слоты остаются в состоянии zombie. */
+static void md_reap_children(void)
+{
+    int status = 0;
+    int guard = 0;
+    while (guard++ < 16) {
+        int pid = delta_try_wait(0, &status);
+        if (pid <= 0)
+            break;
     }
-    (void)delta_set_prog_args(cmd);
-    (void)delta_spawn("/system/bin/cmd.elf", 0);
-    (void)delta_set_prog_args(saved);
+}
+
+static void md_spawn_child_services(void)
+{
+    static const char *const paths[] = {
+        "/system/bin/meteorit-wm.elf",
+        "/programs/meteorit-shell.elf",
+        "/programs/meteorit-widgets.elf",
+        "/programs/meteoritGL.elf",
+        "/programs/meteoritVulkan.elf"
+    };
+    unsigned i;
+    for (i = 0u; i < (unsigned)(sizeof(paths) / sizeof(paths[0])); i++) {
+        char saved[160];
+        char line[224];
+        unsigned pos = 0u, n;
+        int32_t pid;
+        n = delta_prog_args(saved, (unsigned)sizeof(saved) - 1u);
+        if (n >= sizeof(saved)) n = (unsigned)sizeof(saved) - 1u;
+        saved[n] = '\0';
+        (void)delta_set_prog_args("");
+        pid = delta_spawn(paths[i], 0u);
+        (void)delta_set_prog_args(saved);
+        md_put_str(line, &pos, sizeof(line), "METEORITD CHILD: ");
+        md_put_str(line, &pos, sizeof(line), paths[i]);
+        md_put_str(line, &pos, sizeof(line), " pid=");
+        md_put_uint(line, &pos, sizeof(line), (unsigned)(pid > 0 ? pid : 0));
+        md_put_str(line, &pos, sizeof(line), "\n");
+        md_log(line);
+    }
 }
 
 static void md_wm_load_theme(void)
@@ -3344,8 +3419,19 @@ static void md_wm_load_theme(void)
     unsigned len = 0;
     int css_loaded = 0;
     md_theme_t t;
+    char css_path[128];
+    char theme_name[32];
     md_theme_init(&t);
-    if (fs_file_read("/etc/wm.css", css, (unsigned)sizeof(css) - 1u, &len) &&
+    ml_init();
+    wm_copy(css_path, sizeof(css_path), "/etc/wm.css");
+    if (ml_conf_get("theme", theme_name, sizeof(theme_name)) &&
+        theme_name[0] && !wm_key_eq(theme_name, "classic") &&
+        !wm_key_eq(theme_name, "default")) {
+        wm_copy(css_path, sizeof(css_path), "/etc/");
+        wm_append(css_path, sizeof(css_path), theme_name);
+        wm_append(css_path, sizeof(css_path), ".css");
+    }
+    if (fs_file_read(css_path, css, (unsigned)sizeof(css) - 1u, &len) &&
         len) {
         int applied;
         if (len >= sizeof(css))
@@ -3501,6 +3587,23 @@ static void md_wm_send_output(void)
         g_comp.dropped_events++;
 }
 
+static void md_wm_send_launch(uint32_t program_id, uint32_t requester)
+{
+    md_ipc_msg_t msg;
+    if (g_wm_client_pid <= 0)
+        return;
+    md_zero(&msg, (uint32_t)sizeof(msg));
+    msg.magic = MD_IPC_MAGIC;
+    msg.kind = MD_IPC_KIND_EVENT;
+    msg.generation = md_generation(&g_comp);
+    msg.op = MD_EVENT_WM_LAUNCH;
+    msg.pid = delta_getpid();
+    msg.v[0] = program_id;
+    msg.v[1] = requester;
+    if (md_ipc_send_msg(g_wm_client_pid, MD_IPC_EVENT_TYPE, &msg) != 0)
+        g_comp.dropped_events++;
+}
+
 /* После смены разрешения возвращаем окна в видимую область нового экрана:
  * maximized/fullscreen растягиваем на новый рабочий стол, обычные окна
  * сдвигаем и при необходимости уменьшаем, чтобы они не оказались за
@@ -3607,6 +3710,8 @@ static void md_handle_client_exit(int32_t pid)
         return;
     if (g_wm_client_pid == pid)
         g_wm_client_pid = 0;
+    if (g_shell_client_pid == pid)
+        g_shell_client_pid = 0;
     for (i = 0; i < MD_MAX_SURFACES; i++) {
         md_surface_t *s = &g_comp.surfaces[i];
         if (s->used && s->owner_pid == pid)
@@ -3614,11 +3719,12 @@ static void md_handle_client_exit(int32_t pid)
     }
     (void)md_process_exit_ex(&g_comp, pid, lost, MD_MAX_SURFACES, &count);
     md_client_remove(pid);
-    /* Дочерние процессы, запущенные WM (cmd/DeltaTerminal, glcube и т.п.),
-     * после выхода оставались зомби: их никто не пожинал. */
+    /* Пожинаем только собственного потомка (неблокирующе): приложения,
+     * запущенные WM, являются детьми WM, а не композитора. */
     {
         int wait_status = 0;
-        (void)delta_wait(pid, &wait_status);
+        int guard = 0;
+        while (guard++ < 4 && delta_try_wait(pid, &wait_status) > 0) { }
     }
     for (i = 0; i < count; i++)
         md_wm_send_window(2u, lost[i], (uint32_t)pid);
@@ -3656,6 +3762,14 @@ static void md_ipc_reply(int pid, const md_ipc_msg_t *req, int32_t status,
         resp.v[i] = v ? v[i] : 0u;
     (void)md_ipc_send_msg(pid, MD_IPC_RESP_TYPE, &resp);
     g_comp.ipc_roundtrips++;
+}
+
+/* Управлять окнами (фокус/подъём/сворачивание) могут WM-клиент и
+ * зарегистрированный внешний shell (панель задач). */
+static int md_wm_may_manage(int32_t sender_pid)
+{
+    return sender_pid > 0 &&
+           (sender_pid == g_wm_client_pid || sender_pid == g_shell_client_pid);
 }
 
 static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
@@ -4014,6 +4128,33 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             out[3] = (uint32_t)ws->y;
             out[4] = ws->width;
             out[5] = ws->height;
+        } else if (req->v[1] == 2u) {
+            /* page 2: заголовок окна (24 байта, little-endian) для
+             * кнопок панели задач внешнего shell. */
+            uint32_t k;
+            for (k = 0u; k < 6u; k++) {
+                uint32_t word = 0u;
+                unsigned b;
+                for (b = 0u; b < 4u; b++) {
+                    unsigned ti = k * 4u + b;
+                    char c = ti < 24u ? ws->title[ti] : '\0';
+                    word |= ((uint32_t)(unsigned char)c) << (b * 8u);
+                }
+                out[k] = word;
+            }
+        } else if (req->v[1] == 3u) {
+            /* page 3: имя иконки окна (24 байта, little-endian). */
+            uint32_t k;
+            for (k = 0u; k < 6u; k++) {
+                uint32_t word = 0u;
+                unsigned b;
+                for (b = 0u; b < 4u; b++) {
+                    unsigned ti = k * 4u + b;
+                    char c = ti < 24u ? ws->icon[ti] : '\0';
+                    word |= ((uint32_t)(unsigned char)c) << (b * 8u);
+                }
+                out[k] = word;
+            }
         } else {
             out[0] = ws->flags;
             out[1] = ws->visible ? 1u : 0u;
@@ -4025,14 +4166,14 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         break;
     }
     case MD_OP_WM_FOCUS:
-        if (g_wm_client_pid != sender_pid) {
+        if (!md_wm_may_manage(sender_pid)) {
             st = MD_ERR_DENIED;
             break;
         }
         st = md_focus(&g_comp, req->v[0]);
         break;
     case MD_OP_WM_MOVE:
-        if (g_wm_client_pid != sender_pid) {
+        if (!md_wm_may_manage(sender_pid)) {
             st = MD_ERR_DENIED;
             break;
         }
@@ -4040,7 +4181,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
                              (int32_t)req->v[2]);
         break;
     case MD_OP_WM_RAISE:
-        if (g_wm_client_pid != sender_pid) {
+        if (!md_wm_may_manage(sender_pid)) {
             st = MD_ERR_DENIED;
             break;
         }
@@ -4049,7 +4190,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     case MD_OP_WM_DECOR: {
         md_surface_t *ds;
         uint32_t flags;
-        if (g_wm_client_pid != sender_pid) {
+        if (!md_wm_may_manage(sender_pid)) {
             st = MD_ERR_DENIED;
             break;
         }
@@ -4067,7 +4208,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         break;
     }
     case MD_OP_WM_MINIMIZE:
-        if (g_wm_client_pid != sender_pid) {
+        if (!md_wm_may_manage(sender_pid)) {
             st = MD_ERR_DENIED;
             break;
         }
@@ -4076,7 +4217,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     case MD_OP_WM_MAXIMIZE: {
         md_surface_t *ms;
         uint32_t mode = req->v[1];
-        if (g_wm_client_pid != sender_pid) {
+        if (!md_wm_may_manage(sender_pid)) {
             st = MD_ERR_DENIED;
             break;
         }
@@ -4102,7 +4243,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     }
     case MD_OP_WM_CLOSE: {
         md_surface_t *ms;
-        if (g_wm_client_pid != sender_pid) {
+        if (!md_wm_may_manage(sender_pid)) {
             st = MD_ERR_DENIED;
             break;
         }
@@ -4213,6 +4354,28 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         out[5] = g_comp.theme.title_gap;
         st = MD_OK;
         break;
+    case MD_OP_WM_LAUNCH:
+        if (g_wm_client_pid <= 0) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        md_wm_send_launch(req->v[0], (uint32_t)sender_pid);
+        st = MD_OK;
+        break;
+    case MD_OP_SERVICE_REGISTER: {
+        char sline[128];
+        unsigned spos = 0;
+        md_put_str(sline, &spos, sizeof(sline), "METEORITD SERVICE: id=");
+        md_put_uint(sline, &spos, sizeof(sline), req->v[0]);
+        md_put_str(sline, &spos, sizeof(sline), " pid=");
+        md_put_uint(sline, &spos, sizeof(sline), (unsigned)sender_pid);
+        md_put_str(sline, &spos, sizeof(sline), "\n");
+        md_log(sline);
+        if (req->v[0] == MD_SERVICE_SHELL)
+            g_shell_client_pid = sender_pid;
+        st = MD_OK;
+        break;
+    }
     case MD_OP_SET_TITLE: {
         char title[21];
         uint32_t k;
@@ -4242,6 +4405,24 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     case MD_OP_SET_BUTTONS:
         st = md_surface_set_buttons(&g_comp, req->v[0], req->v[1]);
         break;
+    case MD_OP_SET_CURSOR: {
+        md_surface_t *s = md_surface_get(&g_comp, req->v[0]);
+        if (!s || req->v[1] >= MD_CURSOR_COUNT) {
+            st = MD_ERR_INVALID;
+            break;
+        }
+        s->cursor_shape = req->v[1];
+        {
+            uint32_t hid = 0u;
+            int hpart = 0;
+            if (md_window_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
+                              &hid, &hpart) &&
+                hid == s->id && hpart == MD_HIT_CONTENT)
+                md_wm_apply_cursor_shape(s->cursor_shape);
+        }
+        st = MD_OK;
+        break;
+    }
     case MD_OP_ACQUIRE_DISPLAY: {
         if (g_drm_active) {
             out[0] = g_comp.width;
@@ -4430,19 +4611,21 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
     int part = 0;
     md_zero(&out, (uint32_t)sizeof(out));
     md_zero(&out2, (uint32_t)sizeof(out2));
-    if (g_wm_client_pid > 0) {
-        uint32_t hsid = 0u;
-        int hpart = MD_HIT_NONE, tkind = 0;
-        if (!md_window_hit(&g_comp, x, y, &hsid, &hpart)) {
-            if (md_taskbar_hit(&g_comp, x, y, &hsid, &tkind))
-                hpart = 0x100 + tkind;
-            else {
-                hsid = 0u;
-                hpart = MD_HIT_NONE;
-            }
+    if (md_has_modal(&g_comp)) {
+        if (is_abs) {
+            if (md_pointer_move_abs(&g_comp, x, y, g_comp.buttons, &out) != MD_OK)
+                return;
+        } else {
+            md_pointer_move2(&g_comp, x, y, g_comp.buttons, &out, &out2);
+            have_second = 1;
         }
-        md_wm_send_input(0u, (uint32_t)x, (uint32_t)y,
-                         g_comp.buttons, hsid, (uint32_t)hpart);
+        if (out.target_surface_id) {
+            md_dispatch_input_client(&out);
+            if (have_second && out2.target_surface_id)
+                md_dispatch_input_client(&out2);
+        }
+        md_wm_pointer_enter_notify(out.target_surface_id);
+        return;
     }
     if (is_abs) {
         if (md_pointer_move_abs(&g_comp, x, y, g_comp.buttons, &out) != MD_OK)
@@ -4547,8 +4730,15 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
         uint32_t shape = MD_CURSOR_ARROW;
         if (g_resize_id) shape = md_wm_shape_for_part(g_resize_edge);
         else if (g_drag_id) shape = MD_CURSOR_ARROW;
-        else if (md_window_hit(&g_comp, x, y, &sid, &part))
-            shape = md_wm_shape_for_part(part);
+        else if (md_window_hit(&g_comp, x, y, &sid, &part)) {
+            if (part == MD_HIT_CONTENT) {
+                md_surface_t *ws = md_surface_get(&g_comp, sid);
+                shape = (ws && ws->cursor_shape < MD_CURSOR_COUNT)
+                            ? ws->cursor_shape : MD_CURSOR_ARROW;
+            } else {
+                shape = md_wm_shape_for_part(part);
+            }
+        }
         else if (md_taskbar_hit(&g_comp, x, y, &sid, &part))
             shape = (part == MD_TASKBAR_START || part == MD_TASKBAR_WINDOW)
                         ? MD_CURSOR_HAND : MD_CURSOR_ARROW;
@@ -4578,6 +4768,12 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
     uint32_t bit = 1u << ((btn > 0u ? btn - 1u : 0u) & 15u);
     uint32_t sid = 0;
     int kind = 0, part = 0;
+    if (md_has_modal(&g_comp)) {
+        md_pointer_button(&g_comp, btn, pressed, &out);
+        if (out.target_surface_id)
+            md_dispatch_input_client(&out);
+        return;
+    }
     if (!g_comp.shell_ui) {
         md_pointer_button(&g_comp, btn, pressed, &out);
         if (out.target_surface_id)
@@ -4834,6 +5030,8 @@ static void md_poll_repeat(uint32_t now_ms)
 static void md_cycle_focus(int forward)
 {
     uint32_t i, n = g_comp.order_count;
+    if (md_has_modal(&g_comp))
+        return;
     uint32_t cur = md_focused(&g_comp);
     int idx = -1;
     for (i = 0; i < n; i++)
@@ -4933,7 +5131,8 @@ static void md_poll_input(void)
                         if (down) g_input_mods ^= MD_MOD_CAPS;
                         continue;
                     }
-                    if (down && (g_input_mods & MD_MOD_ALT) &&
+                    if (!md_has_modal(&g_comp) && down &&
+                        (g_input_mods & MD_MOD_ALT) &&
                         (code == 15u || code == 62u)) {
                         if (g_wm_client_pid > 0) {
                             md_wm_send_input(3u, code, g_input_mods,
@@ -4978,7 +5177,8 @@ static void md_poll_input(void)
                         y += ev[k].value;
                     else if (ev[k].code == 8u) {
                         md_pointer_wheel(&g_comp, ev[k].value, &out);
-                        md_dispatch_input_client(&out);
+                        if (out.target_surface_id)
+                            md_dispatch_input_client(&out);
                         continue;
                     }
                     if (x < 0) x = 0;
@@ -5041,6 +5241,9 @@ int delta_main(unsigned drive)
     mode_takeover = md_arg_has(args, "takeover");
     mode_mem = md_arg_has(args, "test-mem");
     mode_external_shell = md_arg_has(args, "external-shell");
+    if (!mode_once && !mode_scene && !mode_selftest && !mode_modeset &&
+        !mode_mem && !md_arg_has(args, "internal-shell"))
+        mode_external_shell = 1; /* системный shell — отдельный процесс */
     g_external_shell = mode_external_shell;
     /* Роли разделённой архитектуры Meteorit (сервер/клиент, Wayland-like):
      *   -d   — сервер отображения (DRM/KMS, композитор, IPC);
@@ -5166,6 +5369,7 @@ int delta_main(unsigned drive)
         md_set_generation(&g_comp, md_new_generation());
         (void)delta_ipc_watch_exit(1);
         md_write_pid_file();
+        md_spawn_child_services();
     }
 
     /* L0.6: композитор просыпается по IPC-сообщениям или событиям ввода,
@@ -5184,6 +5388,7 @@ int delta_main(unsigned drive)
     }
     for (;;) {
         uint32_t now_ms = delta_uptime_ms();
+        md_reap_children();
         md_poll_exit_events();
         md_poll_display_events();
         if (g_drm_active)
@@ -5246,17 +5451,27 @@ int delta_main(unsigned drive)
             }
         }
         /* 9.4.2: блокирующее ожидание до следующего кадрового такта или
-         * IPC-сообщения вместо delta_sleep(2). */
+         * IPC-сообщения вместо delta_sleep(2). В простое, когда нет
+         * damage/pending-кадров и ресурсы догружены, не просыпаемся 60 раз
+         * в секунду: ввод и IPC будят ожидание событийно. */
         {
             uint32_t wait_ms = 4u;
             if (g_drm_active) {
                 uint32_t now2 = delta_uptime_ms();
                 uint32_t elapsed = last_present_ms ?
                     (uint32_t)(now2 - last_present_ms) : frame_period_ms;
-                /* L0.6: спим до границы кадра; ввод и IPC будят wait
-                 * событийно через SYS_INPUT_WATCH/почту. */
-                wait_ms = elapsed < frame_period_ms ?
-                          frame_period_ms - elapsed : 1u;
+                int work = md_has_pending_commits() ||
+                           md_damage_full(&g_comp) ||
+                           md_damage_count(&g_comp) > 0u ||
+                           g_input_perf_us != 0u || g_comp.preview_active ||
+                           g_drag_id != 0u || g_resize_id != 0u;
+                if (!g_wm_res_done)
+                    wait_ms = 1u;
+                else if (!work)
+                    wait_ms = 100u;
+                else
+                    wait_ms = elapsed < frame_period_ms ?
+                              frame_period_ms - elapsed : 1u;
             }
             if (wait_ms)
                 (void)delta_ipc_wait(0u, wait_ms);

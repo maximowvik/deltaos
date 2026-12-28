@@ -17,3 +17,10 @@ Linux-подобный слой DRM/KMS (без X.Org/Wayland) и совмест
 интерфейс MGL (`meteorit/mgl.h`, реализация `src/dgl.c`). Вендоренные
 заголовки Mesa используются как эталон API и основа для переноса
 Gallium/softpipe-драйвера за интерфейс MGL.
+
+Для 4.L2.4 реализован минимальный **llvmpipe-совместимый слой**:
+`include/meteorit/llvmpipe.h` и `src/llvmpipe.c` — SIMD-заливка/blit
+(SSE2), многопоточное разбиение строк, scanline-растеризатор треугольников
+и статистика; `dgl.c` использует его для `glClear`/`dgl2dClear`.
+Полноценный Gallium/llvmpipe из дерева Mesa и драйверы iris/radeonsi/nouveau
+остаются следующими шагами после появления libdrm/DRM render-node submit API.

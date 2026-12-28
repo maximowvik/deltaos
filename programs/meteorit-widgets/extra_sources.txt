@@ -1,0 +1,2 @@
+system/meteoritd/meteoritd_ipc.c
+system/meterorit-widgets/src/meterorit_widgets.c

@@ -39,5 +39,7 @@ uint32_t input_keycode_from_delta(int key);
 
 /* Inject a relative pointer report from an external HID driver. */
 void input_usb_mouse_event(int dx, int dy, unsigned buttons, int wheel);
+/* Inject an absolute pointer report (USB tablet): x,y in 0..32767. */
+void input_usb_mouse_abs_event(int x, int y, unsigned buttons, int wheel);
 
 #endif /* KERNEL_INPUT_H */

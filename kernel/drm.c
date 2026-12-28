@@ -312,6 +312,7 @@ int drm_kms_info(uint32_t card, struct sys_drm_info *out)
                       &got) != 0 || status != 1 ||
         got < sizeof(*out))
         return 0;
+    out->caps |= DRM_CAP_RENDER_NODE;
     return 1;
 }
 
@@ -406,6 +407,7 @@ int drm_kms_fb_destroy(uint32_t card, uint32_t id)
         status != 0)
         return -1;
     drm_wm_forget_fb(id);
+    drm_render_fb_forget(id);
     return 0;
 }
 
@@ -614,5 +616,79 @@ int drm_kms_release_owner(int pid)
         if (drm_kms_fb_destroy(0, id) == 0)
             removed++;
     }
+    drm_render_release_owner(pid);
     return removed;
+}
+
+/* --- L2.4: render-node BO ownership -------------------------------------- */
+#define DRM_RENDER_FB_MAX 32u
+
+typedef struct drm_render_fb {
+    uint32_t id;
+    int owner_pid;
+} drm_render_fb_t;
+
+static drm_render_fb_t g_render_fbs[DRM_RENDER_FB_MAX];
+
+int drm_render_fb_track(uint32_t id, int owner_pid)
+{
+    unsigned i;
+    int free_slot = -1;
+
+    if (!id || owner_pid <= 0)
+        return -1;
+    for (i = 0u; i < DRM_RENDER_FB_MAX; i++) {
+        if (g_render_fbs[i].id == id) {
+            g_render_fbs[i].owner_pid = owner_pid;
+            return 0;
+        }
+        if (g_render_fbs[i].id == 0u && free_slot < 0)
+            free_slot = (int)i;
+    }
+    if (free_slot < 0)
+        return -1;
+    g_render_fbs[free_slot].id = id;
+    g_render_fbs[free_slot].owner_pid = owner_pid;
+    return 0;
+}
+
+int drm_render_fb_owned(uint32_t id, int owner_pid)
+{
+    unsigned i;
+
+    if (!id || owner_pid <= 0)
+        return 0;
+    for (i = 0u; i < DRM_RENDER_FB_MAX; i++) {
+        if (g_render_fbs[i].id == id)
+            return g_render_fbs[i].owner_pid == owner_pid;
+    }
+    return 0;
+}
+
+void drm_render_fb_forget(uint32_t id)
+{
+    unsigned i;
+
+    if (!id)
+        return;
+    for (i = 0u; i < DRM_RENDER_FB_MAX; i++) {
+        if (g_render_fbs[i].id == id) {
+            g_render_fbs[i].id = 0u;
+            g_render_fbs[i].owner_pid = 0;
+        }
+    }
+}
+
+void drm_render_release_owner(int pid)
+{
+    unsigned i;
+
+    if (pid <= 0)
+        return;
+    for (i = 0u; i < DRM_RENDER_FB_MAX; i++) {
+        if (g_render_fbs[i].id != 0u && g_render_fbs[i].owner_pid == pid) {
+            g_render_fbs[i].id = 0u;
+            g_render_fbs[i].owner_pid = 0;
+        }
+    }
 }

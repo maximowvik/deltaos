@@ -62,6 +62,51 @@ static void wm_log_kv(const char *tag, const char *key, uint32_t v)
     wm_log(line);
 }
 
+/* Пока WM ждёт синхронный ответ (wm_call), входящие EVENT-сообщения
+ * нельзя оставлять в mailbox: при переполнении 64 слотов сервер не сможет
+ * положить ответ, и WM навсегда застрянет в reconnect. Откладываем события
+ * в локальную очередь и разбираем их в основном цикле. */
+#define WM_PENDING_MAX 64u
+static md_ipc_msg_t g_pending[WM_PENDING_MAX];
+static unsigned g_pending_head, g_pending_tail, g_pending_count;
+
+static void wm_pending_push(const md_ipc_msg_t *ev)
+{
+    if (!ev)
+        return;
+    if (g_pending_count >= WM_PENDING_MAX) {
+        g_pending_head = (g_pending_head + 1u) % WM_PENDING_MAX;
+        g_pending_count--;
+    }
+    g_pending[g_pending_tail] = *ev;
+    g_pending_tail = (g_pending_tail + 1u) % WM_PENDING_MAX;
+    g_pending_count++;
+}
+
+static int wm_pending_pop(md_ipc_msg_t *ev)
+{
+    if (!ev || g_pending_count == 0u)
+        return 0;
+    *ev = g_pending[g_pending_head];
+    g_pending_head = (g_pending_head + 1u) % WM_PENDING_MAX;
+    g_pending_count--;
+    return 1;
+}
+
+/* Запущенные WM приложения — её дочерние процессы: без неблокирующего
+ * wait они после выхода остаются зомби в таблице процессов. */
+static void wm_reap_children(void)
+{
+    int status = 0;
+    int guard = 0;
+    while (guard++ < 16) {
+        int pid = delta_try_wait(0, &status);
+        if (pid <= 0)
+            break;
+        wm_log_kv("METEORIT-WM: reaped pid=", "", (uint32_t)pid);
+    }
+}
+
 static int32_t wm_find_server(void)
 {
     int32_t pid = (int32_t)delta_find_process("meteorit-compositor.elf");
@@ -78,7 +123,7 @@ static int wm_call(uint16_t op, const uint32_t args[6], uint32_t out[6],
                    int32_t *status_out)
 {
     md_ipc_msg_t req, resp;
-    unsigned i, tries;
+    unsigned i;
     if (g_server_pid <= 0)
         return -1;
     wm_zero(&req, (unsigned)sizeof(req));
@@ -96,19 +141,29 @@ static int wm_call(uint16_t op, const uint32_t args[6], uint32_t out[6],
         req.v[i] = args ? args[i] : 0u;
     if (md_ipc_send_msg(g_server_pid, MD_IPC_REQ_TYPE, &req) != 0)
         return -1;
-    for (tries = 0u; tries < 300u; tries++) {
-        if (md_ipc_recv_msg(MD_IPC_RESP_TYPE, &resp) == 0 &&
-            resp.seq == req.seq) {
-            if (status_out)
-                *status_out = resp.status;
-            if (out) {
-                for (i = 0u; i < 6u; i++)
-                    out[i] = resp.v[i];
+    {
+        uint32_t start = delta_uptime_ms();
+        while ((uint32_t)(delta_uptime_ms() - start) < 1000u) {
+            while (md_ipc_recv_msg(MD_IPC_RESP_TYPE, &resp) == 0) {
+                if (resp.seq == req.seq) {
+                    if (status_out)
+                        *status_out = resp.status;
+                    if (out) {
+                        for (i = 0u; i < 6u; i++)
+                            out[i] = resp.v[i];
+                    }
+                    return 0;
+                }
             }
-            return 0;
+            {
+                md_ipc_msg_t ev;
+                unsigned n = 0u;
+                while (n++ < 16u &&
+                       md_ipc_recv_msg(MD_IPC_EVENT_TYPE, &ev) == 0)
+                    wm_pending_push(&ev);
+            }
+            (void)delta_ipc_wait(0u, 2u);
         }
-        delta_yield();
-        delta_sleep(2u);
     }
     return -1;
 }
@@ -175,14 +230,67 @@ static int wm_attach(void)
     return 0;
 }
 
+static void wm_launch_program(uint32_t program_id, uint32_t requester)
+{
+    const char *path = 0;
+    const char *args = "";
+    char saved[160];
+    char line[160];
+    unsigned pos = 0u, n;
+    int32_t pid;
+
+    switch (program_id) {
+    case MD_PROGRAM_TERMINAL:
+        path = "/system/bin/cmd.elf"; args = ""; break;
+    case MD_PROGRAM_BTOP:
+        path = "/system/bin/cmd.elf"; args = "--open=/programs/btop.elf"; break;
+    case MD_PROGRAM_MC:
+    case MD_PROGRAM_FILES:
+        path = "/programs/meteorit-files.elf"; args = ""; break;
+    case MD_PROGRAM_GLCUBE:
+        path = "/programs/windows_gl_cube.elf"; break;
+    case MD_PROGRAM_NOTEPAD:
+        path = "/programs/notepad.elf"; break;
+    case MD_PROGRAM_GALLERY:
+        path = "/programs/widgets-gallery.elf"; break;
+    case MD_PROGRAM_ENV_DESKTOP:
+        path = "/system/bin/env-desktop.elf"; break;
+    case MD_PROGRAM_SHUTDOWN:
+        path = "/programs/meteorit-power-dialog.elf"; break;
+    default:
+        wm_log_kv("METEORIT-WM: launch unknown id=", "", program_id);
+        return;
+    }
+    saved[0] = '\0';
+    n = delta_prog_args(saved, (unsigned)sizeof(saved) - 1u);
+    if (n >= sizeof(saved)) n = (unsigned)sizeof(saved) - 1u;
+    saved[n] = '\0';
+    (void)delta_set_prog_args(args);
+    pid = delta_spawn(path, 0u);
+    (void)delta_set_prog_args(saved);
+    wm_put_str(line, &pos, sizeof(line), "METEORIT-WM: launch id=");
+    wm_put_uint(line, &pos, sizeof(line), program_id);
+    wm_put_str(line, &pos, sizeof(line), " pid=");
+    wm_put_uint(line, &pos, sizeof(line), (uint32_t)(pid > 0 ? pid : 0));
+    wm_put_str(line, &pos, sizeof(line), " from=");
+    wm_put_uint(line, &pos, sizeof(line), requester);
+    wm_put_str(line, &pos, sizeof(line), "\n");
+    wm_log(line);
+}
+
 static int wm_connect(void)
 {
     for (;;) {
         int32_t pid = wm_find_server();
         if (pid > 0) {
             g_server_pid = pid;
-            if (wm_attach() == 0)
+            if (wm_attach() == 0) {
+                uint32_t a[6] = {MD_SERVICE_WM, 0, 0, 0, 0, 0};
+                uint32_t o[6] = {0, 0, 0, 0, 0, 0};
+                int32_t st = 0;
+                (void)wm_call(MD_OP_SERVICE_REGISTER, a, o, &st);
                 return 0;
+            }
         }
         delta_sleep(50u);
         delta_yield();
@@ -571,6 +679,30 @@ static void wm_handle_window(const md_ipc_msg_t *ev)
     }
 }
 
+static int wm_next_event(md_ipc_msg_t *ev)
+{
+    if (wm_pending_pop(ev))
+        return 0;
+    return md_ipc_recv_msg(MD_IPC_EVENT_TYPE, ev);
+}
+
+static void wm_dispatch_event(const md_ipc_msg_t *ev)
+{
+    if (!ev || ev->magic != MD_IPC_MAGIC ||
+        ev->kind != MD_IPC_KIND_EVENT)
+        return;
+    if (ev->op == MD_EVENT_WM_INPUT)
+        wm_handle_input(ev);
+    else if (ev->op == MD_EVENT_WM_WINDOW)
+        wm_handle_window(ev);
+    else if (ev->op == MD_EVENT_WM_LAUNCH)
+        wm_launch_program(ev->v[0], ev->v[1]);
+    else if (ev->op == MD_EVENT_WM_OUTPUT) {
+        (void)wm_query_metrics();
+        wm_relayout();
+    }
+}
+
 int delta_main(unsigned drive)
 {
     uint32_t last_count = 0xFFFFFFFFu;
@@ -584,19 +716,10 @@ int delta_main(unsigned drive)
         md_ipc_msg_t ev;
         int guard = 0;
         int had = 0;
-        while (guard++ < 64 &&
-               md_ipc_recv_msg(MD_IPC_EVENT_TYPE, &ev) == 0) {
+        wm_reap_children();
+        while (guard++ < 64 && wm_next_event(&ev) == 0) {
             had = 1;
-            if (ev.magic != MD_IPC_MAGIC || ev.kind != MD_IPC_KIND_EVENT)
-                continue;
-            if (ev.op == MD_EVENT_WM_INPUT)
-                wm_handle_input(&ev);
-            else if (ev.op == MD_EVENT_WM_WINDOW)
-                wm_handle_window(&ev);
-            else if (ev.op == MD_EVENT_WM_OUTPUT) {
-                (void)wm_query_metrics();
-                wm_relayout();
-            }
+            wm_dispatch_event(&ev);
         }
         {
             uint32_t now = delta_uptime_ms();
@@ -649,12 +772,10 @@ int delta_main(unsigned drive)
                 }
             }
         }
-        if (!had) {
-            (void)delta_ipc_wait(0u, 16u);
+        if (!had)
+            (void)delta_ipc_wait(0u, 100u);
+        else
             delta_yield();
-        } else {
-            delta_yield();
-        }
     }
     return 0;
 }

@@ -304,7 +304,20 @@
 #define SYS_IPC_RECV_ZC              251 /* (type, struct sys_ipc_zc_msg *) -> 1/0/-1 */
 #define SYS_IPC_RING_SETUP           252 /* (entries, flags, uint32_t *virt_out) -> ring_id/-1 */
 #define SYS_IPC_RING_ENTER           253 /* (ring_id, to_submit, min_complete, timeout_ms) -> ready/-1 */
-#define SYS_IPC_RING_DESTROY         254 /* (ring_id) -> 0/-1 */
+#define SYS_IPC_RING_DESTROY        254 /* (ring_id) -> 0/-1 */
+#define SYS_DRV_USB_MOUSE_ABS_EVENT  255 /* (x, y, buttons, wheel) -> 0/-1; абсолютные X/Y 0..32767 */
+
+/* L2.4: DRM render-node API. Не требует DRM-lease; разрешает только
+ * offscreen/render BO (без scanout/modeset/plane/flip). Числа append-only. */
+#define SYS_DRM_RENDER_OPEN          256 /* (flags) -> 0/-1 */
+#define SYS_DRM_RENDER_CLOSE         257 /* () -> 0 */
+#define SYS_DRM_RENDER_INFO          258 /* (struct sys_drm_render_info *) -> 1/0 */
+#define SYS_DRM_RENDER_FB_CREATE     259 /* (const struct sys_drm_fb_req *) -> id/-1 */
+#define SYS_DRM_RENDER_FB_DESTROY    260 /* (id) -> 0/-1 */
+#define SYS_DRM_RENDER_FB_INFO       261 /* (id, struct sys_drm_fb_info *) -> 1/0 */
+#define SYS_DRM_RENDER_FB_MAP        262 /* (id) -> user va / 0 */
+#define SYS_DRM_RENDER_FB_UNMAP      263 /* (id, addr) -> 0/-1 */
+#define SYS_WAIT_NOHANG              264 /* (pid, *status) -> reaped pid / 0 if none ready / -1 no child */
 
 /* Zero-copy дескриптор сообщения (SYS_IPC_SEND_ZC / SYS_IPC_RECV_ZC).
  * Payload лежит в shm_id[offset..offset+length); для RECV_ZC ядро
@@ -525,11 +538,19 @@ struct sys_screen_snapshot {
 #define DRM_CAP_OVERLAY_PLANE        64u
 #define DRM_CAP_HW_CURSOR            128u
 #define DRM_CAP_VBLANK               256u
+#define DRM_CAP_RENDER_NODE          512u
 #define DRM_FB_SCANOUT               1u
 #define DRM_FB_ACTIVE                2u
 #define DRM_FB_CURSOR                4u
 #define DRM_FB_OFFSCREEN             8u
 #define DRM_FB_OVERLAY               16u
+#define DRM_FB_RENDER                32u
+
+/* L2.4: render-node BO не может быть scanout/cursor/overlay. */
+static inline int drm_render_flags_valid(uint32_t flags)
+{
+    return (flags & ~(DRM_FB_OFFSCREEN | DRM_FB_RENDER)) == 0u;
+}
 
 /* 9.5.4: DRM-плоскости. Primary — scanout FB (page flip), cursor — BO
  * 64x64 ARGB8888 + hotspot, overlay — опциональная видеоплоскость. */
@@ -893,6 +914,26 @@ struct sys_drm_fb_info {
     uint32_t phys_hi;
     uint32_t owner;
     uint32_t flags;
+};
+
+/* L2.4: информация о render-node (/dev/dri/renderD128 аналог).
+ * Доступен без DRM-lease; разрешены только offscreen BO и map/unmap. */
+#define DRM_RENDER_ABI_VERSION       1u
+#define DRM_RENDER_CAP_OFFSCREEN_BO  1u
+#define DRM_RENDER_CAP_MAP           2u
+#define DRM_RENDER_CAP_FENCE         4u
+struct sys_drm_render_info {
+    uint32_t abi_version;
+    uint32_t card;
+    uint32_t vram_size;
+    uint32_t vram_used;
+    uint32_t max_width;
+    uint32_t max_height;
+    uint32_t max_bo_size;
+    uint32_t caps;
+    uint32_t flags;
+    char driver[16];
+    char name[16];
 };
 
 /* 9.5.4: запрос настройки плоскости (primary/cursor/overlay).

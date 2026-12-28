@@ -1,5 +1,5 @@
-# meteorit-compositor service (алиас сервиса meteoritd для совместимости):
-# сервер отображения/композитор. Встроенный shell-UI рисует taskbar/меню/
-# часы; политика окон вынесена в отдельный клиент meteorit-wm.
+# meteoritd — графический демон-API DeltaOS (композитор + диспетчер сервисов).
+# Дочерние процессы meteorit-wm, meteorit-shell, meteorit-widgets,
+# meteoritGL и meteoritVulkan запускает сам meteoritd.
 level=graphics
-exec=/system/services/meteorit-compositor/meteorit-compositor.elf
+exec=/system/services/meteoritd/meteoritd.elf

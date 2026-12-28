@@ -1,5 +1,11 @@
 system/meteorit-gui/src/meteorit_gui.c
+system/meteorit-gui/src/meteorit_lang.c
+system/meterorit-widgets/src/meterorit_widgets.c
+system/meterorit-widgets/src/meterorit_widgets_draw.c
+system/meterorit-widgets/src/meterorit_widgets_image.c
+system/meteoritd/meteoritd_ipc.c
 system/meteorit/src/dgl.c
+system/meteorit/src/llvmpipe.c
 system/meteorit/src/virgl.c
 system/meteorit/src/glu.c
 system/meteorit/src/meteorit.c
