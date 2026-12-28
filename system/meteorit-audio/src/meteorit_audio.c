@@ -467,24 +467,95 @@ uint32_t meteorit_audio_render_s16_range(const meteorit_audio_sound_t *s,
     frames = total - start_frame;
     if (frames > max_frames)
         frames = max_frames;
-    for (i = 0u; i < frames; i++) {
-        uint64_t of = (uint64_t)start_frame + i;
-        uint32_t pos = (uint32_t)((of * s->rate) / out_rate);
-        uint32_t next = pos + 1u < s->frames ? pos + 1u : pos;
-        uint32_t frac = (uint32_t)(((of * s->rate) % out_rate) *
-                                   65536u / out_rate);
-        int16_t l0 = ma_sample_s16(s, pos, 0u);
-        int16_t r0 = ma_sample_s16(s, pos, 1u);
-        int16_t l1 = ma_sample_s16(s, next, 0u);
-        int16_t r1 = ma_sample_s16(s, next, 1u);
-        int32_t l = (int32_t)l0 + (((int32_t)l1 - (int32_t)l0) *
-                                   (int32_t)frac) / 65536;
-        int32_t r = (int32_t)r0 + (((int32_t)r1 - (int32_t)r0) *
-                                   (int32_t)frac) / 65536;
-        out[i * 2u] = (int16_t)l;
-        out[i * 2u + 1u] = (int16_t)r;
+
+    /* Быстрые пути без деления на каждый кадр: на 48 кГц это сотни тысяч
+     * 64-битных делений в секунду, которые под эмуляцией отнимают CPU
+     * у всей системы. */
+    if (s->rate == out_rate) {
+        if (s->format == METEORIT_AUDIO_FORMAT_MP3) {
+            const int16_t *pcm = (const int16_t *)(const void *)s->data;
+            if (s->channels >= 2u) {
+                for (i = 0u; i < frames; i++) {
+                    uint32_t pos = start_frame + i;
+                    if (pos >= s->frames)
+                        pos = s->frames - 1u;
+                    out[i * 2u] = pcm[pos * 2u];
+                    out[i * 2u + 1u] = pcm[pos * 2u + 1u];
+                }
+            } else {
+                for (i = 0u; i < frames; i++) {
+                    uint32_t pos = start_frame + i;
+                    int16_t v;
+                    if (pos >= s->frames)
+                        pos = s->frames - 1u;
+                    v = pcm[pos];
+                    out[i * 2u] = v;
+                    out[i * 2u + 1u] = v;
+                }
+            }
+            return frames;
+        }
+        for (i = 0u; i < frames; i++) {
+            uint32_t pos = start_frame + i;
+            if (pos >= s->frames)
+                pos = s->frames - 1u;
+            out[i * 2u] = ma_sample_s16(s, pos, 0u);
+            out[i * 2u + 1u] = ma_sample_s16(s, pos, 1u);
+        }
+        return frames;
     }
-    return frames;
+
+    /* Линейный ресемплинг с накоплением фазы: четыре деления на весь
+     * период, а не на каждый кадр. */
+    {
+        uint64_t num = (uint64_t)start_frame * (uint64_t)s->rate;
+        uint32_t pos = (uint32_t)(num / out_rate);
+        uint32_t frac = (uint32_t)(((num % out_rate) * 65536ULL) / out_rate);
+        uint32_t step_int = s->rate / out_rate;
+        uint32_t step_frac =
+            (uint32_t)((((uint64_t)s->rate % out_rate) * 65536ULL) /
+                       out_rate);
+        const int16_t *mp3 = s->format == METEORIT_AUDIO_FORMAT_MP3
+                                 ? (const int16_t *)(const void *)s->data
+                                 : 0;
+        for (i = 0u; i < frames; i++) {
+            uint32_t next;
+            int16_t l0, r0, l1, r1;
+            int32_t l, r;
+            if (pos >= s->frames)
+                pos = s->frames - 1u;
+            next = pos + 1u < s->frames ? pos + 1u : pos;
+            if (mp3) {
+                if (s->channels >= 2u) {
+                    l0 = mp3[pos * 2u];
+                    r0 = mp3[pos * 2u + 1u];
+                    l1 = mp3[next * 2u];
+                    r1 = mp3[next * 2u + 1u];
+                } else {
+                    l0 = r0 = mp3[pos];
+                    l1 = r1 = mp3[next];
+                }
+            } else {
+                l0 = ma_sample_s16(s, pos, 0u);
+                r0 = ma_sample_s16(s, pos, 1u);
+                l1 = ma_sample_s16(s, next, 0u);
+                r1 = ma_sample_s16(s, next, 1u);
+            }
+            l = (int32_t)l0 + ((((int32_t)l1 - (int32_t)l0) *
+                                (int32_t)frac) >> 16);
+            r = (int32_t)r0 + ((((int32_t)r1 - (int32_t)r0) *
+                                (int32_t)frac) >> 16);
+            out[i * 2u] = (int16_t)l;
+            out[i * 2u + 1u] = (int16_t)r;
+            frac += step_frac;
+            pos += step_int;
+            if (frac >= 65536u) {
+                frac -= 65536u;
+                pos++;
+            }
+        }
+        return frames;
+    }
 }
 
 uint32_t meteorit_audio_render_s16(const meteorit_audio_sound_t *s,
