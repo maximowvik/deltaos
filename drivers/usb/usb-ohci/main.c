@@ -244,10 +244,12 @@ static int ohci_port_reset(unsigned port, unsigned *speed_out)
     ps = mmio_r32(OHCI_RH_PORT(port));
     if (!(ps & RH_PS_CCS))
         return 0;
-    if (ps & RH_PS_PRSC)
-        mmio_w32(OHCI_RH_PORT(port), RH_PS_PRSC);
-    if (ps & RH_PS_CSC)
-        mmio_w32(OHCI_RH_PORT(port), RH_PS_CSC);
+    /* Сброс change-битов без затирания PPS (питание порта): запись только
+     * одних CSC/PRSC обнуляла PPS и порт оставался обесточенным. */
+    if (ps & (RH_PS_PRSC | RH_PS_CSC | RH_PS_PESC))
+        mmio_w32(OHCI_RH_PORT(port),
+                 (ps & ~RH_PS_PRS) |
+                 (ps & (RH_PS_PRSC | RH_PS_CSC | RH_PS_PESC)));
     /* Keep reset signalling active for at least 50 ms (Linux does
      * repeated 10 ms pulses and polls PRS between them). */
     for (i = 0; i < 5; i++) {
@@ -255,7 +257,7 @@ static int ohci_port_reset(unsigned port, unsigned *speed_out)
         ps = mmio_r32(OHCI_RH_PORT(port));
         if (!(ps & RH_PS_CCS))
             return 0;
-        mmio_w32(OHCI_RH_PORT(port), RH_PS_PRS);
+        mmio_w32(OHCI_RH_PORT(port), (ps & ~RH_PS_PRS) | RH_PS_PRS);
         delay_ms(10);
         while (spin--) {
             ps = mmio_r32(OHCI_RH_PORT(port));
@@ -265,12 +267,9 @@ static int ohci_port_reset(unsigned port, unsigned *speed_out)
         }
     }
     ps = mmio_r32(OHCI_RH_PORT(port));
-    if (ps & RH_PS_PRSC)
-        mmio_w32(OHCI_RH_PORT(port), RH_PS_PRSC);
-    if (ps & RH_PS_PESC)
-        mmio_w32(OHCI_RH_PORT(port), RH_PS_PESC);
-    if (ps & RH_PS_CSC)
-        mmio_w32(OHCI_RH_PORT(port), RH_PS_CSC);
+    if (ps & (RH_PS_PRSC | RH_PS_PESC | RH_PS_CSC))
+        mmio_w32(OHCI_RH_PORT(port), ps & ~RH_PS_PRS);
+    ps = mmio_r32(OHCI_RH_PORT(port));
     if (!(ps & RH_PS_CCS))
         return 0;
     *speed_out = (ps & RH_PS_LSDA) ? USB_CORE_SPEED_LOW
@@ -294,18 +293,18 @@ static void scan_root_ports(void)
         }
         if (g_root_used[port - 1])
             continue;
-        g_root_used[port - 1] = 1;
         if (!ohci_port_reset(port, &speed)) {
-            delta_serial_print("USB-OHCI: port reset failed\n");
+            /* Порт не помечаем занятым — повторим сброс/перечисление на
+             * следующем опросе (250 мс), когда устройство будет готово. */
             continue;
         }
         addr = usb_core_alloc_addr();
         kind = usb_core_enumerate(addr, speed, &nports, &maxp);
         if (!kind) {
-            delta_serial_print("USB-OHCI: enumeration failed\n");
             g_root_used[port - 1] = 0;
             continue;
         }
+        g_root_used[port - 1] = 1;
         if (kind == SYS_USB_KIND_HUB && nports)
             usb_core_add_hub(addr, maxp, speed, nports, 0);
     }
@@ -838,13 +837,15 @@ static int usb_ohci_init(unsigned arg)
     mmio_w32(OHCI_RH_DESC_A, val);
     mmio_w32(OHCI_RH_STATUS, RH_HS_LPSC);
     mmio_w32(OHCI_RH_DESC_B, (val & RH_A_NPS) ? 0 : 0xffff0000u);
-    for (i = 1; i <= g_root_ports; i++)
-        mmio_w32(OHCI_RH_PORT(i), RH_PS_PPS);
+    for (i = 1; i <= g_root_ports; i++) {
+        uint32_t ps = mmio_r32(OHCI_RH_PORT(i));
+        mmio_w32(OHCI_RH_PORT(i), (ps & ~RH_PS_PRS) | RH_PS_PPS);
+    }
     delay_ms(((val >> 23) & 0x1feu) > 50u ? 50u : ((val >> 23) & 0x1feu));
     for (i = 1; i <= g_root_ports; i++) {
         uint32_t ps = mmio_r32(OHCI_RH_PORT(i));
         if (ps & (RH_PS_CSC | RH_PS_PESC | RH_PS_PRSC))
-            mmio_w32(OHCI_RH_PORT(i), ps & (RH_PS_CSC | RH_PS_PESC | RH_PS_PRSC));
+            mmio_w32(OHCI_RH_PORT(i), ps & ~RH_PS_PRS);
     }
 
     mmio_w32(OHCI_INTR_STATUS, 0xffffffffu);

@@ -30,7 +30,7 @@ static int dmd_read_file(const char *path, unsigned char **data,
     if (!path || !data || !size_out)
         return 0;
     if (!fs_stat(path, &size, &is_dir) || is_dir || size == 0u ||
-        size > (4u * 1024u * 1024u))
+        size > (64u * 1024u * 1024u))
         return 0;
     buf = (unsigned char *)delta_alloc(size);
     if (!buf)

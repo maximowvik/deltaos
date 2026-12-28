@@ -734,14 +734,17 @@ static void scan_ports(void)
         }
         if (g_used_ports[port - 1])
             continue;
-        g_used_ports[port - 1] = 1;
         if (ps & (PORT_CSC | PORT_PEC | PORT_OCC))
             port_write_keep(port, ps);
         if (!ehci_port_reset(port, &speed)) {
+            /* Не помечаем порт занятым: VirtualBox может быть ещё не
+             * готов к сбросу сразу после init, повторим на следующем
+             * опросе через 250 мс. */
             continue;
         }
         if (speed != USB_CORE_SPEED_HIGH) {
             /* Low/full speed devices are routed to EHCI's companion HCs. */
+            g_used_ports[port - 1] = 0;
             continue;
         }
         addr = usb_core_alloc_addr();
@@ -750,6 +753,7 @@ static void scan_ports(void)
             g_used_ports[port - 1] = 0;
             continue;
         }
+        g_used_ports[port - 1] = 1;
         if (kind == SYS_USB_KIND_HUB && nports)
             usb_core_add_hub(addr, maxp, speed, nports, 0);
     }

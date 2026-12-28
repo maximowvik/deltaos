@@ -340,6 +340,7 @@ int usb_external_add_device(unsigned addr, unsigned vendor, unsigned product,
     info->interface_class = interface_class;
     info->kind = (kind <= USB_DEVICE_AUDIO) ? kind : USB_DEVICE_UNKNOWN;
     info->low_speed = low_speed ? 1u : 0u;
+    info->speed = low_speed ? 1u : 2u;
     info->hcd = (unsigned)usb_hcd_for_pid(proc_current_pid());
     usb_note_external_device(info);
     return 1;
@@ -352,9 +353,29 @@ int usb_external_add_device2(const void *desc_raw)
     struct usb_device_info *info;
     unsigned i;
 
-    if (!desc || g_device_count >= USB_MAX_DEVICES)
+    unsigned hcd;
+
+    if (!desc)
+        return 0;
+    hcd = desc->reserved[0] ? desc->reserved[0] :
+          (unsigned)usb_hcd_for_pid(proc_current_pid());
+    /* Повторное появление того же интерфейса устройства (hot-plug)
+     * обновляет запись. Ключ включает HCD и номер интерфейса, чтобы
+     * составное устройство (storage+audio, kbd+mouse) не затирало свои
+     * интерфейсы и устройства на разных контроллерах не сливались. */
+    for (i = 0; i < g_device_count; i++) {
+        if (g_devices[i].addr == desc->addr &&
+            g_devices[i].hcd == hcd &&
+            g_devices[i].interface_num == desc->interface_num &&
+            g_devices[i].interface_class == desc->interface_class) {
+            info = &g_devices[i];
+            goto fill;
+        }
+    }
+    if (g_device_count >= USB_MAX_DEVICES)
         return 0;
     info = &g_devices[g_device_count++];
+fill:
     usb_clear_device_info(info);
     info->addr = desc->addr;
     info->vendor = desc->vendor;
@@ -364,6 +385,8 @@ int usb_external_add_device2(const void *desc_raw)
     info->interface_protocol = desc->interface_protocol;
     info->kind = desc->kind <= USB_DEVICE_AUDIO ? desc->kind : USB_DEVICE_UNKNOWN;
     info->low_speed = desc->low_speed ? 1u : 0u;
+    info->speed = desc->reserved[1] ? desc->reserved[1] :
+                  (desc->low_speed ? 1u : 2u);
     info->maxp0 = desc->maxp0;
     info->interface_num = desc->interface_num;
     info->ep_bulk_in = desc->ep_bulk_in;
@@ -374,8 +397,7 @@ int usb_external_add_device2(const void *desc_raw)
     info->intr_in_maxp = desc->intr_in_maxp;
     info->ep_iso_out = desc->ep_iso_out;
     info->iso_out_maxp = desc->iso_out_maxp;
-    info->hcd = desc->reserved[0] ? desc->reserved[0] :
-                (unsigned)usb_hcd_for_pid(proc_current_pid());
+    info->hcd = hcd;
     (void)i;
     usb_note_external_device(info);
     return 1;

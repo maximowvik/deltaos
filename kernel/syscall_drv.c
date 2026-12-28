@@ -532,7 +532,7 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         out.ep_iso_out = dev.ep_iso_out;
         out.iso_out_maxp = dev.iso_out_maxp;
         out.reserved[0] = dev.hcd;
-        out.reserved[1] = 0;
+        out.reserved[1] = dev.speed;
         ret = copy_to_user((uintptr_t)a2, &out, sizeof(out)) == 0 ? 1u : 0u;
         break;
     }

@@ -202,7 +202,11 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
         if (!md_policy_size_ok(req->v[0], req->v[1]))
             return MD_ERR_INVALID;
         if (req->v[2] & ~(MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN |
-                          MD_SURF_DECORATED | MD_SURF_MODAL))
+                          MD_SURF_DECORATED | MD_SURF_DIALOG |
+                          MD_SURF_POPUP | MD_SURF_MENU |
+                          MD_SURF_OVERRIDE_REDIRECT | MD_SURF_MAXIMIZED |
+                          MD_SURF_MINIMIZED | MD_SURF_TRANSIENT |
+                          MD_SURF_MODAL))
             return MD_ERR_INVALID;
         if (req->v[3] > DELTA_FMT_ARGB8888_LE)
             return MD_ERR_INVALID;

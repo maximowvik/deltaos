@@ -203,10 +203,66 @@ static uint32_t virgl_resp_u32(const gpu3d_rpc_response_t *r)
            ((uint32_t)r->data[2] << 16) | ((uint32_t)r->data[3] << 24);
 }
 
+static int svga3_find_driver(void)
+{
+    int pid = delta_find_process("vboxvideo.drv");
+    if (pid <= 0)
+        pid = delta_find_process("vboxvideo");
+    return pid;
+}
+
+static int mt_svga3_try_init(mt_virgl_backend_t *vb, uint32_t width,
+                             uint32_t height, uint32_t format)
+{
+    gpu3d_rpc_response_t resp;
+    uint32_t args[6] = { 0, 0, 0, 0, 0, 0 };
+    uint32_t bytes;
+    int pid, sid;
+    uint8_t *virt;
+
+    if (!vb || width == 0u || height == 0u)
+        return 0;
+    pid = svga3_find_driver();
+    if (pid <= 0)
+        return 0;
+    if (virgl_rpc(pid, GPU3D_RPC_OP_SVGA3_INFO, args, 0, 0, &resp) != 0 ||
+        resp.value == 0u || resp.len < 8u)
+        return 0;
+    bytes = width * height * 4u;
+    sid = (int)delta_shm_create(0u, bytes);
+    if (sid <= 0)
+        return 0;
+    virt = (uint8_t *)delta_shm_attach(sid);
+    if (!virt) {
+        (void)delta_shm_destroy(sid);
+        return 0;
+    }
+    memset(virt, 0, bytes);
+    vb->present = 1u;
+    vb->hw = 1u;
+    vb->svga3 = 1u;
+    vb->width = width;
+    vb->height = height;
+    vb->format = format ? format : GPU3D_FMT_B8G8R8A8_UNORM;
+    vb->svga3_shm_id = (uint32_t)sid;
+    vb->svga3_shm_virt = virt;
+    vb->svga3_shm_size = bytes;
+    return 1;
+}
+
 static void virgl_cleanup(mt_virgl_backend_t *vb)
 {
     if (!vb)
         return;
+    if (vb->svga3_shm_virt) {
+        (void)delta_shm_detach(vb->svga3_shm_virt);
+        vb->svga3_shm_virt = 0;
+    }
+    if (vb->svga3_shm_id) {
+        (void)delta_shm_destroy((int)vb->svga3_shm_id);
+        vb->svga3_shm_id = 0u;
+    }
+    vb->svga3 = 0u;
     if (vb->cmd_virt) {
         (void)delta_shm_detach(vb->cmd_virt);
         vb->cmd_virt = 0;
@@ -247,15 +303,26 @@ int mt_virgl_init(mt_virgl_backend_t *vb, uint32_t width, uint32_t height,
         return 0;
     memset(vb, 0, sizeof(*vb));
     pid = virgl_find_driver();
-    if (pid <= 0)
+    if (pid <= 0) {
+        if (mt_svga3_try_init(vb, width, height, format))
+            return 1;
         return 0;
+    }
     vb->present = 1u;
     if (virgl_rpc(pid, GPU3D_RPC_OP_INFO, args, 0, 0, &resp) != 0 ||
-        resp.len < sizeof(gpu3d_info_t))
+        resp.len < sizeof(gpu3d_info_t)) {
+        vb->present = 0u;
+        if (mt_svga3_try_init(vb, width, height, format))
+            return 1;
         return 0;
+    }
     info = (const gpu3d_info_t *)resp.data;
-    if (!info->present || !info->virgl)
+    if (!info->present || !info->virgl) {
+        vb->present = 0u;
+        if (mt_svga3_try_init(vb, width, height, format))
+            return 1;
         return 0;
+    }
     vb->width = width;
     vb->height = height;
     vb->format = format ? format : GPU3D_FMT_B8G8R8A8_UNORM;
@@ -297,8 +364,12 @@ int mt_virgl_init(mt_virgl_backend_t *vb, uint32_t width, uint32_t height,
         args[2] = vb->format;
         args[3] = GPU3D_BIND_RENDER_TARGET | GPU3D_BIND_SCANOUT;
         if (virgl_rpc(pid, GPU3D_RPC_OP_CREATE, args, 0, 0, &resp) != 0 ||
-            resp.value == 0u)
+            resp.value == 0u) {
+            vb->present = 0u;
+            if (mt_svga3_try_init(vb, width, height, format))
+                return 1;
             return 0;
+        }
         vb->res_id = resp.value;
         vb->virtio_res_id = virgl_resp_u32(&resp);
         if (!vb->virtio_res_id)
@@ -355,6 +426,10 @@ void mt_virgl_destroy(mt_virgl_backend_t *vb)
     int pid;
     if (!vb)
         return;
+    if (vb->svga3) {
+        virgl_cleanup(vb);
+        return;
+    }
     pid = virgl_find_driver();
     if (pid > 0 && vb->res_id) {
         args[0] = vb->res_id;
@@ -372,6 +447,10 @@ int mt_virgl_flush_stream(mt_virgl_backend_t *vb)
 
     if (!vb || !vb->hw || vb->stream_len == 0u)
         return 0;
+    if (vb->svga3) {
+        vb->stream_len = 0u;
+        return 0;
+    }
     pid = virgl_find_driver();
     if (pid <= 0) {
         vb->stream_len = 0u;
@@ -427,6 +506,8 @@ int mt_virgl_flush_stream(mt_virgl_backend_t *vb)
 
 int mt_virgl_set_fb(mt_virgl_backend_t *vb)
 {
+    if (vb && vb->svga3)
+        return 0;
     if (!vc_room(vb, 1u + VIRGL_SET_FB_SIZE))
         return -1;
     vc_cmd(vb, VIRGL_CCMD_SET_FRAMEBUFFER_STATE, 0u, VIRGL_SET_FB_SIZE);
@@ -442,6 +523,8 @@ int mt_virgl_clear(mt_virgl_backend_t *vb, uint32_t mask, float r, float g,
     uint32_t dmask = 0u;
     uint32_t dlo = 0u, dhi = 0u;
 
+    if (vb && vb->svga3)
+        return 0;
     if (!vc_room(vb, 1u + VIRGL_OBJ_CLEAR_SIZE))
         return -1;
     if (mask & 0x4000u) /* GL_COLOR_BUFFER_BIT */
@@ -467,6 +550,8 @@ int mt_virgl_viewport(mt_virgl_backend_t *vb, int32_t x, int32_t y,
                       uint32_t w, uint32_t h)
 {
     float fw = (float)w, fh = (float)h;
+    if (vb && vb->svga3)
+        return 0;
     if (!vc_room(vb, 1u + VIRGL_SET_VIEWPORT_SIZE))
         return -1;
     vc_cmd(vb, VIRGL_CCMD_SET_VIEWPORT_STATE, 0u, VIRGL_SET_VIEWPORT_SIZE);
@@ -483,6 +568,8 @@ int mt_virgl_viewport(mt_virgl_backend_t *vb, int32_t x, int32_t y,
 int mt_virgl_draw_vbo(mt_virgl_backend_t *vb, uint32_t mode,
                       uint32_t start, uint32_t count)
 {
+    if (vb && vb->svga3)
+        return 0;
     if (!vc_room(vb, 1u + VIRGL_DRAW_VBO_SIZE))
         return -1;
     vc_cmd(vb, VIRGL_CCMD_DRAW_VBO, 0u, VIRGL_DRAW_VBO_SIZE);
@@ -509,6 +596,8 @@ int mt_virgl_upload(mt_virgl_backend_t *vb)
 
     if (!vb || !vb->hw)
         return -1;
+    if (vb->svga3)
+        return 0;
     pid = virgl_find_driver();
     if (pid <= 0)
         return -1;
@@ -530,6 +619,8 @@ int mt_virgl_readback(mt_virgl_backend_t *vb)
 
     if (!vb || !vb->hw || !vb->shm_virt)
         return -1;
+    if (vb->svga3)
+        return 0;
     pid = virgl_find_driver();
     if (pid <= 0)
         return -1;
@@ -554,6 +645,8 @@ int mt_virgl_wait_fence(mt_virgl_backend_t *vb, uint32_t fence_id)
 
     if (!vb || !vb->hw)
         return -1;
+    if (vb->svga3)
+        return 0;
     want = fence_id ? fence_id : vb->last_fence;
     if (!want)
         return 0;
@@ -575,6 +668,31 @@ int mt_virgl_present(mt_virgl_backend_t *vb, const void *pixels,
 
     if (!vb || !vb->hw || !pixels || width == 0u || height == 0u)
         return -1;
+    if (vb->svga3) {
+        pid = svga3_find_driver();
+        if (pid <= 0 || !vb->svga3_shm_virt)
+            return -1;
+        size = width * height * 4u;
+        if (vb->svga3_shm_size < size)
+            return -1;
+        if (pixels != (const void *)vb->svga3_shm_virt)
+            memcpy(vb->svga3_shm_virt, pixels, size);
+        vb->width = width;
+        vb->height = height;
+        vb->format = format ? format : vb->format;
+        args[0] = vb->svga3_shm_id;
+        args[1] = 0u;
+        args[2] = width;
+        args[3] = height;
+        args[4] = 0u;
+        args[5] = 0u;
+        if (virgl_rpc(pid, GPU3D_RPC_OP_SVGA3_PRESENT_SHM, args, 0, 0,
+                      &resp) != 0) {
+            delta_serial_print("SVGA3: present failed\n");
+            return -1;
+        }
+        return 0;
+    }
     pid = virgl_find_driver();
     if (pid <= 0)
         return -1;

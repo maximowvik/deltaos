@@ -51,6 +51,16 @@
 #define GPU3D_RPC_OP_SUBMIT_SHM  18u
 #define GPU3D_RPC_OP_FENCE_WAIT  19u
 
+/* L2.3: native SVGA3 backend (vboxvideo/VMSVGA) through GPU3D RPC.
+ * INFO -> value=svga3_ready, data[0..3]=width,height,format,has_3d.
+ * SUBMIT(args[0]=SVGA3D cmd id) + payload dwords.
+ * PRESENT_SHM(args: shm_id, offset, width, height, x, y) -> 0/-1:
+ *   драйвер копирует кадр из shm клиента в VRAM и отдаёт SVGA3 UPDATE. */
+#define GPU3D_RPC_OP_SVGA3_INFO        20u
+#define GPU3D_RPC_OP_SVGA3_SUBMIT      21u
+#define GPU3D_RPC_OP_SVGA3_SYNC        22u
+#define GPU3D_RPC_OP_SVGA3_PRESENT_SHM 23u
+
 #define GPU3D_SHM_MODE_2D        0u
 #define GPU3D_SHM_MODE_3D        1u
 #define GPU3D_SHM_MODE_BLOB      2u

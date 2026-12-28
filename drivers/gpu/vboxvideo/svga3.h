@@ -332,6 +332,28 @@ int svga3_present(int32_t x, int32_t y, uint32_t w, uint32_t h);
 int svga3_rect_copy(uint32_t sx, uint32_t sy, uint32_t dx, uint32_t dy,
                     uint32_t w, uint32_t h);
 int svga3_submit_3d(uint32_t cmd, const void *data, uint32_t len);
+
+/* --- SVGA3D: управление контекстом и поверхностями --- */
+int svga3_3d_context_define(uint32_t cid);
+int svga3_3d_context_destroy(uint32_t cid);
+int svga3_3d_surface_define(uint32_t sid, uint32_t format, uint32_t flags,
+                            const uint32_t num_mip_levels[SVGA3_3D_MAX_SURFACE_FACES]);
+int svga3_3d_surface_define_v2(uint32_t sid, uint32_t format, uint32_t flags,
+                               const uint32_t num_mip_levels[SVGA3_3D_MAX_SURFACE_FACES],
+                               uint32_t multisample_count,
+                               uint32_t autogen_filter);
+int svga3_3d_surface_destroy(uint32_t sid);
+int svga3_3d_clear(uint32_t cid, uint32_t clear_flag, uint32_t color,
+                   float depth, uint32_t stencil);
+int svga3_3d_present(uint32_t sid);
+/* Аппаратный блит поверхности в экран (srcRect — x0,y0,x1,y1). */
+int svga3_3d_blit_to_screen(uint32_t sid, uint32_t face, uint32_t mipmap,
+                            int32_t sx0, int32_t sy0, int32_t sx1, int32_t sy1,
+                            uint32_t dest_screen_id,
+                            int32_t dx0, int32_t dy0, int32_t dx1, int32_t dy1);
+int svga3_3d_surface_dma(const svga3_cmd_surface_dma_t *dma);
+int svga3_3d_flush(void);
+
 int svga3_sync(void);
 
 #endif /* DELTA_VBOXVIDEO_SVGA3_H */

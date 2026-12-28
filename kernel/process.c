@@ -102,6 +102,49 @@ static void proc_args_remove(int pid)
     }
 }
 
+static void proc_heap_release(process_t *p)
+{
+    if (!p)
+        return;
+    if (p->heap) {
+        PROC_ARGS_FREE(p->heap);
+        p->heap = 0;
+    }
+    p->heap_count = 0;
+    p->heap_capacity = 0;
+}
+
+static int proc_heap_reserve(process_t *p, uint32_t need)
+{
+    uint32_t cap;
+    proc_heap_block_t *nb;
+    uint32_t i;
+
+    if (!p)
+        return -1;
+    if (need <= p->heap_capacity)
+        return 0;
+    cap = p->heap_capacity ? p->heap_capacity : PROC_USER_HEAP_INIT;
+    while (cap < need) {
+        if (cap > 0x20000000u) {
+            cap = need;
+            break;
+        }
+        cap <<= 1;
+    }
+    nb = (proc_heap_block_t *)PROC_ARGS_ALLOC(
+        sizeof(proc_heap_block_t) * cap);
+    if (!nb)
+        return -1;
+    for (i = 0; i < p->heap_count; i++)
+        nb[i] = p->heap[i];
+    if (p->heap)
+        PROC_ARGS_FREE(p->heap);
+    p->heap = nb;
+    p->heap_capacity = cap;
+    return 0;
+}
+
 static void proc_clear_slot(process_t *p)
 {
     if (p)
@@ -131,7 +174,7 @@ static void proc_clear_slot(process_t *p)
         p->mmaps[i].prot = 0;
     }
     p->mmap_count = 0;
-    p->heap_count = 0;
+    proc_heap_release(p);
 #ifndef PROC_HOST_TEST
     if (p->ext_maps) {
         kfree(p->ext_maps);
@@ -240,7 +283,7 @@ static void proc_release_user_vm(process_t *p)
     p->is_user = 0;
     p->page_dir = 0;
     p->mmap_count = 0;
-    p->heap_count = 0;
+    proc_heap_release(p);
 #endif
 }
 
@@ -557,24 +600,25 @@ static int proc_fork_impl(int parent_pid, int inherit_memory)
     child->dma_blocks = 0;
     child->dma_count = 0;
     child->mmap_count = 0;
-    child->heap_count = 0;
+    proc_heap_release(child);
     for (int i = 0; i < PROC_MMAP_MAX; i++) {
         child->mmaps[i].base = 0;
         child->mmaps[i].pages = 0;
         child->mmaps[i].prot = 0;
     }
-    for (int i = 0; i < PROC_USER_HEAP_MAX; i++) {
-        child->heap[i].base = 0;
-        child->heap[i].pages = 0;
-        child->heap[i].size = 0;
-    }
     if (inherit_memory) {
         child->mmap_count = parent->mmap_count;
         for (int i = 0; i < PROC_MMAP_MAX; i++)
             child->mmaps[i] = parent->mmaps[i];
-        child->heap_count = parent->heap_count;
-        for (int i = 0; i < PROC_USER_HEAP_MAX; i++)
-            child->heap[i] = parent->heap[i];
+        if (parent->heap_count) {
+            if (proc_heap_reserve(child, parent->heap_count) != 0) {
+                proc_clear_slot(child);
+                return -1;
+            }
+            for (uint32_t i = 0; i < parent->heap_count; i++)
+                child->heap[i] = parent->heap[i];
+            child->heap_count = parent->heap_count;
+        }
     }
     if (proc_set_prog_args(pid, proc_get_prog_args(parent_pid)) != 0) {
         proc_clear_slot(child);
@@ -2273,7 +2317,7 @@ int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out)
 
     if (!p || !p->is_user || !p->vm || !addr_out || size == 0)
         return -1;
-    if (p->heap_count >= PROC_USER_HEAP_MAX)
+    if (proc_heap_reserve(p, p->heap_count + 1u) != 0)
         return -1;
     total = (uint64_t)size + VM_PAGE_SIZE - 1u;
     if (total > 0xFFFFFFFFu)
@@ -2359,9 +2403,12 @@ int proc_user_heap_realloc_current(uint32_t addr, uint32_t size,
         *addr_out = addr;
         return 0;
     }
-    if (proc_user_heap_alloc_current(size, &newaddr) != 0)
-        return -1;
-    copy_len = p->heap[found].size < size ? p->heap[found].size : size;
+    {
+        uint32_t old_size = p->heap[found].size;
+        if (proc_user_heap_alloc_current(size, &newaddr) != 0)
+            return -1;
+        copy_len = old_size < size ? old_size : size;
+    }
     if (copy_len &&
         proc_copy_user_range((vm_space_t *)p->vm, newaddr, addr, copy_len) != 0) {
         (void)proc_user_heap_free_current(newaddr);

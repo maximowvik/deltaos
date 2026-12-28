@@ -18,7 +18,7 @@
 #define PROC_NAME_MAX   64
 #define PROC_PID_INIT   1
 #define PROC_MMAP_MAX   16
-#define PROC_USER_HEAP_MAX 64
+#define PROC_USER_HEAP_INIT 16
 #define PROC_EXT_MAP_MAX 32
 #define PROC_DMA_MAX    16
 
@@ -78,8 +78,9 @@ typedef struct process {
     uint64_t page_dir;           /* physical PML4 for CR3 */
     proc_mmap_region_t mmaps[PROC_MMAP_MAX];
     uint32_t mmap_count;
-    proc_heap_block_t heap[PROC_USER_HEAP_MAX];
+    proc_heap_block_t *heap;
     uint32_t heap_count;
+    uint32_t heap_capacity;
     proc_ext_map_region_t *ext_maps;
     uint32_t ext_map_count;
     proc_dma_block_t *dma_blocks;

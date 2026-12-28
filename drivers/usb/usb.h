@@ -32,6 +32,7 @@ typedef struct usb_device_info {
     unsigned interface_class;
     unsigned kind;       /* USB_DEVICE_* */
     unsigned low_speed;
+    unsigned speed;       /* 1=low, 2=full, 3=high, 4=super */
     unsigned interface_subclass;
     unsigned interface_protocol;
     unsigned interface_num;

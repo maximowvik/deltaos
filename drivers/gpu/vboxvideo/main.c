@@ -4,6 +4,7 @@
 #include "gpu/gpu_plane.h"
 #include "libdelta.h"
 #include "boot/bootinfo.h"
+#include "kernel/gpu3d_rpc.h"
 #include "svga3.h"
 
 #define VBOXVIDEO_VENDOR 0x80EEu
@@ -637,6 +638,11 @@ static int vboxvideo_init(unsigned arg)
         uint32_t want_h = (height >= VBOXVIDEO_MIN_HEIGHT &&
                            height <= VBOXVIDEO_MAX_HEIGHT) ?
                           height : VBOXVIDEO_DEFAULT_HEIGHT;
+        /* drm-kms для Bochs VBE предпочитает 1280x720 вместо 1280x1024;
+         * выбираем тот же режим сразу для SVGA3, чтобы VBE и FIFO-режим
+         * не расходились после инициализации drm-kms. */
+        if (want_w == 1280u && want_h == 1024u)
+            want_h = 720u;
         uint32_t t0 = delta_uptime_ms();
         svga3_mode_t sm;
         if (svga3_init(io_base, fb_bar_phys, fifo_phys,
@@ -761,24 +767,140 @@ static int vboxvideo_init(unsigned arg)
     return 0;
 }
 
-int delta_driver_service(void)
+/* --- GPU3D RPC: native SVGA3 backend для DGL/meteoritGL --- */
+
+static void vbox_copy_bytes(void *dst, const void *src, uint32_t n)
 {
-    unsigned w = 0, h = 0, bpp = 0;
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    uint32_t i;
+    for (i = 0u; i < n; i++)
+        d[i] = s[i];
+}
+
+static void vbox_zero_bytes(void *dst, uint32_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    uint32_t i;
+    for (i = 0u; i < n; i++)
+        d[i] = 0u;
+}
+
+static void vbox_rpc_reply(int pid, uint32_t seq, int32_t status,
+                           uint32_t value, const void *data, uint32_t len)
+{
+    gpu3d_rpc_response_t resp;
+
+    if (pid <= 0)
+        return;
+    vbox_zero_bytes(&resp, (uint32_t)sizeof(resp));
+    resp.seq = seq;
+    resp.status = status;
+    resp.value = value;
+    if (len > (uint32_t)sizeof(resp.data))
+        len = (uint32_t)sizeof(resp.data);
+    resp.len = len;
+    if (len && data)
+        vbox_copy_bytes(resp.data, data, len);
+    (void)delta_ipc_send(pid, GPU3D_RPC_RESP_TYPE, &resp,
+                         (unsigned)sizeof(resp));
+}
+
+static int vbox_present_shm(uint32_t shm_id, uint32_t off,
+                            uint32_t width, uint32_t height,
+                            int32_t dst_x, int32_t dst_y)
+{
+    uint8_t *base;
+    uint64_t bytes;
+    uint32_t row;
+
+    if (!g_fb_map || !width || !height)
+        return -1;
+    if (width > g_fb_map_width || height > g_fb_map_height ||
+        dst_x < 0 || dst_y < 0 ||
+        (uint32_t)dst_x > g_fb_map_width - width ||
+        (uint32_t)dst_y > g_fb_map_height - height)
+        return -1;
+    bytes = (uint64_t)width * (uint64_t)height * 4u;
+    if (bytes == 0u || bytes > (64ull * 1024ull * 1024ull))
+        return -1;
+    base = (uint8_t *)delta_shm_attach((int)shm_id);
+    if (!base)
+        return -1;
+    for (row = 0u; row < height; row++) {
+        uint8_t *dst = g_fb_map +
+                       (uint64_t)((uint32_t)dst_y + row) * g_fb_map_pitch +
+                       (uint32_t)dst_x * 4u;
+        const uint8_t *src = base + (uint64_t)off +
+                            (uint64_t)row * (uint64_t)width * 4u;
+        vbox_copy_bytes(dst, src, width * 4u);
+    }
+    (void)delta_shm_detach(base);
+    if (svga3_ready())
+        (void)svga3_present(dst_x, dst_y, width, height);
+    return 0;
+}
+
+static void vbox_rpc_handle(const gpu3d_rpc_request_t *req, int sender)
+{
+    int pid = sender > 0 ? sender : (int)req->pid;
+    int32_t status = -1;
+    uint32_t value = 0u;
+
+    switch (req->op) {
+    case GPU3D_RPC_OP_SVGA3_INFO: {
+        uint32_t dims[4];
+        dims[0] = g_fb_map_width;
+        dims[1] = g_fb_map_height;
+        dims[2] = 1u; /* формат B8G8R8A8/X8R8G8B8 */
+        dims[3] = svga3_has_3d() ? 1u : 0u;
+        value = svga3_ready() ? 1u : 0u;
+        vbox_rpc_reply(pid, req->seq, 0, value, dims,
+                       (uint32_t)sizeof(dims));
+        return;
+    }
+    case GPU3D_RPC_OP_SVGA3_SUBMIT: {
+        uint32_t cmd = req->args[0];
+        if (svga3_has_3d() &&
+            svga3_submit_3d(cmd, req->len ? req->data : 0,
+                            req->len) == 0)
+            status = 0;
+        break;
+    }
+    case GPU3D_RPC_OP_SVGA3_SYNC:
+        if (svga3_ready() && svga3_sync() == 0)
+            status = 0;
+        break;
+    case GPU3D_RPC_OP_SVGA3_PRESENT_SHM:
+        if (vbox_present_shm(req->args[0], req->args[1], req->args[2],
+                             req->args[3], (int32_t)req->args[4],
+                             (int32_t)req->args[5]) == 0)
+            status = 0;
+        break;
+    default:
+        break;
+    }
+    vbox_rpc_reply(pid, req->seq, status, value, 0, 0u);
+}
+
+static void vbox_poll_host_resize(void)
+{
+    unsigned w = 0u, h = 0u, bpp = 0u;
     uint32_t now;
 
-    if (!g_vmm_ready || g_video_width == 0 || g_video_height == 0)
-        return 0;
+    if (!g_vmm_ready || !g_video_width || !g_video_height)
+        return;
     now = delta_uptime_ms();
     if ((int32_t)(now - g_vmm_next_poll) < 0)
-        return 0;
+        return;
     g_vmm_next_poll = now + 250u;
     if (!vbox_vmmdev_display_request(&w, &h, &bpp, 1))
-        return 0;
+        return;
     if (w == g_video_width && h == g_video_height)
-        return 0;
-    /* Host-resize не требует DRM-lease: драйвер лишь публикует событие,
-     * а применить режим должен владелец экрана meteoritd. */
-    if (delta_drv_display_event(w, h, 32) == 0) {
+        return;
+    /* Host-resize публикует событие владельцу экрана (meteoritd), который
+     * применяет новый режим через DRM/KMS. */
+    if (delta_drv_display_event(w, h, 32u) == 0) {
         char line[96];
         char *p = line;
         p = append_str(p, "VBOXVIDEO: host resize event=");
@@ -791,12 +913,31 @@ int delta_driver_service(void)
         g_video_width = w;
         g_video_height = h;
     }
+}
+
+int delta_driver_service(void)
+{
+    unsigned i;
+
+    for (i = 0u; i < 16u; i++) {
+        uint8_t buf[GPU3D_RPC_MSG_MAX];
+        int sender = 0;
+        int n = delta_ipc_recv_from(GPU3D_RPC_REQ_TYPE, buf,
+                                    (unsigned)sizeof(buf), &sender);
+        if (n < (int)sizeof(gpu3d_rpc_request_t))
+            break;
+        vbox_rpc_handle((const gpu3d_rpc_request_t *)(const void *)buf,
+                        sender);
+    }
+    vbox_poll_host_resize();
     return 0;
 }
 
 unsigned delta_driver_service_interval_ms(void)
 {
-    return (g_vmm_ready && g_video_width && g_video_height) ? 250u : 0u;
+    /* VMMDev опрашивается раз в 250 мс; IPC-запросы GPU3D будят цикл
+     * сразу через delta_ipc_wait(). */
+    return g_vmm_ready ? 50u : DELTA_DRIVER_SERVICE_WAIT;
 }
 
 DELTA_DRIVER_REGISTER("vboxvideo", "1.1.0", "drm_kms", vboxvideo_init, 0);

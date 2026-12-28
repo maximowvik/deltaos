@@ -16,13 +16,12 @@ static void mouse_init_struct(void)
         p[i] = 0;
 }
 
-static int mouse_init(unsigned arg)
+static uint32_t g_next_scan;
+
+static int mouse_try_attach(void)
 {
     int count = delta_drv_usb_dev_count();
-    (void)arg;
 
-    mouse_init_struct();
-    g_attached = 0;
     for (int i = 0; i < count; i++) {
         struct sys_usb_dev_info d;
         if (!delta_drv_usb_dev_info((unsigned)i, &d))
@@ -35,15 +34,15 @@ static int mouse_init(unsigned arg)
             break;
         }
     }
-    if (!g_attached) {
-        delta_serial_print("USB-MOUSE: device not present\n");
+    if (!g_attached)
         return 0;
-    }
-    g_buf = (uint8_t *)delta_drv_dma_alloc(64u, &g_phys);
     if (!g_buf) {
-        delta_serial_print("USB-MOUSE: dma alloc failed\n");
-        g_attached = 0;
-        return 0;
+        g_buf = (uint8_t *)delta_drv_dma_alloc(64u, &g_phys);
+        if (!g_buf) {
+            delta_serial_print("USB-MOUSE: dma alloc failed\n");
+            g_attached = 0;
+            return 0;
+        }
     }
     {
         struct sys_usb_xfer x;
@@ -62,6 +61,21 @@ static int mouse_init(unsigned arg)
     }
     g_next_poll = delta_uptime_ms() + 10u;
     delta_serial_print("USB-MOUSE ready\n");
+    return 1;
+}
+
+static int mouse_init(unsigned arg)
+{
+    (void)arg;
+
+    mouse_init_struct();
+    g_attached = 0;
+    g_buf = 0;
+    g_phys = 0;
+    if (!mouse_try_attach()) {
+        delta_serial_print("USB-MOUSE: device not present\n");
+        g_next_scan = delta_uptime_ms() + 500u;
+    }
     return 0;
 }
 
@@ -113,13 +127,22 @@ static void mouse_poll(void)
 
 int delta_driver_service(void)
 {
+    if (!g_attached) {
+        uint32_t now = delta_uptime_ms();
+        if ((int32_t)(now - g_next_scan) >= 0) {
+            g_next_scan = now + 500u;
+            mouse_init_struct();
+            (void)mouse_try_attach();
+        }
+        return 0;
+    }
     mouse_poll();
     return 0;
 }
 
 unsigned delta_driver_service_interval_ms(void)
 {
-    return g_attached ? 10u : 0u;
+    return g_attached ? 10u : 200u;
 }
 
 DELTA_DRIVER_REGISTER("usb-mouse", "1.0.0", "input", mouse_init, 0);

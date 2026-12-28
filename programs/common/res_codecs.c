@@ -14,9 +14,12 @@ static void *memset_p(void *d, int v, unsigned n) { unsigned char *p = (unsigned
 static void *memcpy_p(void *d, const void *s, unsigned n) { unsigned char *a = d; const unsigned char *b = s; while (n--) *a++ = *b++; return d; }
 static int alloc_image(res_image_t *out, int w, int h)
 {
+    uint64_t total;
     unsigned n;
-    if (!out || w <= 0 || h <= 0 || w > 4096 || h > 4096) return 0;
-    n = (unsigned)w * (unsigned)h * 4u;
+    if (!out || w <= 0 || h <= 0) return 0;
+    total = (uint64_t)(unsigned)w * (uint64_t)(unsigned)h * 4u;
+    if (total > 0xFFFFFFFFu) return 0;
+    n = (unsigned)total;
     out->pixels = (uint32_t *)delta_alloc(n);
     if (!out->pixels) return 0;
     out->width = w; out->height = h; out->hot_x = 0; out->hot_y = 0;
@@ -209,7 +212,10 @@ static int png_decode_mem(const unsigned char *data, unsigned size, res_image_t 
         } else if (type[0]=='I'&&type[1]=='E'&&type[2]=='N'&&type[3]=='D') break;
         pos += 12 + len;
     }
-    if (!idat || !w || !h || w > 4096 || h > 4096 || interlace != 0) { if (idat) delta_free(idat); return 0; }
+    if (!idat || !w || !h || interlace != 0 ||
+        (uint64_t)w * (uint64_t)h > 0x10000000ull) {
+        if (idat) delta_free(idat); return 0;
+    }
     if (depth != 8 && depth != 16 && depth != 1 && depth != 2 && depth != 4) { delta_free(idat); return 0; }
     if (ctype == 2) channels = 3; else if (ctype == 6) channels = 4; else if (ctype == 4) channels = 2;
     else if (ctype == 0) channels = 1; else if (ctype == 3) channels = 1; else { delta_free(idat); return 0; }
@@ -217,7 +223,10 @@ static int png_decode_mem(const unsigned char *data, unsigned size, res_image_t 
     rowbytes = (w * (depth == 16 ? channels * 16u : channels * depth) + 7u) / 8u;
     if (depth == 16) rowbytes = w * channels * 2u;
     {
-        unsigned cap = (rowbytes + 1u) * h;
+        uint64_t cap64 = (uint64_t)(rowbytes + 1u) * (uint64_t)h;
+        unsigned cap;
+        if (cap64 > 0x7FFFFFFFu) { delta_free(idat); return 0; }
+        cap = (unsigned)cap64;
         raw = (unsigned char *)delta_alloc(cap);
         if (!raw || !inflate_zlib(idat, idat_len, raw, cap, &raw_len) || raw_len < cap) {
             if (raw) delta_free(raw); delta_free(idat); return 0;
@@ -440,7 +449,8 @@ static int jpeg_decode_mem(const unsigned char *data, unsigned size, res_image_t
                     for (k = 0; k < ncomp; k++) if (comp[k].id == (int)sid) break;
                     if (k < ncomp && k != i) { jcomp_t t = comp[k]; comp[k] = comp[i]; comp[i] = t; }
                 }
-                if (!w || !h || w > 4096 || h > 4096) return 0;
+                if (!w || !h || (uint64_t)w * (uint64_t)h > 0x10000000ull)
+                    return 0;
                 mcu_cols = (int)((w + 8u*mx - 1u) / (8u*mx));
                 mcu_rows = (int)((h + 8u*my - 1u) / (8u*my));
                 for (i = 0; i < ncomp; i++) {
@@ -525,7 +535,7 @@ static int ico_decode_mem(const unsigned char *data, unsigned size, res_image_t 
     if (data[2] == 1 || data[2] == 0) { if (data[2] != 1) { } }
     if (data[2] == 2) is_cur = 1; else if (data[2] != 1) return 0;
     count = rd16(data + 4);
-    if (count < 1 || count > 64) return 0;
+    if (count < 1 || count > 256) return 0;
     for (i = 0; i < count; i++) {
         const unsigned char *e = data + 6 + i * 16;
         unsigned ew, eh, area, score, ebpp;
@@ -566,9 +576,9 @@ static int ico_decode_mem(const unsigned char *data, unsigned size, res_image_t 
         unsigned pal_off, rowbytes, xor_size, and_size, y, x;
         const unsigned char *pal, *xor_b, *and_b;
         (void)planes;
-        if (bw <= 0 || bw > 512 || bh == 0 || bits != 1 && bits != 4 && bits != 8 && bits != 24 && bits != 32) return 0;
+        if (bw <= 0 || bw > 4096 || bh == 0 || bits != 1 && bits != 4 && bits != 8 && bits != 24 && bits != 32) return 0;
         if (bh > 0) bh /= 2; else bh = -bh / 2;
-        if (bh <= 0 || bh > 512) return 0;
+        if (bh <= 0 || bh > 4096) return 0;
         if (comp != 0 && !(comp == 3 && bits == 32)) return 0;
         w = bw; h = bh;
         if (!clrused && bits <= 8) clrused = 1u << bits;
@@ -753,20 +763,13 @@ int res_load_image(const char *path, res_image_t *out)
     if (dmd_kind && dmd_decode_file(dmd_kind, path, out))
         return 1;
     if (dot && ((dot[0]=='s'||dot[0]=='S') && (dot[1]=='v'||dot[1]=='V') && (dot[2]=='g'||dot[2]=='G'))) {
-        res_shape_t sh[64];
-        int n, k;
-        if (!alloc_image(out, 32, 32)) return 0;
-        memset_p(out->pixels, 0, (unsigned)(out->width * out->height * 4));
-        n = res_parse_svg(path, sh, 64);
-        for (k = 0; k < n; k++) {
-            int x, y;
-            for (y = sh[k].y; y < sh[k].y + sh[k].h && y < 32; y++)
-                for (x = sh[k].x; x < sh[k].x + sh[k].w && x < 32; x++)
-                    if (x >= 0 && y >= 0) out->pixels[y*32 + x] = sh[k].argb;
-        }
-        return 1;
+        int ok;
+        if (!read_file_all(path, &buf, &size, 64u * 1024u * 1024u)) return 0;
+        ok = res_decode_svg_mem(buf, size, out);
+        delta_free(buf);
+        return ok;
     }
-    if (!read_file_all(path, &buf, &size, 4u * 1024u * 1024u)) return 0;
+    if (!read_file_all(path, &buf, &size, 64u * 1024u * 1024u)) return 0;
     {
         int ok = 0;
         if (dot && (dot[0]=='c'||dot[0]=='C') && (dot[1]=='u'||dot[1]=='U') && (dot[2]=='r'||dot[2]=='R')) {
@@ -782,7 +785,7 @@ int res_load_cursor(const char *path, res_image_t *out)
 {
     unsigned char *buf = 0; unsigned size = 0; int hx = 0, hy = 0, ok;
     if (!path || !out ||
-        !read_file_all(path, &buf, &size, 8u * 1024u * 1024u))
+        !read_file_all(path, &buf, &size, 64u * 1024u * 1024u))
         return 0;
     if (size >= 12 && memcmp_p(buf, "RIFF", 4) == 0 &&
         memcmp_p(buf + 8, "ACON", 4) == 0) {
@@ -884,19 +887,81 @@ static uint32_t svg_attr_color(const char *tag)
     return 0xFFC0C0C0u;
 }
 
+static int svg_parse_viewbox(const char *tag, int vb[4])
+{
+    unsigned i = 0;
+    int k = 0;
+    while (tag && tag[i]) {
+        if (tag[i] == 'v' && tag[i+1] == 'i' && tag[i+2] == 'e' &&
+            tag[i+3] == 'w' && tag[i+4] == 'B' && tag[i+5] == 'o' &&
+            tag[i+6] == 'x') {
+            i += 7;
+            while (tag[i] == ' ' || tag[i] == '=' || tag[i] == '"' ||
+                   tag[i] == '\'' || tag[i] == '\t')
+                i++;
+            while (k < 4 && tag[i]) {
+                int v = 0, neg = 0;
+                if (tag[i] == '-') { neg = 1; i++; }
+                if (tag[i] < '0' || tag[i] > '9') break;
+                while (tag[i] >= '0' && tag[i] <= '9') {
+                    v = v * 10 + (tag[i] - '0');
+                    i++;
+                }
+                vb[k++] = neg ? -v : v;
+                while (tag[i] == ' ' || tag[i] == ',' || tag[i] == '\t')
+                    i++;
+            }
+            break;
+        }
+        i++;
+    }
+    return k == 4;
+}
+
 int res_decode_svg_mem(const unsigned char *data, unsigned size,
                        res_image_t *out)
 {
-    char src[4096];
+    char src[8192];
     unsigned n = 0, pos = 0;
+    int out_w = 0, out_h = 0;
+    int vb[4] = { 0, 0, 0, 0 };
+    int have_vb = 0;
     if (!data || !out || size == 0) return 0;
     while (n + 1 < sizeof(src) && n < size) {
         src[n] = (char)data[n];
         n++;
     }
     src[n] = '\0';
-    if (!alloc_image(out, 32, 32)) return 0;
-    memset_p(out->pixels, 0, 32u * 32u * 4u);
+    for (pos = 0; src[pos]; pos++) {
+        if (src[pos] == '<' &&
+            (src[pos + 1] == 's' || src[pos + 1] == 'S') &&
+            (src[pos + 2] == 'v' || src[pos + 2] == 'V') &&
+            (src[pos + 3] == 'g' || src[pos + 3] == 'G') &&
+            (src[pos + 4] == ' ' || src[pos + 4] == '\t' ||
+             src[pos + 4] == '>' || src[pos + 4] == '\n' ||
+             src[pos + 4] == '\r')) {
+            char tag[512];
+            unsigned tl = 0, e = pos;
+            while (src[e] && src[e] != '>' && tl + 1 < sizeof(tag))
+                tag[tl++] = src[e++];
+            tag[tl] = '\0';
+            svg_attr_int(tag, "width", &out_w);
+            svg_attr_int(tag, "height", &out_h);
+            have_vb = svg_parse_viewbox(tag, vb);
+            break;
+        }
+    }
+    if (out_w <= 0)
+        out_w = (have_vb && vb[2] > 0) ? vb[2] : 32;
+    if (out_h <= 0)
+        out_h = (have_vb && vb[3] > 0) ? vb[3] : 32;
+    if (out_w > 2048) out_w = 2048;
+    if (out_h > 2048) out_h = 2048;
+    if (out_w < 1) out_w = 1;
+    if (out_h < 1) out_h = 1;
+    if (!alloc_image(out, out_w, out_h)) return 0;
+    memset_p(out->pixels, 0, (unsigned)(out_w * out_h) * 4u);
+    pos = 0;
     while (src[pos] && pos < n) {
         if (src[pos] == '<' && src[pos + 1] == 'r' &&
             src[pos + 2] == 'e' && src[pos + 3] == 'c' &&
@@ -913,13 +978,25 @@ int res_decode_svg_mem(const unsigned char *data, unsigned size,
             if (!svg_attr_int(tag, "width", &w)) w = 8;
             if (!svg_attr_int(tag, "height", &h)) h = 8;
             color = svg_attr_color(tag);
+            if (have_vb && vb[2] > 0 && vb[3] > 0) {
+                x = (x - vb[0]) * out_w / vb[2];
+                y = (y - vb[1]) * out_h / vb[3];
+                w = w * out_w / vb[2];
+                h = h * out_h / vb[3];
+            } else if (out_w != 32 || out_h != 32) {
+                x = x * out_w / 32;
+                y = y * out_h / 32;
+                w = w * out_w / 32;
+                h = h * out_h / 32;
+            }
             if (w > 0 && h > 0) {
                 int yy, xx;
-                for (yy = y; yy < y + h && yy < 32; yy++) {
+                for (yy = y; yy < y + h && yy < out_h; yy++) {
                     if (yy < 0) continue;
-                    for (xx = x; xx < x + w && xx < 32; xx++) {
+                    for (xx = x; xx < x + w && xx < out_w; xx++) {
                         if (xx < 0) continue;
-                        out->pixels[(unsigned)yy * 32u + (unsigned)xx] = color;
+                        out->pixels[(unsigned)yy * (unsigned)out_w +
+                                    (unsigned)xx] = color;
                     }
                 }
             }

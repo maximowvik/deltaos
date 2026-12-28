@@ -213,6 +213,8 @@ static struct usb_hub g_hubs[USB_MAX_HUBS];
 static unsigned g_hub_count;
 static unsigned g_next_addr = 1;
 static uint32_t g_next_hub_poll_tick;
+static uint32_t g_next_root_poll_tick;
+static unsigned char g_root_used[2];
 
 /* HID keyboard state */
 static unsigned char g_old_keys[6];
@@ -1205,6 +1207,36 @@ static void usb_kbd_poll(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Root-port hot-plug scan                                            */
+/* ------------------------------------------------------------------ */
+static void usb_uhci_scan_root(void)
+{
+    for (unsigned port = 0; port < 2; port++) {
+        uint16_t portreg = (uint16_t)(g_io + (port ? UHCI_PORTSC2 : UHCI_PORTSC1));
+        uint16_t ps = io_r16(portreg);
+        unsigned addr, nports = 0, maxp = 0;
+        int low_speed, kind;
+
+        if (!(ps & UHCI_PORTSC_CCS)) {
+            g_root_used[port] = 0;
+            continue;
+        }
+        if (g_root_used[port])
+            continue;
+        if (!uhci_reset_port(portreg))
+            continue;
+        low_speed = (io_r16(portreg) & UHCI_PORTSC_LS) == 0x10u;
+        addr = usb_alloc_addr();
+        kind = usb_enumerate_device(addr, low_speed, &nports, &maxp);
+        if (kind == USB_DEV_NONE)
+            continue;
+        g_root_used[port] = 1;
+        if (kind == USB_DEV_HUB && nports)
+            usb_hub_add(addr, maxp, low_speed, nports, 0);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Driver entry                                                       */
 /* ------------------------------------------------------------------ */
 static int usb_uhci_init(unsigned arg)
@@ -1262,6 +1294,9 @@ static int usb_uhci_init(unsigned arg)
     g_kbd_addr = g_kbd_ep = g_kbd_maxp = g_kbd_toggle = 0;
     g_next_addr = 1;
     g_next_hub_poll_tick = delta_uptime_ms() + 250u;
+    g_next_root_poll_tick = delta_uptime_ms() + 250u;
+    g_root_used[0] = 0;
+    g_root_used[1] = 0;
 
     /* Stop and reset the controller (same sequence as Linux uhci-hcd). */
     io_w16(g_io + UHCI_CMD, 0);
@@ -1299,23 +1334,7 @@ static int usb_uhci_init(unsigned arg)
     }
     g_uhci_ready = 1;
 
-    for (unsigned port = 0; port < 2; port++) {
-        uint16_t portreg = (uint16_t)(g_io + (port ? UHCI_PORTSC2 : UHCI_PORTSC1));
-        uint16_t ps = io_r16(portreg);
-        int low_speed;
-        unsigned addr, nports = 0, maxp = 0;
-        int kind;
-
-        if (!(ps & UHCI_PORTSC_CCS))
-            continue;
-        if (!uhci_reset_port(portreg))
-            continue;
-        low_speed = (io_r16(portreg) & UHCI_PORTSC_LS) == 0x10u;
-        addr = usb_alloc_addr();
-        kind = usb_enumerate_device(addr, low_speed, &nports, &maxp);
-        if (kind == USB_DEV_HUB && nports)
-            usb_hub_add(addr, maxp, low_speed, nports, 0);
-    }
+    usb_uhci_scan_root();
 
     if (g_kbd_attached)
         delta_serial_print("USB-UHCI: keyboard attached (external driver)\n");
@@ -1368,6 +1387,10 @@ int delta_driver_service(void)
     uhci_rpc_service();
     if (!g_uhci_ready)
         return 0;
+    if ((int32_t)(delta_uptime_ms() - g_next_root_poll_tick) >= 0) {
+        g_next_root_poll_tick = delta_uptime_ms() + 250u;
+        usb_uhci_scan_root();
+    }
     usb_hubs_poll_due();
     usb_kbd_poll();
     usb_keyboard_poll_repeat();

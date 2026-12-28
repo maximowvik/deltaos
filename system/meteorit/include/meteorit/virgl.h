@@ -43,6 +43,12 @@ typedef struct mt_virgl_backend {
     uint32_t fence_seq;
     uint32_t last_fence;
     uint32_t readbacks;
+    /* Native SVGA3 (vboxvideo/VMSVGA) fallback: рендер-цель клиента
+     * передаётся водителю через shm и обновляется FIFO SVGA3 UPDATE. */
+    uint32_t svga3;
+    uint32_t svga3_shm_id;
+    uint8_t *svga3_shm_virt;
+    uint32_t svga3_shm_size;
 } mt_virgl_backend_t;
 
 /* 1 при успехе (создан 3D-ресурс и контекст virgl готов), иначе 0. */

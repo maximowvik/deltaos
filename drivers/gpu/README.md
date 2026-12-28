@@ -24,8 +24,14 @@
   отображённому framebuffer (`ACCEL2D | CURSOR_PLANE`); VBVA/VBoxVideo
   host-команды в VBE-режиме недоступны. Для VMSVGA добавлен SVGA3 FIFO
   (`svga3.{h,c}`): BAR0/BAR1/BAR2, SVGA2/3 ID, FIFO кольцо с reserve/slow
-  commit, `UPDATE`/`RECT_COPY` (2D blit) и raw SVGA3D `submit_3d` с
-  контекстом 0; `ACCEL3D` выставляется только при готовом 3D-контексте.
+  commit, `UPDATE`/`RECT_COPY` (2D blit) и SVGA3D API:
+  `svga3_3d_context_define/destroy`, `svga3_3d_surface_define[_v2]/destroy`,
+  `svga3_3d_clear`, `svga3_3d_present`, `svga3_3d_blit_to_screen`,
+  `svga3_3d_surface_dma`, raw `svga3_submit_3d`; `ACCEL3D` выставляется
+  только при готовом 3D-контексте. Драйвер обслуживает GPU3D-RPC
+  (`GPU3D_RPC_OP_SVGA3_INFO/SUBMIT/SYNC/PRESENT_SHM`) и используется
+  клиентским DGL как SVGA3-fallback (shm-кадр клиента → VRAM → SVGA3
+  `UPDATE`) при отсутствии virtio-gpu/virgl.
   Документация: `Documents/os/2.3.4-vbox-drivers.md`,
   `Documents/os/4.5-meteorit-gpu.md`.
 - `drivers/gpu/drm-kms/` — внешний DRM/KMS-сервис `drm-kms` (Bochs VBE

@@ -208,7 +208,10 @@ static uint32_t port_read(unsigned port)
 
 static void port_clear_changes(unsigned port, uint32_t ps)
 {
-    uint32_t val = ps & ~(XHCI_PORT_PR | XHCI_PORT_WPR | XHCI_PORT_LWS);
+    /* PORTSC PED is RW1CS: writing back a set PED bit disables the port.
+     * Preserve only read-only/power bits and write 1 to change flags. */
+    uint32_t val = ps & ~(XHCI_PORT_PR | XHCI_PORT_WPR | XHCI_PORT_LWS |
+                          XHCI_PORT_PED | XHCI_PORT_CHG);
     port_write_keep(port, val | XHCI_PORT_CHG | XHCI_PORT_PP);
 }
 
@@ -569,7 +572,11 @@ static void scan_ports(void)
         port_clear_changes(port, ps);
         ps = port_read(port);
         if (!(ps & XHCI_PORT_PED)) {
-            port_write_keep(port, (ps & ~(XHCI_PORT_LWS | XHCI_PORT_WPR)) |
+            port_clear_changes(port, ps);
+            ps = port_read(port);
+            port_write_keep(port,
+                            (ps & ~(XHCI_PORT_LWS | XHCI_PORT_WPR |
+                                    XHCI_PORT_PED | XHCI_PORT_CHG)) |
                             XHCI_PORT_PR | XHCI_PORT_PP);
             delay_ms(20);
             ps = port_read(port);
@@ -615,7 +622,7 @@ static int xhci_submit(unsigned addr, unsigned ep, unsigned maxp,
     struct xhci_ep *epst;
     struct xhci_ring *r;
     unsigned dci, epnum, is_in;
-    uint32_t f0, f1, f2, f3;
+    uint32_t f0, f1, f2, f3, wait_ms;
     (void)speed;
 
     if (actual)
@@ -655,12 +662,17 @@ static int xhci_submit(unsigned addr, unsigned ep, unsigned maxp,
     epst = &slot->eps[dci - 1u];
     if (epst->completed)
         return consume_ep_result(epst, actual);
+    /* Прерывания опрашиваются без долгого ожидания: иначе каждый NAK
+     * съедает до 8 мс в цикле драйвера и мышь/клавиатура «тормозят». */
+    wait_ms = timeout_ms;
+    if (type == USB_RPC_XFER_INTR && wait_ms > 2u)
+        wait_ms = 2u;
     if (epst->pending) {
         if (epst->type == USB_RPC_XFER_INTR) {
             mmio_w32(g_db, slot->slot_id * 4u, dci);
             barrier();
         }
-        return wait_ep_result(slot, dci, timeout_ms, actual);
+        return wait_ep_result(slot, dci, wait_ms, actual);
     }
     if (type != USB_RPC_XFER_CONTROL) {
         if (type == USB_RPC_XFER_ISO)
@@ -701,7 +713,7 @@ static int xhci_submit(unsigned addr, unsigned ep, unsigned maxp,
     barrier();
     mmio_w32(g_db, slot->slot_id * 4u, dci);
     barrier();
-    return wait_ep_result(slot, dci, timeout_ms, actual);
+    return wait_ep_result(slot, dci, wait_ms, actual);
 }
 
 static int xhci_core_xfer(unsigned addr, unsigned ep, unsigned maxp,

@@ -433,8 +433,9 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
             mouse_idx = (int)i;
         else if (it->cls == 9 && hub_idx < 0)
             hub_idx = (int)i;
-        else if (it->cls == 8 && it->sub == 6 && it->proto == 0x50 &&
-                 it->ep_bulk_in && it->ep_bulk_out && storage_idx < 0)
+        else if (it->cls == 8 && it->ep_bulk_in && it->ep_bulk_out &&
+                 (it->proto == 0x50 || it->proto == 0 || it->sub == 6) &&
+                 storage_idx < 0)
             storage_idx = (int)i;
         else if (it->cls == 1 && audio_idx < 0)
             audio_idx = (int)i;
@@ -488,6 +489,17 @@ int usb_core_enumerate(unsigned addr, unsigned speed,
         published = 1;
     }
     if (storage_idx >= 0) {
+        /* Mass Storage Bulk-Only Transport: сброс транспорта и запрос
+         * max LUN (нужен кардридерам/флешкам перед первым SCSI-запросом). */
+        uint8_t lun = 0;
+        req[0] = 0x21; req[1] = 0xFF; req[2] = 0; req[3] = 0;
+        req[4] = (uint8_t)ifs[storage_idx].num; req[5] = 0;
+        req[6] = 0; req[7] = 0;
+        (void)usb_core_control(addr, maxp, speed, req, 0, 0, 0);
+        req[0] = 0xA1; req[1] = 0xFE; req[2] = 0; req[3] = 0;
+        req[4] = (uint8_t)ifs[storage_idx].num; req[5] = 0;
+        req[6] = 1; req[7] = 0;
+        (void)usb_core_control(addr, maxp, speed, req, &lun, 1, 1);
         publish_interface(&ifs[storage_idx], addr, vendor, product, maxp,
                           speed, SYS_USB_KIND_STORAGE);
         published = 1;

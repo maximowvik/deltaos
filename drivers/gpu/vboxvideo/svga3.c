@@ -576,6 +576,124 @@ int svga3_submit_3d(uint32_t cmd, const void *data, uint32_t len)
     return svga3_submit_3d_raw(cmd, data, len);
 }
 
+int svga3_3d_context_define(uint32_t cid)
+{
+    svga3_cmd_define_context_t cmd;
+    cmd.cid = cid;
+    return svga3_submit_3d(SVGA3_3D_CMD_CONTEXT_DEFINE, &cmd,
+                           (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_context_destroy(uint32_t cid)
+{
+    svga3_cmd_destroy_context_t cmd;
+    cmd.cid = cid;
+    return svga3_submit_3d(SVGA3_3D_CMD_CONTEXT_DESTROY, &cmd,
+                           (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_surface_define(uint32_t sid, uint32_t format, uint32_t flags,
+                            const uint32_t num_mip_levels[SVGA3_3D_MAX_SURFACE_FACES])
+{
+    svga3_cmd_define_surface_t cmd;
+    uint32_t i;
+
+    cmd.sid = sid;
+    cmd.flags = flags;
+    cmd.format = format;
+    for (i = 0u; i < SVGA3_3D_MAX_SURFACE_FACES; i++)
+        cmd.face[i].numMipLevels =
+            num_mip_levels ? num_mip_levels[i] : 0u;
+    return svga3_submit_3d(SVGA3_3D_CMD_SURFACE_DEFINE, &cmd,
+                           (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_surface_define_v2(uint32_t sid, uint32_t format, uint32_t flags,
+                               const uint32_t num_mip_levels[SVGA3_3D_MAX_SURFACE_FACES],
+                               uint32_t multisample_count,
+                               uint32_t autogen_filter)
+{
+    svga3_cmd_define_surface_v2_t cmd;
+    uint32_t i;
+
+    cmd.sid = sid;
+    cmd.flags = flags;
+    cmd.format = format;
+    for (i = 0u; i < SVGA3_3D_MAX_SURFACE_FACES; i++)
+        cmd.face[i].numMipLevels =
+            num_mip_levels ? num_mip_levels[i] : 0u;
+    cmd.multisampleCount = multisample_count;
+    cmd.autogenFilter = autogen_filter;
+    return svga3_submit_3d(SVGA3_3D_CMD_SURFACE_DEFINE_V2, &cmd,
+                           (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_surface_destroy(uint32_t sid)
+{
+    svga3_cmd_destroy_surface_t cmd;
+    cmd.sid = sid;
+    return svga3_submit_3d(SVGA3_3D_CMD_SURFACE_DESTROY, &cmd,
+                           (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_clear(uint32_t cid, uint32_t clear_flag, uint32_t color,
+                   float depth, uint32_t stencil)
+{
+    svga3_cmd_clear_t cmd;
+
+    cmd.cid = cid;
+    cmd.clearFlag = clear_flag;
+    cmd.color = color;
+    cmd.depth = depth;
+    cmd.stencil = stencil;
+    return svga3_submit_3d(SVGA3_3D_CMD_CLEAR, &cmd, (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_present(uint32_t sid)
+{
+    svga3_cmd_present_t cmd;
+    cmd.sid = sid;
+    return svga3_submit_3d(SVGA3_3D_CMD_PRESENT, &cmd, (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_blit_to_screen(uint32_t sid, uint32_t face, uint32_t mipmap,
+                            int32_t sx0, int32_t sy0, int32_t sx1, int32_t sy1,
+                            uint32_t dest_screen_id,
+                            int32_t dx0, int32_t dy0, int32_t dx1, int32_t dy1)
+{
+    svga3_cmd_blit_surface_to_screen_t cmd;
+
+    if (sx1 <= sx0 || sy1 <= sy0 || dx1 <= dx0 || dy1 <= dy0)
+        return -1;
+    cmd.srcImage.sid = sid;
+    cmd.srcImage.face = face;
+    cmd.srcImage.mipmap = mipmap;
+    cmd.srcRect.left = sx0;
+    cmd.srcRect.top = sy0;
+    cmd.srcRect.right = sx1;
+    cmd.srcRect.bottom = sy1;
+    cmd.destScreenId = dest_screen_id;
+    cmd.destRect.left = dx0;
+    cmd.destRect.top = dy0;
+    cmd.destRect.right = dx1;
+    cmd.destRect.bottom = dy1;
+    return svga3_submit_3d(SVGA3_3D_CMD_BLIT_SURFACE_TO_SCREEN, &cmd,
+                           (uint32_t)sizeof(cmd));
+}
+
+int svga3_3d_surface_dma(const svga3_cmd_surface_dma_t *dma)
+{
+    if (!dma)
+        return -1;
+    return svga3_submit_3d(SVGA3_3D_CMD_SURFACE_DMA, dma,
+                           (uint32_t)sizeof(*dma));
+}
+
+int svga3_3d_flush(void)
+{
+    return svga3_sync_internal();
+}
+
 int svga3_sync(void)
 {
     if (!g_svga3.ready)

@@ -1569,7 +1569,7 @@ $(BUILD_DIR)/client-damage-test: $(SRC_DIR)/tests/test_client_damage.c $(SRC_DIR
 test-dgl-host: $(BUILD_DIR)/dgl-host-test
 	$<
 $(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(SRC_DIR)/system/meteorit/include/meteorit/llvmpipe.h $(SRC_DIR)/system/meteorit/include/meteorit/virgl.h $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h $(PROG_COMMON_DIR)/res_font.c $(PROG_COMMON_DIR)/resources.h | $(BUILD_DIR)
-	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(PROG_COMMON_DIR)/res_font.c -o $@
+	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -idirafter $(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(PROG_COMMON_DIR)/res_font.c -o $@
 
 test-llvmpipe: $(BUILD_DIR)/llvmpipe-test
 	$<

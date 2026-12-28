@@ -1448,8 +1448,9 @@ static void shell_lsusb(void)
         return;
     }
     count = usb_device_count();
-    ksnprintf(buf, sizeof(buf), "Bus 001: UHCI controller, %d device(s)\n",
-              count);
+    ksnprintf(buf, sizeof(buf),
+              "Bus 001: USB controller, %d device(s), %d controller(s)\n",
+              count, controllers);
     out(buf, VGA_LIGHTCYAN);
     for (i = 0; i < (unsigned)count; i++) {
         usb_device_info_t info;
@@ -1459,7 +1460,17 @@ static void shell_lsusb(void)
             continue;
         if (info.kind == USB_DEVICE_KEYBOARD) kind = "keyboard";
         else if (info.kind == USB_DEVICE_HUB) kind = "hub";
-        speed = info.low_speed ? "low" : "full";
+        else if (info.kind == USB_DEVICE_MOUSE) kind = "mouse";
+        else if (info.kind == USB_DEVICE_STORAGE) kind = "storage";
+        else if (info.kind == USB_DEVICE_AUDIO) kind = "audio";
+        if (info.speed == 1u || (!info.speed && info.low_speed))
+            speed = "low";
+        else if (info.speed == 3u)
+            speed = "high";
+        else if (info.speed == 4u)
+            speed = "super";
+        else
+            speed = "full";
         ksnprintf(buf, sizeof(buf),
                   "Bus 001 Device %03u: ID %04x:%04x class=%02x %s speed=%s\n",
                   info.addr, info.vendor, info.product,

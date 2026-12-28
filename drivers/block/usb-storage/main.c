@@ -5,7 +5,7 @@
 
 #define DMA_SIZE 4096u
 #define DATA_OFF 64u
-#define CSW_OFF  2048u
+#define CSW_OFF  3072u
 
 static struct sys_usb_dev_info g_dev;
 static uint8_t *g_dma;
