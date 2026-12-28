@@ -116,6 +116,7 @@ static int rp_is_driver_syscall(uint32_t nr)
     case SYS_DRV_IO_WRITE:
     case SYS_DRV_MMIO_MAP:
     case SYS_DRV_DMA_ALLOC:
+    case SYS_DRV_SHM_PHYS:
     case SYS_DRV_FB_GET:
     case SYS_DRV_FB_SET:
     case SYS_DRV_PCI_FIND_CLASS:

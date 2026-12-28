@@ -297,6 +297,56 @@ int syscall_drv_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
         ret = virt;
         break;
     }
+    case SYS_DRV_SHM_PHYS: {
+        uint32_t size = 0, pages = 0, max_pages = (uint32_t)a5;
+        uint32_t i, ok = 1;
+        uint64_t *phys = 0;
+        if (drv_id <= 0 || a1 == 0u ||
+            !a2 || !is_user_ptr_writable((void *)(uintptr_t)a2,
+                                         sizeof(uint32_t)) ||
+            !a3 || !is_user_ptr_writable((void *)(uintptr_t)a3,
+                                         sizeof(uint32_t)) ||
+            max_pages > IPC_SHM_MAX_PAGES ||
+            (max_pages > 0u &&
+             (!a4 || !is_user_ptr_writable((void *)(uintptr_t)a4,
+                                           max_pages * (uint32_t)sizeof(uint32_t))))) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (ipc_shm_get_info((int)a1, &size, &pages, 0) != 0 ||
+            pages == 0u || (max_pages > 0u && pages > max_pages)) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (max_pages > 0u) {
+            phys = (uint64_t *)kmalloc(pages * (uint32_t)sizeof(uint64_t));
+            if (!phys ||
+                ipc_shm_get_info((int)a1, &size, &pages, phys) != 0) {
+                if (phys) kfree(phys);
+                ret = (uint32_t)-1;
+                break;
+            }
+            for (i = 0u; i < pages; i++) {
+                uint32_t p32 = (uint32_t)phys[i];
+                if (phys[i] > 0xFFFFFFFFULL ||
+                    copy_to_user((uintptr_t)a4 +
+                                     i * (uint32_t)sizeof(uint32_t),
+                                 &p32, (uint32_t)sizeof(uint32_t)) != 0) {
+                    ok = 0u;
+                    break;
+                }
+            }
+            kfree(phys);
+            if (!ok) {
+                ret = (uint32_t)-1;
+                break;
+            }
+        }
+        (void)copy_to_user((uintptr_t)a2, &size, (uint32_t)sizeof(size));
+        (void)copy_to_user((uintptr_t)a3, &pages, (uint32_t)sizeof(pages));
+        ret = pages;
+        break;
+    }
     case SYS_DRV_FB_GET: {
         struct sys_drv_fb_info *out = (struct sys_drv_fb_info *)(uintptr_t)a1;
         boot_info_t *bi = (boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;

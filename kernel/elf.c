@@ -266,12 +266,8 @@ int elf_load_into_space(const char *path, vm_space_t *space,
 
     if (!path || !*path || !space || !entry_out)
         return -1;
-    if (elf_buf_acquire() != 0) {
-        klog_print(KLOG_WARNING, "[elf] scratch buffer busy pid=%d path=%s\n",
-                   proc_current_pid(), path ? path : "?");
-        elf_error("scratch buffer busy", path);
-        return -1;
-    }
+    while (elf_buf_acquire() != 0)
+        sched_yield();
     ret = elf_load_into_space_locked(path, space, entry_out);
     elf_buf_release();
     return ret;

@@ -395,6 +395,10 @@ void *delta_drv_mmio_map(uint64_t phys, unsigned length);
 /* Кэшируемый (WB) маппинг VRAM/FB для драйверов; MMIO-регистры — mmio_map. */
 void *delta_drv_vram_map(uint64_t phys, unsigned length);
 void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out);
+/* L2.5: физические страницы shm-сегмента (zero-copy backing для virtio-gpu).
+ * Возвращает число страниц или -1; max_pages=0 — только size/pages. */
+int delta_drv_shm_phys(int shm_id, uint32_t *size_out, uint32_t *pages_out,
+                       uint32_t *phys_out, uint32_t max_pages);
 int delta_drv_fb_get(struct sys_drv_fb_info *out);
 int delta_drv_fb_set(const struct sys_drv_fb_info *info);
 int delta_drv_usb_claim(void);

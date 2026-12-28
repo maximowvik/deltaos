@@ -12,6 +12,59 @@
 #define METVK_FREE(p) delta_free(p)
 #endif
 
+/* L2.5: трансляция mem_id клиента в id ресурса драйвера (fb id) для
+ * VKR1-потока, исполняемого драйвером. На software-бэкенде возвращает
+ * mem_id как есть. */
+static uint32_t met_vk_venus_mem(met_vk_device_t *vk, uint32_t mem_id)
+{
+    uint32_t i;
+    if (!vk || vk->backend_active != MET_VK_BACKEND_VENUS)
+        return mem_id;
+    for (i = 0u; i < MET_VK_MAX_TRACKED_BUFFERS; i++) {
+        if (vk->bufrefs[i].mem_id == mem_id && vk->bufrefs[i].rpc_id)
+            return vk->bufrefs[i].rpc_id;
+    }
+    return mem_id;
+}
+
+#ifndef DELTA_MEM_HOST_TEST
+static void met_vk_venus_track(met_vk_device_t *vk,
+                               const met_vk_buffer_t *b)
+{
+    uint32_t i;
+    if (!vk || !b || !b->mem_id)
+        return;
+    for (i = 0u; i < MET_VK_MAX_TRACKED_BUFFERS; i++) {
+        if (vk->bufrefs[i].mem_id == b->mem_id) {
+            vk->bufrefs[i].rpc_id = b->rpc_id;
+            vk->bufrefs[i].venus_res_id = b->venus_res_id;
+            return;
+        }
+    }
+    for (i = 0u; i < MET_VK_MAX_TRACKED_BUFFERS; i++) {
+        if (!vk->bufrefs[i].mem_id) {
+            vk->bufrefs[i].mem_id = b->mem_id;
+            vk->bufrefs[i].rpc_id = b->rpc_id;
+            vk->bufrefs[i].venus_res_id = b->venus_res_id;
+            return;
+        }
+    }
+}
+#endif
+
+static void met_vk_venus_untrack(met_vk_device_t *vk, uint32_t mem_id)
+{
+    uint32_t i;
+    if (!vk || !mem_id)
+        return;
+    for (i = 0u; i < MET_VK_MAX_TRACKED_BUFFERS; i++) {
+        if (vk->bufrefs[i].mem_id == mem_id) {
+            memset(&vk->bufrefs[i], 0, sizeof(vk->bufrefs[i]));
+            return;
+        }
+    }
+}
+
 #ifndef DELTA_MEM_HOST_TEST
 #include "libdelta.h"
 #include "kernel/gpu3d_rpc.h"
@@ -21,11 +74,14 @@ static int met_vk_rpc(int pid, uint32_t op, const uint32_t args[6],
                       const void *payload, uint32_t plen,
                       gpu3d_rpc_response_t *resp);
 
-static int met_vk_venus_create_blob(uint32_t size, uint32_t *rpc_id_out,
+static int met_vk_venus_create_blob(uint32_t size, uint32_t shm_id,
+                                    uint32_t *rpc_id_out,
                                     uint32_t *res_id_out)
 {
+    /* args[4] = shm_id: zero-copy backing из shm DeltaMemObject; 0 —
+     * драйвер выделит DMA-буфер сам. */
     uint32_t args[6] = { size, GPU3D_BLOB_MEM_GUEST,
-                         GPU3D_BLOB_FLAG_USE_MAPPABLE, 0u, 0u, 0u };
+                         GPU3D_BLOB_FLAG_USE_MAPPABLE, 0u, shm_id, 0u };
     gpu3d_rpc_response_t resp;
     int pid = met_vk_find_driver();
     if (pid <= 0 ||
@@ -48,6 +104,10 @@ static void met_vk_venus_sync_range(met_vk_device_t *vk,
         !buf->rpc_id || !buf->mem_id || !vk->mem)
         return;
     if (dmem_get(vk->mem, buf->mem_id, &obj) != DMEM_OK || !obj.pixels)
+        return;
+    /* shm-backed blob: страницы уже общие с драйвером — синхронизация
+     * сведена к нулю (zero-copy). */
+    if (obj.shm_id)
         return;
     pid = met_vk_find_driver();
     if (pid <= 0)
@@ -166,6 +226,9 @@ int met_vk_create_device_ex(met_vk_device_t *vk, delta_mem_manager_t *mem,
     vk->venus_stream_len = 0u;
     vk->venus_submits = 0u;
     vk->venus_dropped = 0u;
+    vk->venus_last_fence = 0u;
+    vk->venus_presents = 0u;
+    memset(vk->bufrefs, 0, sizeof(vk->bufrefs));
     memset(vk->syncobjs, 0, sizeof(vk->syncobjs));
     st = met_compute_device_init(&vk->compute, mem, owner_pid);
     if (st != MET_COMPUTE_OK)
@@ -218,6 +281,9 @@ void met_vk_destroy_device(met_vk_device_t *vk)
     vk->venus_stream_len = 0u;
     vk->venus_submits = 0u;
     vk->venus_dropped = 0u;
+    vk->venus_last_fence = 0u;
+    vk->venus_presents = 0u;
+    memset(vk->bufrefs, 0, sizeof(vk->bufrefs));
     memset(vk->syncobjs, 0, sizeof(vk->syncobjs));
     if (vk->venus_stream) {
         METVK_FREE(vk->venus_stream);
@@ -247,11 +313,17 @@ int met_vk_create_buffer(met_vk_device_t *vk,
         out->venus_res_id = 0u;
         out->rpc_id = 0u;
 #ifndef DELTA_MEM_HOST_TEST
-        if (vk->backend_active == MET_VK_BACKEND_VENUS &&
-            met_vk_venus_create_blob(b.size, &out->rpc_id,
-                                     &out->venus_res_id) != 0) {
-            met_compute_buffer_destroy(&vk->compute, &b);
-            return MET_VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        if (vk->backend_active == MET_VK_BACKEND_VENUS) {
+            uint32_t shm_id = 0u;
+            delta_mem_t obj;
+            if (vk->mem && dmem_get(vk->mem, b.mem_id, &obj) == DMEM_OK)
+                shm_id = obj.shm_id;
+            if (met_vk_venus_create_blob(b.size, shm_id, &out->rpc_id,
+                                         &out->venus_res_id) != 0) {
+                met_compute_buffer_destroy(&vk->compute, &b);
+                return MET_VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            met_vk_venus_track(vk, out);
         }
 #endif
         return MET_VK_SUCCESS;
@@ -277,6 +349,7 @@ int met_vk_destroy_buffer(met_vk_device_t *vk, met_vk_buffer_t *buf)
                          args, 0, 0u, 0);
     }
 #endif
+    met_vk_venus_untrack(vk, buf->mem_id);
     b.mem_id = buf->mem_id;
     b.width = buf->width;
     b.height = buf->height;
@@ -485,7 +558,7 @@ int met_vk_venus_emit(met_vk_device_t *vk, uint32_t opcode, uint32_t flags,
 int met_vk_venus_emit_fill(met_vk_device_t *vk, uint32_t mem_id,
                            uint32_t offset, uint32_t bytes, uint32_t color)
 {
-    uint32_t a[4] = { mem_id, offset, bytes, color };
+    uint32_t a[4] = { met_vk_venus_mem(vk, mem_id), offset, bytes, color };
     return met_vk_venus_emit(vk, MET_VK_VENUS_CMD_FILL_BUFFER, 0u, a, 4u);
 }
 
@@ -493,15 +566,23 @@ int met_vk_venus_emit_copy(met_vk_device_t *vk, uint32_t dst_mem,
                            uint32_t dst_off, uint32_t src_mem,
                            uint32_t src_off, uint32_t bytes)
 {
-    uint32_t a[5] = { dst_mem, dst_off, src_mem, src_off, bytes };
+    uint32_t a[5] = { met_vk_venus_mem(vk, dst_mem), dst_off,
+                      met_vk_venus_mem(vk, src_mem), src_off, bytes };
     return met_vk_venus_emit(vk, MET_VK_VENUS_CMD_COPY_BUFFER, 0u, a, 5u);
 }
 
 int met_vk_venus_emit_dispatch(met_vk_device_t *vk, uint32_t mem_id,
                                uint32_t gx, uint32_t gy, uint32_t gz)
 {
-    uint32_t a[4] = { mem_id, gx, gy, gz };
+    uint32_t a[4] = { met_vk_venus_mem(vk, mem_id), gx, gy, gz };
     return met_vk_venus_emit(vk, MET_VK_VENUS_CMD_DISPATCH, 0u, a, 4u);
+}
+
+int met_vk_venus_emit_present(met_vk_device_t *vk, uint32_t mem_id,
+                              uint32_t width, uint32_t height)
+{
+    uint32_t a[3] = { met_vk_venus_mem(vk, mem_id), width, height };
+    return met_vk_venus_emit(vk, MET_VK_VENUS_CMD_PRESENT, 0u, a, 3u);
 }
 
 int met_vk_venus_exec(met_vk_device_t *vk, uint32_t flags, uint32_t fence_id,
@@ -552,8 +633,9 @@ int met_vk_venus_exec(met_vk_device_t *vk, uint32_t flags, uint32_t fence_id,
                 uint32_t f = met_vk_venus_get32(v.payload, 0u);
                 if (f && vk->mem)
                     (void)dmem_fence_signal(vk->mem, f);
-            } else if (v.opcode == MET_VK_VENUS_CMD_PRESENT ||
-                       v.opcode == MET_VK_VENUS_CMD_NOP ||
+            } else if (v.opcode == MET_VK_VENUS_CMD_PRESENT) {
+                vk->venus_presents++;
+            } else if (v.opcode == MET_VK_VENUS_CMD_NOP ||
                        v.opcode == MET_VK_VENUS_CMD_CREATE_BLOB ||
                        v.opcode == MET_VK_VENUS_CMD_SET_DEVICE_MEMORY) {
                 /* no-op для программного исполнения */
@@ -565,6 +647,8 @@ int met_vk_venus_exec(met_vk_device_t *vk, uint32_t flags, uint32_t fence_id,
             return MET_VK_ERROR_INVALID_ARGUMENT;
         if (fence_id && vk->mem)
             (void)dmem_fence_signal(vk->mem, fence_id);
+        if (fence_id && fence_id > vk->venus_last_fence)
+            vk->venus_last_fence = fence_id;
         vk->venus_submits++;
         if (fence_out) *fence_out = fence_id;
         vk->venus_stream_len = 0u;
@@ -594,8 +678,23 @@ int met_vk_venus_exec(met_vk_device_t *vk, uint32_t flags, uint32_t fence_id,
                 return MET_VK_ERROR_BUSY;
             }
             off += chunk;
-            if (off >= len && fence_out)
-                *fence_out = resp.value ? resp.value : fence_id;
+            if (off >= len) {
+                uint32_t got = resp.value ? resp.value : fence_id;
+                if (got > vk->venus_last_fence)
+                    vk->venus_last_fence = got;
+                if (fence_out)
+                    *fence_out = got;
+            }
+        }
+        /* Подсчитать PRESENT для диагностики/статистики. */
+        {
+            uint32_t poff = 0u;
+            met_vk_venus_view_t pv;
+            while (met_vk_venus_stream_parse(vk->venus_stream, len, &poff,
+                                             &pv) == 1) {
+                if (pv.opcode == MET_VK_VENUS_CMD_PRESENT)
+                    vk->venus_presents++;
+            }
         }
         vk->venus_submits++;
         vk->venus_stream_len = 0u;
@@ -823,6 +922,14 @@ int met_vk_swapchain_present(met_vk_device_t *vk, met_vk_swapchain_t *sc,
         if (rc != 0)
             return MET_VK_ERROR_BUSY;
     }
+#ifndef DELTA_MEM_HOST_TEST
+    if (vk->backend_active == MET_VK_BACKEND_VENUS && b->rpc_id) {
+        (void)met_vk_venus_reset(vk);
+        if (met_vk_venus_emit_present(vk, b->mem_id, sc->width,
+                                      sc->height) == MET_VK_SUCCESS)
+            (void)met_vk_venus_exec(vk, 0u, 0u, 0);
+    }
+#endif
     sc->frame++;
     sc->image_index = (index + 1u) % sc->image_count;
     return MET_VK_SUCCESS;

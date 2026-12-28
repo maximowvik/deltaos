@@ -31,8 +31,8 @@
 
 /* L2.2 Venus: blob-ресурсы с UUID, привязка к контексту, чанкованный
  * execbuffer и syncobj. */
-#define GPU3D_RPC_OP_CREATE_BLOB 9u  /* (size, blob_mem, blob_flags, flags) +
-                                      * optional uuid[16]; -> value=res id */
+#define GPU3D_RPC_OP_CREATE_BLOB 9u  /* (size, blob_mem, blob_flags, flags[, shm_id])
+                                      * -> value=fb id, data: res_id + uuid */
 #define GPU3D_RPC_OP_ASSIGN_UUID 10u /* (res) -> data uuid[16] */
 #define GPU3D_RPC_OP_MAP_BLOB    11u /* (res, offset, size) -> value=map_off */
 #define GPU3D_RPC_OP_UNMAP_BLOB  12u /* (res) -> 0 */
@@ -40,6 +40,20 @@
 #define GPU3D_RPC_OP_CTX_DETACH  14u /* (res, ctx) -> 0 */
 #define GPU3D_RPC_OP_VENUS_SUBMIT 15u /* (offset, total, flags, fence) + chunk */
 #define GPU3D_RPC_OP_SYNCOBJ     16u /* (sync, op, value, timeout) -> value */
+
+/* L2.5: zero-copy GPU buffers через shm клиента.
+ * CREATE_SHM(args: shm_id, offset, size, width, height, mode) ->
+ *   value = fb id, data[0..3] = virtio resource id;
+ *   mode: 0 = 2D scanout, 1 = 3D virgl render target, 2 = venus blob.
+ * SUBMIT_SHM(args: shm_id, offset, len, ctx, fence) -> value = fence id.
+ * FENCE_WAIT(args: fence_id, timeout_ms) -> 0/-1. */
+#define GPU3D_RPC_OP_CREATE_SHM  17u
+#define GPU3D_RPC_OP_SUBMIT_SHM  18u
+#define GPU3D_RPC_OP_FENCE_WAIT  19u
+
+#define GPU3D_SHM_MODE_2D        0u
+#define GPU3D_SHM_MODE_3D        1u
+#define GPU3D_SHM_MODE_BLOB      2u
 
 #define GPU3D_FMT_B8G8R8A8_UNORM 1u
 
@@ -84,7 +98,7 @@ typedef struct gpu3d_info {
     uint32_t max_height;
     uint32_t capset_id;    /* 1 = VIRGL, 2 = VIRGL2 */
     uint32_t capset_version;
-    uint32_t reserved;
+    uint32_t shm;                 /* 1: zero-copy CREATE_SHM/SUBMIT_SHM готовы */
     uint32_t venus;               /* 1: venus-контекст готов (Vulkan-путь) */
     uint32_t venus_capset_id;     /* 4 = VENUS */
     uint32_t venus_capset_version;
@@ -92,7 +106,7 @@ typedef struct gpu3d_info {
     uint32_t venus_blob;          /* 1: negotiated RESOURCE_BLOB */
     uint32_t venus_features;      /* negotiated guest feature mask */
     uint32_t venus_capset_size;   /* размер capset VENUS */
-    uint32_t reserved2;
+    uint32_t max_shm_pages;       /* лимит страниц одного shm-ресурса */
 } gpu3d_info_t;
 
 typedef struct gpu3d_rpc_request {

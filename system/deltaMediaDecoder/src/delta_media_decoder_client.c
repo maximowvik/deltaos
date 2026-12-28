@@ -77,13 +77,15 @@ unsigned dmd_kind_from_path(const char *path)
 static int dmd_wait_response(dmd_response_t *resp)
 {
     unsigned attempt;
-    for (attempt = 0; attempt < 50u; attempt++) {
+    /* Не блокируем UI на 5 секунд, если сервис-декодер не запущен или
+     * завис: через ~200 мс res_load_image переходит к локальному кодеку. */
+    for (attempt = 0; attempt < 20u; attempt++) {
         int from = 0;
         int n = delta_ipc_recv_from(DMD_IPC_RESP, resp,
                                     (unsigned)sizeof(*resp), &from);
         if (n == (int)sizeof(*resp))
             return 1;
-        if (delta_ipc_wait(DMD_IPC_RESP, 100u) <= 0)
+        if (delta_ipc_wait(DMD_IPC_RESP, 10u) <= 0)
             continue;
     }
     return 0;

@@ -288,6 +288,10 @@ static int volume_is_iso(const fs_volume_t *vol)
 
 static int volume_ext_active(const fs_volume_t *vol)
 {
+    /* exFAT обслуживается встроенным FatFs ядра: он не зависит от
+     * внешнего RPC-драйвера и работает без таймаутов при загрузке. */
+    if (vol->kind == FSK_EXFAT)
+        return 0;
     return fs_ext_available(vol->kind);
 }
 

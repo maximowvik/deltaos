@@ -144,12 +144,15 @@ int main(void)
           MET_VK_SUCCESS, "venus emit copy");
     CHECK(met_vk_venus_emit_dispatch(&vk, b1.mem_id, 1u, 1u, 1u) ==
           MET_VK_SUCCESS, "venus emit dispatch");
+    CHECK(met_vk_venus_emit_present(&vk, b1.mem_id, 8u, 4u) ==
+          MET_VK_SUCCESS, "venus emit present");
     CHECK(met_vk_venus_exec(&vk, 0u, 0u, 0) == MET_VK_SUCCESS,
           "venus exec software backend");
     for (i = 0; i < 32; i++)
         CHECK(px1[i] == 0x55667788u && px2[i] == 0x55667788u,
               "venus software fill/copy pixels");
-    CHECK(vk.venus_submits == 1u, "venus exec submit counter");
+    CHECK(vk.venus_submits == 1u && vk.venus_presents == 1u,
+          "venus exec submit/present counters");
 
     /* L2.2: syncobj timeline. */
     {

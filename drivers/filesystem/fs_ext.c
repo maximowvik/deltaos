@@ -63,10 +63,11 @@ static int fs_ext_send_chunks(uint32_t pid, uint32_t type, uint32_t seq,
     return 0;
 }
 
-int fs_ext_call(int kind, unsigned drive, uint32_t start, uint32_t count,
-                uint32_t op, const char *path, const char *path2,
-                uint32_t offset, const void *data, uint32_t data_len,
-                void *out, uint32_t outcap, uint32_t *out_len)
+static int fs_ext_call_locked(int kind, unsigned drive, uint32_t start,
+                              uint32_t count, uint32_t op, const char *path,
+                              const char *path2, uint32_t offset,
+                              const void *data, uint32_t data_len, void *out,
+                              uint32_t outcap, uint32_t *out_len)
 {
     const char *name = fs_ext_name(kind);
     struct sys_userdrv_info ui;
@@ -164,6 +165,24 @@ int fs_ext_call(int kind, unsigned drive, uint32_t start, uint32_t count,
         return -1;
     (void)msg;
     return 0;
+}
+
+/* Внешний FS-драйвер собирает path/data-чанки одного seq; параллельные
+ * вызовы из ядра перемешивают их, поэтому RPC сериализуется целиком. */
+static volatile int g_fs_ext_lock;
+
+int fs_ext_call(int kind, unsigned drive, uint32_t start, uint32_t count,
+                uint32_t op, const char *path, const char *path2,
+                uint32_t offset, const void *data, uint32_t data_len,
+                void *out, uint32_t outcap, uint32_t *out_len)
+{
+    int rc;
+    while (__sync_lock_test_and_set(&g_fs_ext_lock, 1) != 0)
+        sched_yield();
+    rc = fs_ext_call_locked(kind, drive, start, count, op, path, path2,
+                            offset, data, data_len, out, outcap, out_len);
+    __sync_lock_release(&g_fs_ext_lock);
+    return rc;
 }
 
 int fs_ext_mount(int kind, unsigned drive, uint32_t start, uint32_t count)

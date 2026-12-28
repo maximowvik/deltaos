@@ -8,6 +8,7 @@
 #include "drivers/gpu/drm-kms/vram_alloc.h"
 #include "kernel/drm_rpc.h"
 #include "kernel/drm_ring.h"
+#include "kernel/gpu3d_rpc.h"
 
 #define CHECK(cond, msg) do { \
     if (!(cond)) { \
@@ -361,6 +362,22 @@ static int test_planes_ops(void)
     return 0;
 }
 
+static int test_gpu3d_rpc(void)
+{
+    CHECK(sizeof(gpu3d_info_t) <= GPU3D_RPC_RESP_DATA_MAX,
+          "gpu3d_info_t fits RPC response data");
+    CHECK(sizeof(gpu3d_rpc_request_t) <= GPU3D_RPC_MSG_MAX,
+          "gpu3d_rpc_request_t fits IPC message");
+    CHECK(sizeof(gpu3d_rpc_response_t) <= GPU3D_RPC_MSG_MAX,
+          "gpu3d_rpc_response_t fits IPC message");
+    CHECK(GPU3D_SHM_MODE_2D == 0u && GPU3D_SHM_MODE_3D == 1u &&
+          GPU3D_SHM_MODE_BLOB == 2u, "shm import modes");
+    CHECK(GPU3D_RPC_OP_CREATE_SHM == 17u &&
+          GPU3D_RPC_OP_SUBMIT_SHM == 18u &&
+          GPU3D_RPC_OP_FENCE_WAIT == 19u, "zero-copy RPC op ids");
+    return 0;
+}
+
 int main(void)
 {
     if (test_contract() != 0)
@@ -372,6 +389,8 @@ int main(void)
     if (test_ring_protocol() != 0)
         return 1;
     if (test_planes_ops() != 0)
+        return 1;
+    if (test_gpu3d_rpc() != 0)
         return 1;
     printf("GPU CONTRACT TEST: PASS\n");
     return 0;

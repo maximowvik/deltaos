@@ -1294,8 +1294,9 @@ static int proc_prepare_fork_space(vm_space_t *space,
     return 0;
 }
 
-static int proc_spawn_elf_common(int parent_pid, const char *path,
-                                 unsigned drive, int driver_id, int ring_override)
+static int proc_spawn_elf_common_locked(int parent_pid, const char *path,
+                                        unsigned drive, int driver_id,
+                                        int ring_override)
 {
     int pid;
     process_t *p;
@@ -1418,6 +1419,22 @@ static int proc_spawn_elf_common(int parent_pid, const char *path,
     proc_irq_restore(flags);
     klog_print(KLOG_INFO, "[prog] pid=%d start %s ring=%d (%s)\n",
                pid, path, p->ring, ringpolicy_name(p->ring));
+    return pid;
+}
+
+/* ELF scratch-буфер и RPC внешней ФС не допускают одновременный spawn из
+ * разных задач: один загрузчик должен пройти stat/load/fork целиком. */
+static volatile int g_spawn_lock;
+
+static int proc_spawn_elf_common(int parent_pid, const char *path,
+                                 unsigned drive, int driver_id, int ring_override)
+{
+    int pid;
+    while (__sync_lock_test_and_set(&g_spawn_lock, 1) != 0)
+        sched_yield();
+    pid = proc_spawn_elf_common_locked(parent_pid, path, drive,
+                                       driver_id, ring_override);
+    __sync_lock_release(&g_spawn_lock);
     return pid;
 }
 

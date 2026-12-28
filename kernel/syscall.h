@@ -321,6 +321,11 @@
 #define SYS_BLOCK_RESCAN             265 /* () -> 1 если состав/медиа носителей изменился */
 #define SYS_BLOCK_EJECT              266 /* (drive) -> 0/-1; извлечь диск или размонтировать съёмный носитель */
 #define SYS_DRV_BLOCK_MEDIA          267 /* (slot, sectors) -> 0/-1; внешний драйвер сообщает наличие/размер медиа */
+/* L2.5: zero-copy GPU — драйвер (virtio-gpu) получает физические страницы
+ * shm-сегмента клиента для прямого ATTACH_BACKING ресурсов.
+ * (shm_id, uint32_t *size, uint32_t *pages, uint32_t *phys, uint32_t max_pages)
+ * -> число страниц / -1. При max_pages=0 phys не заполняется (только size). */
+#define SYS_DRV_SHM_PHYS             268
 
 /* Zero-copy дескриптор сообщения (SYS_IPC_SEND_ZC / SYS_IPC_RECV_ZC).
  * Payload лежит в shm_id[offset..offset+length); для RECV_ZC ядро

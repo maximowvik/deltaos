@@ -635,7 +635,11 @@ static int ani_decode_mem(const unsigned char *data, unsigned size, res_image_t 
         }
         pos = total;
     }
-    if (count == 0 || count > RES_ANIM_MAX_FRAMES) return 0;
+    if (count == 0) return 0;
+    /* В TCG декодирование 18 кадров 256x256 PNG в .ani занимает ~8 с и
+     * блокирует главный цикл композитора. Для курсора достаточно первого
+     * кадра: анимация остаётся отключённой, зато запуск системы не стоит. */
+    count = 1;
     pos = 12;
     while (pos + 8 <= size && seen < count) {
         unsigned csz = rd32(data + pos + 4);

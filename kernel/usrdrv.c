@@ -457,6 +457,8 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DELTA_IPC_RECV:
     case SYS_DELTA_IPC_RECV_FROM:
     case SYS_DELTA_IPC_WAIT:
+    case SYS_SHM_ATTACH:
+    case SYS_SHM_DETACH:
     case SYS_IPC_SEND_ZC:
     case SYS_IPC_RECV_ZC:
     case SYS_IPC_RING_SETUP:
@@ -471,6 +473,7 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_DRV_MMIO_MAP:
     case SYS_DRV_MAP_WB:
     case SYS_DRV_DMA_ALLOC:
+    case SYS_DRV_SHM_PHYS:
     case SYS_DRV_FB_GET:
     case SYS_DRV_FB_SET:
     case SYS_DRV_USB_CLAIM:

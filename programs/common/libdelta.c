@@ -1465,6 +1465,15 @@ void *delta_drv_dma_alloc(unsigned length, uint32_t *phys_out)
     return (void *)(uintptr_t)addr;
 }
 
+int delta_drv_shm_phys(int shm_id, uint32_t *size_out, uint32_t *pages_out,
+                       uint32_t *phys_out, uint32_t max_pages)
+{
+    return (int)sys_call5(SYS_DRV_SHM_PHYS, (uint32_t)shm_id,
+                          (uint32_t)(uintptr_t)size_out,
+                          (uint32_t)(uintptr_t)pages_out,
+                          (uint32_t)(uintptr_t)phys_out, max_pages);
+}
+
 int delta_sysinfo(struct sys_system_info *out)
 {
     return sys_call1(SYS_SYSINFO, (uint32_t)(uintptr_t)out);

@@ -32,12 +32,21 @@
 #define MET_VK_ERROR_STALE_GENERATION        -6
 
 #define MET_VK_MAX_SYNCOBJS 8u
+#define MET_VK_MAX_TRACKED_BUFFERS 16u
 
 typedef struct met_vk_syncobj {
     int used;
     uint32_t id;
     uint32_t value;
 } met_vk_syncobj_t;
+
+/* L2.5: соответствие клиентского DeltaMemObject id -> fb/resource id
+ * драйвера virtio-gpu (для трансляции аргументов VKR1-потока). */
+typedef struct met_vk_buffer_ref {
+    uint32_t mem_id;
+    uint32_t rpc_id;
+    uint32_t venus_res_id;
+} met_vk_buffer_ref_t;
 
 typedef struct met_vk_device {
     delta_mem_manager_t *mem;
@@ -55,6 +64,9 @@ typedef struct met_vk_device {
     uint32_t venus_stream_len;
     uint32_t venus_submits;
     uint32_t venus_dropped;
+    uint32_t venus_last_fence;
+    uint32_t venus_presents;
+    met_vk_buffer_ref_t bufrefs[MET_VK_MAX_TRACKED_BUFFERS];
     met_vk_syncobj_t syncobjs[MET_VK_MAX_SYNCOBJS];
 } met_vk_device_t;
 
@@ -167,6 +179,9 @@ int met_vk_venus_emit_copy(met_vk_device_t *vk, uint32_t dst_mem,
                            uint32_t src_off, uint32_t bytes);
 int met_vk_venus_emit_dispatch(met_vk_device_t *vk, uint32_t mem_id,
                                uint32_t gx, uint32_t gy, uint32_t gz);
+/* L2.5: показать буфер (scanout через драйвер virtio-gpu). */
+int met_vk_venus_emit_present(met_vk_device_t *vk, uint32_t mem_id,
+                              uint32_t width, uint32_t height);
 int met_vk_venus_exec(met_vk_device_t *vk, uint32_t flags, uint32_t fence_id,
                       uint32_t *fence_out);
 

@@ -1,4 +1,6 @@
 # cmd — командная строка/терминал в окне Meteorit (отдельное приложение).
-# По умолчанию не запускается: терминал открывается из меню «Пуск».
+# session=1: deltaInit запускает DeltaTerminal после графического уровня,
+# поэтому в QEMU сразу появляется prompt `deltaos>`.
 level=manual
+session=1
 exec=/system/bin/cmd.elf
