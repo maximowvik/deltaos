@@ -1968,15 +1968,16 @@ static void draw_image_button(mw_context_t *ctx, mg_canvas_t *cv,
         int dx, dy, dw, dh;
         int cw = ctx->cell_w > 0 ? ctx->cell_w : 12;
         uint32_t bg = 0xFFFFFFFFu;
-        int lcy = w->rect.y + w->rect.h - 15;
+        int lcy;
         mw_d_fill(cv, w->rect.x, w->rect.y, w->rect.w, w->rect.h, bg);
-        ia.w = (w->rect.h >= 96) ? 32 : 32;
-        ia.h = ia.w;
+        ia.w = 32;
+        ia.h = 32;
         ia.x = w->rect.x + (w->rect.w - ia.w) / 2;
         ia.y = w->rect.y + 6;
         if (ia.x < w->rect.x + 2) ia.x = w->rect.x + 2;
-        if (ia.y + ia.h > lcy - 12) ia.h = lcy - 12 - ia.y;
         if (ia.h < 8) ia.h = 8;
+        /* Подпись идёт сразу под иконкой, без пустоты до низа ячейки. */
+        lcy = ia.y + ia.h + 12;
         if (bm) {
             mw_d_image_dest(bm, &ia, MW_IMAGE_FIT, &dx, &dy, &dw, &dh);
             mw_d_blit(cv, bm, dx, dy, dw, dh, &ia);
@@ -1994,13 +1995,9 @@ static void draw_image_button(mw_context_t *ctx, mg_canvas_t *cv,
                 int tw1 = mw_d_text_w(cv, ctx, l1);
                 int tw2 = (nl == 2) ? mw_d_text_w(cv, ctx, l2) : 0;
                 int tw = tw1 > tw2 ? tw1 : tw2;
-                int lcy1, lcy2, lx;
-                if (nl == 2) {
-                    lcy2 = w->rect.y + w->rect.h - 11;
-                    lcy1 = lcy2 - 15;
-                } else {
-                    lcy1 = lcy2 = w->rect.y + w->rect.h - 13;
-                }
+                int lcy1 = lcy, lcy2 = lcy, lx;
+                if (nl == 2)
+                    lcy2 = lcy1 + 15;
                 if (selected) {
                     int px0 = w->rect.x + (w->rect.w - tw) / 2 - 4;
                     int py0 = lcy1 - 8;

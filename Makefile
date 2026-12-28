@@ -34,6 +34,15 @@ PROG_COMMON_DIR := $(PROGRAMS_DIR)/common
 PROG_BUILD_DIR  := $(BUILD_DIR)/programs
 CFDISK_ELF      := $(PROGRAMS_DIR)/cfdisk.elf
 
+# --- musl (порт libc для DeltaOS) --------------------------------------------
+MUSL_DIR        := $(BUILD_DIR)/musl
+MUSL_INC        := $(MUSL_DIR)/install/include
+MUSL_LIB_DIR    := $(MUSL_DIR)/install/lib
+MUSL_LIBC       := $(MUSL_LIB_DIR)/libc.a
+MUSL_CRT1       := $(MUSL_LIB_DIR)/crt1.o
+MUSL_STAMP      := $(MUSL_DIR)/.built
+MUSL_PORT_FILES := $(shell find $(SRC_DIR)/system/musl/port -type f 2>/dev/null)
+
 # --- Автопоиск программ и общие объекты -------------------------------------
 # extra_sources.txt: по одному пути от корня репозитория на строку,
 # строки-комментарии (#...) и пустые строки игнорируются.
@@ -44,9 +53,12 @@ program_objs = $(foreach s,$(call program_srcs,$(1)),$(PROG_BUILD_DIR)/$(1)/$(ba
 program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_DIR)/$(1)/program.ld,$(PROG_COMMON_DIR)/program.ld)
 # Общие объекты: crt0 + libdelta + deltaipc + string.c (memcpy/memset/strlen/...),
 # если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
-program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(PROG_BUILD_DIR)/common/crt0.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o)
+program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(if $(filter $(1),$(MUSL_PROGRAMS)),,$(PROG_BUILD_DIR)/common/crt0.o)) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(PROG_BUILD_DIR)/common/delta_media_decoder_client.o $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter $(1),$(MUSL_PROGRAMS)),,$(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o))
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
 PROGRAM_NAMES    := $(filter-out mc,$(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d)))))))
+# Все пользовательские программы (включая meteorit/deltaInit/decoders-*)
+# собираются с musl CRT и libc.a.
+MUSL_PROGRAMS    := $(PROGRAM_NAMES)
 # Системные артефакты живут в system/: bin/ (ELF), services/ (сервисы),
 # lib/ (библиотеки *.dlib). Пользовательские программы остаются в programs/.
 SYSTEM_OUT_DIR := $(SRC_DIR)/system
@@ -165,7 +177,7 @@ PROG_CFLAGS  := -m64 -ffreestanding -nostdlib -Os \
                 -Wall -Wextra \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/drivers/filesystem \
                 -I$(SRC_DIR)/drivers/filesystem/fatfs -I$(SRC_DIR)/drivers/filesystem/ntfs/shim \
-                -I$(SRC_DIR)/drivers/common -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit-gl/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meteorit-tui/include -I$(SRC_DIR)/system/meterorit-widgets/include -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER
+                -I$(SRC_DIR)/drivers/common -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit-gl/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meteorit-tui/include -I$(SRC_DIR)/system/meterorit-widgets/include -I$(SRC_DIR)/system/deltaMediaDecoder/include -I$(MUSL_INC) -I$(PROG_COMMON_DIR) -DDELTA_NTFS_DRIVER -DDELTAOS_USE_MUSL
 
 # Дополнительный образ данных: make run DATA_IMAGE=/path/to/disk.img
 # Запятые внутри -drive нельзя помещать непосредственно в функцию $(if ...).
@@ -1395,7 +1407,7 @@ $(SYSTEM_METEORIT_BUILD)/compute.o: $(SYSTEM_METEORIT_SRC)/src/compute.c $(SYSTE
 $(SYSTEM_METEORIT_BUILD)/backend.o: $(SYSTEM_METEORIT_SRC)/src/backend.c $(SYSTEM_METEORIT_SRC)/include/meteorit/backend.h $(SYSTEM_METEORIT_SRC)/include/meteorit/abi.h | $(SYSTEM_METEORIT_BUILD)
 	$(CC) -I$(SYSTEM_METEORIT_SRC)/include $(PROG_CFLAGS) -c $< -o $@
 
-$(SYSTEM_METEORIT_BUILD):
+$(SYSTEM_METEORIT_BUILD): $(MUSL_STAMP)
 	@mkdir -p $@
 
 $(SYSTEM_LIB_OUT) $(SYSTEM_METEORIT_DIR)/include/GL $(SYSTEM_METEORIT_DIR)/include/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit $(SYSTEM_METEORIT_DIR)/src/meteorit/mesa $(SYSTEM_METEORIT_DIR)/lib:
@@ -1567,15 +1579,15 @@ graphics meteorit: $(SYSTEM_METEORIT_STAMP)
 # программы (объект: distr/programs/$(1)/<basename>.o).
 define OBJECT_RULE
 $(PROG_BUILD_DIR)/$(1)/$(basename $(notdir $(2))).o: $(2) $(MAKEFILE_DIR)/Makefile $(PROG_COMMON_DIR)/libdelta.h $(PROG_COMMON_DIR)/deltaipc.h $(PROG_COMMON_DIR)/meteorit_tui.h $(SRC_DIR)/system/meteorit-gl/include/meteorit_gl.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h $(SRC_DIR)/system/meteorit-gui/include/meteorit_gui.h $(SRC_DIR)/system/meteorit-tui/include/meteorit_tui.h $(SRC_DIR)/system/meterorit-widgets/include/meterorit_widgets.h $(SRC_DIR)/system/meterorit-widgets/src/mw_internal.h $(SRC_DIR)/kernel/syscall.h $(SYSTEM_METEORIT_SRC)/include/meteorit/meteorit.h $(SYSTEM_METEORIT_SRC)/include/GL/dgl.h $(SYSTEM_METEORIT_SRC)/include/GL/gl.h | $(PROG_BUILD_DIR)/$(1)
-	$(if $(filter %.c,$(2)),$(CC) -I$(PROGRAMS_DIR)/$(1) -I$(PROG_COMMON_DIR) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m64 -fno-pie -fno-pic -c $$< -o $$@)
+	$(if $(filter %.c,$(2)),$(CC) -I$(PROGRAMS_DIR)/$(1) $(PROG_CFLAGS) -c $$< -o $$@,$(CC) -m64 -fno-pie -fno-pic -c $$< -o $$@)
 endef
 
 # Линковка одной программы $(1) -> programs/$(1).elf (+ все её объекты).
 define PROGRAM_TEMPLATE
-$(call program_elf_path,$(1)): $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(call program_ldscript,$(1)) $(MAKEFILE_DIR)/Makefile
+$(call program_elf_path,$(1)): $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(call program_ldscript,$(1)) $(MAKEFILE_DIR)/Makefile $(if $(filter $(1),$(MUSL_PROGRAMS)),$(MUSL_STAMP))
 	@mkdir -p $$(dir $$@)
 	@echo "🔗 Linking $(call program_elf_path,$(1))..."
-	$(LD) -m elf_x86_64 -T $(call program_ldscript,$(1)) --gc-sections $(call program_objs,$(1)) $(call program_common_objs,$(1)) `$(CC) -m64 -print-libgcc-file-name` -o $$@
+	$(LD) -m elf_x86_64 -T $(call program_ldscript,$(1)) --gc-sections $(if $(filter $(1),$(MUSL_PROGRAMS)),$(MUSL_CRT1)) $(call program_objs,$(1)) $(call program_common_objs,$(1)) $(if $(filter $(1),$(MUSL_PROGRAMS)),$(MUSL_LIBC)) `$(CC) -m64 -print-libgcc-file-name` -o $$@
 	@ls -lh $$@
 $(foreach s,$(call program_srcs,$(1)),$(eval $(call OBJECT_RULE,$(1),$(s))))
 endef
@@ -1592,6 +1604,9 @@ $(PROG_BUILD_DIR)/common/libdelta.o: $(PROG_COMMON_DIR)/libdelta.c $(PROG_COMMON
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
 $(PROG_BUILD_DIR)/common/deltaipc.o: $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h $(PROG_COMMON_DIR)/libdelta.h $(SRC_DIR)/kernel/ipc.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/delta_media_decoder_client.o: $(SRC_DIR)/system/deltaMediaDecoder/src/delta_media_decoder_client.c $(SRC_DIR)/system/deltaMediaDecoder/include/delta_media_decoder.h $(PROG_COMMON_DIR)/resources.h $(PROG_COMMON_DIR)/libdelta.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
 $(PROG_BUILD_DIR)/common/meteorit_bus.o: $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
@@ -1615,16 +1630,27 @@ $(PROG_BUILD_DIR)/common/crt0.o: $(PROG_COMMON_DIR)/crt0.S $(MAKEFILE_DIR)/Makef
 $(PROG_BUILD_DIR)/common/string.o: $(SRC_DIR)/drivers/filesystem/fatfs/string.c $(SRC_DIR)/drivers/filesystem/fatfs/string.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
-$(PROG_BUILD_DIR) $(PROG_BUILD_DIR)/common:
+$(PROG_BUILD_DIR) $(PROG_BUILD_DIR)/common: $(MUSL_STAMP)
 	@mkdir -p $@
 
 # Каталоги объектов программ: distr/programs/<name>/
-$(PROG_BUILD_DIR)/%:
+$(PROG_BUILD_DIR)/%: $(MUSL_STAMP)
 	@mkdir -p $@
 
 # Ensure build directory exists
 $(BUILD_DIR):
 	@mkdir -p $@ $(BOOT_DIR) $(KERNEL_DIR)
+
+# =============================================================================
+# musl (порт libc для DeltaOS)
+# =============================================================================
+$(MUSL_STAMP): $(SRC_DIR)/system/musl/build.sh $(SRC_DIR)/third_party/musl/configure $(MUSL_PORT_FILES)
+	@echo "🧱 Building musl port..."
+	sh $(SRC_DIR)/system/musl/build.sh $(MUSL_DIR)
+	@touch $@
+
+.PHONY: musl
+musl: $(MUSL_STAMP)
 
 # =============================================================================
 # Clean targets

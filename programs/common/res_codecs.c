@@ -790,3 +790,139 @@ int res_load_cursor(const char *path, res_image_t *out)
     delta_free(buf);
     return ok;
 }
+
+/* ------------------- Публичные форматы для deltaMediaDecoder ---------- */
+int res_decode_png_mem(const unsigned char *data, unsigned size,
+                       res_image_t *out)
+{
+    if (!data || !out) return 0;
+    memset_p(out, 0, (unsigned)sizeof(*out));
+    return png_decode_mem(data, size, out);
+}
+
+int res_decode_jpeg_mem(const unsigned char *data, unsigned size,
+                        res_image_t *out)
+{
+    if (!data || !out) return 0;
+    memset_p(out, 0, (unsigned)sizeof(*out));
+    return jpeg_decode_mem(data, size, out);
+}
+
+int res_decode_ico_mem(const unsigned char *data, unsigned size,
+                       res_image_t *out, int *hot_x, int *hot_y)
+{
+    int hx = 0, hy = 0, ok;
+    if (!data || !out) return 0;
+    memset_p(out, 0, (unsigned)sizeof(*out));
+    ok = ico_decode_mem(data, size, out, &hx, &hy);
+    if (ok) {
+        out->hot_x = hx;
+        out->hot_y = hy;
+    }
+    if (hot_x) *hot_x = hx;
+    if (hot_y) *hot_y = hy;
+    return ok;
+}
+
+static int svg_attr_int(const char *tag, const char *key, int *out)
+{
+    unsigned k = 0, i = 0;
+    while (key && key[k]) k++;
+    while (tag && tag[i]) {
+        unsigned j = 0;
+        while (tag[i] && tag[i] != key[0]) i++;
+        if (!tag[i]) return 0;
+        while (j < k && tag[i + j] == key[j]) j++;
+        if (j == k) {
+            int v = 0, neg = 0;
+            i += k;
+            while (tag[i] == ' ' || tag[i] == '\t' ||
+                   tag[i] == '=' || tag[i] == '"' || tag[i] == '\'')
+                i++;
+            if (tag[i] == '-') { neg = 1; i++; }
+            while (tag[i] >= '0' && tag[i] <= '9') {
+                v = v * 10 + (tag[i] - '0');
+                i++;
+            }
+            *out = neg ? -v : v;
+            return 1;
+        }
+        i++;
+    }
+    return 0;
+}
+
+static uint32_t svg_attr_color(const char *tag)
+{
+    unsigned i = 0;
+    while (tag && tag[i]) {
+        if (tag[i] == 'f' && tag[i + 1] == 'i' &&
+            tag[i + 2] == 'l' && tag[i + 3] == 'l') {
+            while (tag[i] && tag[i] != '#') i++;
+            if (tag[i] == '#') {
+                uint32_t v = 0;
+                unsigned j;
+                i++;
+                for (j = 0; j < 6 && tag[i + j]; j++) {
+                    char c = tag[i + j];
+                    unsigned d;
+                    if (c >= '0' && c <= '9') d = (unsigned)(c - '0');
+                    else if (c >= 'a' && c <= 'f') d = (unsigned)(c - 'a' + 10);
+                    else if (c >= 'A' && c <= 'F') d = (unsigned)(c - 'A' + 10);
+                    else break;
+                    v = (v << 4) | d;
+                }
+                return 0xFF000000u | (v & 0xFFFFFFu);
+            }
+        }
+        i++;
+    }
+    return 0xFFC0C0C0u;
+}
+
+int res_decode_svg_mem(const unsigned char *data, unsigned size,
+                       res_image_t *out)
+{
+    char src[4096];
+    unsigned n = 0, pos = 0;
+    if (!data || !out || size == 0) return 0;
+    while (n + 1 < sizeof(src) && n < size) {
+        src[n] = (char)data[n];
+        n++;
+    }
+    src[n] = '\0';
+    if (!alloc_image(out, 32, 32)) return 0;
+    memset_p(out->pixels, 0, 32u * 32u * 4u);
+    while (src[pos] && pos < n) {
+        if (src[pos] == '<' && src[pos + 1] == 'r' &&
+            src[pos + 2] == 'e' && src[pos + 3] == 'c' &&
+            src[pos + 4] == 't') {
+            char tag[256];
+            unsigned tl = 0, e = pos;
+            int x = 0, y = 0, w = 8, h = 8;
+            uint32_t color;
+            while (src[e] && src[e] != '>' && tl + 1 < sizeof(tag))
+                tag[tl++] = src[e++];
+            tag[tl] = '\0';
+            svg_attr_int(tag, "x", &x);
+            svg_attr_int(tag, "y", &y);
+            if (!svg_attr_int(tag, "width", &w)) w = 8;
+            if (!svg_attr_int(tag, "height", &h)) h = 8;
+            color = svg_attr_color(tag);
+            if (w > 0 && h > 0) {
+                int yy, xx;
+                for (yy = y; yy < y + h && yy < 32; yy++) {
+                    if (yy < 0) continue;
+                    for (xx = x; xx < x + w && xx < 32; xx++) {
+                        if (xx < 0) continue;
+                        out->pixels[(unsigned)yy * 32u + (unsigned)xx] = color;
+                    }
+                }
+            }
+            pos = e;
+            continue;
+        }
+        pos++;
+    }
+    return 1;
+}

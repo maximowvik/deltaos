@@ -4,8 +4,10 @@
  * block_* functions satisfy reused kernel sources (e.g. drivers/
  * filesystem/part.c) linked into a program unchanged. See Documents/PROGRAMS.md. */
 #include "libdelta.h"
+#ifndef DELTAOS_USE_MUSL
 #include "pthread.h"
 #include "semaphore.h"
+#endif
 
 extern void __delta_thread_start(void);
 
@@ -767,6 +769,7 @@ int delta_tls_set(int key, unsigned value)
     return sys_call2(SYS_TLS_SET, (uint32_t)key, value);
 }
 
+#ifndef DELTAOS_USE_MUSL
 int pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                    void *(*start_routine)(void *), void *arg)
 {
@@ -976,6 +979,7 @@ int sem_post(sem_t *sem)
         return -1;
     return sys_call1(SYS_SEM_POST, (uint32_t)sem->handle) == 0 ? 0 : -1;
 }
+#endif /* !DELTAOS_USE_MUSL */
 
 /* --- IPC (TODO 1.6.1) -------------------------------------------------- */
 

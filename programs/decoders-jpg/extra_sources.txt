@@ -1,0 +1,3 @@
+programs/common/res_codecs.c
+programs/common/resources.c
+system/deltaMediaDecoder/src/delta_media_decoder_server.c

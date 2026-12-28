@@ -9,17 +9,10 @@
 #include <emmintrin.h>
 #endif
 
-/* Не подключаем pthread.h: в host-сборке <emmintrin.h> подтягивает
- * системные pthread-типы, а в DeltaOS — минимальный pthread.h; оба варианта
- * несовместимы по typedef. Нужные символы объявляем локально. */
-#if defined(LLVMPIPE_HOST_TEST)
-typedef unsigned long lp_pthread_t;
-#else
-typedef int lp_pthread_t;
-#endif
-extern int pthread_create(lp_pthread_t *thread, const void *attr,
-                          void *(*start)(void *), void *arg);
-extern int pthread_join(lp_pthread_t thread, void **retval);
+#include <pthread.h>
+
+/* В DeltaOS используется pthread_t из musl, в host-тесте — системный. */
+typedef pthread_t lp_pthread_t;
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize("O2")

@@ -1,0 +1,3 @@
+# decoders-png — модульный ELF-декодер PNG подсистемы deltaMediaDecoder.
+level=boot
+exec=/programs/decoders-png.elf

@@ -1,0 +1,3 @@
+# decoders-ico — модульный ELF-декодер ICO/CUR подсистемы deltaMediaDecoder.
+level=boot
+exec=/programs/decoders-ico.elf
