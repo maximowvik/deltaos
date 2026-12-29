@@ -36,20 +36,18 @@ void timer_init(void)
     /* Register IRQ0 handler (defined in irq.c) */
     irq_register_handler(0, irq0_handler);
 
-    /* Enable IRQ0 on master PIC */
-    pic_enable_irq(0);
+    /* Enable IRQ0 (PIC until ioapic_init_bsp(), затем IOAPIC). */
+    irq_enable(0);
 }
 
 void timer_enable(void)
 {
-    pic_enable_irq(0);
+    irq_enable(0);
 }
 
 void timer_disable(void)
 {
-    /* Mask IRQ0: set bit 0 in master PIC mask */
-    uint8_t mask = inb(PIC1_DATA);
-    outb(PIC1_DATA, mask | (1u << 0));
+    irq_disable(0);
 }
 
 uint32_t timer_get_ticks(void)

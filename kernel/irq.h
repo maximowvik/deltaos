@@ -10,6 +10,16 @@
  * Returns 0 on success, non-zero if irq is out of range. */
 int irq_register_handler(uint8_t irq, void (*handler)(uint8_t));
 
+/* Включение/выключение линии IRQ: через PIC до ioapic_init_bsp(), через
+ * IOAPIC после него. Триггер (level) сохраняется для маршрутизации. */
+void irq_enable(uint8_t irq);
+void irq_disable(uint8_t irq);
+void irq_set_trigger(uint8_t irq, int level);
+int irq_get_trigger_level(uint8_t irq);
+uint16_t irq_enabled_mask(void);
+/* EOI с учётом источника: PIC или локальный APIC (IOAPIC/AP LAPIC timer). */
+void irq_eoi(uint8_t irq);
+
 /* Default handler - used for IRQs without a registered handler:
  * logs the IRQ number and sends EOI. */
 void irq_default_handler(uint8_t irq);

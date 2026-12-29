@@ -6,6 +6,10 @@
 #include <stddef.h>
 
 #include "heap.h"
+#include "spinlock.h"
+
+/* SMP-001: единый рекурсивный лок slab-кучи. */
+static spinlock_t g_heap_lock = SPINLOCK_INIT;
 
 #define HEAP_MAGIC_SLAB  0x534C4142u /* 'SLAB' */
 #define HEAP_MAGIC_LARGE 0x4C524745u /* 'LRGE' */
@@ -205,7 +209,7 @@ static void *large_alloc(uint32_t size)
     return (uint8_t *)base + hdr;
 }
 
-bool heap_init(const heap_ops_t *ops)
+static bool heap_init_locked(const heap_ops_t *ops)
 {
     uint32_t i;
 
@@ -237,12 +241,20 @@ bool heap_init(const heap_ops_t *ops)
     return true;
 }
 
+bool heap_init(const heap_ops_t *ops)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    bool ok = heap_init_locked(ops);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+    return ok;
+}
+
 bool heap_ready(void)
 {
     return g_ready;
 }
 
-void *kmalloc(uint32_t size)
+static void *kmalloc_locked(uint32_t size)
 {
     uint32_t i;
 
@@ -253,6 +265,14 @@ void *kmalloc(uint32_t size)
             return slab_alloc(&g_builtin[i]);
     }
     return large_alloc(size);
+}
+
+void *kmalloc(uint32_t size)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    void *p = kmalloc_locked(size);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+    return p;
 }
 
 void *kzalloc(uint32_t size)
@@ -281,7 +301,7 @@ uint32_t heap_object_size(void *ptr)
     return 0;
 }
 
-void kfree(void *ptr)
+static void kfree_locked(void *ptr)
 {
     struct slab_hdr *h;
 
@@ -308,7 +328,14 @@ void kfree(void *ptr)
     }
 }
 
-void *krealloc(void *ptr, uint32_t size)
+void kfree(void *ptr)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    kfree_locked(ptr);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+}
+
+static void *krealloc_locked(void *ptr, uint32_t size)
 {
     uint32_t cap;
     void *next;
@@ -332,7 +359,16 @@ void *krealloc(void *ptr, uint32_t size)
     return next;
 }
 
-kmem_cache_t *kmem_cache_create(const char *name, uint32_t obj_size)
+void *krealloc(void *ptr, uint32_t size)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    void *p = krealloc_locked(ptr, size);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+    return p;
+}
+
+static kmem_cache_t *kmem_cache_create_locked(const char *name,
+                                              uint32_t obj_size)
 {
     kmem_cache_t *cache = NULL;
     uint32_t i;
@@ -356,7 +392,15 @@ kmem_cache_t *kmem_cache_create(const char *name, uint32_t obj_size)
     return cache;
 }
 
-void kmem_cache_destroy(kmem_cache_t *cache)
+kmem_cache_t *kmem_cache_create(const char *name, uint32_t obj_size)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    kmem_cache_t *c = kmem_cache_create_locked(name, obj_size);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+    return c;
+}
+
+static void kmem_cache_destroy_locked(kmem_cache_t *cache)
 {
     struct slab_hdr *h;
     kmem_cache_t **link;
@@ -391,21 +435,43 @@ void kmem_cache_destroy(kmem_cache_t *cache)
     cache->in_use = false;
 }
 
-void *kmem_cache_alloc(kmem_cache_t *cache)
+void kmem_cache_destroy(kmem_cache_t *cache)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    kmem_cache_destroy_locked(cache);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+}
+
+static void *kmem_cache_alloc_locked(kmem_cache_t *cache)
 {
     if (!g_ready || !cache || !cache->in_use)
         return NULL;
     return slab_alloc(cache);
 }
 
-void kmem_cache_free(kmem_cache_t *cache, void *ptr)
+void *kmem_cache_alloc(kmem_cache_t *cache)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    void *p = kmem_cache_alloc_locked(cache);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+    return p;
+}
+
+static void kmem_cache_free_locked(kmem_cache_t *cache, void *ptr)
 {
     if (!g_ready || !cache || !ptr)
         return;
     slab_free(cache, ptr);
 }
 
-void heap_get_stats(heap_stats_t *out)
+void kmem_cache_free(kmem_cache_t *cache, void *ptr)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    kmem_cache_free_locked(cache, ptr);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
+}
+
+static void heap_get_stats_locked(heap_stats_t *out)
 {
     kmem_cache_t *c;
     uint32_t objs_total = 0;
@@ -435,6 +501,13 @@ void heap_get_stats(heap_stats_t *out)
     out->bytes_used = used_bytes + g_large_bytes;
     out->large_count = g_large_count;
     out->large_bytes = g_large_bytes;
+}
+
+void heap_get_stats(heap_stats_t *out)
+{
+    uint32_t lf = spin_lock_irqsave(&g_heap_lock);
+    heap_get_stats_locked(out);
+    spin_unlock_irqrestore(&g_heap_lock, lf);
 }
 
 uint32_t heap_cache_count(void)

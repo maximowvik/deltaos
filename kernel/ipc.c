@@ -4,6 +4,22 @@
 
 #include <stddef.h>
 
+#include "spinlock.h"
+
+/* SMP-001: общий рекурсивный lock IPC-таблиц (pipes/signals/shm/mq/mail/
+ * rings). Guard освобождает lock на любом return; блокирующие функции
+ * (pipe_read/write, signal_deliver, ring_enter) lock не берут целиком,
+ * чтобы не держать spinlock через sched_yield(). */
+static spinlock_t g_ipc_lock = SPINLOCK_INIT;
+static inline void ipc_guard_release(uint32_t *flags)
+{
+    spin_unlock_irqrestore(&g_ipc_lock, *flags);
+}
+#define IPC_GUARD() \
+    uint32_t __ipc_flags __attribute__((cleanup(ipc_guard_release))) = \
+        spin_lock_irqsave(&g_ipc_lock); \
+    (void)__ipc_flags
+
 #ifdef IPC_HOST_TEST
 #include <stdlib.h>
 
@@ -133,6 +149,7 @@ static ipc_pipe_t *pipe_lookup(int id)
 
 int ipc_pipe_create(void)
 {
+    IPC_GUARD();
     for (int i = 0; i < IPC_PIPE_MAX; i++) {
         if (!g_pipes[i].used) {
             ipc_pipe_t *p = &g_pipes[i];
@@ -213,6 +230,7 @@ int ipc_pipe_write(int id, const void *buf, uint32_t len)
 
 int ipc_pipe_close_read(int id)
 {
+    IPC_GUARD();
     ipc_pipe_t *p = pipe_lookup(id);
     if (!p)
         return -1;
@@ -225,6 +243,7 @@ int ipc_pipe_close_read(int id)
 
 int ipc_pipe_close_write(int id)
 {
+    IPC_GUARD();
     ipc_pipe_t *p = pipe_lookup(id);
     if (!p)
         return -1;
@@ -237,6 +256,7 @@ int ipc_pipe_close_write(int id)
 
 int ipc_pipe_dup(int id, int pipe_dir)
 {
+    IPC_GUARD();
     ipc_pipe_t *p = pipe_lookup(id);
 
     if (!p)
@@ -293,6 +313,7 @@ static ipc_sig_proc_t *sig_lookup(int pid, int create)
 
 int ipc_signal_set(int pid, int sig, uint32_t handler)
 {
+    IPC_GUARD();
     ipc_sig_proc_t *p;
     if (sig <= 0 || sig >= IPC_NSIG)
         return -1;
@@ -305,6 +326,7 @@ int ipc_signal_set(int pid, int sig, uint32_t handler)
 
 int ipc_signal_send(int pid, int sig)
 {
+    IPC_GUARD();
     ipc_sig_proc_t *p;
     if (pid <= 0 || sig <= 0 || sig >= IPC_NSIG)
         return -1;
@@ -317,6 +339,7 @@ int ipc_signal_send(int pid, int sig)
 
 int ipc_signal_get_handler(int pid, int sig, uint32_t *handler_out)
 {
+    IPC_GUARD();
     ipc_sig_proc_t *p;
     if (pid <= 0 || sig <= 0 || sig >= IPC_NSIG)
         return -1;
@@ -328,6 +351,7 @@ int ipc_signal_get_handler(int pid, int sig, uint32_t *handler_out)
 
 int ipc_signal_take(int pid, int *sig_out, uint32_t *handler_out)
 {
+    IPC_GUARD();
     ipc_sig_proc_t *p = sig_lookup(pid, 0);
     if (!p)
         return 0;
@@ -453,6 +477,7 @@ static void shm_free_segment(ipc_shm_t *s)
 
 int ipc_shm_create(uint32_t key, uint32_t size)
 {
+    IPC_GUARD();
     uint32_t pages, i;
     int slot = -1;
     ipc_shm_t *s;
@@ -516,6 +541,7 @@ int ipc_shm_create(uint32_t key, uint32_t size)
 int ipc_shm_get_info(int id, uint32_t *size_out, uint32_t *pages_out,
                      uint64_t *phys_out)
 {
+    IPC_GUARD();
     ipc_shm_t *s = shm_lookup_live(id);
     uint32_t i;
 
@@ -534,6 +560,7 @@ int ipc_shm_get_info(int id, uint32_t *size_out, uint32_t *pages_out,
 
 int ipc_shm_get_page(int id, uint32_t index, uint64_t *phys_out)
 {
+    IPC_GUARD();
     ipc_shm_t *s = shm_lookup_live(id);
     if (!s || !phys_out || index >= s->pages || !s->phys)
         return -1;
@@ -553,6 +580,7 @@ static ipc_shm_attach_t *shm_find_attach_mut(int pid, uint32_t virt)
 
 int ipc_shm_add_attach(int id, int pid, uint32_t virt)
 {
+    IPC_GUARD();
     ipc_shm_t *s = shm_lookup_live(id);
     int slot = -1;
 
@@ -578,6 +606,7 @@ int ipc_shm_add_attach(int id, int pid, uint32_t virt)
 int ipc_shm_find_attach(int pid, uint32_t virt, int *id_out,
                         uint32_t *pages_out)
 {
+    IPC_GUARD();
     ipc_shm_attach_t *a = shm_find_attach_mut(pid, virt);
     if (!a)
         return -1;
@@ -591,6 +620,7 @@ int ipc_shm_find_attach(int pid, uint32_t virt, int *id_out,
 int ipc_shm_remove_attach(int pid, uint32_t virt, int *id_out,
                           uint32_t *pages_out)
 {
+    IPC_GUARD();
     ipc_shm_attach_t *a = shm_find_attach_mut(pid, virt);
     int id;
     uint32_t pages;
@@ -618,6 +648,7 @@ int ipc_shm_remove_attach(int pid, uint32_t virt, int *id_out,
 
 int ipc_shm_destroy(int id)
 {
+    IPC_GUARD();
     ipc_shm_t *s;
     if (id < 1 || id > IPC_SHM_MAX)
         return -1;
@@ -634,6 +665,7 @@ int ipc_shm_destroy(int id)
 
 int ipc_shm_set_owner(int id, int pid)
 {
+    IPC_GUARD();
     ipc_shm_t *s;
     if (id < 1 || id > IPC_SHM_MAX || pid <= 0)
         return -1;
@@ -646,6 +678,7 @@ int ipc_shm_set_owner(int id, int pid)
 
 int ipc_shm_hold(int id)
 {
+    IPC_GUARD();
     ipc_shm_t *s = shm_lookup(id);
     if (!s)
         return -1;
@@ -657,6 +690,7 @@ int ipc_shm_hold(int id)
 
 int ipc_shm_release(int id)
 {
+    IPC_GUARD();
     ipc_shm_t *s = shm_lookup_raw(id);
     if (!s || s->holds == 0u)
         return -1;
@@ -676,6 +710,7 @@ void *ipc_shm_host_ptr(int id)
 
 void ipc_shm_process_exit(int pid)
 {
+    IPC_GUARD();
     for (int i = 0; i < IPC_SHM_ATTACH_MAX; i++) {
         if (g_shm_attaches[i].used && g_shm_attaches[i].pid == pid) {
             int id = g_shm_attaches[i].shmid;
@@ -740,6 +775,7 @@ static ipc_mq_t *mq_lookup(int id)
 
 int ipc_mq_create(uint32_t key, int owner_pid)
 {
+    IPC_GUARD();
     for (int i = 0; i < IPC_MQ_MAX; i++) {
         if (!g_mqs[i].used) {
             ipc_mq_t *q = &g_mqs[i];
@@ -759,6 +795,7 @@ int ipc_mq_create(uint32_t key, int owner_pid)
 
 int ipc_mq_send(int id, uint32_t type, const void *data, uint32_t len)
 {
+    IPC_GUARD();
     ipc_mq_t *q = mq_lookup(id);
     ipc_msg_t *m;
     uint32_t i;
@@ -786,6 +823,7 @@ int ipc_mq_send(int id, uint32_t type, const void *data, uint32_t len)
 
 int ipc_mq_recv(int id, uint32_t type, ipc_msg_t *out)
 {
+    IPC_GUARD();
     ipc_mq_t *q = mq_lookup(id);
     uint32_t i, j;
     int found = -1;
@@ -809,6 +847,7 @@ int ipc_mq_recv(int id, uint32_t type, ipc_msg_t *out)
 
 int ipc_mq_destroy(int id)
 {
+    IPC_GUARD();
     ipc_mq_t *q = mq_lookup(id);
     if (!q)
         return -1;
@@ -821,6 +860,7 @@ int ipc_mq_destroy(int id)
 
 void ipc_mq_process_exit(int pid)
 {
+    IPC_GUARD();
     for (int i = 0; i < IPC_MQ_MAX; i++) {
         if (g_mqs[i].used && g_mqs[i].owner_pid == pid) {
             ipc_msg_array_free(g_mqs[i].msgs);
@@ -870,6 +910,7 @@ static ipc_mail_t *mail_find(int pid, int create)
 int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
                      uint32_t len, int32_t sender_pid)
 {
+    IPC_GUARD();
     ipc_mail_t *m;
     ipc_msg_t *slot;
     uint32_t i;
@@ -908,6 +949,7 @@ int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len)
 int ipc_mail_recv_from(int pid, uint32_t type, ipc_msg_t *out,
                        int32_t *sender_pid_out)
 {
+    IPC_GUARD();
     ipc_mail_t *m = mail_find(pid, 0);
     uint32_t i, j;
     int found = -1;
@@ -939,6 +981,7 @@ int ipc_mail_recv(int pid, uint32_t type, ipc_msg_t *out)
 
 int ipc_mail_has(int pid, uint32_t type)
 {
+    IPC_GUARD();
     ipc_mail_t *m = mail_find(pid, 0);
     uint32_t i;
 
@@ -956,6 +999,7 @@ int ipc_mail_has(int pid, uint32_t type)
 int ipc_mail_send_zc(int dst_pid, uint32_t type, int shm_id,
                      uint32_t offset, uint32_t len, int32_t sender_pid)
 {
+    IPC_GUARD();
     ipc_mail_t *m;
     ipc_msg_t *slot;
     ipc_shm_t *s;
@@ -996,6 +1040,7 @@ int ipc_mail_send_zc(int dst_pid, uint32_t type, int shm_id,
  * получателя: payload не копируется, attach удерживает страницы до detach. */
 int ipc_zc_recv_map(int pid, uint32_t type, ipc_zc_delivery_t *out)
 {
+    IPC_GUARD();
     ipc_mail_t *m = mail_find(pid, 0);
     uint32_t i, j;
     int found = -1;
@@ -1069,6 +1114,7 @@ int ipc_zc_recv_map(int pid, uint32_t type, ipc_zc_delivery_t *out)
 
 int ipc_mail_watch_exit(int watcher_pid)
 {
+    IPC_GUARD();
     if (watcher_pid <= 0) {
         g_mail_exit_watcher = 0;
         return 0;
@@ -1081,6 +1127,7 @@ int ipc_mail_watch_exit(int watcher_pid)
 
 void ipc_mail_notify_process_exit(int32_t pid, int32_t status)
 {
+    IPC_GUARD();
     int32_t payload[2];
 
     if (pid <= 0)
@@ -1099,6 +1146,7 @@ void ipc_mail_notify_process_exit(int32_t pid, int32_t status)
 
 void ipc_mail_process_exit(int pid)
 {
+    IPC_GUARD();
     ipc_mail_t *m = mail_find(pid, 0);
     if (m) {
         uint32_t i;
@@ -1300,6 +1348,7 @@ static void ipc_ring_flush_pid(int pid)
 int ipc_ring_setup(int pid, uint32_t entries, uint32_t *ring_id_out,
                    uint32_t *virt_out)
 {
+    IPC_GUARD();
     uint32_t i, pages, bytes;
     ipc_ring_obj_t *r = 0;
     ipc_ring_hdr_t *h;
@@ -1373,6 +1422,7 @@ int ipc_ring_setup(int pid, uint32_t entries, uint32_t *ring_id_out,
 
 int ipc_ring_destroy(int pid, int ring_id)
 {
+    IPC_GUARD();
     ipc_ring_obj_t *r = ring_lookup(ring_id);
     if (!r || r->owner_pid != pid)
         return -1;
@@ -1382,6 +1432,7 @@ int ipc_ring_destroy(int pid, int ring_id)
 
 void ipc_ring_process_exit(int pid)
 {
+    IPC_GUARD();
     uint32_t i;
     if (pid <= 0)
         return;
@@ -1510,6 +1561,7 @@ void *ipc_ring_host_base(int ring_id)
 
 void ipc_init(void)
 {
+    IPC_GUARD();
     int i;
     for (i = 0; i < IPC_PIPE_MAX; i++) {
         g_pipes[i].used = 0;
@@ -1558,6 +1610,7 @@ void ipc_init(void)
 
 void ipc_process_exit(int pid)
 {
+    IPC_GUARD();
     ipc_sig_proc_t *sp;
     if (pid <= 0)
         return;

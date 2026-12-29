@@ -10,6 +10,8 @@
 
 #include <stdint.h>
 
+#include "timer.h"
+
 #define KLOG_INT_MAX __INT_MAX__
 
 /* --- Backend: debugcon (порт 0xE9) ------------------------------------ */
@@ -70,6 +72,10 @@ static void klog_ring_putc(char c)
         klog_ring_dropped++; /* только что перезаписан самый старый байт */
 }
 
+static int klog_ring_line_start = 1;
+static int klog_debug_line_start = 1;
+static void klog_emit_timed_char(char c, int to_debug, int to_ring);
+
 void klog_init(void)
 {
     size_t i;
@@ -81,6 +87,8 @@ void klog_init(void)
     klog_ring_len = 0;
     klog_ring_dropped = 0;
     klog_min_level = KLOG_DEFAULT_LEVEL;
+    klog_ring_line_start = 1;
+    klog_debug_line_start = 1;
 }
 
 void klog_set_storage(char *buffer, size_t capacity)
@@ -202,8 +210,7 @@ static void kfn_putc(void *ctx, char c)
 static void kstream_putc(void *ctx, char c)
 {
     (void)ctx;
-    klog_putchar(c);
-    klog_ring_putc(c);
+    klog_emit_timed_char(c, 1, 1);
 }
 
 /* --- Форматтер ---------------------------------------------------------- */
@@ -451,12 +458,62 @@ int ksnprintf(char *buf, size_t size, const char *fmt, ...)
     return result;
 }
 
+static void klog_timestamp_text(char *buf, unsigned cap)
+{
+#if !(defined(__STDC_HOSTED__) && __STDC_HOSTED__)
+    uint32_t ms = timer_get_ticks();
+    uint32_t sec = ms / 1000u;
+    uint32_t frac = ms % 1000u;
+    if (!buf || !cap)
+        return;
+    ksnprintf(buf, cap, "[%5u.%03u] ", (unsigned)sec, (unsigned)frac);
+#else
+    if (cap)
+        buf[0] = '\0';
+#endif
+}
+
+static void klog_emit_timed_char(char c, int to_debug, int to_ring)
+{
+    char ts[32];
+    size_t i;
+    int need_ts = 0;
+
+    if ((to_debug && klog_debug_line_start && c != '\n') ||
+        (to_ring && klog_ring_line_start && c != '\n'))
+        need_ts = 1;
+    if (need_ts) {
+        klog_timestamp_text(ts, (unsigned)sizeof(ts));
+        if (to_debug) {
+            if (klog_debug_line_start && c != '\n') {
+                for (i = 0; ts[i]; i++)
+                    klog_putchar(ts[i]);
+                klog_debug_line_start = 0;
+            }
+        }
+        if (to_ring) {
+            if (klog_ring_line_start && c != '\n') {
+                for (i = 0; ts[i]; i++)
+                    klog_ring_putc(ts[i]);
+                klog_ring_line_start = 0;
+            }
+        }
+    }
+    if (to_debug)
+        klog_putchar(c);
+    if (to_ring)
+        klog_ring_putc(c);
+    if (to_debug && c == '\n')
+        klog_debug_line_start = 1;
+    if (to_ring && c == '\n')
+        klog_ring_line_start = 1;
+}
+
 /* --- Ранний вывод -------------------------------------------------------- */
 
 void kputc(char c)
 {
-    klog_putchar(c);
-    klog_ring_putc(c);
+    klog_emit_timed_char(c, 1, 1);
 }
 
 void kputs(const char *s)
@@ -490,7 +547,7 @@ void klog_append(const char *s)
     if (!s)
         return;
     while (*s)
-        klog_ring_putc(*s++);
+        klog_emit_timed_char(*s++, 0, 1);
 }
 
 int kprintk(const char *fmt, ...)

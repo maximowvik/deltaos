@@ -2,6 +2,18 @@
 
 #include "driver.h"
 #include "drivers/filesystem/devfs.h"
+#include "spinlock.h"
+
+/* SMP-001: реестр встроенных драйверов. */
+static spinlock_t g_driver_lock = SPINLOCK_INIT;
+static inline void driver_guard_release(uint32_t *flags)
+{
+    spin_unlock_irqrestore(&g_driver_lock, *flags);
+}
+#define DRIVER_GUARD() \
+    uint32_t __drv_flags __attribute__((cleanup(driver_guard_release))) = \
+        spin_lock_irqsave(&g_driver_lock); \
+    (void)__drv_flags
 
 typedef struct delta_driver {
     const char *name;
@@ -83,6 +95,7 @@ static delta_driver_t *driver_find(const char *path_or_name)
 
 void driver_init(void)
 {
+    DRIVER_GUARD();
     unsigned i;
     for (i = 0; i < DELTA_DRIVER_MAX; i++)
         g_drivers[i].active = 0;
@@ -90,6 +103,7 @@ void driver_init(void)
 
 int driver_load(const char *path_or_name)
 {
+    DRIVER_GUARD();
     delta_driver_t *drv;
     unsigned i;
 
@@ -111,6 +125,7 @@ int driver_load(const char *path_or_name)
 
 int driver_unload(int id)
 {
+    DRIVER_GUARD();
     delta_driver_t *drv;
     if (id < 1 || id > DELTA_DRIVER_MAX)
         return -1;
@@ -127,6 +142,7 @@ int driver_unload(int id)
 
 int driver_active(int id)
 {
+    DRIVER_GUARD();
     if (id < 1 || id > DELTA_DRIVER_MAX)
         return 0;
     return g_drivers[id - 1].active;
@@ -134,6 +150,7 @@ int driver_active(int id)
 
 int driver_count(void)
 {
+    DRIVER_GUARD();
     unsigned i, n = 0;
     for (i = 0; i < DELTA_DRIVER_MAX; i++)
         if (g_drivers[i].name && g_drivers[i].active)
@@ -143,6 +160,7 @@ int driver_count(void)
 
 int driver_shutdown_all(void)
 {
+    DRIVER_GUARD();
     int i, n = 0;
     for (i = 1; i <= DELTA_DRIVER_MAX; i++) {
         if (!driver_active(i))

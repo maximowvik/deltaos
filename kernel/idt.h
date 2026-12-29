@@ -9,6 +9,8 @@
  * через IDT-вектор 0x80. Вызывать самой первой в main(), до включения
  * прерываний где-либо. */
 void idt_init(void);
+/* Загрузить уже построенную IDT на конкретном CPU (AP entry). */
+void idt_load(void);
 
 /* Включить IST-стеки для #DF (IST1), NMI (IST2), #MC (IST3) после того,
  * как TSS.IST настроены (kstack_ist_top). */

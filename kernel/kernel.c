@@ -26,6 +26,9 @@
 #include "timer.h"
 #include "sched.h"
 #include "smp.h"
+#include "lapic.h"
+#include "ioapic.h"
+#include "ap.h"
 #include "process.h"
 #include "thread.h"
 #include "ipc.h"
@@ -717,6 +720,12 @@ int main(void)
      * ring0 code 0x08, который сохраняется в новой GDT. */
     gdt_init();
     tss_init((uint64_t)(uintptr_t)&_bootstrap_stack_end);
+    /* SYS-002: после загрузки GDT (которая сбрасывает GS.base на 0)
+     * включаем per-CPU GS для BSP. */
+    {
+        extern void percpu_init_bsp(void);
+        percpu_init_bsp();
+    }
 
     /* Полная IDT (исключения + IRQ) — до любого кода, который
      * может сгенерировать исключение. Прерывания при этом не включаем (sti): poll-ядро обходится без IRQ. */
@@ -969,8 +978,8 @@ static void boot_runtime(boot_info_t *info)
 
     /* SMP-топология (пункт 1.4.3): CPU из ACPI MADT/CPUID; per-CPU
      * планировщик инициализируется до включения таймерных прерываний.
-     * Фактически исполняет задачи BSP, поэтому новые задачи по умолчанию
-     * привязаны к CPU 0. */
+     * До старта AP новые задачи привязаны к BSP; после handshake и
+     * self-test маска по умолчанию расширяется на все CPU. */
     {
         int cpu_count = smp_init();
         sched_configure_cpus(cpu_count);
@@ -1107,6 +1116,26 @@ static void boot_runtime(boot_info_t *info)
      * вызывающий код крутил sched_yield() до таймаута (100% CPU). */
     if (sched_create_task_prio("idle", kernel_idle_task, 0, SCHED_PRIO_MAX) < 0)
         klog_print(KLOG_WARNING, "[sched] failed to create idle task\n");
+
+    /* SMP-003/005: LAPIC (EOI/IPI/timer calibration) и реальный запуск AP
+     * с handshake. После старта AP разрешаем задачам миграцию на все CPU. */
+    lapic_init_bsp();
+    (void)ioapic_init_bsp();
+    {
+        int aps = smp_start_aps();
+        int sync = smp_runtime_selftest();
+        sched_set_default_affinity(0xFFFFFFFFu);
+        klog_print(KLOG_INFO,
+                   "[smp] AP online=%d hw=%d tlb=%u ipi=%u\n",
+                   aps, smp_hw_count(), smp_tlb_shootdown_count(),
+                   lapic_ipi_count());
+        if (sync > 0)
+            klog_print(KLOG_INFO, "[smp] sync test PASS (IPI/TLB)\n");
+        else if (smp_hw_count() > 1)
+            klog_print(KLOG_WARNING,
+                       "[smp] sync test FAIL (IPI/TLB)\n");
+        (void)smp_sched_migration_selftest();
+    }
 
     /* User-space boot chain: deltaInit (pid 1) -> DeltaTerminal (cmd.elf) ->
      * deltaos_comand_line_interpretator.elf. The interpreter is only a

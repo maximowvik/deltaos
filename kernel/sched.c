@@ -23,6 +23,7 @@
  */
 
 #include "sched.h"
+#include "spinlock.h"
 
 #ifndef SCHED_HOST_TEST
 #include "heap.h"
@@ -35,6 +36,7 @@
 #include "process.h"
 #include "thread.h"
 #include "drm_fence.h"
+#include "percpu.h"
 extern char _bootstrap_stack_end;
 #endif
 
@@ -87,7 +89,10 @@ static uint32_t g_load5_q;
 static uint32_t g_load15_q;
 static uint32_t g_load_acc_active;
 static uint32_t g_load_samples;
-static uint64_t *g_irq_frame;
+static uint64_t *g_irq_frames[SCHED_MAX_CPUS];
+/* SMP-001: сериализует очереди/состояния задач всех CPU. Порядок
+ * захвата: sched -> vm/heap/physmem; обратного порядка нет. */
+static spinlock_t g_sched_lock = SPINLOCK_INIT;
 
 volatile uint64_t sched_switch_cr3;
 volatile void *sched_switch_space;
@@ -106,22 +111,12 @@ static uint32_t sched_valid_mask(void)
 
 static uint32_t irq_save(void)
 {
-#ifdef SCHED_HOST_TEST
-    return 0;
-#else
-    uint64_t flags;
-    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    return (uint32_t)flags;
-#endif
+    return spin_lock_irqsave(&g_sched_lock);
 }
 
 static void irq_restore(uint32_t flags)
 {
-#ifndef SCHED_HOST_TEST
-    if (flags & 0x200u)
-        __asm__ volatile("sti" : : : "memory");
-#endif
-    (void)flags;
+    spin_unlock_irqrestore(&g_sched_lock, flags);
 }
 
 static void *sched_alloc_stack(uint32_t size)
@@ -133,14 +128,12 @@ static void *sched_alloc_stack(uint32_t size)
 #endif
 }
 
+#ifdef SCHED_HOST_TEST
 static void sched_set_stack_check(int kernel_stack)
 {
-#ifndef SCHED_HOST_TEST
-    exc_set_stack_check_enabled(kernel_stack);
-#else
     (void)kernel_stack;
-#endif
 }
+#endif
 
 #ifndef SCHED_HOST_TEST
 static uintptr_t sched_stack_top(const sched_task_t *t)
@@ -537,6 +530,14 @@ static void sched_request_switch(const sched_task_t *next)
     sched_switch_cr3 = sched_task_page_dir(next);
     sched_switch_space = sched_task_vm_space(next);
 #endif
+#ifndef SCHED_HOST_TEST
+    {
+        cpu_local_t *pc = percpu_this();
+        pc->switch_esp = (uint64_t)sched_switch_esp;
+        pc->switch_cr3 = sched_switch_cr3;
+        pc->switch_space = (void *)sched_switch_space;
+    }
+#endif
 }
 
 /* L1.5: длительность кванта зависит от эффективного приоритета задачи. */
@@ -568,13 +569,12 @@ static void sched_commit_switch(int cpu, int next_idx, int preempt, int hard)
     g_switches++;
     if (preempt)
         g_preempts++;
-    if (cpu == 0) {
 #ifndef SCHED_HOST_TEST
-        sched_apply_task_stack(cpu, next_idx);
+    sched_apply_task_stack(cpu, next_idx);
 #else
+    if (cpu == 0)
         sched_set_stack_check(next_idx == 0);
 #endif
-    }
     if (hard)
         sched_request_switch(next);
 }
@@ -597,13 +597,12 @@ static int sched_idle_start(int cpu, int hard)
     g_cpus[cpu].current = next;
     g_cpus[cpu].switches++;
     g_switches++;
-    if (cpu == 0) {
 #ifndef SCHED_HOST_TEST
-        sched_apply_task_stack(cpu, next);
+    sched_apply_task_stack(cpu, next);
 #else
+    if (cpu == 0)
         sched_set_stack_check(next == 0);
 #endif
-    }
     if (hard)
         sched_request_switch(t);
     return t->id;
@@ -625,6 +624,11 @@ int sched_cpu_count(void)
 
 int sched_current_cpu(void)
 {
+#ifndef SCHED_HOST_TEST
+    uint32_t cpu = delta_cpu_id();
+    if (cpu < (uint32_t)g_cpu_count)
+        return (int)cpu;
+#endif
     return 0;
 }
 
@@ -685,6 +689,8 @@ void sched_init(void)
         g_tasks[0].stack_guard = (uintptr_t)&_bootstrap_stack_end - 0x2000u;
     }
 #endif
+    for (int i = 0; i < SCHED_MAX_CPUS; i++)
+        g_cpus[i].current = -1;
     g_cpus[0].current = 0;
     g_initialized = 1;
     g_default_affinity = sched_valid_mask();
@@ -700,10 +706,19 @@ void sched_init(void)
     g_load15_q = 0;
     g_load_acc_active = 0u;
     g_load_samples = 0u;
-    g_irq_frame = 0;
+    for (int i = 0; i < SCHED_MAX_CPUS; i++)
+        g_irq_frames[i] = 0;
     sched_switch_esp = 0;
     sched_switch_cr3 = 0;
     sched_switch_space = 0;
+#ifndef SCHED_HOST_TEST
+    {
+        cpu_local_t *pc = percpu_this();
+        pc->switch_esp = 0;
+        pc->switch_cr3 = 0;
+        pc->switch_space = 0;
+    }
+#endif
 #ifndef SCHED_HOST_TEST
     sched_apply_task_stack(0, 0);
 #else
@@ -884,7 +899,7 @@ uintptr_t sched_current_install_frame(const uint64_t *frame_src)
 
     if (!g_initialized || !frame_src)
         return 0;
-    slot = g_cpus[0].current;
+    slot = g_cpus[sched_current_cpu()].current;
     if (slot < 0 || slot >= SCHED_MAX_TASKS)
         return 0;
     for (int i = 0; i < 23; i++)
@@ -900,7 +915,7 @@ void sched_current_set_space(void *vm_space, uint64_t page_dir,
 
     if (!g_initialized)
         return;
-    slot = g_cpus[0].current;
+    slot = g_cpus[sched_current_cpu()].current;
     if (slot < 0 || slot >= SCHED_MAX_TASKS)
         return;
     g_tasks[slot].vm_space = vm_space;
@@ -1076,7 +1091,7 @@ uint32_t sched_balance_count(void)
 
 void sched_set_irq_frame(uint64_t *regs)
 {
-    g_irq_frame = regs;
+    g_irq_frames[sched_current_cpu()] = regs;
 }
 
 /* Число реально готовых/исполняемых пользовательских задач: idle-петля
@@ -1144,7 +1159,7 @@ static void sched_wake_slot_locked(int slot)
 
 static void sched_kick_current_locked(void)
 {
-    int cur = g_cpus[0].current;
+    int cur = g_cpus[sched_current_cpu()].current;
     if (cur >= 0 && cur < SCHED_MAX_TASKS &&
         g_tasks[cur].state == SCHED_STATE_RUNNING &&
         g_tasks[cur].quantum_left > 1u)
@@ -1165,7 +1180,7 @@ static void sched_wake_expired(uint32_t now)
     }
 }
 
-static int sched_tick_on(int cpu, int hard)
+static int sched_tick_on_locked(int cpu, int hard)
 {
     sched_task_t *cur;
     int cur_idx;
@@ -1203,8 +1218,8 @@ static int sched_tick_on(int cpu, int hard)
         return cur->id;
     }
 
-    if (hard && g_irq_frame)
-        cur->esp = (uintptr_t)g_irq_frame;
+    if (hard && g_irq_frames[cpu])
+        cur->esp = (uintptr_t)g_irq_frames[cpu];
     cur->state = SCHED_STATE_READY;
     sched_demote_task(cur);
     sched_place_ready(cur_idx);
@@ -1229,9 +1244,17 @@ static int sched_tick_on(int cpu, int hard)
     return g_tasks[next].id;
 }
 
+static int sched_tick_on(int cpu, int hard)
+{
+    uint32_t flags = irq_save();
+    int ret = sched_tick_on_locked(cpu, hard);
+    irq_restore(flags);
+    return ret;
+}
+
 void sched_tick(void)
 {
-    (void)sched_tick_on(0, 1);
+    (void)sched_tick_on(sched_current_cpu(), 1);
 }
 
 int sched_tick_cpu(int cpu)
@@ -1239,7 +1262,7 @@ int sched_tick_cpu(int cpu)
     return sched_tick_on(cpu, 0);
 }
 
-static int sched_yield_on(int cpu, uint64_t *regs, int hard)
+static int sched_yield_on_locked(int cpu, uint64_t *regs, int hard)
 {
     sched_task_t *cur;
     int cur_idx;
@@ -1303,9 +1326,17 @@ static int sched_yield_on(int cpu, uint64_t *regs, int hard)
     return g_tasks[next].id;
 }
 
+static int sched_yield_on(int cpu, uint64_t *regs, int hard)
+{
+    uint32_t flags = irq_save();
+    int ret = sched_yield_on_locked(cpu, regs, hard);
+    irq_restore(flags);
+    return ret;
+}
+
 void sched_handle_yield_trap(uint64_t *regs)
 {
-    (void)sched_yield_on(0, regs, 1);
+    (void)sched_yield_on(sched_current_cpu(), regs, 1);
 }
 
 int sched_yield_cpu(int cpu)
@@ -1319,7 +1350,7 @@ void sched_set_waiting(int waiting)
 
     if (!g_initialized)
         return;
-    slot = g_cpus[0].current;
+    slot = g_cpus[sched_current_cpu()].current;
     if (slot < 0 || slot >= SCHED_MAX_TASKS)
         return;
     g_tasks[slot].wait_idle = waiting ? 1u : 0u;
@@ -1331,7 +1362,7 @@ int sched_current_waiting(void)
 
     if (!g_initialized)
         return 0;
-    slot = g_cpus[0].current;
+    slot = g_cpus[sched_current_cpu()].current;
     if (slot < 0 || slot >= SCHED_MAX_TASKS)
         return 0;
     return (int)g_tasks[slot].wait_idle;
@@ -1370,7 +1401,7 @@ int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
     if (!g_initialized || (kinds == 0u && timeout_ticks == 0u))
         return 0;
     flags = irq_save();
-    slot = g_cpus[0].current;
+    slot = g_cpus[sched_current_cpu()].current;
     if (slot < 0 || slot >= SCHED_MAX_TASKS) {
         irq_restore(flags);
         return 0;
@@ -1401,12 +1432,20 @@ int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
     g_tasks[slot].wait_deadline = timeout_ticks ?
         (uint32_t)(g_ticks + timeout_ticks) : 0u;
     g_tasks[slot].state = SCHED_STATE_BLOCKED;
-    /* Прерывания остаются выключенными до трапа: иначе тик может увидеть
-     * текущую задачу в BLOCKED и поставить её в READY до переключения. */
+    /* Прерывания остаются выключенными до трапа (чтобы тик не увидел
+     * текущую задачу BLOCKED до переключения), но spinlock обязательно
+     * освобождаем: контекстный switch внутри int 0x81 оставил бы его
+     * захваченным другим задачам/CPU. */
 #ifdef SCHED_HOST_TEST
     sched_handle_yield_trap(0);
 #else
+    /* flag=0: снимаем g_sched_lock, но оставляем IF=0 до trap. */
+    spin_unlock_irqrestore(&g_sched_lock, 0u);
     __asm__ volatile("int $0x81" ::: "memory");
+    {
+        uint32_t reacquired = spin_lock_irqsave(&g_sched_lock);
+        (void)reacquired;
+    }
 #endif
     woken = g_tasks[slot].wait_kind == 0u;
     g_tasks[slot].wait_kind = 0u;
@@ -1508,7 +1547,7 @@ void sched_exit_current(void)
 {
     uint32_t flags = irq_save();
     if (g_initialized) {
-        int cur_idx = g_cpus[0].current;
+        int cur_idx = g_cpus[sched_current_cpu()].current;
         if (cur_idx > 0) {
             if (g_in_queue[cur_idx])
                 sched_ready_remove(cur_idx);
@@ -1529,14 +1568,14 @@ int sched_current_id(void)
 {
     if (!g_initialized)
         return 1;
-    return sched_cpu_current_id(0);
+    return sched_cpu_current_id(sched_current_cpu());
 }
 
 int sched_current_slot(void)
 {
     if (!g_initialized)
         return -1;
-    return g_cpus[0].current;
+    return g_cpus[sched_current_cpu()].current;
 }
 
 int sched_task_count(void)

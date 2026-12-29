@@ -13,6 +13,21 @@
  */
 
 #define SMP_MAX_CPUS 8
+#define SMP_MAX_IOAPICS 4
+#define SMP_MAX_ISOS 32
+
+typedef struct smp_ioapic {
+    uint32_t id;
+    uint32_t addr;
+    uint32_t gsi_base;
+} smp_ioapic_t;
+
+typedef struct smp_iso {
+    uint8_t bus;
+    uint8_t irq;
+    uint32_t gsi;
+    uint16_t flags;
+} smp_iso_t;
 
 typedef struct smp_cpu {
     int cpu_id;          /* логический индекс 0..SMP_MAX_CPUS-1 */
@@ -40,5 +55,15 @@ int smp_madt_found(void);
 uint32_t smp_apic_base(void);
 uint32_t smp_bsp_apic_id(void);
 const smp_cpu_t *smp_cpu_at(int index);
+
+/* I/O APIC и Interrupt Source Override из MADT (для ioapic.c). */
+int smp_ioapic_count(void);
+const smp_ioapic_t *smp_ioapic_at(int index);
+int smp_iso_count(void);
+const smp_iso_t *smp_iso_at(int index);
+uint32_t smp_irq_gsi(uint8_t irq, uint16_t *flags_out);
+
+/* AP handshake: отметить CPU реально запущенным после локальной init. */
+void smp_mark_cpu_started(int cpu_index);
 
 #endif /* KERNEL_SMP_H */

@@ -4,6 +4,12 @@
 
 #include "vmem.h"
 #include "elf.h"
+#include "spinlock.h"
+
+/* SMP-001: единый рекурсивный лок таблиц VM. Все публичные mutating
+ * операции и обход таблиц берут его; порядок захвата — vm_lock, затем
+ * аллокаторы (physmem/heap), обратного порядка нет. */
+static spinlock_t g_vmem_lock = SPINLOCK_INIT;
 
 #if defined(__x86_64__) && !defined(VM_HOST_TEST)
 static bool g_nx_enabled;
@@ -193,7 +199,7 @@ static uint64_t *find_pte(const vm_space_t *space, uint64_t virt,
     return &pt->entries[idx_pt(virt)];
 }
 
-int vm_space_create(vm_space_t *space, const vm_ops_t *ops)
+static int vm_space_create_locked(vm_space_t *space, const vm_ops_t *ops)
 {
     uint64_t root;
     if (!space || !ops_valid(ops))
@@ -212,7 +218,16 @@ int vm_space_create(vm_space_t *space, const vm_ops_t *ops)
     return VM_OK;
 }
 
-int vm_space_init(vm_space_t *space, uint64_t pd_phys, const vm_ops_t *ops)
+int vm_space_create(vm_space_t *space, const vm_ops_t *ops)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_space_create_locked(space, ops);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static int vm_space_init_locked(vm_space_t *space, uint64_t pd_phys,
+                                const vm_ops_t *ops)
 {
     if (!space || !ops_valid(ops) || pd_phys == 0 ||
         (pd_phys & (VM_PAGE_SIZE - 1)) != 0)
@@ -224,6 +239,14 @@ int vm_space_init(vm_space_t *space, uint64_t pd_phys, const vm_ops_t *ops)
     space->is_kernel = false;
     space->pcid_flush_needed = true;
     return VM_OK;
+}
+
+int vm_space_init(vm_space_t *space, uint64_t pd_phys, const vm_ops_t *ops)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_space_init_locked(space, pd_phys, ops);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
 }
 
 static void destroy_table(vm_space_t *space, uint64_t table_phys, int level)
@@ -251,7 +274,7 @@ static void destroy_table(vm_space_t *space, uint64_t table_phys, int level)
     }
 }
 
-void vm_space_destroy(vm_space_t *space)
+static void vm_space_destroy_locked(vm_space_t *space)
 {
     if (!space || !space->ready || space->is_kernel)
         return;
@@ -271,8 +294,15 @@ void vm_space_destroy(vm_space_t *space)
     space->pcid_flush_needed = false;
 }
 
-int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
-               uint32_t flags)
+void vm_space_destroy(vm_space_t *space)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    vm_space_destroy_locked(space);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+}
+
+static int map_memory_locked(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
+                             uint32_t flags)
 {
     uint64_t virt = (uint64_t)virt_in;
     vm_page_table_t *pml4, *pdpt, *pd, *pt;
@@ -322,7 +352,16 @@ int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
     return VM_OK;
 }
 
-int unmap_memory(vm_space_t *space, uintptr_t virt_in)
+int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
+               uint32_t flags)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = map_memory_locked(space, virt_in, phys, flags);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static int unmap_memory_locked(vm_space_t *space, uintptr_t virt_in)
 {
     uint64_t virt = (uint64_t)virt_in;
     vm_page_table_t *pml4, *pdpt, *pd, *pt;
@@ -396,8 +435,16 @@ int unmap_memory(vm_space_t *space, uintptr_t virt_in)
     return VM_OK;
 }
 
-int vm_map_range(vm_space_t *space, uintptr_t virt, uint64_t phys,
-                 uint32_t pages, uint32_t flags)
+int unmap_memory(vm_space_t *space, uintptr_t virt_in)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = unmap_memory_locked(space, virt_in);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static int vm_map_range_locked(vm_space_t *space, uintptr_t virt, uint64_t phys,
+                               uint32_t pages, uint32_t flags)
 {
     uint32_t i;
     int rc = VM_OK;
@@ -417,7 +464,17 @@ int vm_map_range(vm_space_t *space, uintptr_t virt, uint64_t phys,
     return rc;
 }
 
-int vm_unmap_range(vm_space_t *space, uintptr_t virt, uint32_t pages)
+int vm_map_range(vm_space_t *space, uintptr_t virt, uint64_t phys,
+                 uint32_t pages, uint32_t flags)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_map_range_locked(space, virt, phys, pages, flags);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static int vm_unmap_range_locked(vm_space_t *space, uintptr_t virt,
+                                 uint32_t pages)
 {
     uint32_t i;
     int first = VM_OK;
@@ -431,6 +488,14 @@ int vm_unmap_range(vm_space_t *space, uintptr_t virt, uint32_t pages)
     return first;
 }
 
+int vm_unmap_range(vm_space_t *space, uintptr_t virt, uint32_t pages)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_unmap_range_locked(space, virt, pages);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
 static uint32_t vm_pte_flags(uint64_t e)
 {
     uint32_t fl = (uint32_t)(e & 0xFFFu) & ~(uint32_t)VM_PAGE_NO_REF;
@@ -439,8 +504,8 @@ static uint32_t vm_pte_flags(uint64_t e)
     return fl;
 }
 
-bool vm_translate(const vm_space_t *space, uintptr_t virt_in,
-                  uint64_t *phys_out, uint32_t *flags_out)
+static bool vm_translate_locked(const vm_space_t *space, uintptr_t virt_in,
+                                uint64_t *phys_out, uint32_t *flags_out)
 {
     uint64_t virt = (uint64_t)virt_in;
     vm_page_table_t *pml4, *pdpt, *pd, *pt;
@@ -483,6 +548,15 @@ bool vm_translate(const vm_space_t *space, uintptr_t virt_in,
     if (phys_out) *phys_out = phys;
     if (flags_out) *flags_out = flags;
     return true;
+}
+
+bool vm_translate(const vm_space_t *space, uintptr_t virt_in,
+                  uint64_t *phys_out, uint32_t *flags_out)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    bool ok = vm_translate_locked(space, virt_in, phys_out, flags_out);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return ok;
 }
 
 static uint64_t count_table_pages(const vm_space_t *space, uint64_t table_phys, int level)
@@ -709,7 +783,8 @@ static void commit_fork_table(vm_space_t *parent, uint64_t ptbl_phys,
     }
 }
 
-int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
+static int vm_space_fork_locked(const vm_space_t *parent_in,
+                                vm_space_t *child)
 {
     vm_space_t *parent = (vm_space_t *)parent_in;
     uint64_t root;
@@ -743,7 +818,15 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
     return VM_OK;
 }
 
-int vm_cow_mark_shared(vm_space_t *space, uintptr_t virt)
+int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_space_fork_locked(parent_in, child);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static int vm_cow_mark_shared_locked(vm_space_t *space, uintptr_t virt)
 {
     uint64_t *pte, e;
     if (!space || !space->ready) return VM_ERR_INVAL;
@@ -757,7 +840,15 @@ int vm_cow_mark_shared(vm_space_t *space, uintptr_t virt)
     return VM_OK;
 }
 
-int vm_cow_resolve(vm_space_t *space, uintptr_t virt_in)
+int vm_cow_mark_shared(vm_space_t *space, uintptr_t virt)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_cow_mark_shared_locked(space, virt);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static int vm_cow_resolve_locked(vm_space_t *space, uintptr_t virt_in)
 {
     uint64_t virt = (uint64_t)virt_in;
     uint64_t *pte, e, phys, new_phys;
@@ -798,7 +889,16 @@ int vm_cow_resolve(vm_space_t *space, uintptr_t virt_in)
     return VM_OK;
 }
 
-bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code)
+int vm_cow_resolve(vm_space_t *space, uintptr_t virt_in)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_cow_resolve_locked(space, virt_in);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static bool vm_handle_page_fault_locked(vm_space_t *space, uintptr_t addr,
+                                        uint32_t err_code)
 {
     uint64_t *pte;
     if (!space || !space->ready) return false;
@@ -809,6 +909,14 @@ bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code)
     if ((err_code & VM_PF_USER) && !(*pte & VM_PAGE_USER))
         return false;
     return vm_cow_resolve(space, addr) == VM_OK;
+}
+
+bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    bool ok = vm_handle_page_fault_locked(space, addr, err_code);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return ok;
 }
 
 /* --- Пользовательские страницы ----------------------------------------- */
@@ -824,8 +932,8 @@ static int vm_user_flags_valid(uint32_t flags)
     return 1;
 }
 
-int vm_user_ensure_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
-                        uint64_t *phys_out)
+static int vm_user_ensure_page_locked(vm_space_t *space, uintptr_t virt_in,
+                                      uint32_t flags, uint64_t *phys_out)
 {
     uint64_t virt = (uint64_t)virt_in & ~(VM_PAGE_SIZE - 1);
     uint64_t phys, existing;
@@ -858,8 +966,17 @@ int vm_user_ensure_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
     return VM_OK;
 }
 
-int vm_user_alloc_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
-                       uint64_t *phys_out)
+int vm_user_ensure_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
+                        uint64_t *phys_out)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_user_ensure_page_locked(space, virt_in, flags, phys_out);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
+static int vm_user_alloc_page_locked(vm_space_t *space, uintptr_t virt_in,
+                                     uint32_t flags, uint64_t *phys_out)
 {
     uint64_t virt = (uint64_t)virt_in & ~(VM_PAGE_SIZE - 1);
     if (!space || !space->ready) return VM_ERR_INVAL;
@@ -871,6 +988,15 @@ int vm_user_alloc_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
     return vm_user_ensure_page(space, virt_in, flags, phys_out);
 }
 
+int vm_user_alloc_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
+                       uint64_t *phys_out)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_user_alloc_page_locked(space, virt_in, flags, phys_out);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
 int vm_user_ensure_writable_page(vm_space_t *space, uintptr_t virt_in,
                                  uint64_t *phys_out)
 {
@@ -880,7 +1006,8 @@ int vm_user_ensure_writable_page(vm_space_t *space, uintptr_t virt_in,
     return vm_user_ensure_page(space, virt_in, flags, phys_out);
 }
 
-int vm_user_protect(vm_space_t *space, uintptr_t virt_in, uint32_t flags)
+static int vm_user_protect_locked(vm_space_t *space, uintptr_t virt_in,
+                                  uint32_t flags)
 {
     uint64_t virt = (uint64_t)virt_in & ~(VM_PAGE_SIZE - 1);
     uint64_t *pte, e;
@@ -903,6 +1030,14 @@ int vm_user_protect(vm_space_t *space, uintptr_t virt_in, uint32_t flags)
     return VM_OK;
 }
 
+int vm_user_protect(vm_space_t *space, uintptr_t virt_in, uint32_t flags)
+{
+    uint32_t lf = spin_lock_irqsave(&g_vmem_lock);
+    int rc = vm_user_protect_locked(space, virt_in, flags);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
 /* --- hardware wrapper ---------------------------------------------------- */
 
 #if defined(__x86_64__) && !defined(VM_HOST_TEST)
@@ -910,6 +1045,9 @@ int vm_user_protect(vm_space_t *space, uintptr_t virt_in, uint32_t flags)
 #include "physmem.h"
 #include "printk.h"
 #include "cpu.h"
+#include "ap.h"
+#include "smp.h"
+#include "percpu.h"
 
 #ifndef VM_PCID_MAX
 #define VM_PCID_MAX 0x0FFFu
@@ -953,6 +1091,26 @@ static void vmem_pcid_enable(void)
     cr4 |= (1ULL << 17); /* CR4.PCIDE */
     __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
     g_pcid_enabled = true;
+}
+
+void vmem_enable_cpu(void)
+{
+    uint32_t lo, hi;
+    const uint32_t msr = 0xC0000080u;
+
+    if (cpu_has_nx()) {
+        __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+        if (!(lo & (1u << 11))) {
+            lo |= (1u << 11); /* EFER.NXE */
+            __asm__ volatile("wrmsr" : : "a"(lo), "d"(hi), "c"(msr));
+        }
+    }
+    if (g_pcid_enabled) {
+        uint64_t cr4;
+        __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+        cr4 |= (1ULL << 17); /* CR4.PCIDE */
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+    }
 }
 
 static int vm_pcid_assign(vm_space_t *space)
@@ -1001,11 +1159,14 @@ static void vm_tlb_flush_space_page(vm_space_t *space, uint64_t virt)
     if (!g_pcid_enabled || space == vmem_current_space()) {
         __asm__ volatile("invlpg %0"
                          : : "m"(*(volatile char *)(uintptr_t)virt) : "memory");
-        return;
+    } else {
+        /* Адресное пространство не активно локально: при следующем
+         * переключении на него CR3 будет загружен без no-flush бита. */
+        space->pcid_flush_needed = true;
     }
-    /* Адресное пространство не активно: при следующем переключении на
-     * него CR3 будет загружен без no-flush бита, что снимет его PCID из TLB. */
-    space->pcid_flush_needed = true;
+    /* SMP-001/SMP-003: удалить устаревший перевод и на других CPU. */
+    if (smp_hw_count() > 1)
+        smp_tlb_shootdown(virt);
 }
 
 uint64_t vmem_cr3_for_space(vm_space_t *space)
@@ -1141,14 +1302,22 @@ bool vmem_ready(void) { return g_vmem_ready; }
 bool vmem_paging_enabled(void) { return g_paging_on; }
 vm_space_t *vmem_current_space(void)
 {
-    if (!g_vmem_ready) return 0;
-    return vmem_current_ptr ? vmem_current_ptr : &g_kernel_space;
+    vm_space_t *space;
+
+    if (!g_vmem_ready)
+        return 0;
+    /* Per-CPU: на AP и BSP одновременно могут исполняться задачи с разными
+     * адресными пространствами; глобальный указатель здесь давал гонку. */
+    space = (vm_space_t *)percpu_this()->switch_space;
+    return space ? space : &g_kernel_space;
 }
 vm_space_t *vmem_kernel_space(void) { return g_vmem_ready ? &g_kernel_space : 0; }
 uint64_t vmem_kernel_pd_phys(void) { return g_vmem_ready ? g_kernel_space.pd_phys : 0; }
 void vmem_set_current_space(vm_space_t *space)
 {
-    vmem_current_ptr = space ? space : (g_vmem_ready ? &g_kernel_space : 0);
+    vm_space_t *next = space ? space : (g_vmem_ready ? &g_kernel_space : 0);
+    percpu_this()->switch_space = (void *)next;
+    vmem_current_ptr = next;
 }
 void vmem_switch_space(vm_space_t *space)
 {
@@ -1157,6 +1326,7 @@ void vmem_switch_space(vm_space_t *space)
     if (!space || !space->ready || !g_paging_on) return;
     cr3 = vmem_cr3_for_space(space);
     __asm__ volatile("movq %0, %%cr3" : : "r"(cr3) : "memory");
+    percpu_this()->switch_space = (void *)space;
     vmem_current_ptr = space;
 }
 

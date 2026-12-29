@@ -37,6 +37,10 @@ typedef struct __attribute__((packed)) {
 } smp_sdt_t;
 
 static smp_cpu_t g_smp_cpus[SMP_MAX_CPUS];
+static smp_ioapic_t g_smp_ioapics[SMP_MAX_IOAPICS];
+static int g_smp_ioapic_count;
+static smp_iso_t g_smp_isos[SMP_MAX_ISOS];
+static int g_smp_iso_count;
 static int g_smp_count;
 static int g_smp_present;
 static int g_smp_madt_found;
@@ -117,6 +121,8 @@ void smp_reset(void)
         g_smp_cpus[i].source = 0;
     }
     g_smp_count = 0;
+    g_smp_ioapic_count = 0;
+    g_smp_iso_count = 0;
     g_smp_present = 0;
     g_smp_madt_found = 0;
     g_smp_apic_base = SMP_LAPIC_DEFAULT;
@@ -178,6 +184,35 @@ int smp_parse_madt(const void *table, uint32_t length)
                     if (smp_add_cpu(apic_id, 1, 1, 1, 0, "madt") >= 0)
                         added++;
                 }
+            }
+        } else if (type == 9 && elen >= 16) {
+            /* Processor Local x2APIC: 32-bit APIC ID (offset 4), flags (8). */
+            uint32_t apic_id = smp_read32(base + off + 4);
+            uint32_t flags = smp_read32(base + off + 8);
+            g_smp_present++;
+            if (flags & 1u) {
+                if (smp_find_apic(apic_id) < 0) {
+                    if (smp_add_cpu(apic_id, 1, 1, 1, 0, "madt") >= 0)
+                        added++;
+                }
+            }
+        } else if (type == 1 && elen >= 12) {
+            /* I/O APIC: id (2), reserved (3), address (4), gsi_base (8). */
+            if (g_smp_ioapic_count < SMP_MAX_IOAPICS) {
+                smp_ioapic_t *io = &g_smp_ioapics[g_smp_ioapic_count++];
+                io->id = base[off + 2];
+                io->addr = smp_read32(base + off + 4);
+                io->gsi_base = smp_read32(base + off + 8);
+            }
+        } else if (type == 2 && elen >= 10) {
+            /* Interrupt Source Override: bus, source irq, gsi, flags. */
+            if (g_smp_iso_count < SMP_MAX_ISOS) {
+                smp_iso_t *iso = &g_smp_isos[g_smp_iso_count++];
+                iso->bus = base[off + 2];
+                iso->irq = base[off + 3];
+                iso->gsi = smp_read32(base + off + 4);
+                iso->flags = (uint16_t)(base[off + 8] |
+                                        ((uint16_t)base[off + 9] << 8));
             }
         } else if (type == 5 && elen >= 12) {
             uint64_t override = smp_read64(base + off + 4);
@@ -405,4 +440,51 @@ const smp_cpu_t *smp_cpu_at(int index)
     if (index < 0 || index >= g_smp_count)
         return 0;
     return &g_smp_cpus[index];
+}
+
+int smp_ioapic_count(void)
+{
+    return g_smp_ioapic_count;
+}
+
+const smp_ioapic_t *smp_ioapic_at(int index)
+{
+    if (index < 0 || index >= g_smp_ioapic_count)
+        return 0;
+    return &g_smp_ioapics[index];
+}
+
+int smp_iso_count(void)
+{
+    return g_smp_iso_count;
+}
+
+const smp_iso_t *smp_iso_at(int index)
+{
+    if (index < 0 || index >= g_smp_iso_count)
+        return 0;
+    return &g_smp_isos[index];
+}
+
+uint32_t smp_irq_gsi(uint8_t irq, uint16_t *flags_out)
+{
+    for (int i = 0; i < g_smp_iso_count; i++) {
+        const smp_iso_t *iso = &g_smp_isos[i];
+        if (iso->bus == 0u && iso->irq == irq) {
+            if (flags_out)
+                *flags_out = iso->flags;
+            return iso->gsi;
+        }
+    }
+    if (flags_out)
+        *flags_out = 0u;
+    return (uint32_t)irq;
+}
+
+void smp_mark_cpu_started(int cpu_index)
+{
+    if (cpu_index < 0 || cpu_index >= g_smp_count)
+        return;
+    g_smp_cpus[cpu_index].online = 1;
+    g_smp_cpus[cpu_index].hw_started = 1;
 }

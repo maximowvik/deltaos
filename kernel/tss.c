@@ -3,6 +3,9 @@
 #include "tss.h"
 
 #include "gdt.h"
+#ifndef TSS_HOST_TEST
+#include "percpu.h"
+#endif
 
 static tss64_t g_tss[TSS_MAX_CPUS] __attribute__((aligned(16)));
 
@@ -30,6 +33,10 @@ void tss_init_cpu(unsigned cpu, uint64_t rsp0)
     g_tss[cpu].rsp0 = rsp0;
     if (cpu == 0)
         syscall_kernel_rsp0 = rsp0;
+#ifndef TSS_HOST_TEST
+    if (cpu < SMP_MAX_CPUS)
+        g_cpu_local[cpu].syscall_kernel_rsp0 = rsp0;
+#endif
     gdt_set_tss_descriptor(cpu, (uint64_t)(uintptr_t)&g_tss[cpu],
                            (uint32_t)(sizeof(tss64_t) - 1u));
 #ifndef TSS_HOST_TEST
@@ -54,6 +61,10 @@ int tss_set_rsp0(unsigned cpu, uint64_t rsp0)
     g_tss[cpu].rsp0 = rsp0;
     if (cpu == 0)
         syscall_kernel_rsp0 = rsp0;
+#ifndef TSS_HOST_TEST
+    if (cpu < SMP_MAX_CPUS)
+        g_cpu_local[cpu].syscall_kernel_rsp0 = rsp0;
+#endif
     return 0;
 }
 

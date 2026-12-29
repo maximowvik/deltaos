@@ -349,7 +349,7 @@ int acpi_poll_power_button(void) {
 
 static void acpi_sci_handler(uint8_t irq) {
     int power = acpi_poll_power_button();
-    pic_send_eoi(irq);
+    irq_eoi(irq);
     if (power) {
         acpi_serial_line("DELTAOS_ACPI: power button -> poweroff");
         acpi_poweroff();
@@ -368,8 +368,8 @@ void acpi_install_irq(void) {
     }
     if (irq_register_handler(g_sci_int, acpi_sci_handler) != 0)
         return;
-    pic_set_irq_trigger(g_sci_int, 1);
-    pic_enable_irq(g_sci_int);
+    irq_set_trigger(g_sci_int, 1);
+    irq_enable(g_sci_int);
     klog_print(KLOG_INFO, "[acpi] SCI installed on IRQ%u\n",
                (unsigned)g_sci_int);
     g_irq_installed = 1;

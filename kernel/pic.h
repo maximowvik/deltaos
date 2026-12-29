@@ -29,6 +29,8 @@
 /* PIC initialization */
 void pic_init(void);
 void pic_enable_irq(uint8_t irq);
+void pic_disable_irq(uint8_t irq);
+void pic_disable_all(void);
 void pic_set_irq_trigger(uint8_t irq, int level);
 
 /* Send EOI (End Of Interrupt) to the PIC(s).

@@ -84,6 +84,15 @@ void gdt_load(void)
                      "movw %%ax, %%gs\n\t"
                      "movw %%ax, %%ss"
                      : : "a"(data_sel) : "memory");
+    /* Перезагрузить CS из новой GDT (0x08): на AP до этого CS указывал на
+     * селектор 0x18 временной GDT трамплина, который в kernel GDT занят
+     * ring1-кодом; иначе iretq/обработка исключений дают #GP(0x18). */
+    __asm__ volatile("pushq $0x08\n\t"
+                     "leaq 1f(%%rip), %%rax\n\t"
+                     "pushq %%rax\n\t"
+                     "lretq\n\t"
+                     "1:"
+                     : : : "rax", "memory");
 #endif
 }
 

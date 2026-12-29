@@ -630,10 +630,53 @@ uint8_t sys_inb(uint16_t port)
     return value;
 }
 
-void sys_serial_putc(char c)
+static int g_serial_line_start = 1;
+
+static void sys_serial_raw_putc(char c)
 {
     while (!(sys_inb(0x3F8 + 5) & 0x20)) { }
     sys_outb(0x3F8, (uint8_t)c);
+}
+
+static void sys_serial_put_uint(uint32_t value, unsigned width)
+{
+    char digits[12];
+    unsigned n = 0;
+    unsigned i;
+
+    do {
+        digits[n++] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value);
+    while (n < width)
+        digits[n++] = '0';
+    for (i = n; i > 0; i--)
+        sys_serial_raw_putc(digits[i - 1u]);
+}
+
+static void sys_serial_emit_timestamp(void)
+{
+    uint32_t ms = timer_get_ticks();
+    uint32_t sec = ms / 1000u;
+    uint32_t frac = ms % 1000u;
+
+    sys_serial_raw_putc('[');
+    sys_serial_put_uint(sec, 5u);
+    sys_serial_raw_putc('.');
+    sys_serial_put_uint(frac, 3u);
+    sys_serial_raw_putc(']');
+    sys_serial_raw_putc(' ');
+}
+
+void sys_serial_putc(char c)
+{
+    if (g_serial_line_start && c != '\n' && c != '\r') {
+        sys_serial_emit_timestamp();
+        g_serial_line_start = 0;
+    }
+    sys_serial_raw_putc(c);
+    if (c == '\n')
+        g_serial_line_start = 1;
 }
 
 /* PIT channel 2 one-shot; ~1.19 MHz, so N ms needs N*1193 counts.

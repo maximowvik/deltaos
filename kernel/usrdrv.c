@@ -19,6 +19,9 @@
 #include "lcompat_types.h"
 #include "timer.h"
 #include "printk.h"
+#include "spinlock.h"
+
+static spinlock_t g_usrdrv_lock = SPINLOCK_INIT;
 
 extern void sys_sleep_idle_ms(uint32_t ms);
 
@@ -90,16 +93,12 @@ static void usrdrv_clear_entry(usrdrv_entry_t *e)
 
 static uint64_t usrdrv_irq_save(void)
 {
-    uint64_t flags;
-
-    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    return flags;
+    return (uint64_t)spin_lock_irqsave(&g_usrdrv_lock);
 }
 
 static void usrdrv_irq_restore(uint64_t flags)
 {
-    if (flags & 0x200u)
-        __asm__ volatile("sti" : : : "memory");
+    spin_unlock_irqrestore(&g_usrdrv_lock, (uint32_t)flags);
 }
 
 static usrdrv_entry_t *usrdrv_find(const char *name, int *idx_out)

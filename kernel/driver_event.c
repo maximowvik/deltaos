@@ -7,6 +7,17 @@
 #include "drm_lease.h"
 #include "meteorit_perf.h"
 #include "timer.h"
+#include "spinlock.h"
+
+static spinlock_t g_event_lock = SPINLOCK_INIT;
+static inline void event_guard_release(uint32_t *flags)
+{
+    spin_unlock_irqrestore(&g_event_lock, *flags);
+}
+#define EVENT_GUARD() \
+    uint32_t __ev_flags __attribute__((cleanup(event_guard_release))) = \
+        spin_lock_irqsave(&g_event_lock); \
+    (void)__ev_flags
 
 typedef struct driver_event_ring {
     struct sys_driver_event items[DRIVER_EVENT_QUEUE_MAX];
@@ -50,6 +61,7 @@ const char *driver_event_type_name(uint32_t type)
 
 void driver_event_init(void)
 {
+    EVENT_GUARD();
     unsigned i;
 
     for (i = 0; i < DRIVER_EVENT_QUEUE_MAX; i++) {
@@ -69,6 +81,7 @@ void driver_event_init(void)
 void driver_event_emit(const char *driver, uint32_t type, uint32_t state,
                        int status)
 {
+    EVENT_GUARD();
     struct sys_driver_event *ev;
 
     meteorit_perf_driver_event(driver ? driver : "unknown",
@@ -90,6 +103,7 @@ void driver_event_emit(const char *driver, uint32_t type, uint32_t state,
 
 int driver_event_poll(struct sys_driver_event *out)
 {
+    EVENT_GUARD();
     if (!out || g_events.count == 0u)
         return 0;
     *out = g_events.items[g_events.head];

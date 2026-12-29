@@ -8,6 +8,12 @@
  */
 	.text
 
+	.equ	PC_SAVED_USER_RSP, 8
+	.equ	PC_KERNEL_RSP0,    16
+	.equ	PC_REDIRECT_ESP,   24
+	.equ	PC_REDIRECT_CR3,   32
+	.equ	PC_REDIRECT_SPACE, 40
+
 	.equ	SC_RDI,     0
 	.equ	SC_RSI,     8
 	.equ	SC_RBP,     16
@@ -31,14 +37,17 @@
 
 	.globl	syscall_entry
 syscall_entry:
+	/* SYS-002: SYSCALL не меняет GS; переключаемся на per-CPU блок
+	 * (GS.base = cpu_local), а user GS сохраняется в KERNEL_GS_BASE. */
+	swapgs
 	/* RCX = user RIP, R11 = user RFLAGS (IF уже снят IA32_FMASK). */
-	movq	%rsp, syscall_saved_user_rsp(%rip)
-	movq	syscall_kernel_rsp0(%rip), %rsp
+	movq	%rsp, %gs:PC_SAVED_USER_RSP
+	movq	%gs:PC_KERNEL_RSP0, %rsp
 
 	/* Синтетический iret-кадр: SS, RSP, RFLAGS, CS, RIP
 	 * (в памяти — от RIP к SS, как после аппаратного входа). */
 	pushq	$0x3B			/* GDT_SEL_USER_SS */
-	pushq	syscall_saved_user_rsp(%rip)
+	pushq	%gs:PC_SAVED_USER_RSP
 	pushq	%r11			/* user RFLAGS */
 	pushq	$0x43			/* GDT_SEL_USER_CS */
 	pushq	%rcx			/* user RIP */
@@ -56,7 +65,7 @@ syscall_entry:
 	pushq	%rcx
 	pushq	%rdx
 	pushq	%rbx
-	pushq	syscall_saved_user_rsp(%rip) /* dummy saved RSP (реальный user RSP) */
+	pushq	%gs:PC_SAVED_USER_RSP /* dummy saved RSP (реальный user RSP) */
 	pushq	%rbp
 	pushq	%rsi
 	pushq	%rdi
@@ -68,7 +77,7 @@ syscall_entry:
 	call	syscall_dispatch
 	addq	$8, %rsp
 
-	cmpq	$0, syscall_redirect_esp(%rip)
+	cmpq	$0, %gs:PC_REDIRECT_ESP
 	jne	.Lsyscall_redirect
 
 .Lsyscall_return:
@@ -112,6 +121,7 @@ syscall_entry:
 	movq	SC_RIP(%rsp), %rcx
 	movq	SC_RFLAGS(%rsp), %r11
 	movq	SC_RSP(%rsp), %rsp
+	swapgs
 	sysretq
 
 .Lsyscall_iret:
@@ -131,17 +141,18 @@ syscall_entry:
 	popq	%r13
 	popq	%r14
 	popq	%r15
+	swapgs
 	iretq
 
 .Lsyscall_redirect:
-	movq	syscall_redirect_esp(%rip), %rsp
-	movq	syscall_redirect_cr3(%rip), %rax
+	movq	%gs:PC_REDIRECT_ESP, %rsp
+	movq	%gs:PC_REDIRECT_CR3, %rax
 	movq	%rax, %cr3
-	movq	syscall_redirect_space(%rip), %rax
-	movq	%rax, vmem_current_ptr(%rip)
-	movq	$0, syscall_redirect_esp(%rip)
-	movq	$0, syscall_redirect_cr3(%rip)
-	movq	$0, syscall_redirect_space(%rip)
+	movq	%gs:PC_REDIRECT_SPACE, %rax
+	movq	%rax, %gs:72
+	movq	$0, %gs:PC_REDIRECT_ESP
+	movq	$0, %gs:PC_REDIRECT_CR3
+	movq	$0, %gs:PC_REDIRECT_SPACE
 	popq	%rdi
 	popq	%rsi
 	popq	%rbp
@@ -159,13 +170,14 @@ syscall_entry:
 	popq	%r14
 	popq	%r15
 	addq	$16, %rsp
+	swapgs
 	iretq
 
 	.globl	elf_enter_user_frame
 elf_enter_user_frame:
 	/* rdi=frame_esp, rsi=cr3, rdx=vm_space */
 	movq	%rsi, %cr3
-	movq	%rdx, vmem_current_ptr(%rip)
+	movq	%rdx, %gs:72
 	movq	%rdi, %rsp
 	popq	%rdi
 	popq	%rsi
@@ -184,6 +196,7 @@ elf_enter_user_frame:
 	popq	%r14
 	popq	%r15
 	addq	$16, %rsp
+	swapgs
 	iretq
 
 	.data

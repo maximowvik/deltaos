@@ -60,6 +60,27 @@ static uint32_t build_madt(uint8_t *buf)
     put64(buf + off + 4, 0xFED00000ULL);
     off += 12;
 
+    /* I/O APIC (type 1): id=0, address=0xFEC00000, gsi_base=0. */
+    buf[off + 0] = 1; buf[off + 1] = 12;
+    buf[off + 2] = 0; buf[off + 3] = 0;
+    put32(buf + off + 4, 0xFEC00000u);
+    put32(buf + off + 8, 0u);
+    off += 12;
+
+    /* ISA IRQ0 -> GSI2, bus default (edge, active high). */
+    buf[off + 0] = 2; buf[off + 1] = 10;
+    buf[off + 2] = 0; buf[off + 3] = 0;
+    put32(buf + off + 4, 2u);
+    buf[off + 8] = 0; buf[off + 9] = 0;
+    off += 10;
+
+    /* ACPI SCI IRQ9 -> GSI9, active low, level (flags 0x000A). */
+    buf[off + 0] = 2; buf[off + 1] = 10;
+    buf[off + 2] = 0; buf[off + 3] = 9;
+    put32(buf + off + 4, 9u);
+    buf[off + 8] = 0x0Au; buf[off + 9] = 0;
+    off += 10;
+
     put32(buf + 4, off);
     return off;
 }
@@ -90,6 +111,19 @@ static int test_madt_parse(void)
     CHECK(c1->cpu_id == 1 && c1->apic_id == 1 && c1->enabled &&
           c1->online, "cpu 1 descriptor");
     CHECK(smp_cpu_at(2) == 0, "out-of-range cpu descriptor");
+
+    CHECK(smp_ioapic_count() == 1, "one IOAPIC parsed");
+    const smp_ioapic_t *io = smp_ioapic_at(0);
+    CHECK(io && io->id == 0 && io->addr == 0xFEC00000u &&
+          io->gsi_base == 0, "IOAPIC descriptor");
+    CHECK(smp_iso_count() == 2, "two ISO entries parsed");
+    uint16_t flags = 0;
+    CHECK(smp_irq_gsi(0, &flags) == 2u && flags == 0u,
+          "IRQ0 override to GSI2");
+    CHECK(smp_irq_gsi(9, &flags) == 9u && flags == 0x000Au,
+          "IRQ9 override flags active low level");
+    CHECK(smp_irq_gsi(5, &flags) == 5u && flags == 0u,
+          "unmapped IRQ identity mapping");
     return 0;
 }
 
@@ -120,12 +154,39 @@ static int test_bsp_and_fallback(void)
     return 0;
 }
 
+static int test_madt_x2apic(void)
+{
+    uint8_t madt[128];
+    uint32_t off = 44;
+
+    memset(madt, 0, sizeof(madt));
+    memcpy(madt, "APIC", 4);
+    put32(madt + 36, 0xFEE00000u);
+    /* Type 9 (Processor Local x2APIC), enabled, APIC ID 0x1234 (> 8-bit). */
+    madt[off + 0] = 9;
+    madt[off + 1] = 16;
+    put32(madt + off + 4, 0x1234u);
+    put32(madt + off + 8, 1u);
+    put32(madt + off + 12, 0u);
+    off += 16;
+    put32(madt + 4, off);
+
+    smp_reset();
+    CHECK(smp_parse_madt(madt, off) == 1, "x2APIC MADT entry added");
+    CHECK(smp_cpu_count() == 1 && smp_present_count() == 1, "x2APIC count");
+    CHECK(smp_cpu_at(0) && smp_cpu_at(0)->apic_id == 0x1234u &&
+          smp_cpu_at(0)->enabled, "x2APIC 32-bit id parsed");
+    return 0;
+}
+
 int main(void)
 {
     if (test_madt_parse() != 0)
         return 1;
     if (test_bsp_and_fallback() != 0)
         return 1;
-    printf("PASS: SMP topology parsing (MADT, BSP, disabled CPU, LAPIC override)\n");
+    if (test_madt_x2apic() != 0)
+        return 1;
+    printf("PASS: SMP topology parsing (MADT, BSP, disabled CPU, x2APIC, LAPIC override)\n");
     return 0;
 }

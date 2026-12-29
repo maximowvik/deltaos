@@ -3,6 +3,18 @@
 #include "vfs.h"
 #include "fs.h"
 #include "block.h"
+#include "spinlock.h"
+
+/* SMP-001: VFS mount table и metadata cache защищены рекурсивным lock'ом. */
+static spinlock_t g_vfs_lock = SPINLOCK_INIT;
+static inline void vfs_guard_release(uint32_t *flags)
+{
+    spin_unlock_irqrestore(&g_vfs_lock, *flags);
+}
+#define VFS_GUARD() \
+    uint32_t __vfs_flags __attribute__((cleanup(vfs_guard_release))) = \
+        spin_lock_irqsave(&g_vfs_lock); \
+    (void)__vfs_flags
 
 typedef struct vfs_mount {
     int used;
@@ -39,6 +51,7 @@ static int vfs_cache_is_cached_path(const char *path)
 
 void vfs_cache_invalidate(const char *prefix)
 {
+    VFS_GUARD();
     uint32_t i;
     uint32_t plen = prefix ? vfs_strlen(prefix) : 0;
 
@@ -333,6 +346,7 @@ static const vfs_ops_t vfs_fs_ops = {
 
 void vfs_init(void)
 {
+    VFS_GUARD();
     uint32_t i;
 
     for (i = 0; i < VFS_MAX_MOUNTS; i++)
@@ -342,6 +356,7 @@ void vfs_init(void)
 
 unsigned vfs_mount_count(void)
 {
+    VFS_GUARD();
     uint32_t i, n = 0;
 
     for (i = 0; i < VFS_MAX_MOUNTS; i++)
@@ -364,6 +379,7 @@ static vfs_mount_t *vfs_find_exact(const char *prefix)
 
 int vfs_mount(const char *prefix, const vfs_ops_t *ops, void *ctx)
 {
+    VFS_GUARD();
     uint32_t i, len;
 
     if (!prefix || prefix[0] != '/' || !ops || !ops->stat)
@@ -392,6 +408,7 @@ int vfs_mount(const char *prefix, const vfs_ops_t *ops, void *ctx)
 
 int vfs_unmount(const char *prefix)
 {
+    VFS_GUARD();
     vfs_mount_t *m;
 
     if (!prefix)
@@ -444,6 +461,7 @@ static vfs_mount_t *vfs_find_mount(const char *path)
 
 int vfs_stat(const char *path, object_info_t *out)
 {
+    VFS_GUARD();
     vfs_mount_t *m;
     unsigned drive = 0, slot = 0;
 
@@ -476,6 +494,7 @@ int vfs_stat(const char *path, object_info_t *out)
 
 object_type_t vfs_get_type(const char *path)
 {
+    VFS_GUARD();
     object_info_t info;
 
     if (!vfs_stat(path, &info))
@@ -507,6 +526,7 @@ int vfs_is_blockdev(const char *path)
 
 int vfs_list_dir(const char *path, vfs_list_cb cb, void *ctx)
 {
+    VFS_GUARD();
     vfs_mount_t *m;
     unsigned drive = 0, slot = 0;
 

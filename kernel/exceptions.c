@@ -17,6 +17,10 @@
 #include "vmem.h"
 
 #if defined(__x86_64__) && !defined(EXC_HOST_TEST)
+#include "percpu.h"
+#endif
+
+#if defined(__x86_64__) && !defined(EXC_HOST_TEST)
 extern void bsod_fatal(uint32_t code, const char *detail,
                        const uint64_t *frame, uint64_t cr2)
     __attribute__((weak));
@@ -26,12 +30,38 @@ extern void bsod_fatal(uint32_t code, const char *detail,
 #define EXC_PAGE_SIZE    4096u
 
 static exc_stats_t g_stats;
-static uint64_t g_stack_low;
-static uint64_t g_stack_high;
-static uint64_t g_guard_low;
-static uint64_t g_guard_high;
-static bool g_guard_active;
-static bool g_stack_check_enabled = true;
+
+/* Границы текущего kernel-стека, guard-область и признак проверки —
+ * per-CPU: на AP планировщик переключает задачи и обновляет границы
+ * только своего CPU, не ломая проверку стека на BSP. */
+#define EXC_MAX_CPUS 8u
+typedef struct exc_cpu_stack {
+    uint64_t stack_low;
+    uint64_t stack_high;
+    uint64_t guard_low;
+    uint64_t guard_high;
+    bool guard_active;
+    bool check_enabled;
+} exc_cpu_stack_t;
+
+static exc_cpu_stack_t g_exc_stacks[EXC_MAX_CPUS];
+
+static unsigned exc_current_cpu(void)
+{
+#if defined(__x86_64__) && !defined(EXC_HOST_TEST)
+    uint32_t cpu = delta_cpu_id();
+    return cpu < EXC_MAX_CPUS ? (unsigned)cpu : 0u;
+#else
+    return 0u;
+#endif
+}
+
+#define g_stack_low    (g_exc_stacks[exc_current_cpu()].stack_low)
+#define g_stack_high   (g_exc_stacks[exc_current_cpu()].stack_high)
+#define g_guard_low    (g_exc_stacks[exc_current_cpu()].guard_low)
+#define g_guard_high   (g_exc_stacks[exc_current_cpu()].guard_high)
+#define g_guard_active (g_exc_stacks[exc_current_cpu()].guard_active)
+#define g_stack_check_enabled (g_exc_stacks[exc_current_cpu()].check_enabled)
 
 #if defined(__x86_64__) && !defined(EXC_HOST_TEST)
 /* В ядре остановка не возвращается: cli + бесконечный hlt. */
@@ -62,7 +92,10 @@ void exc_init(void)
     g_stats.last_err = 0;
     g_stats.last_cr2 = 0;
     g_stats.last_eip = 0;
-    g_stack_check_enabled = true;
+    for (unsigned cpu = 0; cpu < EXC_MAX_CPUS; cpu++) {
+        g_exc_stacks[cpu].check_enabled = true;
+        g_exc_stacks[cpu].guard_active = false;
+    }
 }
 
 void exc_set_stack_check_enabled(int enabled)

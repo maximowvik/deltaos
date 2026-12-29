@@ -252,6 +252,11 @@ SCHED_ASM      := $(SRC_DIR)/kernel/sched_asm.S
 RUNTIME_STACK_SRC := $(SRC_DIR)/kernel/runtime_stack.c
 RUNTIME_STACK_ASM := $(SRC_DIR)/kernel/runtime_stack_asm.S
 SMP_C          := $(SRC_DIR)/kernel/smp.c
+PERCPU_C       := $(SRC_DIR)/kernel/percpu.c
+LAPIC_C        := $(SRC_DIR)/kernel/lapic.c
+IOAPIC_C       := $(SRC_DIR)/kernel/ioapic.c
+AP_C           := $(SRC_DIR)/kernel/ap.c
+AP_TRAMP_ASM   := $(SRC_DIR)/kernel/ap_tramp.asm
 PROCESS_C      := $(SRC_DIR)/kernel/process.c
 THREAD_C       := $(SRC_DIR)/kernel/thread.c
 IPC_C          := $(SRC_DIR)/kernel/ipc.c
@@ -297,6 +302,12 @@ RUNTIME_STACK_O := $(KERNEL_DIR)/runtime_stack.o
 RUNTIME_STACK_ASM_O := $(KERNEL_DIR)/runtime_stack_asm.o
 RINGPOLICY_O   := $(KERNEL_DIR)/ringpolicy.o
 SMP_O          := $(KERNEL_DIR)/smp.o
+PERCPU_O       := $(KERNEL_DIR)/percpu.o
+LAPIC_O        := $(KERNEL_DIR)/lapic.o
+IOAPIC_O       := $(KERNEL_DIR)/ioapic.o
+AP_O           := $(KERNEL_DIR)/ap.o
+AP_TRAMP_BIN   := $(KERNEL_DIR)/ap_tramp.bin
+AP_TRAMP_O     := $(KERNEL_DIR)/ap_tramp.o
 PROCESS_O      := $(KERNEL_DIR)/process.o
 THREAD_O       := $(KERNEL_DIR)/thread.o
 IPC_O          := $(KERNEL_DIR)/ipc.o
@@ -388,7 +399,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(VT_
                   $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_dmem.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/meteorit_abi.o $(KERNEL_DIR)/delta_mem.o $(KERNEL_DIR)/elf.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
-                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(CACHE_O) $(SCHED_O) $(SCHED_ASM_O) $(RUNTIME_STACK_O) $(RUNTIME_STACK_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
+                  $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(CACHE_O) $(SCHED_O) $(SCHED_ASM_O) $(RUNTIME_STACK_O) $(RUNTIME_STACK_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PERCPU_O) $(LAPIC_O) $(IOAPIC_O) $(AP_O) $(AP_TRAMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
                   $(KERNEL_DIR)/physmem.o $(KERNEL_DIR)/vmem.o $(KERNEL_DIR)/heap.o $(KERNEL_DIR)/keyinput.o $(KERNEL_DIR)/rescue.o
 
 # Compiler flags and object lists live here; rebuild objects when they change.
@@ -530,6 +541,24 @@ $(RINGPOLICY_O): $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $
 $(SMP_O): $(SMP_C) $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(PERCPU_O): $(PERCPU_C) $(SRC_DIR)/kernel/percpu.h $(SRC_DIR)/kernel/smp.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(LAPIC_O): $(LAPIC_C) $(SRC_DIR)/kernel/lapic.h $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(IOAPIC_O): $(IOAPIC_C) $(SRC_DIR)/kernel/ioapic.h $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/kernel/lapic.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/pic.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(AP_O): $(AP_C) $(SRC_DIR)/kernel/ap.h $(SRC_DIR)/kernel/lapic.h $(SRC_DIR)/kernel/percpu.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/physmem.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(AP_TRAMP_BIN): $(AP_TRAMP_ASM) | $(KERNEL_DIR)
+	$(NASM) -f bin $< -o $@
+
+$(AP_TRAMP_O): $(AP_TRAMP_BIN)
+	cd $(KERNEL_DIR) && $(LD) -m elf_x86_64 -r -b binary ap_tramp.bin -o ap_tramp.o
+
 $(PROCESS_O): $(PROCESS_C) $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sys_fd.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/thread.h $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/usrdrv.h $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/gdt.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -657,7 +686,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-heap test-heap-qemu test-exceptions test-keyinput test-nano test-iso9660 test-cdrom \
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
 	test-page-protection-qemu \
-	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-process test-threads test-ipc \
+	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-percpu test-smp-qemu test-process test-threads test-ipc \
 	test-deltaipc test-meteorit-ipc test-wayland test-ringpolicy meteoritd-test test-meteorit-memory \
 	test-meteorit-compute test-gpu-contract test-svga3 test-drm-render test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu
 
@@ -670,7 +699,7 @@ test-host: \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
 	test-panic test-printk test-physmem test-vmem test-heap test-ringpolicy test-sched \
-	test-smp test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
+	test-smp test-percpu test-smp-qemu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-svga3 test-meteorit-sdk \
 	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-llvmpipe test-drm-render test-client-damage test-meteorit-registry test-delta-fmt
@@ -775,6 +804,15 @@ test-smp: $(BUILD_DIR)/smp-test
 
 $(BUILD_DIR)/smp-test: $(SRC_DIR)/tests/test_smp.c $(SRC_DIR)/kernel/smp.c $(SRC_DIR)/kernel/smp.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -DSMP_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_smp.c $(SRC_DIR)/kernel/smp.c -o $@
+
+test-percpu: $(BUILD_DIR)/percpu-test
+	$<
+
+$(BUILD_DIR)/percpu-test: $(SRC_DIR)/tests/test_percpu.c $(SRC_DIR)/kernel/percpu.c $(SRC_DIR)/kernel/percpu.h $(SRC_DIR)/kernel/smp.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DSMP_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_percpu.c $(SRC_DIR)/kernel/percpu.c -o $@
+
+test-smp-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_smp_qemu.py
 
 test-process: $(BUILD_DIR)/process-test
 	$<

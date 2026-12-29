@@ -17,6 +17,11 @@
 #include "sched.h"
 #include "process.h"
 #include "gdt.h"
+#include "ap.h"
+#include "lapic.h"
+#include "pic.h"
+#include "percpu.h"
+#include "ioapic.h"
 
 #define IDT_GATE_INT  0x8Eu /* present, DPL0, 64-bit interrupt gate */
 
@@ -567,6 +572,11 @@ static void idt_set_gate_type(unsigned i, void *handler, uint8_t type)
     idt[i].zero = 0;
 }
 
+void idt_load(void)
+{
+    __asm__ volatile("lidt %0" : : "m"(idtr) : "memory");
+}
+
 void idt_init(void)
 {
     unsigned i;
@@ -576,7 +586,7 @@ void idt_init(void)
      * векторы; системные вызовы обслуживает MSR_LSTAR -> syscall_entry. */
     idtr.limit = (uint16_t)(sizeof(idt) - 1);
     idtr.base = (uint64_t)(uintptr_t)idt;
-    __asm__ volatile("lidt %0" : : "m"(idtr));
+    idt_load();
 }
 
 void idt_configure_ist(void)
@@ -597,10 +607,30 @@ void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs)
         sched_handle_yield_trap(regs);
         return;
     }
+    if (vector == LAPIC_TLB_VECTOR) {
+        smp_tlb_shootdown_handler();
+        lapic_eoi();
+        return;
+    }
+    if (vector == LAPIC_TEST_VECTOR) {
+        smp_test_ipi_handler();
+        lapic_eoi();
+        return;
+    }
     if (vector >= 32 && vector < 48) {
         /* IRQ 0..15: диспетчеризация в kernel/irq.c (пункт 1.3.1). */
-        if (vector == 32)
+        if (vector == 32) {
+            /* EOI до любых действий обработчика: иначе при потере EOI
+             * PIC держит IRQ0 in-service и BSP навсегда остаётся без тиков.
+             * На BSP вектор 32 — PIC IRQ0 (LAPIC timer на BSP не запущен);
+             * на AP — локальный LAPIC timer. LAPIC ISR для ExtINT-доставки
+             * тоже выставляет бит 32, поэтому ориентируемся на delta_cpu_id. */
+            if (delta_cpu_id() == 0u && !ioapic_active())
+                pic_send_eoi(0);
+            else
+                lapic_eoi();
             sched_set_irq_frame(regs);
+        }
         irq_handler_entry((uint8_t)(vector - 32));
         return;
     }

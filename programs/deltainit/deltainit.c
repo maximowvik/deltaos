@@ -251,12 +251,12 @@ static int di_start_service(di_service_t *s)
         return s ? 0 : -1;
     if (s->builtin_started) {
         s->started = 1;
-        di_log_kv("[deltaInit] OpenRC service already provided by kernel: ",
+        di_log_kv("[deltaInit] service already provided by kernel: ",
                   s->name);
         return 0;
     }
     if (!di_file_exists(s->path)) {
-        di_log_kv("[deltaInit] OpenRC service skip (not installed): ",
+        di_log_kv("[deltaInit] service skip (not installed): ",
                   s->name);
         return -1;
     }
@@ -264,11 +264,11 @@ static int di_start_service(di_service_t *s)
     s->pid = delta_spawn(s->path, 0);
     if (s->pid <= 0) {
         s->pid = 0;
-        di_log_kv("[deltaInit] OpenRC service failed to start: ", s->name);
+        di_log_kv("[deltaInit] service failed to start: ", s->name);
         return -1;
     }
     s->started = 1;
-    di_log_kv("[deltaInit] OpenRC service started: ", s->name);
+    di_log_kv("[deltaInit] service started: ", s->name);
     return s->pid;
 }
 
@@ -379,10 +379,10 @@ static int di_cli(const char *args)
     }
     if (di_streq(tok, "openrc") || di_streq(tok, "rc-update")) {
         di_load_services();
-        di_log_kv("[deltaInit] OpenRC runlevel operation: ", tok);
+        di_log_kv("[deltaInit] runlevel operation: ", tok);
         return 0;
     }
-    di_say("deltaInit — OpenRC-style service manager\n"
+    di_say("deltaInit — service manager\n"
            "Usage: deltainit [rc-status|rc-service <name> start|stop|status]\n");
     return 0;
 }
@@ -433,7 +433,7 @@ int delta_main(unsigned drive)
         }
     }
     di_load_services();
-    di_say("[deltaInit] OpenRC runlevels: sysinit -> boot -> default\n");
+    di_say("[deltaInit] runlevels: sysinit -> boot -> default\n");
     di_run_level("sysinit");
     di_run_level("boot");
     /* Графический уровень: meteoritd становится WM/композитором. Терминал

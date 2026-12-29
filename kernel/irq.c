@@ -6,8 +6,15 @@
 #include "sched.h"
 #include "meteorit_perf.h"
 #include "input.h"
+#include "lapic.h"
+#include "percpu.h"
+#include "ioapic.h"
 
 #define IRQ_COUNT 16
+
+static uint16_t g_irq_enabled;
+static uint16_t g_irq_trigger_set;
+static uint8_t g_irq_trigger_level[IRQ_COUNT];
 
 /* Forward declarations */
 void irq0_handler(uint8_t irq);
@@ -33,10 +40,68 @@ static void (*irq_handlers[IRQ_COUNT])(uint8_t) = {
     [15] = irq_default_handler,
 };
 
+void irq_enable(uint8_t irq)
+{
+    if (irq >= IRQ_COUNT)
+        return;
+    g_irq_enabled |= (uint16_t)(1u << irq);
+    if (ioapic_active()) {
+        if (ioapic_route_irq(irq) != 0)
+            klog_print(KLOG_WARNING,
+                       "[irq] failed to route IRQ%u via IOAPIC\n",
+                       (unsigned)irq);
+    } else {
+        pic_enable_irq(irq);
+    }
+}
+
+void irq_disable(uint8_t irq)
+{
+    if (irq >= IRQ_COUNT)
+        return;
+    g_irq_enabled &= (uint16_t)~(1u << irq);
+    if (ioapic_active())
+        ioapic_mask_irq(irq);
+    else
+        pic_disable_irq(irq);
+}
+
+void irq_set_trigger(uint8_t irq, int level)
+{
+    if (irq >= IRQ_COUNT)
+        return;
+    g_irq_trigger_set |= (uint16_t)(1u << irq);
+    g_irq_trigger_level[irq] = level ? 1u : 0u;
+    if (ioapic_active())
+        (void)ioapic_route_irq(irq);
+    else
+        pic_set_irq_trigger(irq, level);
+}
+
+int irq_get_trigger_level(uint8_t irq)
+{
+    if (irq >= IRQ_COUNT || !(g_irq_trigger_set & (1u << irq)))
+        return -1;
+    return (int)g_irq_trigger_level[irq];
+}
+
+uint16_t irq_enabled_mask(void)
+{
+    return g_irq_enabled;
+}
+
+void irq_eoi(uint8_t irq)
+{
+    if (ioapic_active())
+        lapic_eoi();
+    else
+        pic_send_eoi(irq);
+}
+
 /* Default handler for any IRQ without a registered handler */
 void irq_default_handler(uint8_t irq)
 {
-    pic_send_eoi(irq);
+    irq_eoi(irq);
     klog_print(KLOG_INFO, "![irq] irq=%d\\n", irq);
 }
 
@@ -64,22 +129,25 @@ void irq_dispatch(uint8_t irq)
 void irq0_handler(uint8_t irq)
 {
     extern uint32_t tick_count;
+    uint32_t cpu = delta_cpu_id();
     (void)irq;
-    tick_count++;
-    /* Stack-overflow detection (TODO 1.3.2): раз в tick проверяем, что
-     * текущий стек не в критической близости к низу и canary цел;
-     * провал — лог и остановка внутри проверки. До
-     * exc_init_kernel_stack() проверка — no-op. */
-    exc_stack_check_now();
-    /* L1.5: событийное пробуждение по вводу — опрашиваем устройства
-     * каждый тик и будим ожидающих через sched_wake_input() в in_push(). */
-    (void)input_poll_devices();
-    meteorit_perf_poll(); /* неблокирующий дренаж буфера COM1 */
-    pic_send_eoi(0);  // Acknowledge the interrupt
-    /* Таймерная преемпция (TODO 1.4.1): уменьшает квант текущей задачи
-     * и при необходимости выставляет sched_switch_esp; фактическое
-     * переключение выполнит idt_common_stub после возврата из handler'а. */
-    sched_tick();
+    if (cpu == 0u) {
+        tick_count++;
+        /* Stack-overflow detection (TODO 1.3.2): раз в tick проверяем,
+         * что текущий стек не в критической близости к низу и canary цел. */
+        exc_stack_check_now();
+        /* L1.5: событийное пробуждение по вводу. */
+        (void)input_poll_devices();
+        meteorit_perf_poll(); /* неблокирующий дренаж буфера COM1 */
+        /* EOI уже отправлен в idt_exception_handler до входа в обработчик. */
+    } else {
+        lapic_note_timer_irq();
+        /* LAPIC EOI уже отправлен в idt_exception_handler. */
+    }
+    /* Во время калибровки LAPIC timer (BSP, до старта AP) не вытесняем
+     * загрузочную задачу — тики только считаются. */
+    if (!lapic_calibrating())
+        sched_tick();
 }
 
 /* Entry point used by idt_exception_handler for IRQ vectors (vector >= 32).

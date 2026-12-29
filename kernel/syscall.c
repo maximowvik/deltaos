@@ -8,12 +8,9 @@
 
 extern void syscall_entry(void);
 
-/* SYS_EXEC redirect: consumed by syscall_entry before it touches the old
- * user stack again. esp points at a scheduler frame in the new address
- * space, cr3 is its page directory and space is its vm_space_t. */
-volatile uint64_t syscall_redirect_esp;
-volatile uint64_t syscall_redirect_cr3;
-volatile void *syscall_redirect_space;
+/* SYS_EXEC redirect живёт в per-CPU блоке (percpu.h): syscall_entry
+ * читает/сбрасывает поля через %gs, поэтому разные CPU не перезаписывают
+ * redirect друг друга. */
 
 /* Таблица IDT живёт в kernel/idt.c; системные вызовы идут через
  * MSR_LSTAR -> syscall_entry (syscall/sysret), отдельный IDT-гейт не нужен. */

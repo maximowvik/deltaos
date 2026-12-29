@@ -10,6 +10,10 @@
  * tests/test_physmem.c собирает его на хосте как есть. */
 
 #include "physmem.h"
+#include "spinlock.h"
+
+/* SMP-001: единый рекурсивный лок bitmap-аллокатора. */
+static spinlock_t g_phys_lock = SPINLOCK_INIT;
 
 extern char _bootstrap_stack_end;
 
@@ -304,7 +308,7 @@ bool physmem_ready(void)
     return g_ready;
 }
 
-uint64_t alloc_pages(uint32_t count)
+static uint64_t alloc_pages_locked(uint32_t count)
 {
     uint32_t i, run_start = 0, run_len = 0;
 
@@ -327,7 +331,7 @@ uint64_t alloc_pages(uint32_t count)
         /* Скан с подсказки не дал результата — попробовать сначала. */
         if (g_scan_hint != 0) {
             g_scan_hint = 0;
-            return alloc_pages(count);
+            return alloc_pages_locked(count);
         }
         return 0;
     }
@@ -341,12 +345,20 @@ uint64_t alloc_pages(uint32_t count)
     return PHYS_BASE_ADDR + (uint64_t)run_start * PHYS_PAGE_SIZE;
 }
 
+uint64_t alloc_pages(uint32_t count)
+{
+    uint32_t lf = spin_lock_irqsave(&g_phys_lock);
+    uint64_t p = alloc_pages_locked(count);
+    spin_unlock_irqrestore(&g_phys_lock, lf);
+    return p;
+}
+
 uint64_t alloc_page(void)
 {
     return alloc_pages(1u);
 }
 
-void free_pages(uint64_t phys, uint32_t count)
+static void free_pages_locked(uint64_t phys, uint32_t count)
 {
     uint32_t first, i;
 
@@ -372,12 +384,19 @@ void free_pages(uint64_t phys, uint32_t count)
         g_scan_hint = first;
 }
 
+void free_pages(uint64_t phys, uint32_t count)
+{
+    uint32_t lf = spin_lock_irqsave(&g_phys_lock);
+    free_pages_locked(phys, count);
+    spin_unlock_irqrestore(&g_phys_lock, lf);
+}
+
 void free_page(uint64_t phys)
 {
     free_pages(phys, 1u);
 }
 
-void physmem_reserve(uint64_t start, uint64_t end)
+static void physmem_reserve_locked(uint64_t start, uint64_t end)
 {
     uint64_t managed_end;
     uint32_t first, last, i;
@@ -403,6 +422,13 @@ void physmem_reserve(uint64_t start, uint64_t end)
                 g_free_pages--;
         }
     }
+}
+
+void physmem_reserve(uint64_t start, uint64_t end)
+{
+    uint32_t lf = spin_lock_irqsave(&g_phys_lock);
+    physmem_reserve_locked(start, end);
+    spin_unlock_irqrestore(&g_phys_lock, lf);
 }
 
 uint32_t physmem_total_pages(void)

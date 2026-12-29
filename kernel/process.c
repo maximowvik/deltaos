@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #include "ringpolicy.h"
+#include "spinlock.h"
 
 #ifdef PROC_HOST_TEST
 #include <stdlib.h>
@@ -36,17 +37,18 @@ static int g_host_current_pid = 1;
 
 extern void user_resume_ctx(void);
 
+/* SMP-001: таблица процессов и spawn-пути сериализуются рекурсивным
+ * spinlock'ом (порядок: proc -> sched -> vm/heap/physmem). */
+static spinlock_t g_proc_lock = SPINLOCK_INIT;
+
 static uint32_t proc_irq_save(void)
 {
-    uint64_t flags;
-    __asm__ volatile("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    return (uint32_t)flags;
+    return spin_lock_irqsave(&g_proc_lock);
 }
 
 static void proc_irq_restore(uint32_t flags)
 {
-    if (flags & 0x200u)
-        __asm__ volatile("sti" : : : "memory");
+    spin_unlock_irqrestore(&g_proc_lock, flags);
 }
 #endif
 

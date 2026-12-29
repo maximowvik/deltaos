@@ -24,6 +24,23 @@ static uint32_t iso_cache_lba;
 static unsigned iso_cache_drive;
 static int iso_cache_valid;
 
+/* SMP: block cache and lookups are shared by all CPUs. Serialize ISO
+ * operations without cli (block_read2048 may poll timer ticks). */
+static volatile int iso_lock_word;
+
+static void iso_lock(void)
+{
+    while (__sync_lock_test_and_set(&iso_lock_word, 1)) {
+        while (iso_lock_word)
+            __asm__ volatile("pause");
+    }
+}
+
+static void iso_unlock(void)
+{
+    __sync_lock_release(&iso_lock_word);
+}
+
 static const uint8_t *iso_get_block(const delta_iso_t *vol, uint32_t lba)
 {
     if (!iso_cache_valid || iso_cache_drive != vol->drive ||
@@ -244,7 +261,7 @@ static int iso_lookup(delta_iso_t *vol, const char *path, iso_entry_t *out)
     return 1;
 }
 
-int delta_iso_mount(delta_iso_t *vol, unsigned drive)
+static int iso_mount_locked(delta_iso_t *vol, unsigned drive)
 {
     int have_pvd = 0, have_joliet = 0;
     uint32_t pvd_extent = 0, pvd_size = 0, joliet_extent = 0, joliet_size = 0;
@@ -294,8 +311,8 @@ int delta_iso_mount(delta_iso_t *vol, unsigned drive)
     return vol->root_size != 0;
 }
 
-int delta_iso_stat(delta_iso_t *vol, const char *path, int *is_dir,
-                   uint64_t *size)
+static int iso_stat_locked(delta_iso_t *vol, const char *path, int *is_dir,
+                           uint64_t *size)
 {
     iso_entry_t entry;
     if (!iso_lookup(vol, path, &entry)) return 0;
@@ -304,8 +321,8 @@ int delta_iso_stat(delta_iso_t *vol, const char *path, int *is_dir,
     return 1;
 }
 
-int delta_iso_list(delta_iso_t *vol, const char *path, delta_iso_list_cb cb,
-                   void *ctx)
+static int iso_list_locked(delta_iso_t *vol, const char *path,
+                           delta_iso_list_cb cb, void *ctx)
 {
     iso_entry_t entry;
     iso_dir_cursor_t cursor;
@@ -327,7 +344,7 @@ int delta_iso_list(delta_iso_t *vol, const char *path, delta_iso_list_cb cb,
     return r == 0;
 }
 
-int delta_iso_label(delta_iso_t *vol, char *buffer, unsigned capacity)
+static int iso_label_locked(delta_iso_t *vol, char *buffer, unsigned capacity)
 {
     unsigned i = 0;
     if (!vol || !buffer || !capacity) return 0;
@@ -339,8 +356,8 @@ int delta_iso_label(delta_iso_t *vol, char *buffer, unsigned capacity)
     return 1;
 }
 
-int delta_iso_open_file(delta_iso_t *vol, const char *path,
-                        delta_iso_file_t *out)
+static int iso_open_file_locked(delta_iso_t *vol, const char *path,
+                                delta_iso_file_t *out)
 {
     iso_entry_t entry;
     if (!out || !iso_lookup(vol, path, &entry) || entry.is_dir) return 0;
@@ -358,8 +375,8 @@ uint64_t delta_iso_file_size(delta_iso_file_t *file)
     return file ? file->total : 0;
 }
 
-int delta_iso_read_file(delta_iso_file_t *file, void *buffer,
-                        unsigned length)
+static int iso_read_file_locked(delta_iso_file_t *file, void *buffer,
+                                unsigned length)
 {
     unsigned done = 0;
     uint8_t *dst = buffer;
@@ -394,4 +411,62 @@ int delta_iso_read_file(delta_iso_file_t *file, void *buffer,
 void delta_iso_close_file(delta_iso_file_t *file)
 {
     (void)file; /* caller-owned handle: nothing to release */
+}
+
+int delta_iso_mount(delta_iso_t *vol, unsigned drive)
+{
+    int r;
+    iso_lock();
+    r = iso_mount_locked(vol, drive);
+    iso_unlock();
+    return r;
+}
+
+int delta_iso_stat(delta_iso_t *vol, const char *path, int *is_dir,
+                   uint64_t *size)
+{
+    int r;
+    iso_lock();
+    r = iso_stat_locked(vol, path, is_dir, size);
+    iso_unlock();
+    return r;
+}
+
+int delta_iso_list(delta_iso_t *vol, const char *path, delta_iso_list_cb cb,
+                   void *ctx)
+{
+    int r;
+    iso_lock();
+    r = iso_list_locked(vol, path, cb, ctx);
+    iso_unlock();
+    return r;
+}
+
+int delta_iso_label(delta_iso_t *vol, char *buffer, unsigned capacity)
+{
+    int r;
+    iso_lock();
+    r = iso_label_locked(vol, buffer, capacity);
+    iso_unlock();
+    return r;
+}
+
+int delta_iso_open_file(delta_iso_t *vol, const char *path,
+                        delta_iso_file_t *out)
+{
+    int r;
+    iso_lock();
+    r = iso_open_file_locked(vol, path, out);
+    iso_unlock();
+    return r;
+}
+
+int delta_iso_read_file(delta_iso_file_t *file, void *buffer,
+                        unsigned length)
+{
+    int r;
+    iso_lock();
+    r = iso_read_file_locked(file, buffer, length);
+    iso_unlock();
+    return r;
 }

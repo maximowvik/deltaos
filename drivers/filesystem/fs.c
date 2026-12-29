@@ -1598,7 +1598,7 @@ void fs_command(const char *command, const char *argument)
         }
         if (volume_is_iso(vol)) {
             int is_dir = 0;
-            static delta_iso_file_t iso_file;
+            delta_iso_file_t iso_file;
             static char buf[512];
             if (!delta_iso_stat(&vol->iso, res.bare, &is_dir, NULL)) {
                 error(FR_NO_PATH);
@@ -1823,7 +1823,7 @@ int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
     }
 
     if (volume_is_iso(vol)) {
-        static delta_iso_file_t iso_file;
+        delta_iso_file_t iso_file;
         int is_dir = 0;
         uint64_t size = 0;
         unsigned total = 0;

@@ -51,6 +51,23 @@ void pic_enable_irq(uint8_t irq)
 
 /* ELCR1/ELCR2: bit=1 selects level-triggered for an IRQ. IRQ0,1,2,8,13
  * are fixed edge-triggered by PC/AT convention. */
+void pic_disable_irq(uint8_t irq)
+{
+    if (irq < 8) {
+        uint8_t mask = inb(PIC1_DATA) | (uint8_t)(1u << irq);
+        outb(PIC1_DATA, mask);
+    } else if (irq < 16) {
+        uint8_t mask = inb(PIC2_DATA) | (uint8_t)(1u << (irq - 8));
+        outb(PIC2_DATA, mask);
+    }
+}
+
+void pic_disable_all(void)
+{
+    outb(PIC1_DATA, 0xFF);
+    outb(PIC2_DATA, 0xFF);
+}
+
 void pic_set_irq_trigger(uint8_t irq, int level)
 {
     static const uint8_t fixed_edge[] = { 0, 1, 2, 8, 13 };

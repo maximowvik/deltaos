@@ -43,12 +43,14 @@
 #include "drm_fence.h"
 #include "driver_event.h"
 #include "input.h"
+#include "percpu.h"
 #include <stddef.h>
 #include <stdint.h>
 
-extern volatile uint64_t syscall_redirect_esp;
-extern volatile uint64_t syscall_redirect_cr3;
-extern volatile void *syscall_redirect_space;
+/* SYS-002: redirect-поля принадлежат текущему CPU (GS.base). */
+#define syscall_redirect_esp   (percpu_this()->redirect_esp)
+#define syscall_redirect_cr3   (percpu_this()->redirect_cr3)
+#define syscall_redirect_space (percpu_this()->redirect_space)
 
 /* Блокирующий сон до истечения ms тиков: задача помечается wait_idle,
  * тики уходят в простой CPU, а не в busy-wait PIT. */

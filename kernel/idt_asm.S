@@ -3,6 +3,12 @@
 
 	.globl idt_common_stub
 idt_common_stub:
+	/* Прерывание из ring3 приходит без swapgs: переключаемся на
+	 * per-CPU GS.base только если CS кадра имеет RPL=3. */
+	testb $3, 24(%rsp)
+	jz .Lidt_no_gs_in
+	swapgs
+.Lidt_no_gs_in:
 	pushq %r15
 	pushq %r14
 	pushq %r13
@@ -27,18 +33,19 @@ idt_common_stub:
 	movq 136(%rsp), %rsi
 	movq 128(%rsp), %rdi
 	call idt_exception_handler
-	movq sched_switch_esp(%rip), %rax
+	/* SYS-002: switch-поля принадлежат текущему CPU (GS.base). */
+	movq %gs:56, %rax
 	testq %rax, %rax
 	jz .Lno_sched_switch
-	movq $0, sched_switch_esp(%rip)
-	movq sched_switch_cr3(%rip), %rcx
+	movq $0, %gs:56
+	movq %gs:64, %rcx
 	testq %rcx, %rcx
 	jz .Lno_cr3_switch
 	movq %rcx, %cr3
 .Lno_cr3_switch:
 	movq %rax, %rsp
-	movq sched_switch_space(%rip), %rax
-	movq %rax, vmem_current_ptr(%rip)
+	/* Текущее адресное пространство уже записано в per-CPU switch_space
+	 * (offset 72) в sched_request_switch(); глобальный указатель не трогаем. */
 .Lno_sched_switch:
 	popq %rdi
 	popq %rsi
@@ -57,6 +64,11 @@ idt_common_stub:
 	popq %r14
 	popq %r15
 	addq $16, %rsp
+	/* Возврат в ring3 требует обратного swapgs. */
+	testb $3, 8(%rsp)
+	jz .Lidt_no_gs_out
+	swapgs
+.Lidt_no_gs_out:
 	iretq
 
 	.globl idt_vec_0

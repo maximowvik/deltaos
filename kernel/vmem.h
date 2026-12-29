@@ -150,5 +150,7 @@ uint64_t vmem_cr3_for_space(vm_space_t *space);
 bool vmem_pcid_enabled(void);
 /* Поддержка NX (EFER.NXE) и признак её успешного включения. */
 bool vmem_nx_enabled(void);
+/* Включить CPU-локальные EFER.NXE/CR4.PCIDE на AP после входа в long mode. */
+void vmem_enable_cpu(void);
 
 #endif /* KERNEL_VMEM_H */
