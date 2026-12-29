@@ -115,13 +115,19 @@ def run(directory):
             guest.pos = serial.stat().st_size
 
             guest.type_command("/programs/nx_fault_test.elf")
+            guest.wait_for(b"NX_FAULT_TEST: data RW ok", seconds=30)
             guest.wait_for(b"NX_FAULT_TEST: attempting execute", seconds=30)
             wait_debug(debugcon,
                        rb"user-fault vector=14[^\n]*err=0x15\b", seconds=30)
             wait_debug(debugcon,
                        rb"exit name=nx_fault_test\.elf status=142", seconds=30)
-            check(b"NX_FAULT_TEST: NO_FAULT" not in serial.read_bytes(),
+            serial_nx = serial.read_bytes()
+            check(b"NX_FAULT_TEST: NO_FAULT" not in serial_nx,
                   "execution from NX stack did not fault")
+            check(b"data RW ok" in serial_nx and
+                  b"DATA_READ_FAIL" not in serial_nx and
+                  b"DATA_WRITE_FAIL" not in serial_nx,
+                  "ELF RW data segment check failed")
             time.sleep(0.3 * SCALE)
             guest.pos = serial.stat().st_size
 

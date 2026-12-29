@@ -245,10 +245,11 @@ static void test_ranges(void)
     fake_free_frame(&fake, extra[1]);
     fake_free_frame(&fake, extra[2]);
 
-    /* Диапазоны нулевой длины и за границей 4 GiB недопустимы. */
+    /* Нулевой размер и переполнение 64-битного адреса недопустимы. */
     assert(vm_map_range(&sp, 0xA00000u, phys[0], 0, VM_PAGE_WRITABLE) == VM_ERR_INVAL);
-    assert(vm_map_range(&sp, 0xFFFFF000u, phys[0], 2u, VM_PAGE_WRITABLE) == VM_ERR_INVAL);
-    assert(vm_unmap_range(&sp, 0xFFFFF000u, 2u) == VM_ERR_INVAL);
+    assert(vm_map_range(&sp, (uintptr_t)0xFFFFFFFFFFFFF000ULL, phys[0], 2u,
+                        VM_PAGE_WRITABLE) == VM_ERR_INVAL);
+    assert(vm_unmap_range(&sp, (uintptr_t)0xFFFFFFFFFFFFF000ULL, 2u) == VM_ERR_INVAL);
 
     assert(vm_unmap_range(&sp, 0x800000u, 4u) == VM_OK);
     assert(vm_mapped_pages(&sp) == 1u);
@@ -259,6 +260,246 @@ static void test_ranges(void)
     vm_space_destroy(&sp); /* уберёт и keep-страницу */
     assert(fake_used_count() == 0u);
     printf("ranges: OK\n");
+}
+
+static void test_range_64bit_boundaries(void)
+{
+    vm_space_t sp;
+    uint64_t pa, pb, out = 0;
+    uint32_t flags = 0;
+
+    reset_fake();
+    create_space(&sp, true);
+
+    /* Ниже 4 GiB, конец ровно на границе: 0xFFFFE000 + 2 страницы. */
+    pa = alloc_data();
+    pb = alloc_data();
+    assert(pb == pa + VM_PAGE_SIZE);
+    assert(vm_map_range(&sp, (uintptr_t)0xFFFFE000ULL, pa, 2u,
+                        VM_PAGE_WRITABLE) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0xFFFFF000ULL, &out, &flags));
+    assert(out == pb && (flags & VM_PAGE_WRITABLE));
+    assert(vm_unmap_range(&sp, (uintptr_t)0xFFFFE000ULL, 2u) == VM_OK);
+    assert(fake_used_count() == 1u); /* остался только корень PML4 */
+
+    /* Диапазон начинается ровно с 4 GiB. */
+    pa = alloc_data();
+    pb = alloc_data();
+    assert(vm_map_range(&sp, (uintptr_t)0x100000000ULL, pa, 2u,
+                        VM_PAGE_WRITABLE) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0x100001000ULL, &out, NULL));
+    assert(out == pb);
+    assert(vm_unmap_range(&sp, (uintptr_t)0x100000000ULL, 2u) == VM_OK);
+
+    /* Диапазон, пересекающий границу 4 GiB. */
+    pa = alloc_data();
+    pb = alloc_data();
+    assert(vm_map_range(&sp, (uintptr_t)0xFFFFF000ULL, pa, 2u,
+                        VM_PAGE_WRITABLE) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0xFFFFF000ULL, &out, NULL));
+    assert(out == pa);
+    assert(vm_translate(&sp, (uintptr_t)0x100000000ULL, &out, NULL));
+    assert(out == pb);
+    assert(vm_unmap_range(&sp, (uintptr_t)0xFFFFF000ULL, 2u) == VM_OK);
+
+    /* Физический адрес выше 4 GiB (NO_REF, без fake refcount-буфера). */
+    assert(vm_map_range(&sp, (uintptr_t)0x200000000ULL,
+                        0x100000000ULL, 3u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0x200002000ULL, &out, NULL));
+    assert(out == 0x100002000ULL);
+    assert(vm_unmap_range(&sp, (uintptr_t)0x200000000ULL, 3u) == VM_OK);
+
+    /* 52-битный предел физического адреса, невыравненный адрес и
+     * нулевой диапазон. */
+    assert(vm_map_range(&sp, (uintptr_t)0x300000000ULL,
+                        VM_PAGE_MASK, 2u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_ERR_INVAL);
+    assert(vm_map_range(&sp, (uintptr_t)0x300000000ULL,
+                        0x0010000000000000ULL, 1u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_ERR_INVAL);
+    assert(vm_map_range(&sp, (uintptr_t)0x300000001ULL,
+                        0x100000000ULL, 1u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_ERR_INVAL);
+    assert(vm_map_range(&sp, (uintptr_t)0x300000000ULL,
+                        0x100000000ULL, 0u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_ERR_INVAL);
+    assert(vm_mapped_pages(&sp) == 0u);
+
+    vm_space_destroy(&sp);
+    assert(fake_used_count() == 0u);
+    printf("range 64-bit boundaries: OK\n");
+}
+
+static void test_canonical_addresses(void)
+{
+    vm_space_t sp;
+    uint64_t p, out = 0;
+    uint32_t flags = 0;
+    const uint64_t lower_last = 0x00007FFFFFFFFFFFULL;
+    uintptr_t last_page = (uintptr_t)(lower_last & ~(VM_PAGE_SIZE - 1u));
+    const uint64_t upper_first = 0xFFFF800000000000ULL;
+
+    /* Классификация 4-level (48-bit) и 5-level (57-bit) режимов. */
+    assert(vm_addr_canonical_for(0x00007FFFFFFFFFFFULL, VM_CANON_BITS_4LEVEL));
+    assert(vm_addr_canonical_for(0xFFFF800000000000ULL, VM_CANON_BITS_4LEVEL));
+    assert(!vm_addr_canonical_for(0x0000800000000000ULL, VM_CANON_BITS_4LEVEL));
+    assert(!vm_addr_canonical_for(0xFFFF7FFFFFFFFFFFULL, VM_CANON_BITS_4LEVEL));
+    assert(vm_addr_canonical_for(0x0000800000000000ULL, VM_CANON_BITS_5LEVEL));
+    assert(vm_addr_canonical_for(0xFF00000000000000ULL, VM_CANON_BITS_5LEVEL));
+    assert(!vm_addr_canonical_for(0xFF00000000000000ULL, VM_CANON_BITS_4LEVEL));
+    assert(!vm_addr_canonical_for(0x0100000000000000ULL, VM_CANON_BITS_5LEVEL));
+    assert(!vm_addr_canonical_for(0x00007FFFFFFFFFFFULL, 0u));
+    assert(vm_addr_canonical(0x00007FFFFFFFFFFFULL));
+    assert(vm_addr_canonical(0xFFFF800000000000ULL));
+    assert(!vm_addr_canonical(0x0000800000000000ULL));
+    assert(!vm_addr_canonical(0xFFFF7FFFFFFFFFFFULL));
+
+    reset_fake();
+    create_space(&sp, true);
+
+    /* Lower canonical: обычный map/translate/unmap. */
+    p = alloc_data();
+    assert(map_memory(&sp, (uintptr_t)0x400000ULL, p,
+                      VM_PAGE_WRITABLE) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0x400000ULL, &out, &flags));
+    assert(out == p);
+    assert(unmap_memory(&sp, (uintptr_t)0x400000ULL) == VM_OK);
+
+    /* Верхняя canonical половина (PML4 index 256+). */
+    p = alloc_data();
+    assert(map_memory(&sp, (uintptr_t)(upper_first + 0x1000ULL), p,
+                      VM_PAGE_WRITABLE) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)(upper_first + 0x1000ULL),
+                        &out, &flags));
+    assert(out == p && (flags & VM_PAGE_WRITABLE));
+    assert(unmap_memory(&sp, (uintptr_t)(upper_first + 0x1000ULL)) == VM_OK);
+    assert(!vm_translate(&sp, (uintptr_t)(upper_first + 0x1000ULL), 0, 0));
+
+    /* Non-canonical адреса отклоняются mapper'ом и translate. */
+    {
+        const uint64_t bad[] = {
+            0x0000800000000000ULL, /* сразу над lower-half */
+            0x0000FFFFFFFFFFFFULL,
+            0xFFFF7FFFFFFFFFFFULL, /* сразу под upper-half */
+            0x0001000000000000ULL
+        };
+        for (uint32_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+            p = alloc_data();
+            assert(map_memory(&sp, (uintptr_t)bad[i], p,
+                              VM_PAGE_WRITABLE) == VM_ERR_INVAL);
+            assert(unmap_memory(&sp, (uintptr_t)bad[i]) == VM_ERR_INVAL);
+            assert(!vm_translate(&sp, (uintptr_t)bad[i], 0, 0));
+            fake_free_frame(&fake, p);
+        }
+    }
+
+    /* Последняя страница lower-half валидна, но диапазон из двух страниц
+     * переходит canonical hole и отклоняется. */
+    p = alloc_data();
+    assert(map_memory(&sp, last_page, p, VM_PAGE_WRITABLE) == VM_OK);
+    assert(vm_translate(&sp, last_page, &out, NULL));
+    assert(out == p);
+    assert(unmap_memory(&sp, last_page) == VM_OK);
+    assert(vm_map_range(&sp, last_page, 0x100000ULL, 2u, VM_PAGE_WRITABLE) ==
+           VM_ERR_INVAL);
+    assert(vm_unmap_range(&sp, last_page, 2u) == VM_ERR_INVAL);
+
+    /* Верхняя canonical половина как диапазон. */
+    assert(vm_map_range(&sp, (uintptr_t)upper_first, 0x100000000ULL, 2u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)(upper_first + 0x1000ULL), &out,
+                        NULL));
+    assert(out == 0x100001000ULL);
+    assert(vm_unmap_range(&sp, (uintptr_t)upper_first, 2u) == VM_OK);
+
+    vm_space_destroy(&sp);
+    assert(fake_used_count() == 0u);
+    printf("canonical addresses: OK\n");
+}
+
+static void test_range_arithmetic(void)
+{
+    vm_space_t sp;
+    uint32_t pages = 0;
+    uint64_t bytes = 0, out = 0;
+    const uint64_t max_pages_size = (uint64_t)UINT32_MAX * VM_PAGE_SIZE;
+
+    /* Округление размера вверх до страниц и нулевые размеры. */
+    assert(!vm_size_to_pages(0, &pages));
+    assert(!vm_size_to_pages(0, 0));
+    assert(vm_size_to_pages(1, &pages) && pages == 1u);
+    assert(vm_size_to_pages(VM_PAGE_SIZE, &pages) && pages == 1u);
+    assert(vm_size_to_pages(VM_PAGE_SIZE + 1u, &pages) && pages == 2u);
+    assert(vm_size_to_pages(VM_PAGE_SIZE * 2u - 1u, &pages) && pages == 2u);
+    assert(vm_size_to_pages(VM_PAGE_SIZE * 2u, &pages) && pages == 2u);
+    assert(vm_size_to_pages(max_pages_size, &pages) &&
+           pages == UINT32_MAX);
+    assert(!vm_size_to_pages(max_pages_size + 1u, &pages));
+    assert(!vm_size_to_pages((uint64_t)(size_t)-1, &pages));
+    assert(!vm_size_to_pages(UINT64_MAX, &pages));
+
+    /* pages * VM_PAGE_SIZE и MAX uintptr_t/size_t. */
+    assert(!vm_pages_to_bytes(0, &bytes));
+    assert(vm_pages_to_bytes(1, &bytes) && bytes == VM_PAGE_SIZE);
+    assert(vm_pages_to_bytes(UINT32_MAX, &bytes));
+    assert(bytes == max_pages_size);
+    assert(bytes / VM_PAGE_SIZE == UINT32_MAX);
+
+    /* Безопасные проверки start <= limit - size (без переполнения). */
+    assert(vm_range_within_limit(10, 5, 15));
+    assert(!vm_range_within_limit(10, 6, 15));
+    assert(!vm_range_within_limit(11, UINT64_MAX, 10));
+    assert(!vm_range_within_limit(1, UINT64_MAX, UINT64_MAX));
+    assert(vm_range_within_limit(0, UINT64_MAX, UINT64_MAX));
+
+    /* Физический диапазон в 52-битной маске и её границы. */
+    assert(vm_phys_range_ok(0x100000ULL, 1u));
+    assert(vm_phys_range_ok(VM_PAGE_MASK, 1u));
+    assert(!vm_phys_range_ok(VM_PAGE_MASK, 2u));
+    assert(!vm_phys_range_ok(VM_PAGE_MASK + VM_PAGE_SIZE, 1u));
+    assert(!vm_phys_range_ok(0x0010000000000000ULL, 1u));
+    assert(!vm_phys_range_ok(0x100001ULL, 1u));
+    assert(!vm_phys_range_ok(0, 0u));
+
+    reset_fake();
+    create_space(&sp, true);
+
+    /* Максимальный canonical upper адрес (последняя страница uintptr_t). */
+    assert(map_memory(&sp, (uintptr_t)0xFFFFFFFFFFFFF000ULL, 0x100000ULL,
+                      VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0xFFFFFFFFFFFFF000ULL, &out, NULL));
+    assert(out == 0x100000ULL);
+    assert(unmap_memory(&sp, (uintptr_t)0xFFFFFFFFFFFFF000ULL) == VM_OK);
+    assert(vm_map_range(&sp, (uintptr_t)0xFFFFFFFFFFFFF000ULL,
+                        0x100000ULL, 2u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_ERR_INVAL);
+
+    /* Максимальный физический кадр (52-bit mask) и выход за маску. */
+    assert(map_memory(&sp, (uintptr_t)0x400000ULL, VM_PAGE_MASK,
+                      VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0x400000ULL, &out, NULL));
+    assert(out == VM_PAGE_MASK);
+    assert(unmap_memory(&sp, (uintptr_t)0x400000ULL) == VM_OK);
+    assert(map_memory(&sp, (uintptr_t)0x400000ULL, 0x0010000000000000ULL,
+                      VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_ERR_INVAL);
+    assert(vm_map_range(&sp, (uintptr_t)0x400000ULL, VM_PAGE_MASK, 2u,
+                        VM_PAGE_WRITABLE | VM_PAGE_NO_REF) == VM_ERR_INVAL);
+
+    /* Нулевой диапазон unmap отклоняется. */
+    assert(vm_unmap_range(&sp, (uintptr_t)0x400000ULL, 0u) == VM_ERR_INVAL);
+
+    /* Округление адреса страницы вниз в vm_user_ensure_page. */
+    assert(vm_user_ensure_page(&sp, (uintptr_t)0x400123ULL,
+                               VM_PAGE_USER | VM_PAGE_WRITABLE, &out) ==
+           VM_OK);
+    assert(vm_translate(&sp, (uintptr_t)0x400000ULL, &bytes, NULL));
+    assert(bytes == out);
+    assert(unmap_memory(&sp, (uintptr_t)0x400000ULL) == VM_OK);
+
+    vm_space_destroy(&sp);
+    assert(fake_used_count() == 0u);
+    printf("range arithmetic and boundaries: OK\n");
 }
 
 static void test_nomem_rollback(void)
@@ -620,17 +861,59 @@ static void test_user_page_permissions(void)
     printf("user page permissions: OK\n");
 }
 
+static void test_nx_unsupported_fallback(void)
+{
+    vm_space_t sp;
+    uint64_t p = 0, out = 0;
+    uint32_t flags = 0;
+
+    reset_fake();
+    create_space(&sp, true);
+    vm_host_set_nx_available(false);
+    assert(!vmem_nx_enabled());
+    assert(vm_user_ensure_page(&sp, 0x400000u,
+                               VM_PAGE_USER | VM_PAGE_NX, &p) ==
+           VM_ERR_UNSUPPORTED);
+    assert(vm_user_alloc_page(&sp, 0x400000u,
+                              VM_PAGE_USER | VM_PAGE_NX, &p) ==
+           VM_ERR_UNSUPPORTED);
+    assert(vm_user_ensure_writable_page(&sp, 0x400000u, &p) ==
+           VM_ERR_UNSUPPORTED);
+    assert(vm_user_protect(&sp, 0x400000u, VM_PAGE_USER | VM_PAGE_NX) ==
+           VM_ERR_UNSUPPORTED);
+    /* Read-only user-страница без NX допустима, но writable+executable
+     * обёртка выше отказана. */
+    assert(vm_user_ensure_page(&sp, 0x400000u, VM_PAGE_USER, &p) == VM_OK);
+    assert(vm_translate(&sp, 0x400000u, &out, &flags));
+    assert(out == p && !(flags & VM_PAGE_NX) && !(flags & VM_PAGE_WRITABLE));
+    assert(unmap_memory(&sp, 0x400000u) == VM_OK);
+
+    vm_host_set_nx_available(true);
+    assert(vmem_nx_enabled());
+    assert(vm_user_ensure_writable_page(&sp, 0x400000u, &p) == VM_OK);
+    assert(vm_translate(&sp, 0x400000u, &out, &flags));
+    assert((flags & VM_PAGE_WRITABLE) && (flags & VM_PAGE_NX));
+    assert(unmap_memory(&sp, 0x400000u) == VM_OK);
+    vm_space_destroy(&sp);
+    assert(fake_used_count() == 0u);
+    printf("NX unsupported fallback: OK\n");
+}
+
 int main(void)
 {
     test_basic_map_unmap();
     test_no_ref_mapping();
     test_ranges();
+    test_range_64bit_boundaries();
+    test_canonical_addresses();
+    test_range_arithmetic();
     test_nomem_rollback();
     test_cow_fork_and_faults();
     test_fork_requires_refcounts();
     test_fork_rollback_on_nomem();
     test_fork_refcount_overflow();
     test_user_page_permissions();
+    test_nx_unsupported_fallback();
     puts("Vmem tests passed");
     return 0;
 }

@@ -28,7 +28,8 @@ static bool g_ready;
 
 static uint32_t bitmap_bytes_for(uint32_t total_pages)
 {
-    return (total_pages + 7u) / 8u;
+    /* Округление вверх без переполнения total_pages+7 (VM-006). */
+    return (total_pages / 8u) + ((total_pages % 8u) ? 1u : 0u);
 }
 
 /* Конец региона в 64 битах (без 32-битной обрезки; защита от переполнения). */
@@ -72,8 +73,13 @@ static void reserve_range(uint64_t start, uint64_t end)
         first--;
     if (end > managed_end)
         end = managed_end;
-    last = (uint32_t)((end - PHYS_BASE_ADDR + PHYS_PAGE_SIZE - 1u) /
-                      PHYS_PAGE_SIZE);
+    {
+        uint64_t delta = end - PHYS_BASE_ADDR;
+        /* last = ceil(delta / PAGE) без переполнения delta+PAGE-1. */
+        last = (uint32_t)(delta / PHYS_PAGE_SIZE);
+        if (delta % PHYS_PAGE_SIZE != 0u)
+            last++;
+    }
     if (last > g_total_pages)
         last = g_total_pages;
     for (i = first; i < last; i++)
@@ -130,8 +136,13 @@ void physmem_init_regions(const mem_region_t *regions, uint32_t count,
     /* Управляемая память не шире буфера bitmap: вызывающий мог положить
      * bitmap в регион ниже самого верхнего (physmem_init), тогда верх
      * здесь выше, но страниц всё равно не больше, чем влезает в буфер. */
-    if ((uint64_t)g_total_pages > (uint64_t)bitmap_capacity * 8u)
-        g_total_pages = bitmap_capacity * 8u;
+    {
+        uint64_t cap_pages = (uint64_t)bitmap_capacity * 8u;
+        if ((uint64_t)g_total_pages > cap_pages)
+            g_total_pages = cap_pages > 0xFFFFFFFFULL
+                                ? 0xFFFFFFFFu
+                                : (uint32_t)cap_pages;
+    }
     g_bitmap_bytes = bitmap_bytes_for(g_total_pages);
     if (g_bitmap_bytes == 0 || g_bitmap_bytes > bitmap_capacity)
         return; /* буфер bitmap слишком мал: оставаться не готовым */
@@ -246,7 +257,12 @@ bool physmem_init(void)
     if (top <= PHYS_BASE_ADDR)
         return false;
 
-    total_pages = (uint32_t)((top - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
+    {
+        uint64_t span_pages = (top - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE;
+        if (span_pages > 0xFFFFFFFFULL)
+            span_pages = 0xFFFFFFFFULL;
+        total_pages = (uint32_t)span_pages;
+    }
     bitmap_bytes = bitmap_bytes_for(total_pages);
     if (bitmap_bytes == 0)
         return false;
@@ -411,8 +427,12 @@ static void physmem_reserve_locked(uint64_t start, uint64_t end)
     if (end > managed_end)
         end = managed_end;
     first = (uint32_t)((start - PHYS_BASE_ADDR) / PHYS_PAGE_SIZE);
-    last = (uint32_t)((end - PHYS_BASE_ADDR + PHYS_PAGE_SIZE - 1u) /
-                      PHYS_PAGE_SIZE);
+    {
+        uint64_t delta = end - PHYS_BASE_ADDR;
+        last = (uint32_t)(delta / PHYS_PAGE_SIZE);
+        if (delta % PHYS_PAGE_SIZE != 0u)
+            last++;
+    }
     if (last > g_total_pages)
         last = g_total_pages;
     for (i = first; i < last; i++) {

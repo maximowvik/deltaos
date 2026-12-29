@@ -220,9 +220,9 @@ static void proc_forget_ext_map(process_t *p, uint32_t base, uint32_t pages)
     for (i = 0; i < p->ext_map_count; ) {
         uint32_t eb = p->ext_maps[i].base;
         uint32_t ep = p->ext_maps[i].pages;
-        uint32_t ee = eb + ep * VM_PAGE_SIZE;
-        uint32_t re = base + pages * VM_PAGE_SIZE;
-        if (base < ee && re > eb) {
+        uint64_t ee = (uint64_t)eb + (uint64_t)ep * VM_PAGE_SIZE;
+        uint64_t re = (uint64_t)base + (uint64_t)pages * VM_PAGE_SIZE;
+        if ((uint64_t)base < ee && re > (uint64_t)eb) {
             for (uint32_t j = i; j + 1 < p->ext_map_count; j++)
                 p->ext_maps[j] = p->ext_maps[j + 1];
             p->ext_map_count--;
@@ -1980,20 +1980,13 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
     process_t *p = proc_find_mut(proc_current_pid());
     vm_space_t *vm;
     uint32_t pages, base = 0, i;
-    uint64_t total, span;
+    uint64_t span;
 
-    if (!p || !p->is_user || !p->vm || !addr_out || length == 0)
+    if (!p || !p->is_user || !p->vm || !addr_out ||
+        !vm_size_to_pages(length, &pages))
         return -1;
-    if ((phys & (VM_PAGE_SIZE - 1u)) != 0)
-        return -1;
-    total = (uint64_t)length + VM_PAGE_SIZE - 1u;
-    if (total > 0xFFFFFFFFu)
-        return -1;
-    pages = (uint32_t)(total / VM_PAGE_SIZE);
-    span = (uint64_t)pages * VM_PAGE_SIZE;
-    if (pages == 0 || span > ELF_MMIO_MAP_MAX)
-        return -1;
-    if (phys + span < phys)
+    if (!vm_pages_to_bytes(pages, &span) || span > ELF_MMIO_MAP_MAX ||
+        !vm_phys_range_ok(phys, pages))
         return -1;
     vm = (vm_space_t *)p->vm;
     if (proc_find_free_mmio_block(vm, pages, &base) != 0)
@@ -2022,20 +2015,13 @@ int proc_user_map_fb_current(uint64_t phys, uint32_t length,
     process_t *p = proc_find_mut(proc_current_pid());
     vm_space_t *vm;
     uint32_t pages, base = 0, i;
-    uint64_t total, span;
+    uint64_t span;
 
-    if (!p || !p->is_user || !p->vm || !addr_out || length == 0)
+    if (!p || !p->is_user || !p->vm || !addr_out ||
+        !vm_size_to_pages(length, &pages))
         return -1;
-    if ((phys & (VM_PAGE_SIZE - 1u)) != 0)
-        return -1;
-    total = (uint64_t)length + VM_PAGE_SIZE - 1u;
-    if (total > 0xFFFFFFFFu)
-        return -1;
-    pages = (uint32_t)(total / VM_PAGE_SIZE);
-    span = (uint64_t)pages * VM_PAGE_SIZE;
-    if (pages == 0 || span > ELF_MMIO_MAP_MAX)
-        return -1;
-    if (phys + span < phys)
+    if (!vm_pages_to_bytes(pages, &span) || span > ELF_MMIO_MAP_MAX ||
+        !vm_phys_range_ok(phys, pages))
         return -1;
     vm = (vm_space_t *)p->vm;
     if (proc_find_free_mmio_block(vm, pages, &base) != 0)
@@ -2068,12 +2054,8 @@ int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
     uint32_t pages, i;
     uint8_t *dst;
 
-    if (!p || !p->is_user || !p->vm || !virt_out || !phys_out || length == 0)
-        return -1;
-    if ((uint64_t)length + VM_PAGE_SIZE - 1u > 0xFFFFFFFFu)
-        return -1;
-    pages = (uint32_t)(((uint64_t)length + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE);
-    if (pages == 0 || pages > 64)
+    if (!p || !p->is_user || !p->vm || !virt_out || !phys_out ||
+        !vm_size_to_pages(length, &pages) || pages == 0 || pages > 64)
         return -1;
     if (p->dma_count >= PROC_DMA_MAX ||
         p->ext_map_count >= PROC_EXT_MAP_MAX)
@@ -2081,11 +2063,11 @@ int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
     phys = alloc_pages(pages);
     if (!phys)
         return -1;
-    if (phys + (uint64_t)pages * VM_PAGE_SIZE > 0x100000000ULL) {
+    if (!vm_pages_to_bytes(pages, &n) ||
+        !vm_range_within_limit(phys, n, 0x100000000ULL)) {
         free_pages(phys, pages);
         return -1;
     }
-    n = (uint64_t)pages * VM_PAGE_SIZE;
     dst = (uint8_t *)(uintptr_t)phys;
     for (uint64_t j = 0; j < n; j++)
         dst[j] = 0;
@@ -2120,20 +2102,25 @@ static int proc_mmap_range_free(vm_space_t *vm, uint32_t base, uint32_t pages,
                                 const process_t *p)
 {
     uint32_t i;
+    uint64_t span, base_end;
 
-    if (base < ELF_PROG_BASE || base >= ELF_LOAD_LIMIT ||
-        (uint64_t)base + (uint64_t)pages * VM_PAGE_SIZE > ELF_LOAD_LIMIT)
+    if (!vm_pages_to_bytes(pages, &span))
+        return 0;
+    if (base < ELF_PROG_BASE ||
+        !vm_range_within_limit(base, span, ELF_LOAD_LIMIT))
         return 0;
     if ((base & (VM_PAGE_SIZE - 1u)) != 0)
         return 0;
+    base_end = (uint64_t)base + span;
     for (i = 0; i < pages; i++) {
-        if (vm_translate(vm, base + i * VM_PAGE_SIZE, 0, 0))
+        if (vm_translate(vm, (uintptr_t)((uint64_t)base +
+                                         (uint64_t)i * VM_PAGE_SIZE), 0, 0))
             return 0;
     }
     for (i = 0; i < p->mmap_count; i++) {
-        uint32_t rbase = p->mmaps[i].base;
-        uint32_t rend = rbase + p->mmaps[i].pages * VM_PAGE_SIZE;
-        if (base < rend && base + pages * VM_PAGE_SIZE > rbase)
+        uint64_t rbase = p->mmaps[i].base;
+        uint64_t rend = rbase + (uint64_t)p->mmaps[i].pages * VM_PAGE_SIZE;
+        if ((uint64_t)base < rend && base_end > rbase)
             return 0;
     }
     return 1;
@@ -2148,9 +2135,11 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
     vm_space_t *vm;
     uint32_t pages, base = 0, i;
     uint32_t pte_flags;
+    uint64_t span;
     int is_anon;
 
-    if (!p || !p->is_user || !p->vm || !addr_out || length == 0)
+    if (!p || !p->is_user || !p->vm || !addr_out ||
+        !vm_size_to_pages(length, &pages))
         return -1;
     if (prot & ~(DELTA_PROT_READ | DELTA_PROT_WRITE | DELTA_PROT_EXEC))
         return -1;
@@ -2164,12 +2153,8 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
         return -1;
     if (p->mmap_count >= PROC_MMAP_MAX)
         return -1;
-    if ((uint64_t)length + VM_PAGE_SIZE - 1u > 0xFFFFFFFFu)
-        return -1;
-    pages = (length + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE;
-    if (pages == 0)
-        return -1;
-    if ((uint64_t)pages * VM_PAGE_SIZE > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+    if (!vm_pages_to_bytes(pages, &span) ||
+        span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
         return -1;
     vm = (vm_space_t *)p->vm;
     is_anon = (flags & DELTA_MAP_ANONYMOUS) != 0;
@@ -2210,12 +2195,14 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
         }
         dst = (uint8_t *)(uintptr_t)(phys & VM_PAGE_MASK);
         if (!is_anon) {
-            uint32_t off = file_offset + i * VM_PAGE_SIZE;
+            uint64_t off64 = (uint64_t)file_offset +
+                             (uint64_t)i * VM_PAGE_SIZE;
             uint32_t n = 0;
-            if (off < src_size) {
+            if (off64 < src_size) {
+                uint32_t off = (uint32_t)off64;
                 n = src_size - off;
-                if (n > VM_PAGE_SIZE)
-                    n = VM_PAGE_SIZE;
+                if ((uint64_t)n > VM_PAGE_SIZE)
+                    n = (uint32_t)VM_PAGE_SIZE;
                 for (uint32_t j = 0; j < n; j++)
                     dst[j] = ((const uint8_t *)src)[off + j];
             }
@@ -2233,24 +2220,25 @@ int proc_user_munmap_current(uint32_t addr, uint32_t length)
 {
     process_t *p = proc_find_mut(proc_current_pid());
     vm_space_t *vm;
-    uint32_t pages, end, i;
+    uint32_t pages, i;
+    uint64_t span, end;
     uint32_t found = 0;
 
     if (!p || !p->is_user || !p->vm || length == 0)
         return -1;
     if ((addr & (VM_PAGE_SIZE - 1u)) != 0)
         return -1;
-    if ((uint64_t)length + VM_PAGE_SIZE - 1u > 0xFFFFFFFFu)
+    if (!vm_size_to_pages(length, &pages) ||
+        !vm_pages_to_bytes(pages, &span))
         return -1;
-    pages = (length + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE;
-    end = addr + pages * VM_PAGE_SIZE;
-    if (end < addr)
+    if (!vm_range_within_limit(addr, span, (uint64_t)UINT32_MAX))
         return -1;
+    end = (uint64_t)addr + span;
     vm = (vm_space_t *)p->vm;
     for (i = 0; i < p->mmap_count; i++) {
-        uint32_t rbase = p->mmaps[i].base;
-        uint32_t rend = rbase + p->mmaps[i].pages * VM_PAGE_SIZE;
-        if (addr >= rbase && end <= rend) {
+        uint64_t rbase = p->mmaps[i].base;
+        uint64_t rend = rbase + (uint64_t)p->mmaps[i].pages * VM_PAGE_SIZE;
+        if ((uint64_t)addr >= rbase && end <= rend) {
             found = i + 1;
             break;
         }
@@ -2272,13 +2260,13 @@ int proc_user_munmap_current(uint32_t addr, uint32_t length)
                 p->mmaps[j] = p->mmaps[j + 1];
             p->mmap_count--;
         } else if (left == 0) {
-            p->mmaps[i].base = addr + pages * VM_PAGE_SIZE;
+            p->mmaps[i].base = (uint32_t)end;
             p->mmaps[i].pages = right;
         } else if (right == 0) {
             p->mmaps[i].pages = left;
         } else {
             uint32_t idx = p->mmap_count++;
-            p->mmaps[idx].base = addr + pages * VM_PAGE_SIZE;
+            p->mmaps[idx].base = (uint32_t)end;
             p->mmaps[idx].pages = right;
             p->mmaps[idx].prot = p->mmaps[i].prot;
             p->mmaps[i].pages = left;
@@ -2318,19 +2306,16 @@ int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out)
 {
     process_t *p = proc_find_mut(proc_current_pid());
     vm_space_t *vm;
-    uint64_t total;
+    uint64_t span;
     uint32_t pages, base = 0, i;
 
-    if (!p || !p->is_user || !p->vm || !addr_out || size == 0)
+    if (!p || !p->is_user || !p->vm || !addr_out ||
+        !vm_size_to_pages(size, &pages))
+        return -1;
+    if (!vm_pages_to_bytes(pages, &span) ||
+        span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
         return -1;
     if (proc_heap_reserve(p, p->heap_count + 1u) != 0)
-        return -1;
-    total = (uint64_t)size + VM_PAGE_SIZE - 1u;
-    if (total > 0xFFFFFFFFu)
-        return -1;
-    pages = (uint32_t)(total / VM_PAGE_SIZE);
-    if (pages == 0 ||
-        (uint64_t)pages * VM_PAGE_SIZE > ELF_LOAD_LIMIT - ELF_PROG_BASE)
         return -1;
     vm = (vm_space_t *)p->vm;
     if (proc_find_free_block(vm, pages, &base) != 0)

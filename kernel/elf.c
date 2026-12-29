@@ -184,6 +184,13 @@ static int elf_load_into_space_locked(const char *path, vm_space_t *space,
         elf_error("unsupported ELF type or machine", path);
         return -1;
     }
+    /* Безопасная политика fallback (ELF-001): без аппаратного NX
+     * невозможно гарантировать W^X (стек/heap/data не исполняемые),
+     * поэтому ELF-программы не запускаются, а ошибка выводится явно. */
+    if (!vmem_nx_enabled()) {
+        elf_error("NX unsupported: cannot enforce W^X", path);
+        return -1;
+    }
     if (ehdr->e_phentsize != sizeof(elf64_phdr_t) || !ehdr->e_phnum ||
         ehdr->e_phnum > 32 ||
         ehdr->e_phoff > (uint64_t)file_len ||
@@ -263,7 +270,8 @@ static int elf_load_into_space_locked(const char *path, vm_space_t *space,
             entry_ok = 1;
     }
     if (!entry_ok) {
-        elf_error("entry point is not inside any loaded segment", path);
+        elf_error("entry point is not inside an executable PT_LOAD segment",
+                  path);
         return -1;
     }
 

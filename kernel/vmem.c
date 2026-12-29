@@ -18,10 +18,16 @@ static bool vm_nx_available(void)
     return g_nx_enabled;
 }
 #else
+static bool g_host_nx_available = true;
 static bool vm_nx_available(void)
 {
-    /* Host-тест проверяет раскладку NX-бита без реального CPU. */
-    return true;
+    /* Host-тест проверяет раскладку NX-бита без реального CPU и может
+     * смоделировать CPU без NX через vm_host_set_nx_available(false). */
+    return g_host_nx_available;
+}
+void vm_host_set_nx_available(bool available)
+{
+    g_host_nx_available = available;
 }
 #endif
 
@@ -88,6 +94,39 @@ static uint32_t idx_pml4(uint64_t virt) { return (uint32_t)((virt >> 39) & 0x1FF
 static uint32_t idx_pdpt(uint64_t virt) { return (uint32_t)((virt >> 30) & 0x1FFu); }
 static uint32_t idx_pd(uint64_t virt)   { return (uint32_t)((virt >> 21) & 0x1FFu); }
 static uint32_t idx_pt(uint64_t virt)   { return (uint32_t)((virt >> 12) & 0x1FFu); }
+
+/* VM-005: canonical-проверка для активного режима x86-64.
+ * 4-level (48-bit VA): биты 63:47 — знаковое расширение бита 47;
+ * 5-level (57-bit VA): биты 63:56 — знаковое расширение бита 56.
+ * Current kernel строит 4-уровневые таблицы и CR4.LA57 не включает, поэтому
+ * активный режим — 4-level; при будущем включении LA57 разрядность
+ * подхватится из CR4 автоматически. */
+uint32_t vm_canonical_bits(void)
+{
+#if defined(__x86_64__) && !defined(VM_HOST_TEST)
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    return (cr4 & (1ULL << 12)) ? VM_CANON_BITS_5LEVEL
+                                : VM_CANON_BITS_4LEVEL;
+#else
+    return VM_CANON_BITS_4LEVEL;
+#endif
+}
+
+bool vm_addr_canonical_for(uint64_t addr, uint32_t bits)
+{
+    uint64_t top;
+
+    if (bits == 0u || bits >= 64u)
+        return false;
+    top = addr >> (bits - 1u);
+    return top == 0u || top == (~0ULL >> (bits - 1u));
+}
+
+bool vm_addr_canonical(uint64_t addr)
+{
+    return vm_addr_canonical_for(addr, vm_canonical_bits());
+}
 
 static bool ops_valid(const vm_ops_t *ops)
 {
@@ -177,6 +216,8 @@ static uint64_t *find_pte(const vm_space_t *space, uint64_t virt,
 {
     vm_page_table_t *pml4, *pdpt, *pd, *pt;
     uint64_t e;
+    if (!vm_addr_canonical(virt))
+        return 0;
     pml4 = table_of(space, space->pd_phys);
     if (!pml4) return 0;
     e = pml4->entries[idx_pml4(virt)];
@@ -315,6 +356,10 @@ static int map_memory_locked(vm_space_t *space, uintptr_t virt_in, uint64_t phys
     if ((virt & (VM_PAGE_SIZE - 1)) != 0 ||
         (phys & (VM_PAGE_SIZE - 1)) != 0)
         return VM_ERR_INVAL;
+    if ((phys & ~VM_PAGE_MASK) != 0)
+        return VM_ERR_INVAL;
+    if (!vm_addr_canonical(virt))
+        return VM_ERR_INVAL;
     if ((flags & (uint32_t)VM_PAGE_NX) && !vm_nx_available())
         return VM_ERR_UNSUPPORTED;
 
@@ -371,6 +416,8 @@ static int unmap_memory_locked(vm_space_t *space, uintptr_t virt_in)
     if (!space || !space->ready)
         return VM_ERR_INVAL;
     if ((virt & (VM_PAGE_SIZE - 1)) != 0)
+        return VM_ERR_INVAL;
+    if (!vm_addr_canonical(virt))
         return VM_ERR_INVAL;
     pml4 = table_of(space, space->pd_phys);
     if (!pml4) return VM_ERR_INVAL;
@@ -443,14 +490,92 @@ int unmap_memory(vm_space_t *space, uintptr_t virt_in)
     return rc;
 }
 
+/* VM-006: безопасная арифметика размеров и диапазонов. */
+bool vm_pages_to_bytes(uint32_t pages, uint64_t *bytes_out)
+{
+    uint64_t bytes;
+
+    if (!bytes_out || pages == 0u)
+        return false;
+    bytes = (uint64_t)pages * VM_PAGE_SIZE;
+    if (bytes == 0u || bytes / VM_PAGE_SIZE != (uint64_t)pages)
+        return false;
+    *bytes_out = bytes;
+    return true;
+}
+
+bool vm_size_to_pages(uint64_t size, uint32_t *pages_out)
+{
+    uint64_t pages;
+
+    if (!pages_out || size == 0u)
+        return false;
+    if (size > UINT64_MAX - (VM_PAGE_SIZE - 1u))
+        return false;
+    pages = (size + VM_PAGE_SIZE - 1u) / VM_PAGE_SIZE;
+    if (pages == 0u || pages > (uint64_t)UINT32_MAX)
+        return false;
+    *pages_out = (uint32_t)pages;
+    return true;
+}
+
+bool vm_range_within_limit(uint64_t start, uint64_t size, uint64_t limit)
+{
+    if (start > limit)
+        return false;
+    return size <= limit - start;
+}
+
+bool vm_phys_range_ok(uint64_t phys, uint32_t pages)
+{
+    uint64_t span;
+
+    if (!vm_pages_to_bytes(pages, &span))
+        return false;
+    if ((phys & (VM_PAGE_SIZE - 1u)) != 0u)
+        return false;
+    if ((phys & ~VM_PAGE_MASK) != 0u)
+        return false;
+    /* Последняя база страницы не должна выходить за 52-битную маску. */
+    return (span - VM_PAGE_SIZE) <= (VM_PAGE_MASK - phys);
+}
+
+/* VM-004: общий mapper не имеет искусственного ограничения 4 GiB.
+ * Диапазон проверяется только по выравниванию и переполнению 64-битной
+ * арифметики; физический адрес ограничен 52-битной маской PTE x86-64
+ * (VM_PAGE_MASK), а не 4 GiB. Ранние boot-операции, которым действительно
+ * нужен identity-диапазон ниже 4 GiB, используют специализированные
+ * kernel_map_2m()/kernel_map_4k_identity() и этот контракт не наследуют. */
+static bool vm_range_virt_ok(uintptr_t virt, uint32_t pages)
+{
+    uint64_t start = (uint64_t)virt;
+    uint64_t bytes, last;
+    uint32_t bits;
+
+    if (!vm_pages_to_bytes(pages, &bytes))
+        return false;
+    if ((start & (VM_PAGE_SIZE - 1u)) != 0)
+        return false;
+    /* Без переполняющегося сложения: последний байт = start + bytes - 1. */
+    if (bytes - 1u > UINT64_MAX - start)
+        return false;
+    last = start + (bytes - 1u);
+    bits = vm_canonical_bits();
+    if (!vm_addr_canonical_for(start, bits) ||
+        !vm_addr_canonical_for(last, bits))
+        return false;
+    /* Начало и конец обязаны лежать в одной (lower или upper) половине:
+     * иначе диапазон проходит через canonical hole. */
+    return (start >> (bits - 1u)) == (last >> (bits - 1u));
+}
+
 static int vm_map_range_locked(vm_space_t *space, uintptr_t virt, uint64_t phys,
                                uint32_t pages, uint32_t flags)
 {
     uint32_t i;
     int rc = VM_OK;
-    if (pages == 0) return VM_ERR_INVAL;
-    if ((uint64_t)virt + (uint64_t)pages * VM_PAGE_SIZE > 0x100000000ULL ||
-        (uint64_t)phys + (uint64_t)pages * VM_PAGE_SIZE > 0x100000000ULL)
+    if (!vm_range_virt_ok(virt, pages) ||
+        !vm_phys_range_ok(phys, pages))
         return VM_ERR_INVAL;
     for (i = 0; i < pages; i++) {
         rc = map_memory(space, (uintptr_t)(virt + (uint64_t)i * VM_PAGE_SIZE),
@@ -478,8 +603,7 @@ static int vm_unmap_range_locked(vm_space_t *space, uintptr_t virt,
 {
     uint32_t i;
     int first = VM_OK;
-    if (pages == 0) return VM_ERR_INVAL;
-    if ((uint64_t)virt + (uint64_t)pages * VM_PAGE_SIZE > 0x100000000ULL)
+    if (!vm_range_virt_ok(virt, pages))
         return VM_ERR_INVAL;
     for (i = 0; i < pages; i++) {
         int rc = unmap_memory(space, (uintptr_t)(virt + (uint64_t)i * VM_PAGE_SIZE));
@@ -512,6 +636,7 @@ static bool vm_translate_locked(const vm_space_t *space, uintptr_t virt_in,
     uint64_t e, phys;
     uint32_t flags;
     if (!space || !space->ready) return false;
+    if (!vm_addr_canonical(virt)) return false;
     pml4 = table_of(space, space->pd_phys);
     if (!pml4) return false;
     e = pml4->entries[idx_pml4(virt)];
@@ -1001,8 +1126,12 @@ int vm_user_ensure_writable_page(vm_space_t *space, uintptr_t virt_in,
                                  uint64_t *phys_out)
 {
     uint32_t flags = VM_PAGE_WRITABLE | VM_PAGE_USER;
-    if (vm_nx_available())
-        flags |= (uint32_t)VM_PAGE_NX;
+
+    /* Без NX нельзя гарантировать W^X для стека/heap: не создаём
+     * writable-и-исполняемую страницу по умолчанию. */
+    if (!vm_nx_available())
+        return VM_ERR_UNSUPPORTED;
+    flags |= (uint32_t)VM_PAGE_NX;
     return vm_user_ensure_page(space, virt_in, flags, phys_out);
 }
 
@@ -1223,7 +1352,7 @@ static bool kernel_map_2m(vm_space_t *space, uint64_t virt, uint64_t phys,
     vm_page_table_t *pdpt, *pd;
     uint64_t e, t;
     uint32_t uflags = (uint32_t)(flags & VM_PAGE_USER);
-    if (!pml4) return false;
+    if (!pml4 || !vm_addr_canonical(virt)) return false;
     e = pml4->entries[idx_pml4(virt)];
     t = kernel_ensure_2m_table(space, &e, uflags);
     if (!t) return false;

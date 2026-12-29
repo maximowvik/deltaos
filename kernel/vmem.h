@@ -61,6 +61,15 @@
 #define VM_PF_USER    0x004u
 #define VM_PF_INSTR   0x010u
 
+/* VM-005: canonical-адреса x86-64. Разрядность активного режима paging
+ * определяется по CR4.LA57 (48 бит для 4-level, 57 для 5-level); сейчас
+ * таблицы строятся 4-уровневыми, но проверка готова и к 5-level. */
+#define VM_CANON_BITS_4LEVEL 48u
+#define VM_CANON_BITS_5LEVEL 57u
+uint32_t vm_canonical_bits(void);
+bool vm_addr_canonical_for(uint64_t addr, uint32_t bits);
+bool vm_addr_canonical(uint64_t addr);
+
 typedef struct vm_page_table {
     uint64_t entries[VM_TABLE_ENTRIES];
 } vm_page_table_t;
@@ -119,6 +128,26 @@ int vm_user_protect(vm_space_t *space, uintptr_t virt, uint32_t flags);
 int map_memory(vm_space_t *space, uintptr_t virt, uint64_t phys,
                uint32_t flags);
 int unmap_memory(vm_space_t *space, uintptr_t virt);
+
+/* VM-006: безопасная арифметика размеров и диапазонов.
+ *  vm_size_to_pages   — округление размера вверх до страниц (size==0 и
+ *                       переполнение / >UINT32_MAX страниц -> false);
+ *  vm_pages_to_bytes  — pages*VM_PAGE_SIZE с проверкой переполнения
+ *                       (pages==0 -> false);
+ *  vm_range_within_limit — start <= limit && size <= limit - start без
+ *                       переполняющегося сложения;
+ *  vm_phys_range_ok   — диапазон выровненных физических страниц целиком
+ *                       в 52-битной маске PTE и без переполнения. */
+bool vm_size_to_pages(uint64_t size, uint32_t *pages_out);
+bool vm_pages_to_bytes(uint32_t pages, uint64_t *bytes_out);
+bool vm_range_within_limit(uint64_t start, uint64_t size, uint64_t limit);
+bool vm_phys_range_ok(uint64_t phys, uint32_t pages);
+/* Диапазонное отображение (VM-004): без искусственного лимита 4 GiB.
+ * virt/phys выровнены на 4 KiB; virt — любая 64-битная канонически
+ * допустимая область таблиц (проверка canonical — VM-005), phys — в
+ * пределах 52-битной маски PTE; переполнение адреса/размера и неверное
+ * выравнивание дают VM_ERR_INVAL. Частичная ошибка откатывает уже
+ * замапленные страницы диапазона. */
 int vm_map_range(vm_space_t *space, uintptr_t virt, uint64_t phys,
                  uint32_t pages, uint32_t flags);
 int vm_unmap_range(vm_space_t *space, uintptr_t virt, uint32_t pages);
@@ -150,6 +179,10 @@ uint64_t vmem_cr3_for_space(vm_space_t *space);
 bool vmem_pcid_enabled(void);
 /* Поддержка NX (EFER.NXE) и признак её успешного включения. */
 bool vmem_nx_enabled(void);
+#ifdef VM_HOST_TEST
+/* Host-тест: смоделировать CPU без NX (проверка безопасного fallback). */
+void vm_host_set_nx_available(bool available);
+#endif
 /* Включить CPU-локальные EFER.NXE/CR4.PCIDE на AP после входа в long mode. */
 void vmem_enable_cpu(void);
 
