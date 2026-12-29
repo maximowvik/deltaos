@@ -670,6 +670,14 @@ static void fm_update_display(void)
     }
 }
 
+static int fm_is_audio_file(const char *name)
+{
+    return fm_ends_with_ci(name, ".mp3") || fm_ends_with_ci(name, ".wav") ||
+           fm_ends_with_ci(name, ".aiff") || fm_ends_with_ci(name, ".aif") ||
+           fm_ends_with_ci(name, ".au") || fm_ends_with_ci(name, ".m3u") ||
+           fm_ends_with_ci(name, ".m3u8") || fm_ends_with_ci(name, ".pls");
+}
+
 static const char *fm_entry_icon(const char *name, int is_dir)
 {
     if (is_dir) return "/system/resources/icons/FolderClosed.png";
@@ -684,6 +692,8 @@ static const char *fm_entry_icon(const char *name, int is_dir)
         if (fm_contains(name, "power")) return "/system/resources/icons/Power.png";
         return "/system/resources/icons/ApplicationWindow.png";
     }
+    if (fm_is_audio_file(name))
+        return "/system/resources/icons/player.ico";
     if (fm_ends_with_ci(name, ".ini") || fm_ends_with_ci(name, ".conf"))
         return "/system/resources/icons/RegistryDocument.png";
     if (fm_ends_with_ci(name, ".txt") || fm_ends_with_ci(name, ".md") ||
@@ -705,6 +715,11 @@ static const char *fm_entry_type(const char *name, int is_dir)
         fm_ends_with_ci(name, ".log") || fm_ends_with_ci(name, ".conf") ||
         fm_ends_with_ci(name, ".ini"))
         return "Text Document";
+    if (fm_is_audio_file(name)) return "Audio File";
+    if (fm_ends_with_ci(name, ".png") || fm_ends_with_ci(name, ".jpg") ||
+        fm_ends_with_ci(name, ".jpeg") || fm_ends_with_ci(name, ".ico") ||
+        fm_ends_with_ci(name, ".svg"))
+        return "Image";
     return "File";
 }
 
@@ -1305,6 +1320,26 @@ static void fm_open_item(int idx)
     args[0] = '\0';
     fm_append(args, sizeof(args), &pos, "--open=");
     fm_append(args, sizeof(args), &pos, it->locator);
+    if (fm_is_image_file(it->name)) {
+        (void)meteorit_audio_play_event("file_open");
+        pid = fm_spawn("/system/bin/meteorit/meteorit-viewer.elf", args);
+        if (pid <= 0) {
+            fm_show_message(1, "Error Opening Image",
+                            "Cannot open this image.",
+                            "Meteorit Viewer could not be started.");
+        }
+        return;
+    }
+    if (fm_is_audio_file(it->name)) {
+        (void)meteorit_audio_play_event("file_open");
+        pid = fm_spawn("/system/bin/meteorit/meteorit-player.elf", args);
+        if (pid <= 0) {
+            fm_show_message(1, "Error Playing Audio",
+                            "Cannot play this file.",
+                            "Meteorit Player could not be started.");
+        }
+        return;
+    }
     (void)meteorit_audio_play_event("file_open");
     pid = fm_spawn("/system/bin/apps/notepad.elf", args);
     if (pid <= 0) {

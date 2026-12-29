@@ -928,33 +928,55 @@ static void md_retained_reset(void)
 static void md_retained_add(int fb, md_rect_t r)
 {
     uint32_t k;
+    int merged;
     if (r.w == 0u || r.h == 0u)
         return;
     if (g_ret_full[fb])
         return;
-    for (k = 0u; k < g_ret_count[fb]; k++) {
-        md_rect_t *a = &g_ret_dmg[fb][k];
-        int32_t x0 = a->x < r.x ? a->x : r.x;
-        int32_t y0 = a->y < r.y ? a->y : r.y;
-        int32_t ax1 = a->x + (int32_t)a->w;
-        int32_t ay1 = a->y + (int32_t)a->h;
-        int32_t bx1 = r.x + (int32_t)r.w;
-        int32_t by1 = r.y + (int32_t)r.h;
-        int32_t x1 = ax1 > bx1 ? ax1 : bx1;
-        int32_t y1 = ay1 > by1 ? ay1 : by1;
-        if (a->x < bx1 && r.x < ax1 && a->y < by1 && r.y < ay1) {
-            a->x = x0; a->y = y0;
-            a->w = (uint32_t)(x1 - x0);
-            a->h = (uint32_t)(y1 - y0);
-            return;
+    /* Схлопываем со всеми пересекающимися прямоугольниками (расширение
+     * объединения может задеть следующие — цикл до стабилизации). */
+    do {
+        merged = 0;
+        for (k = 0u; k < g_ret_count[fb]; ) {
+            md_rect_t *a = &g_ret_dmg[fb][k];
+            int32_t x0 = a->x < r.x ? a->x : r.x;
+            int32_t y0 = a->y < r.y ? a->y : r.y;
+            int32_t ax1 = a->x + (int32_t)a->w;
+            int32_t ay1 = a->y + (int32_t)a->h;
+            int32_t bx1 = r.x + (int32_t)r.w;
+            int32_t by1 = r.y + (int32_t)r.h;
+            int32_t x1 = ax1 > bx1 ? ax1 : bx1;
+            int32_t y1 = ay1 > by1 ? ay1 : by1;
+            if (a->x < bx1 && r.x < ax1 && a->y < by1 && r.y < ay1) {
+                r.x = x0; r.y = y0;
+                r.w = (uint32_t)(x1 - x0);
+                r.h = (uint32_t)(y1 - y0);
+                g_ret_dmg[fb][k] = g_ret_dmg[fb][g_ret_count[fb] - 1u];
+                g_ret_count[fb]--;
+                merged = 1;
+                continue;
+            }
+            k++;
         }
-    }
+    } while (merged);
     if (g_ret_count[fb] >= MD_MAX_DAMAGE) {
         g_ret_full[fb] = 1;
         g_ret_count[fb] = 0u;
         return;
     }
     g_ret_dmg[fb][g_ret_count[fb]++] = r;
+}
+
+/* Инвалидация retained-буферов: следующий показ для каждого FB обязан
+ * перерисовать полный кадр (после дропа коммита/таймаута fence). */
+static void md_retained_invalidate_all(void)
+{
+    int b;
+    for (b = 0; b < 3; b++) {
+        g_fb_valid[b] = 0;
+        g_ret_full[b] = 1;
+        g_ret_count[b] = 0u;
+    }
 }
 
 static void md_auto_select_mode(void)
@@ -1464,13 +1486,23 @@ static int md_flip_wait_fb(int idx)
     if (idx < 0 || idx >= 3 || g_fb_fence[idx] == 0u)
         return 0;
     fence = g_fb_fence[idx];
-    g_fb_fence[idx] = 0u;
-    g_fb_fence_gen[idx] = 0u;
     {
         uint32_t t0 = delta_perf_now_us();
         rc = delta_drm_fence_wait(fence, 500u);
         delta_perf_record(METEORIT_PERF_FENCE_WAIT,
                           delta_perf_now_us() - t0, 0);
+    }
+    if (rc == 0) {
+        g_fb_fence[idx] = 0u;
+        g_fb_fence_gen[idx] = 0u;
+    } else {
+        /* Таймаут fence: FB мог ещё сканироваться. Помечаем его retained-
+         * состояние невалидным (следующий кадр — полный), а fence оставляем
+         * до следующей попытки, чтобы не писать в занятый буфер. */
+        g_fb_valid[idx] = 0;
+        g_ret_full[idx] = 1;
+        g_ret_count[idx] = 0u;
+        g_comp.damage_full = 1;
     }
     return rc;
 }
@@ -1510,7 +1542,10 @@ static int md_drm_flip_to(uint32_t fb_id)
             break;
         }
     }
-    (void)md_flip_wait_fb(idx);
+    if (md_flip_wait_fb(idx) != 0) {
+        md_retained_invalidate_all();
+        return -1;
+    }
     for (unsigned i = 0; i < sizeof(req); i++)
         ((uint8_t *)&req)[i] = 0;
     req.card = 0;
@@ -1929,14 +1964,14 @@ static int md_server_present(void)
         md_damage_reset(&g_comp);
         g_comp.damage_full = 1;
     }
+    /* Синхронизация overlay-плоскостей нужна всегда, включая пустой damage:
+     * аппаратный курсор/overlay иначе «зависает» на старом месте, пока
+     * основной FB не получит новых изменений. */
+    wm_sync_overlay_planes();
     full = md_damage_full(&g_comp);
     dcount = md_damage_count(&g_comp);
     if (!full && dcount == 0u)
         return 0;
-    /* Синхронизация overlay-плоскостей нужна только при наличии работы
-     * (новый damage/коммиты), чтобы не перебирать поверхности на каждом
-     * пустом кадровом такте. */
-    wm_sync_overlay_planes();
     if (g_fb_count < 2 || !g_fb_map_b) {
         uint32_t perf_c0 = delta_perf_now_us();
         int cr;
@@ -1944,21 +1979,23 @@ static int md_server_present(void)
         /* Без RAM-тени композит идёт прямо в VRAM: ждём прошлый flip,
          * чтобы не менять сканируемый буфер. С тенью композиция
          * перекрывается с flip, ожидание — только перед записью в VRAM. */
-        if (!use_shadow)
-            (void)md_flip_wait_fb(0);
+        if (!use_shadow && md_flip_wait_fb(0) != 0)
+            return 0;
         md_set_target(&g_comp, target, g_card_pitch, g_card_format);
         flush_n = md_capture_damage(flush_r, MD_MAX_DAMAGE, &flush_full);
         if (md_can_direct_scanout(&g_comp, 0)) {
             cr = md_compose_direct(&g_comp);
             if (cr == 1 && use_shadow) {
-                (void)md_flip_wait_fb(0);
+                if (md_flip_wait_fb(0) != 0)
+                    return 0;
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
                                 g_shadow_pitch, 0, 0, 1);
             }
         } else {
             cr = md_compose(&g_comp);
             if (cr == 1 && use_shadow) {
-                (void)md_flip_wait_fb(0);
+                if (md_flip_wait_fb(0) != 0)
+                    return 0;
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
                                 g_shadow_pitch, flush_r, flush_n, flush_full);
             }
@@ -1967,7 +2004,10 @@ static int md_server_present(void)
             uint32_t c_us = delta_perf_now_us() - perf_c0;
             delta_perf_record(METEORIT_PERF_COMPOSE, c_us, 0);
             md_note_frame_time(&g_comp, c_us);
-            md_drm_flip();
+            if (md_drm_flip() != 0) {
+                md_retained_invalidate_all();
+                return 0;
+            }
             delta_perf_frame(frame_t0);
             md_input_record_present();
             return 1;
@@ -1992,8 +2032,8 @@ static int md_server_present(void)
 
     /* С тенью: сначала композит в RAM (параллельно с flip в полёте),
      * затем ожидание fence только для переиспользуемого FB. */
-    if (!use_shadow)
-        (void)md_flip_wait_fb(back);
+    if (!use_shadow && md_flip_wait_fb(back) != 0)
+        return 0;
     md_set_target(&g_comp, target, g_card_pitch, g_card_format);
     if (md_can_direct_scanout(&g_comp, 0)) {
         uint32_t perf_c0 = delta_perf_now_us();
@@ -2002,13 +2042,17 @@ static int md_server_present(void)
         if (dr != 1)
             return 0;
         if (use_shadow) {
-            (void)md_flip_wait_fb(back);
+            if (md_flip_wait_fb(back) != 0)
+                return 0;
             md_shadow_flush(back_map, g_card_pitch, back_shadow,
                             g_shadow_pitch, 0, 0, 1);
         }
         delta_perf_record(METEORIT_PERF_COMPOSE, d_us, 0);
         md_note_frame_time(&g_comp, d_us);
-        md_drm_flip_to(back_id);
+        if (md_drm_flip_to(back_id) != 0) {
+            md_retained_invalidate_all();
+            return 0;
+        }
         delta_perf_frame(frame_t0);
         md_input_record_present();
         g_fb_front = back;
@@ -2049,7 +2093,8 @@ static int md_server_present(void)
         int cr = md_compose(&g_comp);
         uint32_t c_us = delta_perf_now_us() - perf_c0;
         if (cr == 1 && use_shadow) {
-            (void)md_flip_wait_fb(back);
+            if (md_flip_wait_fb(back) != 0)
+                return 0;
             md_shadow_flush(back_map, g_card_pitch, back_shadow,
                             g_shadow_pitch, flush_r, flush_n, flush_full);
         }
@@ -2058,7 +2103,10 @@ static int md_server_present(void)
         if (cr != 1)
             return 0;
     }
-    md_drm_flip_to(back_id);
+    if (md_drm_flip_to(back_id) != 0) {
+        md_retained_invalidate_all();
+        return 0;
+    }
     delta_perf_frame(frame_t0);
     md_input_record_present();
     g_fb_front = back;
@@ -3920,7 +3968,7 @@ static void md_wm_relayout_after_mode(uint32_t old_w, uint32_t old_h)
             changed = 1;
         }
         if (nw != ow || nh != oh) {
-            (void)md_surface_resize(&g_comp, s->id, nw, nh);
+            (void)md_surface_resize_keep_buffers(&g_comp, s->id, nw, nh);
             changed = 1;
         }
         if (changed)
@@ -4181,10 +4229,32 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             b.mem_id = req->v[1];
         }
         {
-            int idx = md_surface_attach_buffer(&g_comp, s->id, &b);
+            md_buffer_t old_bufs[MD_MAX_BUFFERS];
+            uint32_t old_count = s->buffer_count;
+            int idx;
+            if (old_count > MD_MAX_BUFFERS)
+                old_count = MD_MAX_BUFFERS;
+            for (i = 0u; i < old_count; i++)
+                old_bufs[i] = s->buffers[i];
+            idx = md_surface_attach_buffer(&g_comp, s->id, &b);
             if (idx < 0) {
                 st = idx;
             } else {
+                /* Если attach вытеснил устаревший слот (resize_keep_buffers),
+                 * отвязываем его DeltaMem-объект. */
+                if ((uint32_t)idx < old_count &&
+                    old_bufs[idx].pixels &&
+                    old_bufs[idx].pixels != b.pixels &&
+                    (old_bufs[idx].mem_id != b.mem_id ||
+                     old_bufs[idx].mem_id == 0u)) {
+                    delta_mem_t odm;
+                    int odg = dmem_get(&g_dmem, old_bufs[idx].mem_id, &odm);
+                    if (odg == DMEM_OK)
+                        (void)dmem_detach(&g_dmem, old_bufs[idx].mem_id,
+                                          delta_getpid());
+                    else if (odg != DMEM_ERR_STALE_GEN)
+                        (void)delta_shm_detach(old_bufs[idx].pixels);
+                }
                 out[0] = (uint32_t)idx;
                 out[1] = b.mem_id;
             }
@@ -4274,20 +4344,11 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
                              (int32_t)req->v[2]);
         break;
     case MD_OP_RESIZE: {
-        md_surface_t *rs = md_surface_get(&g_comp, req->v[0]);
-        if (rs) {
-            uint32_t bi;
-            int stale = (rs->width != req->v[1] ||
-                         rs->height != req->v[2]);
-            for (bi = 0u; !stale && bi < rs->buffer_count; bi++) {
-                if (rs->buffers[bi].width != req->v[1] ||
-                    rs->buffers[bi].height != req->v[2])
-                    stale = 1;
-            }
-            if (stale)
-                md_detach_surface_buffers(rs);
-        }
-        st = md_surface_resize(&g_comp, req->v[0], req->v[1], req->v[2]);
+        /* Не отвязываем старые буферы сразу: md_draw_surface() временно
+         * масштабирует последний кадр под новую геометрию, пока клиент не
+         * пришлёт новые буферы. Устаревшие слоты вытесняются при ATTACH_MEM. */
+        st = md_surface_resize_keep_buffers(&g_comp, req->v[0],
+                                            req->v[1], req->v[2]);
         break;
     }
     case MD_OP_MINIMIZE:

@@ -2297,6 +2297,28 @@ uint32_t md_next_fence_id(md_compositor_t *c)
     return id;
 }
 
+/* Fence ещё нужен какой-либо поверхности/буферу как acquire-fence:
+ * вытеснять такие записи нельзя, иначе клиентский клиентский буфер
+ * навсегда застрянет в ожидании. */
+static int md_fence_is_referenced(const md_compositor_t *c, uint32_t fence_id)
+{
+    uint32_t si, bi;
+    if (!c || fence_id == 0u)
+        return 0;
+    for (si = 0u; si < MD_MAX_SURFACES; si++) {
+        const md_surface_t *s = &c->surfaces[si];
+        if (!s->used)
+            continue;
+        if (s->acquire_fence_id == fence_id)
+            return 1;
+        for (bi = 0u; bi < s->buffer_count && bi < MD_MAX_BUFFERS; bi++) {
+            if (s->buffers[bi].acquire_fence_id == fence_id)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 void md_fence_signal(md_compositor_t *c, uint32_t fence_id)
 {
     uint32_t i;
@@ -2306,9 +2328,21 @@ void md_fence_signal(md_compositor_t *c, uint32_t fence_id)
         if (c->signaled_fences[i] == fence_id)
             return;
     if (c->signaled_fence_count >= MD_MAX_FENCES) {
-        for (i = 1u; i < MD_MAX_FENCES; i++)
+        /* Сначала освобождаем место за счёт самых старых fence, которые
+         * уже никем не используются. Если таких нет — вытесняем самый
+         * старый, но сохраняем последний (свежий) fence. */
+        uint32_t victim = 0u;
+        for (i = 0u; i < c->signaled_fence_count; i++) {
+            if (!md_fence_is_referenced(c, c->signaled_fences[i])) {
+                victim = i;
+                break;
+            }
+        }
+        if (victim == c->signaled_fence_count)
+            victim = 0u;
+        for (i = victim + 1u; i < c->signaled_fence_count; i++)
             c->signaled_fences[i - 1u] = c->signaled_fences[i];
-        c->signaled_fence_count = MD_MAX_FENCES - 1u;
+        c->signaled_fence_count--;
     }
     c->signaled_fences[c->signaled_fence_count++] = fence_id;
 }
@@ -2381,8 +2415,28 @@ int md_surface_attach_buffer(md_compositor_t *c, uint32_t id,
             return (int)i;
         }
     }
-    if (s->buffer_count >= MD_MAX_BUFFERS)
-        return MD_ERR_QUEUE_FULL;
+    if (s->buffer_count >= MD_MAX_BUFFERS) {
+        /* После resize_keep_buffers старые буферы имеют прежние размеры.
+         * Новый ATTACH вытесняет устаревший слот (предпочитая не текущий
+         * отображаемый), чтобы клиент мог привязать новые буферы. */
+        int victim = -1;
+        for (i = 0; i < s->buffer_count && i < MD_MAX_BUFFERS; i++) {
+            if (!s->buffers[i].pixels ||
+                s->buffers[i].width != buf->width ||
+                s->buffers[i].height != buf->height) {
+                if ((int)i != (int)s->current_buffer) {
+                    victim = (int)i;
+                    break;
+                }
+                victim = (int)i;
+            }
+        }
+        if (victim < 0)
+            return MD_ERR_QUEUE_FULL;
+        s->buffers[victim] = *buf;
+        s->buffers[victim].in_use = 0;
+        return victim;
+    }
     s->buffers[s->buffer_count] = *buf;
     s->buffers[s->buffer_count].in_use = 0;
     s->buffer_count++;
@@ -2415,6 +2469,9 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
         !md_fence_signaled(c, acquire_fence_id)) {
         c->dropped_commits++;
         c->frames_dropped++;
+        /* Пропущенный коммит мог оставить текущий FB без части damage —
+         * следующий показ обязан перерисовать полный кадр. */
+        c->damage_full = 1;
         return MD_ERR_BUSY;
     }
     if (s->pending_count >= MD_MAX_PENDING) {
@@ -2422,6 +2479,7 @@ int md_surface_commit(md_compositor_t *c, uint32_t id, uint32_t commit_seq,
          * пока очередь pending не освободится через compose. */
         c->dropped_commits++;
         c->frames_dropped++;
+        c->damage_full = 1;
         return MD_ERR_QUEUE_FULL;
     }
     {

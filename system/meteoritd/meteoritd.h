@@ -23,7 +23,7 @@
 #define MD_MAX_DAMAGE       64u
 #define MD_MAX_BUFFERS      3u
 #define MD_MAX_PENDING      2u
-#define MD_MAX_FENCES       32u
+#define MD_MAX_FENCES       128u
 #define MD_MAX_BUFFER_BYTES (32u * 1024u * 1024u)
 
 /* Права на поверхности/память (ACL). Владелец по умолчанию имеет все. */

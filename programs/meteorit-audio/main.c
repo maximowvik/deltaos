@@ -35,7 +35,7 @@ static float g_srcf[MA_PERIOD_FRAMES * 2u];
 static int g_dev_has_input[DELTA_AUDIO_DEVICES_MAX];
 
 static delta_audio_server_t g_audio_server;
-static volatile int g_graph_lock;
+static pthread_mutex_t g_graph_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
     uint32_t phase_q16;
@@ -134,13 +134,12 @@ static void ma_name_copy(char *dst, const char *src, unsigned cap)
 
 static void ma_graph_lock(void)
 {
-    while (__sync_lock_test_and_set(&g_graph_lock, 1))
-        delta_yield();
+    (void)pthread_mutex_lock(&g_graph_lock);
 }
 
 static void ma_graph_unlock(void)
 {
-    __sync_lock_release(&g_graph_lock);
+    (void)pthread_mutex_unlock(&g_graph_lock);
 }
 
 static audio_node_t *ma_node_find_locked(uint32_t id)
@@ -629,8 +628,9 @@ static void ma_write_sink_node(audio_node_t *n, const float *in,
     }
     got = frames < space ? frames : space;
     base = n->shm_mem + DELTA_AUDIO_RING_HEADER;
+    {
+    uint32_t idx = wr % cap;
     for (i = 0u; i < got; i++) {
-        uint32_t idx = (wr + i) % cap;
         uint8_t *p = base + idx * 4u;
         float l = in[i * 2u] * vol;
         float r = in[i * 2u + 1u] * vol;
@@ -653,6 +653,10 @@ static void ma_write_sink_node(audio_node_t *n, const float *in,
             p[2] = (uint8_t)(ir & 0xFF);
             p[3] = (uint8_t)((ir >> 8) & 0xFF);
         }
+        idx++;
+        if (idx >= cap)
+            idx = 0u;
+    }
     }
     ring->write_frames = wr + got;
 }
@@ -1105,17 +1109,20 @@ static void ma_read_source(audio_node_t *n, float *out, uint32_t frames)
     }
 
     if (sr == DELTA_AUDIO_RATE) {
+        uint32_t idx = rd % cap;
         got = avail > frames ? frames : avail;
         for (i = 0u; i < got; i++) {
-            uint32_t idx = (rd + i) % cap;
             const uint8_t *p = base + idx * 4u;
             int16_t l = (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
             int16_t r = (ch >= 2u)
                             ? (int16_t)((uint16_t)p[2] |
                                         ((uint16_t)p[3] << 8))
                             : l;
-            out[i * 2u] = (float)l / 32768.0f;
-            out[i * 2u + 1u] = (float)r / 32768.0f;
+            out[i * 2u] = (float)l * (1.0f / 32768.0f);
+            out[i * 2u + 1u] = (float)r * (1.0f / 32768.0f);
+            idx++;
+            if (idx >= cap)
+                idx = 0u;
         }
         ring->read_frames = rd + got;
         return;
@@ -1128,13 +1135,14 @@ static void ma_read_source(audio_node_t *n, float *out, uint32_t frames)
     {
         uint32_t left = avail;
         uint32_t rpos = rd;
+        uint32_t ridx = rd % cap;
         uint32_t step = (uint32_t)(((uint64_t)sr << 16) /
                                    (uint64_t)DELTA_AUDIO_RATE);
         if (step == 0u)
             step = 1u;
         if (!st->have_cur) {
             if (left > 0u) {
-                const uint8_t *p = base + (rpos % cap) * 4u;
+                const uint8_t *p = base + ridx * 4u;
                 int16_t l = (int16_t)((uint16_t)p[0] |
                                       ((uint16_t)p[1] << 8));
                 int16_t r = (ch >= 2u)
@@ -1144,6 +1152,9 @@ static void ma_read_source(audio_node_t *n, float *out, uint32_t frames)
                 st->cur_l = l;
                 st->cur_r = r;
                 rpos++;
+                ridx++;
+                if (ridx >= cap)
+                    ridx = 0u;
                 left--;
             } else {
                 st->cur_l = 0;
@@ -1155,20 +1166,20 @@ static void ma_read_source(audio_node_t *n, float *out, uint32_t frames)
             st->have_cur = 1;
         }
         for (i = 0u; i < frames; i++) {
-            float frac = (float)(st->phase_q16 & 0xFFFFu) / 65536.0f;
+            float frac = (float)(st->phase_q16 & 0xFFFFu) * (1.0f / 65536.0f);
             float l = (float)st->prev_l +
                       ((float)st->cur_l - (float)st->prev_l) * frac;
             float r = (float)st->prev_r +
                       ((float)st->cur_r - (float)st->prev_r) * frac;
-            out[i * 2u] = l / 32768.0f;
-            out[i * 2u + 1u] = r / 32768.0f;
+            out[i * 2u] = l * (1.0f / 32768.0f);
+            out[i * 2u + 1u] = r * (1.0f / 32768.0f);
             st->phase_q16 += step;
             while (st->phase_q16 >= 65536u) {
                 st->phase_q16 -= 65536u;
                 st->prev_l = st->cur_l;
                 st->prev_r = st->cur_r;
                 if (left > 0u) {
-                    const uint8_t *p = base + (rpos % cap) * 4u;
+                    const uint8_t *p = base + ridx * 4u;
                     int16_t l16 = (int16_t)((uint16_t)p[0] |
                                             ((uint16_t)p[1] << 8));
                     int16_t r16 = (ch >= 2u)
@@ -1178,6 +1189,9 @@ static void ma_read_source(audio_node_t *n, float *out, uint32_t frames)
                     st->cur_l = l16;
                     st->cur_r = r16;
                     rpos++;
+                    ridx++;
+                    if (ridx >= cap)
+                        ridx = 0u;
                     left--;
                 } else {
                     st->cur_l = 0;
@@ -1456,20 +1470,13 @@ static void ma_write_dev_ring(ma_dev_t *d, const int16_t *pcm,
     rd = d->ring->read_frames;
     avail = cap - (wr - rd);
     if (avail < frames) {
-        /* Коротко ждём места в кольце (драйвер чуть отстаёт по таймеру),
-         * но без длинного busy-wait: иначе периодические пропуски дают
-         * прерывистый звук. Не больше 32 мс на период. */
-        int wait = 0;
-        while (avail < frames && wait < 16) {
-            delta_sleep(2);
-            wait++;
-            rd = d->ring->read_frames;
-            avail = cap - (wr - rd);
-        }
-        if (avail < frames) {
-            d->ring->underruns++;
+        /* Без блокирующих sleep-циклов: пишем столько, сколько есть места
+         * (watermark), недостающие кадры учитываем как underrun. Полный
+         * период не выбрасывается, если в кольце есть хотя бы часть места. */
+        d->ring->underruns++;
+        if (avail == 0u)
             return;
-        }
+        frames = avail;
     }
     base = d->mem + AUDIO_STREAM_RING_HEADER;
     pos = wr % cap;
@@ -1658,17 +1665,17 @@ static void *ma_worker(void *arg)
             (void)ma_try_open_drivers();
         }
         if (any) {
+            uint32_t t0 = delta_uptime_ms();
             uint32_t now;
-            last_active = delta_uptime_ms();
+            last_active = t0;
             ma_drv_start_all(ma_capture_needed());
             ma_mix_and_write();
-            delta_yield();
-            next_ms += 20u;
+            /* Привязка к началу периода без накопления и без «догона»:
+             * работа над периодом не растягивает сам период. */
+            next_ms = t0 + 20u;
             now = delta_uptime_ms();
             if ((int32_t)(next_ms - now) > 0)
                 delta_sleep(next_ms - now);
-            else if ((int32_t)(now - next_ms) > 200)
-                next_ms = now;
         } else {
             uint32_t now = delta_uptime_ms();
             if (ma_any_driver_started() &&

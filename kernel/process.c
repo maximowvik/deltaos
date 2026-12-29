@@ -1155,6 +1155,7 @@ static int proc_path_priority(const char *path, int driver_id)
         return SCHED_PRIO_DEFAULT - 10;
     if (proc_name_eq(base, "meteorit-wm.elf") ||
         proc_name_eq(base, "meteorit-compositor.elf") ||
+        proc_name_eq(base, "meteorit-audio.elf") ||
         proc_name_eq(base, "meteoritd.elf"))
         return SCHED_PRIO_DEFAULT - 20;
     /* L1.5: фоновые анимации (демо-кубы и т.п.) уступают интерактивным

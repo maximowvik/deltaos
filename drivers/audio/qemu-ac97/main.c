@@ -5,16 +5,26 @@
 #define AC97_VENDOR       0x8086u
 #define AC97_DEVICE       0x2415u
 #define AC97_BDL_BYTES    4096u
-#define AC97_PCM_BYTES    (AUDIO_STREAM_PERIOD_FRAMES * 4u)
-#define AC97_BLOCK_BYTES  (AC97_BDL_BYTES + AC97_PCM_BYTES)
+#define AC97_BDL_ENTRIES  32u
+#define AC97_PERIODS      4u
+#define AC97_PERIOD_BYTES (AUDIO_STREAM_PERIOD_FRAMES * 4u)
+#define AC97_PCM_BYTES    (AC97_PERIOD_BYTES * AC97_PERIODS)
+#define AC97_DIR_BYTES    (AC97_BDL_BYTES + AC97_PCM_BYTES)
 
 static uint8_t *g_ac97_dma;
 static uint32_t g_ac97_dma_phys;
+static uint32_t g_play_bdl_phys;
+static uint32_t g_play_pcm_phys;
+static uint32_t g_cap_bdl_phys;
+static uint32_t g_cap_pcm_phys;
 static unsigned g_ac97_po;
 static unsigned g_ac97_pi;
-static uint32_t g_ac97_cap_bdl_phys;
-static uint32_t g_ac97_cap_pcm_phys;
 static audio_stream_sink_t g_ac97_sink;
+static int g_play_active;
+static int g_cap_active;
+static unsigned g_play_fill;
+static uint32_t g_cap_last_civ;
+static uint32_t g_next_tick_ms;
 
 static void mixer_write(unsigned base, unsigned reg, unsigned value)
 {
@@ -52,14 +62,26 @@ static char *append_hex16(char *p, unsigned value)
     return p;
 }
 
+/* CIV — 8-битный регистр (offset 0x04); чтение слова даёт мусор. */
+static uint32_t ac97_civ(unsigned base)
+{
+    return delta_drv_io_read(base + 0x04u, 1) & 0xFFu;
+}
+
+static void ac97_zero_bytes(uint8_t *p, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0u; i < n; i++)
+        p[i] = 0u;
+}
+
 static int qemu_ac97_init(unsigned arg)
 {
     int pci;
     uint32_t bar0, bar1, command;
-    unsigned nam, nabm, po;
+    unsigned nam, nabm;
     unsigned char *dma;
     uint32_t dma_phys = 0;
-    unsigned i, played;
     char line[160];
     char *p;
 
@@ -81,7 +103,7 @@ static int qemu_ac97_init(unsigned arg)
     }
     nam = bar0 & 0xFFFCu;
     nabm = bar1 & 0xFFFCu;
-    po = nabm + 0x10u; /* PCM Out */
+    g_ac97_po = nabm + 0x10u; /* PCM Out */
     g_ac97_pi = nabm + 0x00u; /* PCM In (record) */
 
     /* QEMU AC'97 уже открывает PCM Out на 48 кГц после reset;
@@ -93,103 +115,107 @@ static int qemu_ac97_init(unsigned arg)
     mixer_write(nam, 0x1A, 0x0000);
     mixer_write(nam, 0x1C, 0x0000);
 
-    dma = delta_drv_dma_alloc(AC97_BLOCK_BYTES * 2u, &dma_phys);
+    dma = delta_drv_dma_alloc(AC97_DIR_BYTES * 2u, &dma_phys);
     if (!dma || !dma_phys) {
         delta_serial_print("QEMU-AC97 ERROR: DMA allocation failed\n");
         return 1;
     }
+    ac97_zero_bytes(dma, AC97_DIR_BYTES * 2u);
 
-    /* Воспроизведение: BDL в начале блока, PCM после него. */
-    put_le32(dma, dma_phys + AC97_BDL_BYTES);
-    put_le16(dma + 4, (uint16_t)(AUDIO_STREAM_PERIOD_FRAMES * 2u));
-    put_le16(dma + 6, 0x8000u);
-    /* Захват: второй блок BDL+PCM. */
-    g_ac97_cap_bdl_phys = dma_phys + AC97_BLOCK_BYTES;
-    g_ac97_cap_pcm_phys = dma_phys + AC97_BLOCK_BYTES + AC97_BDL_BYTES;
-    put_le32(dma + AC97_BLOCK_BYTES, g_ac97_cap_pcm_phys);
-    put_le16(dma + AC97_BLOCK_BYTES + 4,
-             (uint16_t)(AUDIO_STREAM_PERIOD_FRAMES * 2u));
-    put_le16(dma + AC97_BLOCK_BYTES + 6, 0x8000u);
+    /* Воспроизведение: BDL (4 периода) в начале блока, PCM после него. */
     g_ac97_dma = dma;
     g_ac97_dma_phys = dma_phys;
-    g_ac97_po = po;
+    g_play_bdl_phys = dma_phys;
+    g_play_pcm_phys = dma_phys + AC97_BDL_BYTES;
+    /* Захват: отдельный блок BDL+PCM. */
+    g_cap_bdl_phys = dma_phys + AC97_DIR_BYTES;
+    g_cap_pcm_phys = dma_phys + AC97_DIR_BYTES + AC97_BDL_BYTES;
+
     audio_stream_sink_zero(&g_ac97_sink);
-    (void)i;
-    (void)played;
+    g_play_active = 0;
+    g_cap_active = 0;
 
     p = line;
     p = append_str(p, "QEMU-AC97 ready io=0x");
     p = append_hex16(p, nabm);
-    p = append_str(p, " stream=shm\n");
+    p = append_str(p, " stream=shm cyclic\n");
     *p = '\0';
     delta_serial_print(line);
     return 0;
 }
 
-static int ac97_play_start(const int16_t *frames, uint32_t count)
+/* Описать циклический BDL: 32 записи по 4 PCM-буферам. QEMU AC97
+ * останавливает DMA при CIV == LVI, поэтому LVI динамически удерживается
+ * впереди CIV (обновляется каждый период), а индекс CIV идёт по модулю 32. */
+static void ac97_build_bdl(uint8_t *bdl, uint32_t pcm_phys, uint32_t frames)
 {
-    uint8_t *pcm;
-    uint32_t i;
-    if (!g_ac97_dma || !frames || count == 0u ||
-        count > AUDIO_STREAM_PERIOD_FRAMES)
-        return -1;
-    pcm = g_ac97_dma + AC97_BDL_BYTES;
-    for (i = 0u; i < count * 2u; i++) {
-        pcm[i * 2u] = (uint8_t)((uint16_t)frames[i] & 0xFFu);
-        pcm[i * 2u + 1u] = (uint8_t)((uint16_t)frames[i] >> 8);
+    unsigned i;
+    for (i = 0u; i < AC97_BDL_ENTRIES; i++) {
+        uint8_t *e = bdl + i * 8u;
+        put_le32(e, pcm_phys + (i % AC97_PERIODS) * AC97_PERIOD_BYTES);
+        put_le16(e + 4, (uint16_t)(frames * 2u));
+        put_le16(e + 6, 0x0000u);
     }
-    put_le32(g_ac97_dma, g_ac97_dma_phys + AC97_BDL_BYTES);
-    put_le16(g_ac97_dma + 4, (uint16_t)(count * 2u));
-    put_le16(g_ac97_dma + 6, 0x8000u);
-    (void)delta_drv_io_write(g_ac97_po + 0x00u, 4, g_ac97_dma_phys);
-    (void)delta_drv_io_write(g_ac97_po + 0x05u, 1, 0);
-    (void)delta_drv_io_write(g_ac97_po + 0x06u, 2, 0x001Cu);
-    (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x01u);
-    return 0;
 }
 
-static void ac97_play_stop(void)
+static void ac97_lvi_keep_ahead(unsigned base, uint32_t civ)
+{
+    uint32_t lvi = (civ + 5u) % AC97_BDL_ENTRIES;
+    (void)delta_drv_io_write(base + 0x05u, 1, lvi);
+}
+
+static void ac97_play_dma_start(void)
+{
+    (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x00u);
+    (void)delta_drv_io_write(g_ac97_po + 0x00u, 4, g_play_bdl_phys);
+    (void)delta_drv_io_write(g_ac97_po + 0x05u, 1, AC97_BDL_ENTRIES - 1u);
+    (void)delta_drv_io_write(g_ac97_po + 0x06u, 2, 0x001Cu);
+    (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x01u);
+}
+
+static void ac97_play_dma_stop(void)
 {
     (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x00u);
 }
 
-static int ac97_capture_start(uint32_t count)
+static void ac97_cap_dma_start(void)
 {
-    uint8_t *bdl;
-    if (!g_ac97_dma || count == 0u ||
-        count > AUDIO_STREAM_PERIOD_FRAMES)
-        return -1;
-    bdl = g_ac97_dma + AC97_BLOCK_BYTES;
-    put_le32(bdl, g_ac97_cap_pcm_phys);
-    put_le16(bdl + 4, (uint16_t)(count * 2u));
-    put_le16(bdl + 6, 0x8000u);
-    (void)delta_drv_io_write(g_ac97_pi + 0x00u, 4, g_ac97_cap_bdl_phys);
-    (void)delta_drv_io_write(g_ac97_pi + 0x05u, 1, 0);
+    (void)delta_drv_io_write(g_ac97_pi + 0x0Bu, 1, 0x00u);
+    (void)delta_drv_io_write(g_ac97_pi + 0x00u, 4, g_cap_bdl_phys);
+    (void)delta_drv_io_write(g_ac97_pi + 0x05u, 1, AC97_BDL_ENTRIES - 1u);
     (void)delta_drv_io_write(g_ac97_pi + 0x06u, 2, 0x001Cu);
     (void)delta_drv_io_write(g_ac97_pi + 0x0Bu, 1, 0x01u);
-    return 0;
 }
 
-static void ac97_capture_finish(int16_t *frames, uint32_t count)
+static void ac97_cap_dma_stop(void)
 {
-    const uint8_t *pcm = g_ac97_dma + AC97_BLOCK_BYTES + AC97_BDL_BYTES;
-    uint32_t i;
     (void)delta_drv_io_write(g_ac97_pi + 0x0Bu, 1, 0x00u);
-    for (i = 0u; i < count * 2u; i++) {
-        uint16_t v = (uint16_t)pcm[i * 2u] |
-                     ((uint16_t)pcm[i * 2u + 1u] << 8);
-        frames[i] = (int16_t)v;
-    }
 }
 
-static void ac97_read_play(uint32_t want)
+static uint32_t ac97_period_frames(uint32_t configured)
+{
+    uint32_t want = configured ? configured : AUDIO_STREAM_PERIOD_FRAMES;
+    if (want > AUDIO_STREAM_PERIOD_FRAMES)
+        want = AUDIO_STREAM_PERIOD_FRAMES;
+    if (want == 0u)
+        want = AUDIO_STREAM_PERIOD_FRAMES;
+    return want;
+}
+
+/* Прочитать один период из shm-кольца в DMA-буфер слота. */
+static uint32_t ac97_read_ring(uint8_t *dst, uint32_t want)
 {
     uint32_t cap, write, read, avail, got, i, pos, rem, out;
-    uint8_t *base, *dst;
-    const uint8_t *src;
+    uint8_t *base;
+    if (!g_ac97_sink.ring || !g_ac97_sink.mem) {
+        ac97_zero_bytes(dst, want * 4u);
+        return 0u;
+    }
     cap = g_ac97_sink.ring->capacity_frames;
-    if (cap == 0u)
-        return;
+    if (cap == 0u) {
+        ac97_zero_bytes(dst, want * 4u);
+        return 0u;
+    }
     write = g_ac97_sink.ring->write_frames;
     read = g_ac97_sink.ring->read_frames;
     avail = write - read;
@@ -197,7 +223,6 @@ static void ac97_read_play(uint32_t want)
         avail = 0u;
     got = avail >= want ? want : avail;
     base = g_ac97_sink.mem + AUDIO_STREAM_RING_HEADER;
-    dst = (uint8_t *)g_audio_stream_period;
     pos = read % cap;
     rem = got;
     out = 0u;
@@ -205,9 +230,8 @@ static void ac97_read_play(uint32_t want)
         uint32_t chunk = cap - pos;
         if (chunk > rem)
             chunk = rem;
-        src = base + pos * 4u;
         for (i = 0u; i < chunk * 4u; i++)
-            dst[out * 4u + i] = src[i];
+            dst[out * 4u + i] = base[pos * 4u + i];
         out += chunk;
         pos += chunk;
         if (pos >= cap)
@@ -219,12 +243,63 @@ static void ac97_read_play(uint32_t want)
     if (got < want)
         g_ac97_sink.ring->underruns++;
     g_ac97_sink.ring->read_frames = read + got;
+    return got;
+}
+
+static void ac97_play_start(const uint32_t want)
+{
+    uint8_t *bdl = g_ac97_dma;
+    uint8_t *pcm = g_ac97_dma + AC97_BDL_BYTES;
+    unsigned i;
+
+    ac97_build_bdl(bdl, g_play_pcm_phys, want);
+    ac97_zero_bytes(pcm, AC97_PCM_BYTES);
+    /* Предзаполнить первые два слота, чтобы старт шёл без провала. */
+    {
+        int tries;
+        for (tries = 0; tries < 15; tries++) {
+            uint32_t cap = g_ac97_sink.ring ?
+                           g_ac97_sink.ring->capacity_frames : 0u;
+            uint32_t avail = 0u;
+            if (cap) {
+                avail = g_ac97_sink.ring->write_frames -
+                        g_ac97_sink.ring->read_frames;
+                if (avail > cap)
+                    avail = 0u;
+            }
+            if (avail >= want * 2u)
+                break;
+            delta_sleep(2);
+        }
+    }
+    (void)ac97_read_ring(pcm, want);
+    (void)ac97_read_ring(pcm + AC97_PERIOD_BYTES, want);
+    for (i = 2u; i < AC97_PERIODS; i++)
+        ac97_zero_bytes(pcm + i * AC97_PERIOD_BYTES, want * 4u);
+    g_play_fill = 2u;
+    ac97_play_dma_start();
+    g_play_active = 1;
+    g_next_tick_ms = delta_uptime_ms() + 20u;
+}
+
+static void ac97_cap_start(const uint32_t cwant)
+{
+    uint8_t *bdl = g_ac97_dma + AC97_DIR_BYTES;
+    uint8_t *pcm = g_ac97_dma + AC97_DIR_BYTES + AC97_BDL_BYTES;
+
+    ac97_build_bdl(bdl, g_cap_pcm_phys, cwant);
+    ac97_zero_bytes(pcm, AC97_PCM_BYTES);
+    ac97_cap_dma_start();
+    g_cap_active = 1;
+    g_cap_last_civ = ac97_civ(g_ac97_pi);
+    if (!g_play_active)
+        g_next_tick_ms = delta_uptime_ms() + 20u;
 }
 
 int delta_driver_service(void)
 {
     struct audio_stream_msg msg;
-    uint32_t want = 0u, cwant = 0u, frames;
+    uint32_t want, cwant, now, civ;
     int play_on, cap_on;
 
     while (delta_ipc_recv(AUDIO_STREAM_IPC_REQ, &msg,
@@ -232,48 +307,65 @@ int delta_driver_service(void)
         audio_stream_handle_msg(&g_ac97_sink, &msg);
 
     play_on = g_ac97_sink.opened && g_ac97_sink.running &&
-              g_ac97_sink.ring != 0 && g_ac97_sink.mem != 0;
+              g_ac97_sink.ring != 0 && g_ac97_sink.mem != 0 &&
+              g_ac97_dma != 0;
     cap_on = g_ac97_sink.cap_opened && g_ac97_sink.cap_running &&
-             g_ac97_sink.cap_ring != 0;
-    if (!play_on && !cap_on)
+             g_ac97_sink.cap_ring != 0 && g_ac97_dma != 0;
+
+    want = ac97_period_frames(g_ac97_sink.period_frames);
+    cwant = ac97_period_frames(g_ac97_sink.cap_period_frames);
+
+    if (!play_on && g_play_active) {
+        ac97_play_dma_stop();
+        g_play_active = 0;
+    }
+    if (!cap_on && g_cap_active) {
+        ac97_cap_dma_stop();
+        g_cap_active = 0;
+    }
+    if (play_on && !g_play_active)
+        ac97_play_start(want);
+    if (cap_on && !g_cap_active)
+        ac97_cap_start(cwant);
+    if (!g_play_active && !g_cap_active)
         return 0;
-    if (play_on) {
-        want = g_ac97_sink.period_frames ? g_ac97_sink.period_frames :
-               AUDIO_STREAM_PERIOD_FRAMES;
-        if (want > AUDIO_STREAM_PERIOD_FRAMES)
-            want = AUDIO_STREAM_PERIOD_FRAMES;
-        if (want == 0u)
-            want = AUDIO_STREAM_PERIOD_FRAMES;
-        ac97_read_play(want);
+
+    /* Один тик на период: драйвер сам задаёт темп, без start/stop каждый такт. */
+    now = delta_uptime_ms();
+    if ((int32_t)(g_next_tick_ms - now) > 0)
+        delta_sleep(g_next_tick_ms - now);
+    now = delta_uptime_ms();
+    g_next_tick_ms = now + 20u;
+
+    if (g_play_active) {
+        uint8_t *pcm = g_ac97_dma + AC97_BDL_BYTES;
+        uint32_t slot;
+        if (g_play_fill >= AC97_PERIODS) {
+            g_play_fill = 0u;
+        }
+        civ = ac97_civ(g_ac97_po) % AC97_BDL_ENTRIES;
+        slot = civ % AC97_PERIODS;
+        if (g_play_fill == slot) {
+            /* Не перезаписываем играющий сейчас слот. */
+            g_ac97_sink.ring->underruns++;
+            g_play_fill = (slot + 1u) % AC97_PERIODS;
+        }
+        (void)ac97_read_ring(pcm + g_play_fill * AC97_PERIOD_BYTES, want);
+        g_play_fill = (g_play_fill + 1u) % AC97_PERIODS;
+        ac97_lvi_keep_ahead(g_ac97_po, civ);
     }
-    if (cap_on) {
-        uint32_t i;
-        cwant = g_ac97_sink.cap_period_frames ?
-                g_ac97_sink.cap_period_frames :
-                AUDIO_STREAM_PERIOD_FRAMES;
-        if (cwant > AUDIO_STREAM_PERIOD_FRAMES)
-            cwant = AUDIO_STREAM_PERIOD_FRAMES;
-        if (cwant == 0u)
-            cwant = AUDIO_STREAM_PERIOD_FRAMES;
-        for (i = 0u; i < cwant * 2u; i++)
-            g_audio_stream_capture_period[i] = 0;
-    }
-    if (play_on)
-        (void)ac97_play_start(g_audio_stream_period, want);
-    if (cap_on)
-        (void)ac97_capture_start(cwant);
-    /* Один период ожидания на оба канала: захват идёт параллельно
-     * воспроизведению, не удваивая длительность 20-мс периода. */
-    frames = play_on ? want : cwant;
-    if (frames == 0u)
-        frames = AUDIO_STREAM_PERIOD_FRAMES;
-    delta_sleep((frames * 1000u) / AUDIO_STREAM_RATE);
-    if (play_on)
-        ac97_play_stop();
-    if (cap_on) {
-        ac97_capture_finish(g_audio_stream_capture_period, cwant);
-        audio_stream_write_capture(&g_ac97_sink,
-                                   g_audio_stream_capture_period, cwant);
+    if (g_cap_active) {
+        uint8_t *pcm = g_ac97_dma + AC97_DIR_BYTES + AC97_BDL_BYTES;
+        civ = ac97_civ(g_ac97_pi) % AC97_BDL_ENTRIES;
+        if (civ != g_cap_last_civ) {
+            uint32_t slot = (civ + AC97_PERIODS - 1u) % AC97_PERIODS;
+            g_cap_last_civ = civ;
+            audio_stream_write_capture(&g_ac97_sink,
+                                       (const int16_t *)(const void *)
+                                           (pcm + slot * AC97_PERIOD_BYTES),
+                                       cwant);
+        }
+        ac97_lvi_keep_ahead(g_ac97_pi, civ);
     }
     return 1;
 }
