@@ -81,12 +81,15 @@
 #define MD_SURF_TRANSIENT   0x0200u
 #define MD_SURF_MODAL       0x0400u /* системно-модальное окно: блокирует ввод
                                      * остальных окон и затемняет фон */
+/* Оконно-модальное окно (всплывающий диалог): блокирует ввод и окрашивает
+ * серым фильтром только поверхность parent_surface, не всю систему. */
+#define MD_SURF_PARENT_MODAL 0x0800u
 #define MD_SURF_ALL_FLAGS   (MD_SURF_FOCUSABLE | MD_SURF_FULLSCREEN | \
                              MD_SURF_DECORATED | MD_SURF_DIALOG | \
                              MD_SURF_POPUP | MD_SURF_MENU | \
                              MD_SURF_OVERRIDE_REDIRECT | MD_SURF_MAXIMIZED | \
                              MD_SURF_MINIMIZED | MD_SURF_TRANSIENT | \
-                             MD_SURF_MODAL)
+                             MD_SURF_MODAL | MD_SURF_PARENT_MODAL)
 
 /* L1.2 / 5.3: типы и API region вынесены в libmeteorit2d
  * (system/meteorit2d); md_* — совместимые имена композитора. */
@@ -122,6 +125,7 @@ typedef struct md_surface {
     uint32_t height;
     uint32_t flags;
     uint32_t rights;       /* MD_RIGHT_* ACL владельца/поверхности */
+    uint32_t parent_surface; /* MD_SURF_PARENT_MODAL: id вызывающего окна */
     int32_t z;
     int visible;
     int minimized;
@@ -549,6 +553,14 @@ uint32_t md_focused(const md_compositor_t *c);
  * затемняет и обесцвечивает всё, что находится под ним. */
 uint32_t md_modal_surface_id(const md_compositor_t *c);
 int md_has_modal(const md_compositor_t *c);
+/* Оконная модальность: диалог (MD_SURF_PARENT_MODAL) блокирует и затемняет
+ * только parent_surface. Возвращает id диалога-блокировщика для sid или 0. */
+uint32_t md_parent_modal_blocker(const md_compositor_t *c, uint32_t sid);
+int md_surface_set_parent(md_compositor_t *c, uint32_t id, uint32_t parent_id);
+/* Верхняя видимая поверхность указанного владельца (для поиска родителя
+ * всплывающего окна по pid вызвавшего процесса). 0 — не найдено. */
+uint32_t md_surface_top_by_owner(const md_compositor_t *c, int32_t owner_pid,
+                                 uint32_t exclude_id);
 uint32_t md_surface_z(const md_compositor_t *c, uint32_t id);
 
 /* --- Буферы, коммиты, fence и backpressure ----------------------------- */

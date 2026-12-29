@@ -117,7 +117,7 @@ static void dlg_spec_init(dlg_spec_t *sp)
     dlg_copy(sp->title, sizeof(sp->title), "DeltaOS");
     dlg_copy(sp->kind, sizeof(sp->kind), "info");
     sp->modal = 1;
-    sp->width = 440;
+    sp->width = 360;
     sp->height = 0;
 }
 
@@ -266,20 +266,20 @@ static int dlg_build_ui(dlg_state_t *st, const dlg_spec_t *sp,
                         int *btn_y_out)
 {
     mw_widget_t *w;
-    int pad = 20;
-    int icon_w = 56;
-    int text_x = pad + icon_w;
+    int pad = 14;
+    int icon_w = 32;
+    int text_x = 16 + icon_w + 10;
     int text_w = sp->width - text_x - pad;
     int lines, text_h, y;
     unsigned i;
-    int btn_w = 104, btn_gap = 10;
+    int btn_w = 75, btn_gap = 8;
     int total_btn;
 
     if (text_w < 120) text_w = 120;
     mw_ctx_init(&st->ctx, &st->theme);
-    mw_ctx_set_metrics(&st->ctx, 12, 24);
+    mw_ctx_set_metrics(&st->ctx, 12, 22);
 
-    w = mw_add(&st->ctx, MW_IMAGE, DLG_ID_ICON, pad, 22, 48, 48);
+    w = mw_add(&st->ctx, MW_IMAGE, DLG_ID_ICON, 16, 14, icon_w, icon_w);
     if (w) {
         mw_set_image(w, sp->icon);
         w->style = MW_IMAGE_FIT;
@@ -287,27 +287,28 @@ static int dlg_build_ui(dlg_state_t *st, const dlg_spec_t *sp,
 
     lines = dlg_estimate_lines(sp->text[0] ? sp->text : sp->title,
                                (unsigned)(text_w / 7));
-    text_h = lines * 18 + 4;
-    w = mw_add(&st->ctx, MW_STATIC, DLG_ID_TEXT, text_x, 24, text_w,
-               text_h < 40 ? 40 : text_h);
+    text_h = lines * 17 + 4;
+    if (text_h < icon_w) text_h = icon_w;
+    w = mw_add(&st->ctx, MW_STATIC, DLG_ID_TEXT, text_x, 16, text_w,
+               text_h < 20 ? 20 : text_h);
     if (w) mw_set_text(w, sp->text);
 
-    y = 24 + (text_h > 48 ? text_h : 48) + 12;
+    y = 16 + (text_h > icon_w ? text_h : icon_w) + 10;
     for (i = 0; i < (unsigned)sp->field_count; i++) {
         if (sp->flabel[i][0]) {
             w = mw_add(&st->ctx, MW_STATIC, DLG_ID_TEXT + 1 + (int)i,
-                       pad, y, sp->width - pad * 2, 18);
+                       16, y, sp->width - 32, 16);
             if (w) mw_set_text(w, sp->flabel[i]);
-            y += 20;
+            y += 18;
         }
         w = mw_add(&st->ctx, MW_EDIT, DLG_ID_EDIT0 + (int)i,
-                   pad, y, sp->width - pad * 2, 28);
+                   16, y, sp->width - 32, 24);
         if (w) {
             mw_set_text(w, sp->fvalue[i]);
             w->text_len = (int)dlg_strlen(w->text);
             w->cursor = w->text_len;
         }
-        y += 38;
+        y += 32;
     }
 
     total_btn = sp->button_count * btn_w +
@@ -322,15 +323,16 @@ static int dlg_build_ui(dlg_state_t *st, const dlg_spec_t *sp,
     y += 8;
     if (btn_y_out) *btn_y_out = y;
     {
-        int bx = sp->width - pad - total_btn;
+        int bx = sp->button_count == 1 ? (sp->width - btn_w) / 2
+                                       : sp->width - pad - total_btn;
         if (bx < pad) bx = pad;
         for (i = 0; i < (unsigned)sp->button_count; i++) {
             w = mw_add(&st->ctx, MW_BUTTON, DLG_ID_BTN0 + (int)i,
-                       bx + (int)i * (btn_w + btn_gap), y, btn_w, 30);
+                       bx + (int)i * (btn_w + btn_gap), y, btn_w, 24);
             if (w) mw_set_text(w, sp->buttons[i]);
         }
     }
-    return y + 30 + pad;
+    return y + 24 + pad;
 }
 
 static void dlg_draw(dlg_state_t *st)
@@ -421,8 +423,25 @@ static void dlg_write_result(const dlg_spec_t *sp,
     (void)fs_file_write(sp->result, out, dlg_strlen(out));
 }
 
+static int dlg_measure_height(const dlg_spec_t *sp)
+{
+    int pad = 14;
+    int text_w = sp->width - 58 - pad;
+    int lines, text_h, y;
+    unsigned i;
+    if (text_w < 120) text_w = 120;
+    lines = dlg_estimate_lines(sp->text[0] ? sp->text : sp->title,
+                               (unsigned)(text_w / 7));
+    text_h = lines * 17 + 4;
+    if (text_h < 32) text_h = 32;
+    y = 16 + text_h + 10;
+    for (i = 0; i < (unsigned)sp->field_count; i++)
+        y += (sp->flabel[i][0] ? 18 : 0) + 32;
+    return y + 8 + 24 + pad;
+}
+
 static int dlg_run(dlg_state_t *st, const dlg_spec_t *sp,
-                   md_dialog_response_t *resp)
+                   md_dialog_response_t *resp, int32_t parent_pid)
 {
     MeteoritDisplayInfo di;
     MeteoritWindowDesc wd;
@@ -430,40 +449,21 @@ static int dlg_run(dlg_state_t *st, const dlg_spec_t *sp,
     dgl_surface_t ds;
     int btn_y = 0;
     int need_h, redraw = 1;
-    int pad = 20;
 
     if (!st || !st->dpy || !sp || !resp) return -1;
     if (meteorit_get_display_info(st->dpy, &di) != 0 ||
         di.width == 0u || di.height == 0u || di.bpp != 32u)
         return -1;
 
-    /* Первичный проход для расчёта высоты. */
-    {
-        MeteoritWindowDesc dummy;
-        (void)dummy;
-    }
-    mw_ctx_init(&st->ctx, &st->theme);
-    mw_ctx_set_metrics(&st->ctx, 12, 24);
-    {
-        int lines = dlg_estimate_lines(sp->text[0] ? sp->text : sp->title,
-                                       (unsigned)((sp->width - pad - 76) / 7));
-        (void)lines;
-    }
-
-    /* Построим окно с предполагаемой высотой, затем уточним. */
     need_h = sp->height;
-    if (need_h <= 0) {
-        int y = 24 + 48 + 12;
-        unsigned i;
-        for (i = 0; i < (unsigned)sp->field_count; i++)
-            y += (sp->flabel[i][0] ? 20 : 0) + 38;
-        need_h = y + 8 + 30 + pad;
-        if (need_h < 176) need_h = 176;
-    }
+    if (need_h <= 0)
+        need_h = dlg_measure_height(sp);
+    if (need_h < 110) need_h = 110;
 
     memset(&wd, 0, sizeof(wd));
     wd.flags = METEORIT_WINDOW_DECORATED | METEORIT_WINDOW_DIALOG;
-    if (sp->modal) wd.flags |= METEORIT_WINDOW_MODAL;
+    if (sp->modal) wd.flags |= METEORIT_WINDOW_PARENT_MODAL;
+    wd.parent_pid = parent_pid;
     wd.width = (unsigned)sp->width;
     wd.height = (unsigned)need_h;
     wd.x = (int)((di.width > (unsigned)sp->width)
@@ -513,62 +513,7 @@ static int dlg_run(dlg_state_t *st, const dlg_spec_t *sp,
                    s->height, s->pitch, s->format);
     st->win_w = s->width;
     st->win_h = s->height;
-
-    {
-        int need = dlg_build_ui(st, sp, &btn_y);
-        /* Если кнопки/поля не поместились — расширяем окно. */
-        if (need > st->win_h && need <= 1200) {
-            uint32_t a[6];
-            uint32_t rep[6];
-            (void)rep;
-            (void)a;
-            /* Окно уже создано; пересоздадим с нужной высотой. */
-            mw_ctx_free_images(&st->ctx);
-            dglFontFree(st->font); st->font = 0;
-            dglDestroyContext(st->dgl); st->dgl = 0;
-            meteorit_window_destroy(st->win); st->win = 0;
-            wd.height = (unsigned)need;
-            wd.y = (int)((di.height > (unsigned)need)
-                             ? (di.height - (unsigned)need) / 2u : 0u);
-            if (meteorit_window_create(st->dpy, &wd, &st->win) != 0 ||
-                !st->win) {
-                delta_serial_print("METEORIT-DIALOGS: window resize failed\n");
-                st->win = 0;
-                return -1;
-            }
-            (void)meteorit_window_set_title(st->win, sp->title);
-            s = meteorit_window_surface(st->win);
-            if (!s || !s->pixels || s->width <= 0 || s->height <= 0) {
-                meteorit_window_destroy(st->win); st->win = 0;
-                return -1;
-            }
-            memset(&ds, 0, sizeof(ds));
-            ds.pixels = s->pixels;
-            ds.width = s->width;
-            ds.height = s->height;
-            ds.pitch = s->pitch;
-            ds.format = s->format;
-            st->dgl = dglCreateContextSurface(&ds, 0, 0, 0);
-            if (!st->dgl) {
-                meteorit_window_destroy(st->win); st->win = 0;
-                return -1;
-            }
-            mg_prepare_2d(st->dgl, s->width, s->height);
-            st->font = mg_font_create_default();
-            if (!st->font) {
-                dglDestroyContext(st->dgl); st->dgl = 0;
-                meteorit_window_destroy(st->win); st->win = 0;
-                return -1;
-            }
-            (void)dglFontLoadTrueType(st->font,
-                "/system/resources/fonts/OpenSans-Regular.ttf", 13);
-            mg_canvas_init(&st->cv, st->dgl, st->font, s->pixels, s->width,
-                           s->height, s->pitch, s->format);
-            st->win_w = s->width;
-            st->win_h = s->height;
-            (void)dlg_build_ui(st, sp, &btn_y);
-        }
-    }
+    (void)dlg_build_ui(st, sp, &btn_y);
     delta_serial_print("METEORIT-DIALOGS: READY\n");
 
     st->running = 1;
@@ -689,7 +634,7 @@ int delta_main(unsigned drive)
         for (i = 0; i < sizeof(resp); i++) ((char *)&resp)[i] = 0;
         dlg_spec_init(&sp);
         dlg_parse_layout(args, &sp);
-        if (dlg_run(&st, &sp, &resp) == 0) {
+        if (dlg_run(&st, &sp, &resp, 0) == 0) {
             delta_serial_print("METEORIT-DIALOGS: result button=");
             {
                 char b[4];
@@ -723,8 +668,12 @@ int delta_main(unsigned drive)
             for (i = 0; i < sizeof(resp); i++) ((char *)&resp)[i] = 0;
             dlg_spec_init(&sp);
             dlg_parse_layout(layout, &sp);
-            if (dlg_run(&st, &sp, &resp) != 0)
-                resp.button = -1;
+            {
+                int32_t parent_pid = req.reply_pid > 0 ? req.reply_pid
+                                                       : (int32_t)from;
+                if (dlg_run(&st, &sp, &resp, parent_pid) != 0)
+                    resp.button = -1;
+            }
             resp.magic = MD_DIALOG_MAGIC;
             resp.seq = req.seq;
             {

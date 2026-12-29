@@ -7,8 +7,8 @@
 #include "meterorit_widgets.h"
 #include "meteorit_lang.h"
 
-#define PD_W 420
-#define PD_H 232
+#define PD_W 300
+#define PD_H 172
 
 #define PD_ID_RADIO_SHUTDOWN 1
 #define PD_ID_RADIO_RESTART  2
@@ -44,43 +44,50 @@ static void pd_copy(char *dst, unsigned cap, const char *src)
 static void pd_build_ui(void)
 {
     mw_widget_t *w;
+    int btn_w = 75, btn_gap = 8;
+    int bx = (PD_W - (3 * btn_w + 2 * btn_gap)) / 2;
     mw_ctx_init(&g_ctx, &g_theme);
-    mw_ctx_set_metrics(&g_ctx, 12, 24);
+    mw_ctx_set_metrics(&g_ctx, 12, 22);
 
-    w = mw_add(&g_ctx, MW_IMAGE, PD_ID_ICON, 24, 26, 48, 48);
+    w = mw_add(&g_ctx, MW_IMAGE, PD_ID_ICON, 16, 14, 32, 32);
     if (w) {
         mw_set_image(w, "/system/resources/icons/MyComputer.png");
         w->style = MW_IMAGE_FIT;
     }
-    w = mw_add(&g_ctx, MW_STATIC, PD_ID_QUESTION, 88, 28, PD_W - 112, 34);
+    w = mw_add(&g_ctx, MW_STATIC, PD_ID_QUESTION, 60, 16, PD_W - 76, 22);
     if (w)
         mw_set_text(w, ml_get("power_question",
-                              "What do you want the computer to do?"));
+                              "Are you sure you want to:"));
 
-    w = mw_add(&g_ctx, MW_RADIO, PD_ID_RADIO_SHUTDOWN, 88, 76,
-               PD_W - 112, 26);
+    w = mw_add(&g_ctx, MW_RADIO, PD_ID_RADIO_SHUTDOWN, 60, 54,
+               PD_W - 76, 22);
     if (w) {
-        mw_set_text(w, ml_get("power_shutdown", "Shut down"));
+        mw_set_text(w, ml_get("power_shutdown",
+                              "Shut down the computer?"));
         w->checked = 1;
         w->group = 1;
     }
-    w = mw_add(&g_ctx, MW_RADIO, PD_ID_RADIO_RESTART, 88, 108,
-               PD_W - 112, 26);
+    w = mw_add(&g_ctx, MW_RADIO, PD_ID_RADIO_RESTART, 60, 80,
+               PD_W - 76, 22);
     if (w) {
-        mw_set_text(w, ml_get("power_restart", "Restart"));
+        mw_set_text(w, ml_get("power_restart", "Restart the computer?"));
         w->checked = 0;
         w->group = 1;
     }
 
-    w = mw_add(&g_ctx, MW_BUTTON, PD_ID_OK, 24, 176, 116, 32);
+    w = mw_add(&g_ctx, MW_BUTTON, PD_ID_OK, bx, PD_H - 14 - 24,
+               btn_w, 24);
     if (w)
-        mw_set_text(w, ml_get("power_ok", "OK"));
-    w = mw_add(&g_ctx, MW_BUTTON, PD_ID_CANCEL, 152, 176, 116, 32);
+        mw_set_text(w, ml_get("power_ok", "Yes"));
+    w = mw_add(&g_ctx, MW_BUTTON, PD_ID_CANCEL,
+               bx + btn_w + btn_gap, PD_H - 14 - 24, btn_w, 24);
     if (w)
-        mw_set_text(w, ml_get("power_cancel", "Cancel"));
-    w = mw_add(&g_ctx, MW_BUTTON, PD_ID_HELP, 280, 176, 116, 32);
+        mw_set_text(w, ml_get("power_cancel", "No"));
+    w = mw_add(&g_ctx, MW_BUTTON, PD_ID_HELP,
+               bx + 2 * (btn_w + btn_gap), PD_H - 14 - 24, btn_w, 24);
     if (w)
         mw_set_text(w, ml_get("power_help", "Help"));
+    mw_set_focus(&g_ctx, PD_ID_OK);
 }
 
 static int pd_sync_surface(void)

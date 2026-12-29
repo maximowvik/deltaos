@@ -54,6 +54,10 @@ extern "C" {
 /* Диалоговое (всплывающее) окно: показывается в панели задач, его можно
  * перемещать и сворачивать, но нельзя изменять размер/разворачивать. */
 #define METEORIT_WINDOW_DIALOG      0x0008u
+/* Оконно-модальное всплывающее окно: блокирует ввод и окрашивает серым
+ * фильтром только окно, которое его вызвало (parent_pid), остальная
+ * система продолжает работать. */
+#define METEORIT_WINDOW_PARENT_MODAL 0x0010u
 #define METEORIT_WINDOW_BUTTON_MIN   1u
 #define METEORIT_WINDOW_BUTTON_MAX   2u
 #define METEORIT_WINDOW_BUTTON_CLOSE 4u
@@ -134,6 +138,7 @@ typedef struct meteorit_window_desc {
     char title[32];
     char icon[32];         /* имя/путь иконки в /system/resources/icons */
     unsigned buttons;      /* METEORIT_WINDOW_BUTTON_* (0 — все кнопки) */
+    int parent_pid;        /* PARENT_MODAL: pid вызвавшего окна; 0 — свой */
 } MeteoritWindowDesc;
 
 typedef struct meteorit_event {

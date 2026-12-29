@@ -4139,6 +4139,13 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         uint32_t id = 0;
         st = md_surface_create(&g_comp, req->pid, req->v[0], req->v[1],
                                req->v[2], req->v[3], &id);
+        if (st == MD_OK && id && (req->v[2] & MD_SURF_PARENT_MODAL)) {
+            uint32_t parent = md_surface_top_by_owner(&g_comp,
+                                                      (int32_t)req->v[4], id);
+            if (parent)
+                (void)md_surface_set_parent(&g_comp, id, parent);
+            (void)md_focus(&g_comp, id);
+        }
         out[0] = id;
         out[1] = md_generation(&g_comp);
         out[2] = id; /* channel/mem id для stage 2 контракта */
@@ -5032,7 +5039,8 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
         }
         dispatch = 0;
     } else if (md_window_hit(&g_comp, x, y, &sid, &part)) {
-        dispatch = (part == MD_HIT_CONTENT);
+        dispatch = (part == MD_HIT_CONTENT) &&
+                   !md_parent_modal_blocker(&g_comp, sid);
     } else if (md_taskbar_hit(&g_comp, x, y, &sid, &part)) {
         dispatch = 0;
     }
@@ -5041,7 +5049,9 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
         if (g_resize_id) shape = md_wm_shape_for_part(g_resize_edge);
         else if (g_drag_id) shape = MD_CURSOR_ARROW;
         else if (md_window_hit(&g_comp, x, y, &sid, &part)) {
-            if (part == MD_HIT_CONTENT) {
+            if (md_parent_modal_blocker(&g_comp, sid)) {
+                shape = MD_CURSOR_ARROW;
+            } else if (part == MD_HIT_CONTENT) {
                 md_surface_t *ws = md_surface_get(&g_comp, sid);
                 shape = (ws && ws->cursor_shape < MD_CURSOR_COUNT)
                             ? ws->cursor_shape : MD_CURSOR_ARROW;
@@ -5182,6 +5192,10 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                     rpart = MD_HIT_NONE;
                 }
             }
+            if (rsid && md_parent_modal_blocker(&g_comp, rsid)) {
+                rsid = 0u;
+                rpart = MD_HIT_NONE;
+            }
             md_wm_send_input(2u, btn, (uint32_t)g_comp.pointer_x,
                              (uint32_t)g_comp.pointer_y,
                              rsid, (uint32_t)rpart);
@@ -5307,6 +5321,11 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
             if (!hit && md_taskbar_hit(&g_comp, g_comp.pointer_x,
                                        g_comp.pointer_y, &hsid, &hkind))
                 hpart = 0x100 + hkind;
+            if (hsid && md_parent_modal_blocker(&g_comp, hsid)) {
+                hsid = 0u;
+                hpart = MD_HIT_NONE;
+                hit = 0;
+            }
             md_wm_send_input(1u, btn, (uint32_t)g_comp.pointer_x,
                              (uint32_t)g_comp.pointer_y,
                              hsid, (uint32_t)hpart);
@@ -5321,7 +5340,8 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
         }
         if (md_taskbar_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
                            &sid, &kind)) {
-            if (kind == MD_TASKBAR_WINDOW && sid) {
+            if (kind == MD_TASKBAR_WINDOW && sid &&
+                !md_parent_modal_blocker(&g_comp, sid)) {
                 md_surface_t *s = md_surface_get(&g_comp, sid);
                 if (s) {
                     if (s->minimized) {
@@ -5340,7 +5360,8 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
             return;
         }
         if (md_window_hit(&g_comp, g_comp.pointer_x, g_comp.pointer_y,
-                          &sid, &part)) {
+                          &sid, &part) &&
+            !md_parent_modal_blocker(&g_comp, sid)) {
             md_surface_t *s = md_surface_get(&g_comp, sid);
             md_wm_set_focus(sid);
             (void)md_surface_raise_to_top(&g_comp, sid);

@@ -206,7 +206,7 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
                           MD_SURF_POPUP | MD_SURF_MENU |
                           MD_SURF_OVERRIDE_REDIRECT | MD_SURF_MAXIMIZED |
                           MD_SURF_MINIMIZED | MD_SURF_TRANSIENT |
-                          MD_SURF_MODAL))
+                          MD_SURF_MODAL | MD_SURF_PARENT_MODAL))
             return MD_ERR_INVALID;
         if (req->v[3] > DELTA_FMT_ARGB8888_LE)
             return MD_ERR_INVALID;

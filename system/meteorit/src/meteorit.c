@@ -62,6 +62,7 @@ struct meteorit_window {
     uint32_t ipc_fence;
     uint32_t ipc_acquire_fence;
     uint32_t ipc_flags;
+    int parent_pid;
     mt_window_buffer_t buffers[MT_MAX_BUFFERS];
     unsigned buffer_count;
     unsigned back_buffer;
@@ -810,7 +811,8 @@ static int mt_ipc_attach_surface(MeteoritWindow *w)
     args[1] = w->height ? w->height : 1u;
     args[2] = w->ipc_flags;
     args[3] = 0u;
-    args[4] = 0u; args[5] = 0u;
+    args[4] = (uint32_t)w->parent_pid;
+    args[5] = 0u;
     st = mt_ipc_call_timeout(d, MCL_OP_CREATE_SURFACE, args, rep, 8000u);
     if (st != MCL_OK)
         return st;
@@ -871,7 +873,10 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
         flags |= 4u;
     if (desc->flags & METEORIT_WINDOW_MODAL)
         flags |= 0x0400u; /* MD_SURF_MODAL */
-    if (desc->flags & (METEORIT_WINDOW_DIALOG | METEORIT_WINDOW_MODAL)) {
+    if (desc->flags & METEORIT_WINDOW_PARENT_MODAL)
+        flags |= 0x0800u; /* MD_SURF_PARENT_MODAL */
+    if (desc->flags & (METEORIT_WINDOW_DIALOG | METEORIT_WINDOW_MODAL |
+                       METEORIT_WINDOW_PARENT_MODAL)) {
         /* Всплывающие окна всегда декорированы и попадают в панель задач. */
         flags |= 4u | 0x0008u; /* MD_SURF_DECORATED | MD_SURF_DIALOG */
     }
@@ -883,6 +888,10 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
     w->display = display;
     w->ipc = 1;
     w->ipc_flags = flags;
+    if (desc->flags & METEORIT_WINDOW_PARENT_MODAL) {
+        w->parent_pid = desc->parent_pid > 0 ? desc->parent_pid
+                                             : (int)delta_getpid();
+    }
     w->width = ww;
     w->height = hh;
     {
@@ -918,11 +927,10 @@ static int mt_ipc_create_window(MeteoritDisplay *display,
     mt_copy(w->icon, sizeof(w->icon), desc->icon);
     w->buttons = desc->buttons ? desc->buttons : METEORIT_WINDOW_BUTTON_ALL;
     if (flags & 0x0008u) {
-        /* Диалог: без разворачивания/изменения размера, но сворачивается
-         * и закрывается. */
-        w->buttons &= ~METEORIT_WINDOW_BUTTON_MAX;
-        w->buttons |= METEORIT_WINDOW_BUTTON_MIN |
-                      METEORIT_WINDOW_BUTTON_CLOSE;
+        /* Диалог: только кнопка закрытия, как в классических системах. */
+        w->buttons &= ~(METEORIT_WINDOW_BUTTON_MIN |
+                        METEORIT_WINDOW_BUTTON_MAX);
+        w->buttons |= METEORIT_WINDOW_BUTTON_CLOSE;
     }
     if (desc->background != 0u) {
         for (i = 0u; i < w->buffer_count; i++) {

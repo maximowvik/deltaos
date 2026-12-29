@@ -1014,20 +1014,34 @@ static void fm_dlg_build_ui(void)
     int i, line = 0;
     char lines[4][MW_TEXT_MAX];
     unsigned pos = 0u;
-    int w = g_dlg.w > 0 ? g_dlg.w : 460;
-    int h = g_dlg.h > 0 ? g_dlg.h : 220;
+    int w = g_dlg.w > 0 ? g_dlg.w : 360;
+    int h = g_dlg.h > 0 ? g_dlg.h : 140;
+    int text_w = w - 72;
+    int chars = text_w / 7;
+    int tlines = 1, th;
+    unsigned ti;
+    int info_y;
+
+    if (chars < 8) chars = 8;
+    for (ti = 0u; g_dlg.text[ti]; ti++) {
+        if (g_dlg.text[ti] == '\n') { tlines++; continue; }
+        if ((ti + 1u) % (unsigned)chars == 0u) tlines++;
+    }
+    th = tlines * 17 + 4;
+    if (th < 32) th = 32;
 
     mw_ctx_free_images(&g_dlg.wctx);
     mw_ctx_init(&g_dlg.wctx, &g_theme);
-    mw_ctx_set_metrics(&g_dlg.wctx, 8, 16);
+    mw_ctx_set_metrics(&g_dlg.wctx, 12, 22);
 
-    wv = mw_add(&g_dlg.wctx, MW_IMAGE, FM_DLG_ID_ICON, 20, 38, 32, 32);
+    wv = mw_add(&g_dlg.wctx, MW_IMAGE, FM_DLG_ID_ICON, 16, 18, 32, 32);
     if (wv) {
         wv->style = MW_IMAGE_FIT;
         mw_set_image(wv, g_dlg.icon[0] ? g_dlg.icon :
                          "/system/resources/icons/Information.png");
     }
-    wv = mw_add(&g_dlg.wctx, MW_STATIC, FM_DLG_ID_TEXT, 64, 28, w - 84, 26);
+    wv = mw_add(&g_dlg.wctx, MW_STATIC, FM_DLG_ID_TEXT, 58, 16, text_w,
+                th < 20 ? 20 : th);
     if (wv) mw_set_text(wv, g_dlg.text);
 
     for (i = 0; i < 4; i++) lines[i][0] = '\0';
@@ -1042,16 +1056,18 @@ static void fm_dlg_build_ui(void)
         if (g_dlg.info[i] == '\n') i++;
         if (!g_dlg.info[i]) break;
     }
+    info_y = 16 + (th > 32 ? th : 32) + 8;
     for (i = 0; i < line; i++) {
         wv = mw_add(&g_dlg.wctx, MW_STATIC, FM_DLG_ID_INFO + i,
-                    64, 56 + i * 22, w - 84, 20);
+                    58, info_y + i * 18, text_w, 16);
         if (wv) mw_set_text(wv, lines[i]);
     }
     wv = mw_add(&g_dlg.wctx, MW_BUTTON, FM_DLG_ID_OK,
-                w - 100, h - 42, 82, 28);
+                (w - 75) / 2, h - 14 - 24, 75, 24);
     if (wv) mw_set_text(wv, "OK");
     mw_set_focus(&g_dlg.wctx, FM_DLG_ID_OK);
     (void)pos;
+    (void)h;
 }
 
 static void fm_dlg_close(void)
@@ -1118,7 +1134,32 @@ static void fm_dlg_open(int kind, const char *icon, const char *title,
     MeteoritWindowDesc wd;
     MeteoritSurface *s;
     dgl_surface_t ds;
-    int dw = 460, dh = 220;
+    int dw = 360, dh = 140;
+    {
+        int chars = (dw - 72) / 7;
+        int tl = 1, il = 1;
+        unsigned ti, col = 0u;
+        if (chars < 8) chars = 8;
+        for (ti = 0u; text && text[ti]; ti++) {
+            if (text[ti] == '\n') {
+                tl++;
+                col = 0u;
+            } else {
+                col++;
+                if (col >= (unsigned)chars) {
+                    tl++;
+                    col = 0u;
+                }
+            }
+        }
+        for (ti = 0u; info && info[ti]; ti++)
+            if (info[ti] == '\n') il++;
+        dh = 16 + tl * 17 + 8
+             + (info && info[0] ? il * 18 : 0)
+             + 14 + 24 + 14;
+        if (dh < 102) dh = 102;
+        if (dh > 220) dh = 220;
+    }
 
     if (g_dlg.open) fm_dlg_close();
     memset(&g_dlg, 0, sizeof(g_dlg));
@@ -1145,9 +1186,10 @@ static void fm_dlg_open(int kind, const char *icon, const char *title,
     memset(&wd, 0, sizeof(wd));
     wd.width = (unsigned)dw;
     wd.height = (unsigned)dh;
-    wd.flags = METEORIT_WINDOW_DECORATED | METEORIT_WINDOW_MODAL |
-               METEORIT_WINDOW_DIALOG;
-    wd.buttons = METEORIT_WINDOW_BUTTON_MIN | METEORIT_WINDOW_BUTTON_CLOSE;
+    wd.flags = METEORIT_WINDOW_DECORATED | METEORIT_WINDOW_DIALOG |
+               METEORIT_WINDOW_PARENT_MODAL;
+    wd.parent_pid = 0; /* свой процесс: блокирует главное окно FM */
+    wd.buttons = METEORIT_WINDOW_BUTTON_CLOSE;
     wd.x = (g_disp_w - dw) / 2;
     wd.y = (g_disp_h - dh) / 2;
     if (wd.x < 0) wd.x = 0;

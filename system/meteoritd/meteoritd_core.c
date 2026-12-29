@@ -1532,16 +1532,19 @@ int md_surface_destroy(md_compositor_t *c, uint32_t id)
 {
     md_surface_t *s = md_surface_find(c, id);
     md_rect_t r;
-    int was_modal;
+    int was_modal, was_parent_modal, was_focused;
+    uint32_t parent_id, i;
     if (!s)
         return MD_ERR_NOT_FOUND;
     was_modal = (s->flags & MD_SURF_MODAL) != 0;
+    was_parent_modal = (s->flags & MD_SURF_PARENT_MODAL) != 0;
+    was_focused = (c->focus_surface == id);
+    parent_id = s->parent_surface;
     md_surface_outer_rect(c, s, &r);
     if (s->visible && !s->minimized)
         md_damage_add(c, r);
     md_order_remove(c, id);
     if (c->focus_surface == id) {
-        uint32_t i;
         int oi;
         c->focus_surface = 0;
         for (i = 0; i < MD_MAX_SURFACES; i++)
@@ -1562,11 +1565,34 @@ int md_surface_destroy(md_compositor_t *c, uint32_t id)
     md_cache_free(c, &s->deco_pixels);
     s->deco_valid = 0;
     md_zero(s, (uint32_t)sizeof(*s));
+    /* Удалённый родитель снимает оконную модальность с его диалогов. */
+    for (i = 0; i < MD_MAX_SURFACES; i++) {
+        md_surface_t *d = &c->surfaces[i];
+        if (!d->used)
+            continue;
+        if ((d->flags & MD_SURF_PARENT_MODAL) && d->parent_surface == id) {
+            d->parent_surface = 0u;
+            d->flags &= ~MD_SURF_PARENT_MODAL;
+            if (d->visible && !d->minimized)
+                md_surface_damage_bounds(c, d);
+        }
+    }
     md_taskbar_damage(c);
     {
         uint32_t mid = md_modal_surface_id(c);
         if (mid && c->focus_surface != mid)
             (void)md_focus(c, mid);
+    }
+    if (was_parent_modal && parent_id) {
+        md_surface_t *ps = md_surface_find(c, parent_id);
+        if (ps) {
+            md_rect_t pr;
+            md_surface_outer_rect(c, ps, &pr);
+            if (ps->visible && !ps->minimized)
+                md_damage_add(c, pr);
+            if (was_focused && !md_has_modal(c))
+                (void)md_focus(c, parent_id);
+        }
     }
     if (was_modal) {
         c->damage_full = 1;
@@ -1778,11 +1804,15 @@ int md_surface_raise(md_compositor_t *c, uint32_t id)
     int idx = md_order_index(c, id);
     uint32_t other;
     md_surface_t *s;
+    uint32_t blocker;
     if (idx < 0)
         return MD_ERR_NOT_FOUND;
     if ((uint32_t)idx + 1u >= c->order_count)
         return MD_OK;
     other = c->order[(uint32_t)idx + 1u];
+    blocker = md_parent_modal_blocker(c, id);
+    if (blocker && other == blocker)
+        return MD_OK; /* нельзя поднять заблокированное окно над диалогом */
     c->order[(uint32_t)idx] = other;
     c->order[(uint32_t)idx + 1u] = id;
     s = md_surface_find(c, id);
@@ -1817,9 +1847,17 @@ int md_surface_lower(md_compositor_t *c, uint32_t id)
 int md_surface_raise_to_top(md_compositor_t *c, uint32_t id)
 {
     while (md_order_index(c, id) >= 0 &&
-           (uint32_t)md_order_index(c, id) + 1u < c->order_count)
+           (uint32_t)md_order_index(c, id) + 1u < c->order_count) {
+        uint32_t blocker = md_parent_modal_blocker(c, id);
+        if (blocker) {
+            int bidx = md_order_index(c, blocker);
+            int idx = md_order_index(c, id);
+            if (bidx < 0 || idx < 0 || idx + 1 >= bidx)
+                break;
+        }
         if (md_surface_raise(c, id) != MD_OK)
             break;
+    }
     return md_surface_exists(c, id) ? MD_OK : MD_ERR_NOT_FOUND;
 }
 
@@ -1886,6 +1924,8 @@ int md_focus(md_compositor_t *c, uint32_t id)
     modal = md_modal_surface_id(c);
     if (modal && id != modal)
         return MD_ERR_DENIED;
+    if (id != 0u && md_parent_modal_blocker(c, id))
+        return MD_ERR_DENIED;
     if (id != 0u && !(s = md_surface_find(c, id)))
         return MD_ERR_NOT_FOUND;
     old_id = c->focus_surface;
@@ -1931,6 +1971,75 @@ int md_has_modal(const md_compositor_t *c)
     return md_modal_surface_id(c) != 0u;
 }
 
+/* Верхний видимый оконно-модальный диалог, который блокирует sid. */
+uint32_t md_parent_modal_blocker(const md_compositor_t *c, uint32_t sid)
+{
+    int i;
+    if (!c || !sid)
+        return 0u;
+    for (i = (int)c->order_count - 1; i >= 0; i--) {
+        const md_surface_t *s = md_surface_find_const(c, c->order[i]);
+        if (!s || !s->used || !s->visible || s->minimized)
+            continue;
+        if ((s->flags & MD_SURF_PARENT_MODAL) &&
+            s->parent_surface == sid)
+            return s->id;
+    }
+    return 0u;
+}
+
+int md_surface_set_parent(md_compositor_t *c, uint32_t id, uint32_t parent_id)
+{
+    md_surface_t *s = md_surface_find(c, id);
+    md_surface_t *p;
+    md_rect_t pr;
+    if (!c || !s)
+        return MD_ERR_NOT_FOUND;
+    if (parent_id == id)
+        return MD_ERR_INVALID;
+    if (parent_id && !(p = md_surface_find(c, parent_id)))
+        return MD_ERR_NOT_FOUND;
+    s->parent_surface = parent_id;
+    if (parent_id) {
+        p = md_surface_find(c, parent_id);
+        if (p && p->visible && !p->minimized) {
+            md_surface_outer_rect(c, p, &pr);
+            md_damage_add(c, pr);
+        }
+        if (md_order_index(c, id) < md_order_index(c, parent_id))
+            (void)md_surface_place_above(c, id, parent_id);
+    }
+    return MD_OK;
+}
+
+uint32_t md_surface_top_by_owner(const md_compositor_t *c, int32_t owner_pid,
+                                 uint32_t exclude_id)
+{
+    int pass, i;
+    if (!c || owner_pid <= 0)
+        return 0u;
+    for (pass = 0; pass < 2; pass++) {
+        for (i = (int)c->order_count - 1; i >= 0; i--) {
+            const md_surface_t *s = md_surface_find_const(c, c->order[i]);
+            if (!s || !s->used || s->id == exclude_id ||
+                s->owner_pid != owner_pid || !s->visible || s->minimized)
+                continue;
+            if (pass == 0 && (s->flags & MD_SURF_DIALOG))
+                continue;
+            return s->id;
+        }
+    }
+    return 0u;
+}
+
+static uint32_t md_filter_blocked_target(const md_compositor_t *c,
+                                         uint32_t target)
+{
+    if (target && md_parent_modal_blocker(c, target))
+        return 0u;
+    return target;
+}
+
 static uint32_t md_input_target(md_compositor_t *c)
 {
     uint32_t mid = md_modal_surface_id(c);
@@ -1950,10 +2059,11 @@ static uint32_t md_input_target(md_compositor_t *c)
         return 0u;
     }
     if (c->pointer_grab)
-        return c->pointer_grab;
+        return md_filter_blocked_target(c, c->pointer_grab);
     if (c->grab_surface && c->buttons)
-        return c->grab_surface;
-    return md_surface_at(c, c->pointer_x, c->pointer_y);
+        return md_filter_blocked_target(c, c->grab_surface);
+    return md_filter_blocked_target(c,
+        md_surface_at(c, c->pointer_x, c->pointer_y));
 }
 
 uint32_t md_surface_at(const md_compositor_t *c, int32_t x, int32_t y)
@@ -4640,6 +4750,12 @@ static void md_draw_rect(md_compositor_t *c, md_rect_t r)
                              c->theme.window_bg, vr);
             else
                 md_draw_surface(c, s, vr);
+            if (md_parent_modal_blocker(c, s->id)) {
+                md_rect_t sr, dr;
+                md_surface_outer_rect(c, s, &sr);
+                if (md_rect_intersect(&vr, &sr, &dr))
+                    md_dim_grayscale_rect(c, dr);
+            }
         }
     }
     if (c->preview_active && c->preview_w && c->preview_h) {
@@ -5162,6 +5278,11 @@ int md_key_event_ex(md_compositor_t *c, uint32_t key, uint32_t mods,
     modal = md_modal_surface_id(c);
     target = modal ? modal :
              (c->keyboard_grab ? c->keyboard_grab : c->focus_surface);
+    if (!modal && target) {
+        uint32_t blk = md_parent_modal_blocker(c, target);
+        if (blk)
+            target = blk;
+    }
     if (ev_key) {
         uint32_t v = (mods & 0xFFu) |
                      (pressed ? MD_KEY_PRESSED : 0u) |
