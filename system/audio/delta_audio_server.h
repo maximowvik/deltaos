@@ -112,9 +112,23 @@ struct delta_audio_ring {
 #define AUDIO_MSG_DESTROY_LINK      5u
 #define AUDIO_MSG_QUERY             6u
 #define AUDIO_MSG_SET_DEVICE_ROUTE  7u
+#define AUDIO_MSG_SET_EFFECT        8u
+#define AUDIO_MSG_SET_PROFILE       9u
 
 #define AUDIO_NODE_FLAG_AUTOLINK    1u
 #define AUDIO_NODE_FLAG_CAPTURE     2u
+
+/* Типы эффектов для NODE_TYPE_EFFECT (effect_type в сообщении). */
+#define AUDIO_EFFECT_NONE           0u
+#define AUDIO_EFFECT_REVERB         1u
+#define AUDIO_EFFECT_ECHO           2u
+#define AUDIO_EFFECT_EQ             3u
+
+/* Профили маршрутизации/обработки (AUDIO_MSG_SET_PROFILE). */
+#define AUDIO_PROFILE_DEFAULT       0u
+#define AUDIO_PROFILE_GAMES         1u
+#define AUDIO_PROFILE_MUSIC         2u
+#define AUDIO_PROFILE_VIDEO         3u
 
 struct delta_audio_server_msg {
     uint32_t type;
@@ -132,12 +146,18 @@ struct delta_audio_server_msg {
     uint32_t buffer_frames;
     float volume;
     char name[32];
+    uint32_t effect_type;
+    float effect_param1;
+    float effect_param2;
+    float effect_param3;
+    uint32_t profile;
 };
 
 struct delta_audio_server_resp {
     uint32_t status; /* 0 = OK, иначе отрицательный код */
     uint32_t node_id;
     uint32_t port_id;
+    uint32_t out_port_id;
     uint32_t link_id;
     uint32_t mixer_node_id;
     uint32_t mixer_input_port_id;
@@ -147,6 +167,10 @@ struct delta_audio_server_resp {
     uint32_t channels;
     uint32_t nodes;
     uint32_t links;
+    uint32_t profile;
+    uint32_t device_node_ids[MAX_DEVICES];
+    uint32_t device_kinds[MAX_DEVICES];
+    char device_names[MAX_DEVICES][32];
 };
 
 #endif /* DELTA_AUDIO_SERVER_H */

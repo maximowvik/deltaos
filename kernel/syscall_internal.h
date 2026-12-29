@@ -112,6 +112,7 @@ extern int sys_fd_is_used(int fd);
 extern int sys_fd_open(const char *path, uint32_t flags);
 extern int sys_fd_read(int fd, void *buffer, uint32_t count);
 extern int sys_fd_seek(int fd, int32_t offset, uint32_t whence);
+extern int sys_fd_stat(int fd, uint32_t *size, int *is_dir, uint32_t *kind);
 extern int sys_fd_write(int fd, const void *buffer, uint32_t count);
 extern int sys_hw_match(const char *spec);
 extern int sys_ioctl(int fd, int request, void *arg);

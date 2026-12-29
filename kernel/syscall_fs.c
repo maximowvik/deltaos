@@ -309,6 +309,32 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         }
         break;
     }
+    case SYS_FSTAT: {
+        uint32_t size = 0;
+        int is_dir = 0;
+        uint32_t kind = 0;
+        ret = sys_fd_stat((int)a1, &size, &is_dir, &kind) ? 1u : 0u;
+        if (ret && a2) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a2, sizeof(size)) ||
+                copy_to_user((uintptr_t)a2, &size, sizeof(size)) != 0) {
+                ret = 0;
+                break;
+            }
+        }
+        if (ret && a3) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a3, sizeof(is_dir)) ||
+                copy_to_user((uintptr_t)a3, &is_dir, sizeof(is_dir)) != 0) {
+                ret = 0;
+                break;
+            }
+        }
+        if (ret && a4) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a4, sizeof(kind)) ||
+                copy_to_user((uintptr_t)a4, &kind, sizeof(kind)) != 0)
+                ret = 0;
+        }
+        break;
+    }
     case SYS_UNLINK: {
         char path[FS_PATH_CAP];
         if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0) {

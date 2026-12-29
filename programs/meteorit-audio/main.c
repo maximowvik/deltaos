@@ -24,12 +24,15 @@ typedef struct ma_stream {
     uint32_t total;
 } ma_stream_t;
 
+#define DELTA_AUDIO_DEVICES_MAX MAX_DEVICES
+
 static ma_stream_t g_streams[MA_MAX_STREAMS];
 static int16_t g_mix[MA_PERIOD_FRAMES * 2u];
 static int16_t g_tmp[MA_PERIOD_FRAMES * 2u];
 static float g_mixf[MA_PERIOD_FRAMES * 2u];
-static float g_devf[MA_PERIOD_FRAMES * 2u];
+static float g_devf[DELTA_AUDIO_DEVICES_MAX][MA_PERIOD_FRAMES * 2u];
 static float g_srcf[MA_PERIOD_FRAMES * 2u];
+static int g_dev_has_input[DELTA_AUDIO_DEVICES_MAX];
 
 static delta_audio_server_t g_audio_server;
 static volatile int g_graph_lock;
@@ -43,11 +46,46 @@ typedef struct {
 
 static ma_rs_state_t g_rs[MAX_NODES];
 
-static int g_drv_pid = -1;
-static int g_drv_shm_id = -1;
-static uint8_t *g_drv_mem;
-static struct audio_stream_ring *g_drv_ring;
-static int g_drv_started;
+/* Узлы эффектов/ресемплеров: состояние по слоту узла в g_audio_server. */
+#define MA_FX_REVERB_FRAMES 4096u
+#define MA_PROF_REV_FRAMES  2400u
+typedef struct {
+    uint32_t type;
+    float p1, p2, p3;
+    float *buf;
+    uint32_t buf_frames;
+    uint32_t pos;
+    float lp_l, lp_r, hp_l, hp_r;
+    uint32_t resample_have;
+    float prev_l, prev_r, cur_l, cur_r;
+    uint32_t phase_q16;
+} ma_fx_state_t;
+static ma_fx_state_t g_fx[MAX_NODES];
+
+static uint32_t g_profile = AUDIO_PROFILE_DEFAULT;
+static float g_prof_lp_l, g_prof_lp_r, g_prof_hp_l, g_prof_hp_r;
+static float g_prof_rev[MA_PROF_REV_FRAMES * 2u];
+static uint32_t g_prof_rev_pos;
+static float g_fx_tmp[MA_PERIOD_FRAMES * 2u];
+static float g_fxbuf[4u][MA_PERIOD_FRAMES * 2u];
+
+typedef struct ma_dev {
+    int used;
+    int pid;
+    int shm_id;
+    uint8_t *mem;
+    struct audio_stream_ring *ring;
+    int cap_shm_id;
+    uint8_t *cap_mem;
+    struct audio_stream_ring *cap_ring;
+    int started;
+    int cap_on;            /* драйвер сейчас пишет кольцо захвата */
+    uint32_t node_id;      /* DEVICE_SINK */
+    uint32_t cap_node_id;  /* DEVICE_SOURCE (создаётся по требованию) */
+    char name[32];
+} ma_dev_t;
+
+static ma_dev_t g_devs[DELTA_AUDIO_DEVICES_MAX];
 
 static char *ma_put(char *p, const char *s)
 {
@@ -220,9 +258,231 @@ static void ma_server_init(void)
         ma_port_create_locked(mixer->id, 0, DELTA_AUDIO_CHANNELS);
 }
 
-/* Зарегистрировать открытый аудиодрайвер как DEVICE_SINK и связать
- * выход основного микшера с входом устройства. */
-static void ma_device_register_output(const char *name)
+static uint32_t ma_node_port_locked(uint32_t node_id, int is_input)
+{
+    unsigned i;
+    if (!node_id)
+        return 0u;
+    for (i = 0u; i < MAX_PORTS; i++) {
+        audio_port_t *p = &g_audio_server.ports[i];
+        if (p->id && p->node_id == node_id && p->is_input == is_input)
+            return p->id;
+    }
+    return 0u;
+}
+
+static int ma_dev_index_for_node_locked(uint32_t node_id)
+{
+    unsigned i;
+    if (!node_id)
+        return -1;
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++) {
+        if (g_devs[i].used &&
+            (g_devs[i].node_id == node_id ||
+             g_devs[i].cap_node_id == node_id))
+            return (int)i;
+    }
+    return -1;
+}
+
+static void ma_fx_free(ma_fx_state_t *f)
+{
+    if (!f)
+        return;
+    if (f->buf) {
+        delta_free(f->buf);
+        f->buf = 0;
+    }
+    ma_zero(f, (unsigned)sizeof(*f));
+}
+
+static void ma_fx_config(ma_fx_state_t *f, uint32_t type,
+                         float p1, float p2, float p3)
+{
+    uint32_t frames = 0u;
+    uint32_t i;
+    if (!f)
+        return;
+    if (f->buf) {
+        delta_free(f->buf);
+        f->buf = 0;
+    }
+    f->buf_frames = 0u;
+    f->type = type;
+    f->p1 = p1;
+    f->p2 = p2;
+    f->p3 = p3;
+    f->pos = 0u;
+    f->lp_l = f->lp_r = f->hp_l = f->hp_r = 0.0f;
+    f->resample_have = 0u;
+    f->prev_l = f->prev_r = f->cur_l = f->cur_r = 0.0f;
+    f->phase_q16 = 0u;
+    if (type == AUDIO_EFFECT_ECHO) {
+        uint32_t ms = p1 > 0.0f ? (uint32_t)p1 : 250u;
+        if (ms < 1u)
+            ms = 1u;
+        if (ms > 500u)
+            ms = 500u;
+        frames = ms * (DELTA_AUDIO_RATE / 1000u);
+    } else if (type == AUDIO_EFFECT_REVERB) {
+        frames = MA_FX_REVERB_FRAMES;
+    }
+    if (frames) {
+        f->buf = (float *)delta_alloc(frames * 2u *
+                                      (unsigned)sizeof(float));
+        if (f->buf) {
+            for (i = 0u; i < frames * 2u; i++)
+                f->buf[i] = 0.0f;
+            f->buf_frames = frames;
+        }
+    }
+}
+
+static void ma_apply_effect_node(audio_node_t *node, float *buf,
+                                 uint32_t frames)
+{
+    unsigned slot;
+    ma_fx_state_t *f;
+    uint32_t i;
+    if (!node || !buf || !frames)
+        return;
+    slot = (unsigned)(node - g_audio_server.nodes);
+    if (slot >= MAX_NODES)
+        return;
+    f = &g_fx[slot];
+    if (node->type == NODE_TYPE_EFFECT && f->type == AUDIO_EFFECT_EQ) {
+        float gl = f->p1 > 0.0f ? f->p1 : 1.0f;
+        float gm = f->p2 > 0.0f ? f->p2 : 1.0f;
+        float gh = f->p3 > 0.0f ? f->p3 : 1.0f;
+        for (i = 0u; i < frames; i++) {
+            float xl = buf[i * 2u], xr = buf[i * 2u + 1u];
+            float ll, lr, hl, hr, ml, mr;
+            f->lp_l += 0.05f * (xl - f->lp_l);
+            f->lp_r += 0.05f * (xr - f->lp_r);
+            f->hp_l += 0.35f * (xl - f->hp_l);
+            f->hp_r += 0.35f * (xr - f->hp_r);
+            ll = f->lp_l; lr = f->lp_r;
+            hl = xl - f->hp_l; hr = xr - f->hp_r;
+            ml = xl - ll - hl; mr = xr - lr - hr;
+            buf[i * 2u] = ll * gl + ml * gm + hl * gh;
+            buf[i * 2u + 1u] = lr * gl + mr * gm + hr * gh;
+        }
+        return;
+    }
+    if (node->type == NODE_TYPE_EFFECT && f->type == AUDIO_EFFECT_ECHO &&
+        f->buf && f->buf_frames > 0u) {
+        uint32_t d = f->buf_frames;
+        float fb = f->p2, mix = f->p3;
+        if (fb < 0.0f) fb = 0.0f;
+        if (fb > 0.95f) fb = 0.95f;
+        if (mix < 0.0f) mix = 0.0f;
+        if (mix > 1.0f) mix = 1.0f;
+        for (i = 0u; i < frames; i++) {
+            uint32_t p = (f->pos + i) % d;
+            float dl = f->buf[p * 2u], dr = f->buf[p * 2u + 1u];
+            float xl = buf[i * 2u], xr = buf[i * 2u + 1u];
+            f->buf[p * 2u] = xl + dl * fb;
+            f->buf[p * 2u + 1u] = xr + dr * fb;
+            buf[i * 2u] = xl * (1.0f - mix) + dl * mix;
+            buf[i * 2u + 1u] = xr * (1.0f - mix) + dr * mix;
+        }
+        f->pos = (f->pos + frames) % d;
+        return;
+    }
+    if (node->type == NODE_TYPE_EFFECT && f->type == AUDIO_EFFECT_REVERB &&
+        f->buf && f->buf_frames >= 1700u) {
+        uint32_t n = f->buf_frames;
+        float fb = f->p1 > 0.0f ? f->p1 : 0.6f;
+        float mix = f->p2 > 0.0f ? f->p2 : 0.3f;
+        if (fb > 0.95f) fb = 0.95f;
+        if (mix < 0.0f) mix = 0.0f;
+        if (mix > 1.0f) mix = 1.0f;
+        for (i = 0u; i < frames; i++) {
+            uint32_t p = (f->pos + i) % n;
+            float wl, wr, xl, xr;
+            wl = (f->buf[((p + n - 1557u) % n) * 2u] +
+                  f->buf[((p + n - 1617u) % n) * 2u] +
+                  f->buf[((p + n - 1491u) % n) * 2u] +
+                  f->buf[((p + n - 1422u) % n) * 2u]) * 0.25f;
+            wr = (f->buf[((p + n - 1557u) % n) * 2u + 1u] +
+                  f->buf[((p + n - 1617u) % n) * 2u + 1u] +
+                  f->buf[((p + n - 1491u) % n) * 2u + 1u] +
+                  f->buf[((p + n - 1422u) % n) * 2u + 1u]) * 0.25f;
+            xl = buf[i * 2u];
+            xr = buf[i * 2u + 1u];
+            f->buf[p * 2u] = xl + wl * fb;
+            f->buf[p * 2u + 1u] = xr + wr * fb;
+            buf[i * 2u] = xl * (1.0f - mix) + wl * mix;
+            buf[i * 2u + 1u] = xr * (1.0f - mix) + wr * mix;
+        }
+        f->pos = (f->pos + frames) % n;
+        return;
+    }
+    if (node->type == NODE_TYPE_RESAMPLER) {
+        uint32_t sr = node->sample_rate ? node->sample_rate : DELTA_AUDIO_RATE;
+        if (sr != DELTA_AUDIO_RATE && sr > 0u && frames >= 2u) {
+            for (i = 0u; i < frames; i++) {
+                uint64_t num = (uint64_t)i * sr;
+                uint32_t pos = (uint32_t)(num / DELTA_AUDIO_RATE);
+                uint32_t rem = (uint32_t)(num % DELTA_AUDIO_RATE);
+                float fl = (float)rem / (float)DELTA_AUDIO_RATE;
+                if (pos + 1u >= frames)
+                    pos = frames - 2u;
+                g_fx_tmp[i * 2u] = buf[pos * 2u] +
+                    (buf[(pos + 1u) * 2u] - buf[pos * 2u]) * fl;
+                g_fx_tmp[i * 2u + 1u] = buf[pos * 2u + 1u] +
+                    (buf[(pos + 1u) * 2u + 1u] - buf[pos * 2u + 1u]) * fl;
+            }
+            for (i = 0u; i < frames * 2u; i++)
+                buf[i] = g_fx_tmp[i];
+        }
+    }
+}
+
+static void ma_profile_apply(float *buf, uint32_t frames)
+{
+    uint32_t i;
+    float gl = 1.0f, gm = 1.0f, gh = 1.0f;
+    if (g_profile == AUDIO_PROFILE_DEFAULT)
+        return;
+    if (g_profile == AUDIO_PROFILE_GAMES) {
+        gl = 1.0f; gm = 1.1f; gh = 1.2f;
+    } else if (g_profile == AUDIO_PROFILE_MUSIC) {
+        gl = 1.2f; gm = 1.0f; gh = 1.1f;
+    } else if (g_profile == AUDIO_PROFILE_VIDEO) {
+        gl = 0.9f; gm = 1.3f; gh = 1.0f;
+    }
+    for (i = 0u; i < frames; i++) {
+        float xl = buf[i * 2u], xr = buf[i * 2u + 1u];
+        float ll, lr, hl, hr, ml, mr;
+        g_prof_lp_l += 0.05f * (xl - g_prof_lp_l);
+        g_prof_lp_r += 0.05f * (xr - g_prof_lp_r);
+        g_prof_hp_l += 0.35f * (xl - g_prof_hp_l);
+        g_prof_hp_r += 0.35f * (xr - g_prof_hp_r);
+        ll = g_prof_lp_l; lr = g_prof_lp_r;
+        hl = xl - g_prof_hp_l; hr = xr - g_prof_hp_r;
+        ml = xl - ll - hl; mr = xr - lr - hr;
+        buf[i * 2u] = ll * gl + ml * gm + hl * gh;
+        buf[i * 2u + 1u] = lr * gl + mr * gm + hr * gh;
+    }
+    if (g_profile == AUDIO_PROFILE_MUSIC) {
+        float fb = 0.35f, mix = 0.12f;
+        for (i = 0u; i < frames; i++) {
+            uint32_t p = (g_prof_rev_pos + i) % MA_PROF_REV_FRAMES;
+            float dl = g_prof_rev[p * 2u], dr = g_prof_rev[p * 2u + 1u];
+            float xl = buf[i * 2u], xr = buf[i * 2u + 1u];
+            g_prof_rev[p * 2u] = xl + dl * fb;
+            g_prof_rev[p * 2u + 1u] = xr + dr * fb;
+            buf[i * 2u] = xl * (1.0f - mix) + dl * mix;
+            buf[i * 2u + 1u] = xr * (1.0f - mix) + dr * mix;
+        }
+        g_prof_rev_pos = (g_prof_rev_pos + frames) % MA_PROF_REV_FRAMES;
+    }
+}
+
+/* Зарегистрировать открытый аудиодрайвер (g_devs[dev_idx]) как
+ * DEVICE_SINK и связать выход основного микшера с входом устройства. */
+static void ma_device_register_output(int dev_idx, const char *name)
 {
     unsigned i;
     int node_slot = -1, dev_slot = -1;
@@ -266,6 +526,8 @@ static void ma_device_register_output(const char *name)
         ma_graph_unlock();
         return;
     }
+    if (dev_idx >= 0 && dev_idx < (int)DELTA_AUDIO_DEVICES_MAX)
+        g_devs[dev_idx].node_id = node->id;
     dev = &g_audio_server.devices[dev_slot];
     ma_zero(dev, (unsigned)sizeof(*dev));
     dev->id = (uint32_t)(dev_slot + 1);
@@ -279,20 +541,221 @@ static void ma_device_register_output(const char *name)
     ma_graph_unlock();
 }
 
-static void ma_fill_resp_counts(struct delta_audio_server_resp *resp)
+/* Создать DEVICE_SOURCE (микрофонный вход) для устройства по требованию. */
+static uint32_t ma_ensure_capture_source_locked(int dev_idx)
+{
+    ma_dev_t *d;
+    unsigned i;
+    int node_slot = -1, dev_slot = -1;
+    audio_node_t *node;
+    audio_device_t *dev;
+    uint32_t port_id;
+    if (dev_idx < 0 || dev_idx >= (int)DELTA_AUDIO_DEVICES_MAX)
+        return 0u;
+    d = &g_devs[dev_idx];
+    if (!d->used || !d->cap_ring || !d->cap_mem)
+        return 0u;
+    if (d->cap_node_id) {
+        audio_node_t *n = ma_node_find_locked(d->cap_node_id);
+        if (n)
+            return n->id;
+        d->cap_node_id = 0u;
+    }
+    for (i = 0u; i < MAX_DEVICES; i++) {
+        if (g_audio_server.devices[i].id == 0u) {
+            dev_slot = (int)i;
+            break;
+        }
+    }
+    for (i = 0u; i < MAX_NODES; i++) {
+        if (g_audio_server.nodes[i].id == 0u) {
+            node_slot = (int)i;
+            break;
+        }
+    }
+    if (dev_slot < 0 || node_slot < 0)
+        return 0u;
+    node = &g_audio_server.nodes[node_slot];
+    ma_zero(node, (unsigned)sizeof(*node));
+    node->id = g_audio_server.next_node_id++;
+    if (node->id == 0u)
+        node->id = g_audio_server.next_node_id++;
+    node->type = NODE_TYPE_DEVICE_SOURCE;
+    node->active = 1;
+    node->sample_rate = DELTA_AUDIO_RATE;
+    node->channels = DELTA_AUDIO_CHANNELS;
+    node->format = DELTA_AUDIO_FMT_S16LE;
+    node->latency_ms = 20u;
+    ma_name_copy(node->name, d->name[0] ? d->name : "capture",
+                 (unsigned)sizeof(node->name));
+    node->shm_mem = d->cap_mem;
+    node->ring = (struct delta_audio_ring *)(void *)d->cap_ring;
+    port_id = ma_port_create_locked(node->id, 0, DELTA_AUDIO_CHANNELS);
+    if (!port_id) {
+        ma_zero(node, (unsigned)sizeof(*node));
+        return 0u;
+    }
+    ma_zero(&g_rs[node_slot], (unsigned)sizeof(g_rs[node_slot]));
+    dev = &g_audio_server.devices[dev_slot];
+    ma_zero(dev, (unsigned)sizeof(*dev));
+    dev->id = (uint32_t)(dev_slot + 1);
+    dev->type = 1;
+    dev->node_id = node->id;
+    ma_name_copy(dev->name, d->name, (unsigned)sizeof(dev->name));
+    d->cap_node_id = node->id;
+    return node->id;
+}
+
+static void ma_write_sink_node(audio_node_t *n, const float *in,
+                               uint32_t frames, float vol)
+{
+    struct delta_audio_ring *ring = n ? n->ring : 0;
+    uint8_t *base;
+    uint32_t cap, wr, rd, space, got, i, ch;
+    if (!n || !ring || !n->shm_mem)
+        return;
+    cap = ring->capacity_frames;
+    if (cap == 0u)
+        return;
+    ch = n->channels ? n->channels : DELTA_AUDIO_CHANNELS;
+    if (ch > 2u)
+        ch = 2u;
+    wr = ring->write_frames;
+    rd = ring->read_frames;
+    space = cap - (wr - rd);
+    if (space == 0u) {
+        ring->underruns++;
+        return;
+    }
+    got = frames < space ? frames : space;
+    base = n->shm_mem + DELTA_AUDIO_RING_HEADER;
+    for (i = 0u; i < got; i++) {
+        uint32_t idx = (wr + i) % cap;
+        uint8_t *p = base + idx * 4u;
+        float l = in[i * 2u] * vol;
+        float r = in[i * 2u + 1u] * vol;
+        int32_t il, ir;
+        if (l > 1.0f) l = 1.0f;
+        if (l < -1.0f) l = -1.0f;
+        if (r > 1.0f) r = 1.0f;
+        if (r < -1.0f) r = -1.0f;
+        il = (int32_t)(l * 32767.0f);
+        ir = (int32_t)(r * 32767.0f);
+        if (ch == 1u) {
+            int32_t m = (il + ir) / 2;
+            p[0] = (uint8_t)(m & 0xFF);
+            p[1] = (uint8_t)((m >> 8) & 0xFF);
+            p[2] = p[0];
+            p[3] = p[1];
+        } else {
+            p[0] = (uint8_t)(il & 0xFF);
+            p[1] = (uint8_t)((il >> 8) & 0xFF);
+            p[2] = (uint8_t)(ir & 0xFF);
+            p[3] = (uint8_t)((ir >> 8) & 0xFF);
+        }
+    }
+    ring->write_frames = wr + got;
+}
+
+static void ma_route_output(audio_node_t *src, const float *buf,
+                            uint32_t frames, int depth);
+
+static void ma_route_to_dst(audio_node_t *dst, const float *buf,
+                            uint32_t frames, float vol, int depth)
+{
+    uint32_t j;
+    if (!dst)
+        return;
+    if (dst->type == NODE_TYPE_MIXER) {
+        for (j = 0u; j < frames * 2u; j++)
+            g_mixf[j] += buf[j] * vol;
+    } else if (dst->type == NODE_TYPE_DEVICE_SINK) {
+        int di = ma_dev_index_for_node_locked(dst->id);
+        if (di >= 0) {
+            for (j = 0u; j < frames * 2u; j++)
+                g_devf[di][j] += buf[j] * vol;
+            g_dev_has_input[di] = 1;
+        }
+    } else if (dst->type == NODE_TYPE_APP_SINK) {
+        ma_write_sink_node(dst, buf, frames, vol);
+    } else if (dst->type == NODE_TYPE_EFFECT ||
+               dst->type == NODE_TYPE_RESAMPLER) {
+        if (depth < 4) {
+            for (j = 0u; j < frames * 2u; j++)
+                g_fxbuf[depth][j] = buf[j] * vol;
+            ma_apply_effect_node(dst, g_fxbuf[depth], frames);
+            ma_route_output(dst, g_fxbuf[depth], frames, depth + 1);
+        }
+    }
+}
+
+static void ma_route_output(audio_node_t *src, const float *buf,
+                            uint32_t frames, int depth)
+{
+    unsigned li;
+    if (!src || !buf || depth > 4)
+        return;
+    for (li = 0u; li < MAX_LINKS; li++) {
+        audio_link_t *l = &g_audio_server.links[li];
+        audio_port_t *op, *ip;
+        audio_node_t *dst;
+        if (!l->id)
+            continue;
+        op = ma_port_find_locked(l->output_port_id);
+        if (!op || op->is_input || op->node_id != src->id)
+            continue;
+        ip = ma_port_find_locked(l->input_port_id);
+        if (!ip || !ip->is_input)
+            continue;
+        dst = ma_node_find_locked(ip->node_id);
+        if (!dst)
+            continue;
+        ma_route_to_dst(dst, buf, frames, l->volume, depth);
+    }
+}
+
+static int ma_node_has_out_link_locked(uint32_t node_id)
 {
     unsigned i;
+    if (!node_id)
+        return 0;
+    for (i = 0u; i < MAX_LINKS; i++) {
+        audio_link_t *l = &g_audio_server.links[i];
+        audio_port_t *op;
+        if (!l->id)
+            continue;
+        op = ma_port_find_locked(l->output_port_id);
+        if (op && op->node_id == node_id && !op->is_input)
+            return 1;
+    }
+    return 0;
+}
+
+static void ma_fill_resp_counts(struct delta_audio_server_resp *resp)
+{
+    unsigned i, k = 0u;
     resp->mixer_node_id = g_audio_server.mixer_node_id;
     resp->mixer_input_port_id = g_audio_server.mixer_input_port_id;
     resp->mixer_output_port_id = g_audio_server.mixer_output_port_id;
     resp->sample_rate = DELTA_AUDIO_RATE;
     resp->channels = DELTA_AUDIO_CHANNELS;
+    resp->profile = g_profile;
     resp->devices = 0u;
     resp->nodes = 0u;
     resp->links = 0u;
-    for (i = 0u; i < MAX_DEVICES; i++)
-        if (g_audio_server.devices[i].id)
-            resp->devices++;
+    for (i = 0u; i < MAX_DEVICES; i++) {
+        audio_device_t *d = &g_audio_server.devices[i];
+        if (!d->id)
+            continue;
+        resp->devices++;
+        if (k < MAX_DEVICES) {
+            resp->device_node_ids[k] = d->node_id;
+            resp->device_kinds[k] = (uint32_t)d->type;
+            ma_name_copy(resp->device_names[k], d->name,
+                         (unsigned)sizeof(resp->device_names[k]));
+            k++;
+        }
+    }
     for (i = 0u; i < MAX_NODES; i++)
         if (g_audio_server.nodes[i].id)
             resp->nodes++;
@@ -313,7 +776,7 @@ static void ma_server_handle_msg(const struct delta_audio_server_msg *m,
         int slot = -1;
         unsigned i;
         audio_node_t *node;
-        uint32_t port_id = 0u, link_id = 0u;
+        uint32_t port_id = 0u, link_id = 0u, out_port = 0u;
 
         if ((int)nt < (int)NODE_TYPE_APP_SOURCE ||
             (int)nt > (int)NODE_TYPE_EFFECT)
@@ -361,21 +824,33 @@ static void ma_server_handle_msg(const struct delta_audio_server_msg *m,
             if (node->ring->channels == 0u)
                 node->ring->channels = node->channels;
         }
+        ma_fx_free(&g_fx[slot]);
         ma_zero(&g_rs[slot], (unsigned)sizeof(g_rs[slot]));
-        if (nt == NODE_TYPE_APP_SOURCE || nt == NODE_TYPE_DEVICE_SOURCE)
+        if (nt == NODE_TYPE_APP_SOURCE || nt == NODE_TYPE_DEVICE_SOURCE) {
             port_id = ma_port_create_locked(node->id, 0, node->channels);
-        else if (nt == NODE_TYPE_APP_SINK || nt == NODE_TYPE_DEVICE_SINK)
+            out_port = port_id;
+        } else if (nt == NODE_TYPE_APP_SINK || nt == NODE_TYPE_DEVICE_SINK) {
             port_id = ma_port_create_locked(node->id, 1, node->channels);
-        else {
+        } else {
             uint32_t ip = ma_port_create_locked(node->id, 1, node->channels);
             uint32_t op = ma_port_create_locked(node->id, 0, node->channels);
             port_id = ip ? ip : op;
+            out_port = op;
         }
         if (!port_id) {
             if (node->shm_mem)
                 (void)delta_shm_detach(node->shm_mem);
             ma_zero(node, (unsigned)sizeof(*node));
             break;
+        }
+        if (nt == NODE_TYPE_EFFECT) {
+            ma_fx_config(&g_fx[slot],
+                         m->effect_type ? m->effect_type
+                                        : AUDIO_EFFECT_REVERB,
+                         m->effect_param1, m->effect_param2,
+                         m->effect_param3);
+        } else if (nt == NODE_TYPE_RESAMPLER) {
+            ma_fx_config(&g_fx[slot], 0u, 0.0f, 0.0f, 0.0f);
         }
         if ((m->flags & AUDIO_NODE_FLAG_AUTOLINK) &&
             (nt == NODE_TYPE_APP_SOURCE || nt == NODE_TYPE_DEVICE_SOURCE) &&
@@ -387,9 +862,34 @@ static void ma_server_handle_msg(const struct delta_audio_server_msg *m,
                                             g_audio_server.mixer_input_port_id,
                                             vol);
         }
+        if (nt == NODE_TYPE_APP_SINK) {
+            int di = -1;
+            for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++) {
+                if (g_devs[i].used && g_devs[i].cap_ring &&
+                    g_devs[i].cap_mem) {
+                    di = (int)i;
+                    break;
+                }
+            }
+            if (di >= 0) {
+                uint32_t cap_id = ma_ensure_capture_source_locked(di);
+                audio_node_t *capn = ma_node_find_locked(cap_id);
+                if (capn) {
+                    uint32_t cap_out = ma_node_port_locked(capn->id, 0);
+                    if ((m->flags & AUDIO_NODE_FLAG_AUTOLINK) && cap_out) {
+                        float vol = m->volume > 0.0f ? m->volume : 1.0f;
+                        if (vol > 1.0f)
+                            vol = 1.0f;
+                        link_id = ma_link_create_locked(cap_out, port_id,
+                                                        vol);
+                    }
+                }
+            }
+        }
         resp->status = 0u;
         resp->node_id = node->id;
         resp->port_id = port_id;
+        resp->out_port_id = out_port;
         resp->link_id = link_id;
         break;
     }
@@ -419,7 +919,9 @@ static void ma_server_handle_msg(const struct delta_audio_server_msg *m,
         audio_node_t *node = ma_node_find_locked(m->node_id);
         unsigned i;
         int slot;
-        if (!node || node->id == g_audio_server.mixer_node_id)
+        if (!node || node->id == g_audio_server.mixer_node_id ||
+            node->type == NODE_TYPE_DEVICE_SINK ||
+            node->type == NODE_TYPE_DEVICE_SOURCE)
             break;
         for (i = 0u; i < MAX_LINKS; i++) {
             audio_link_t *l = &g_audio_server.links[i];
@@ -447,8 +949,10 @@ static void ma_server_handle_msg(const struct delta_audio_server_msg *m,
         if (node->shm_mem)
             (void)delta_shm_detach(node->shm_mem);
         slot = (int)(node - g_audio_server.nodes);
-        if (slot >= 0 && slot < (int)MAX_NODES)
+        if (slot >= 0 && slot < (int)MAX_NODES) {
+            ma_fx_free(&g_fx[slot]);
             ma_zero(&g_rs[slot], (unsigned)sizeof(g_rs[slot]));
+        }
         ma_zero(node, (unsigned)sizeof(*node));
         resp->status = 0u;
         break;
@@ -464,7 +968,7 @@ static void ma_server_handle_msg(const struct delta_audio_server_msg *m,
     case AUDIO_MSG_QUERY:
         resp->status = 0u;
         break;
-    case AUDIO_MSG_SET_DEVICE_ROUTE:
+    case AUDIO_MSG_SET_DEVICE_ROUTE: {
         if (m->output_port_id && m->input_port_id) {
             uint32_t id = ma_link_create_locked(m->output_port_id,
                                                 m->input_port_id, m->volume);
@@ -472,10 +976,84 @@ static void ma_server_handle_msg(const struct delta_audio_server_msg *m,
                 resp->status = 0u;
                 resp->link_id = id;
             }
+        } else if (m->node_id) {
+            audio_node_t *node = ma_node_find_locked(m->node_id);
+            float vol = m->volume;
+            unsigned i;
+            if (vol < 0.0f)
+                vol = 0.0f;
+            if (vol > 1.0f)
+                vol = 1.0f;
+            if (node && node->type == NODE_TYPE_DEVICE_SINK) {
+                uint32_t in_port = ma_node_port_locked(node->id, 1);
+                uint32_t mixer_out = g_audio_server.mixer_output_port_id;
+                audio_link_t *found = 0;
+                for (i = 0u; i < MAX_LINKS; i++) {
+                    audio_link_t *l = &g_audio_server.links[i];
+                    if (l->id && l->output_port_id == mixer_out &&
+                        l->input_port_id == in_port) {
+                        found = l;
+                        break;
+                    }
+                }
+                if (found) {
+                    found->volume = vol;
+                    resp->status = 0u;
+                    resp->link_id = found->id;
+                } else if (vol > 0.0f && mixer_out && in_port) {
+                    uint32_t lid = ma_link_create_locked(mixer_out, in_port,
+                                                         vol);
+                    if (lid) {
+                        resp->status = 0u;
+                        resp->link_id = lid;
+                    }
+                } else {
+                    resp->status = 0u;
+                }
+            } else if (node && node->type == NODE_TYPE_DEVICE_SOURCE) {
+                uint32_t out_port = ma_node_port_locked(node->id, 0);
+                for (i = 0u; i < MAX_LINKS; i++) {
+                    audio_link_t *l = &g_audio_server.links[i];
+                    if (l->id && l->output_port_id == out_port)
+                        l->volume = vol;
+                }
+                resp->status = 0u;
+            } else {
+                resp->status = 0u;
+            }
         } else {
             resp->status = 0u;
         }
         break;
+    }
+    case AUDIO_MSG_SET_EFFECT: {
+        audio_node_t *node = ma_node_find_locked(m->node_id);
+        if (node) {
+            int slot = (int)(node - g_audio_server.nodes);
+            if (slot >= 0 && slot < (int)MAX_NODES) {
+                ma_fx_config(&g_fx[slot],
+                             m->effect_type ? m->effect_type
+                                            : AUDIO_EFFECT_REVERB,
+                             m->effect_param1, m->effect_param2,
+                             m->effect_param3);
+                resp->status = 0u;
+            }
+        }
+        break;
+    }
+    case AUDIO_MSG_SET_PROFILE: {
+        uint32_t pr = m->profile;
+        if (pr > AUDIO_PROFILE_VIDEO)
+            pr = AUDIO_PROFILE_DEFAULT;
+        g_profile = pr;
+        g_prof_lp_l = g_prof_lp_r = 0.0f;
+        g_prof_hp_l = g_prof_hp_r = 0.0f;
+        ma_zero(g_prof_rev, (unsigned)sizeof(g_prof_rev));
+        g_prof_rev_pos = 0u;
+        resp->status = 0u;
+        resp->profile = g_profile;
+        break;
+    }
     default:
         break;
     }
@@ -490,9 +1068,10 @@ static int ma_graph_has_active(void)
     ma_graph_lock();
     for (i = 0u; i < MAX_NODES; i++) {
         audio_node_t *n = &g_audio_server.nodes[i];
-        if (n->id && n->active && n->ring &&
+        if (n->id && n->active && n->ring && n->shm_mem &&
             (n->type == NODE_TYPE_APP_SOURCE ||
-             n->type == NODE_TYPE_DEVICE_SOURCE)) {
+             n->type == NODE_TYPE_DEVICE_SOURCE) &&
+            ma_node_has_out_link_locked(n->id)) {
             active = 1;
             break;
         }
@@ -623,7 +1202,30 @@ static void ma_log_driver(const char *name, int pid)
     delta_serial_print(line);
 }
 
-static int ma_try_open_driver(void)
+static int ma_dev_pid_active(int pid)
+{
+    unsigned i;
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++)
+        if (g_devs[i].used && g_devs[i].pid == pid)
+            return 1;
+    return 0;
+}
+
+static int ma_any_driver_open(void)
+{
+    unsigned i;
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++)
+        if (g_devs[i].used && g_devs[i].ring)
+            return 1;
+    return 0;
+}
+
+static int ma_any_driver_started(void);
+static int ma_capture_needed(void);
+
+/* Открыть все доступные выходные драйверы (одновременный вывод на
+ * несколько физических устройств). */
+static int ma_try_open_drivers(void)
 {
     static const char *const names[] = {
         "qemu-ac97.drv", "qemu-ac97",
@@ -633,17 +1235,26 @@ static int ma_try_open_driver(void)
         "usb-audio.drv", "usb-audio"
     };
     unsigned i;
+    int opened = 0;
 
-    if (g_drv_pid > 0 && g_drv_ring)
-        return 1;
     for (i = 0u; i < (unsigned)(sizeof(names) / sizeof(names[0])); i++) {
         int pid = delta_find_process(names[i]);
-        int shm;
-        uint8_t *mem;
-        struct audio_stream_ring *ring;
+        int slot = -1;
+        int shm, cap_shm;
+        uint8_t *mem, *cap_mem;
+        struct audio_stream_ring *ring, *cap_ring;
         struct audio_stream_msg msg;
-        if (pid <= 0)
+        unsigned k;
+        if (pid <= 0 || ma_dev_pid_active(pid))
             continue;
+        for (k = 0u; k < DELTA_AUDIO_DEVICES_MAX; k++) {
+            if (!g_devs[k].used) {
+                slot = (int)k;
+                break;
+            }
+        }
+        if (slot < 0)
+            break;
         shm = delta_shm_create(0u, AUDIO_STREAM_SHM_BYTES);
         if (shm <= 0)
             continue;
@@ -651,6 +1262,15 @@ static int ma_try_open_driver(void)
         if (!mem) {
             (void)delta_shm_destroy(shm);
             continue;
+        }
+        cap_shm = delta_shm_create(0u, AUDIO_STREAM_SHM_BYTES);
+        cap_mem = 0;
+        if (cap_shm > 0) {
+            cap_mem = (uint8_t *)delta_shm_attach(cap_shm);
+            if (!cap_mem) {
+                (void)delta_shm_destroy(cap_shm);
+                cap_shm = 0;
+            }
         }
         ma_zero(mem, AUDIO_STREAM_SHM_BYTES);
         ring = (struct audio_stream_ring *)(void *)mem;
@@ -662,69 +1282,212 @@ static int ma_try_open_driver(void)
         ring->channels = 2u;
         ring->bits = 16u;
         ring->running = 0u;
+        cap_ring = 0;
+        if (cap_mem) {
+            ma_zero(cap_mem, AUDIO_STREAM_SHM_BYTES);
+            cap_ring = (struct audio_stream_ring *)(void *)cap_mem;
+            cap_ring->write_frames = 0u;
+            cap_ring->read_frames = 0u;
+            cap_ring->capacity_frames =
+                (AUDIO_STREAM_SHM_BYTES - AUDIO_STREAM_RING_HEADER) / 4u;
+            cap_ring->sample_rate = MA_RATE;
+            cap_ring->channels = 2u;
+            cap_ring->bits = 16u;
+            cap_ring->running = 0u;
+        }
         ma_zero(&msg, (unsigned)sizeof(msg));
         msg.cmd = AUDIO_STREAM_CMD_OPEN;
         msg.shm_id = (uint32_t)shm;
+        msg.capture_shm_id = (uint32_t)cap_shm;
         msg.rate = MA_RATE;
         msg.channels = 2u;
         msg.bits = 16u;
         msg.format = AUDIO_STREAM_FMT_S16LE;
         msg.ring_frames = ring->capacity_frames;
         msg.period_frames = MA_PERIOD_FRAMES;
-        msg.caps = AUDIO_STREAM_CAP_PLAYBACK | AUDIO_STREAM_CAP_CAPTURE;
+        msg.caps = AUDIO_STREAM_CAP_PLAYBACK |
+                   (cap_shm > 0 ? AUDIO_STREAM_CAP_CAPTURE : 0u);
         if (delta_ipc_send(pid, AUDIO_STREAM_IPC_REQ, &msg,
                            (unsigned)sizeof(msg)) == 0) {
-            g_drv_pid = pid;
-            g_drv_shm_id = shm;
-            g_drv_mem = mem;
-            g_drv_ring = ring;
-            g_drv_started = 0;
+            ma_dev_t *d = &g_devs[slot];
+            ma_zero(d, (unsigned)sizeof(*d));
+            d->used = 1;
+            d->pid = pid;
+            d->shm_id = shm;
+            d->mem = mem;
+            d->ring = ring;
+            d->cap_shm_id = cap_shm;
+            d->cap_mem = cap_mem;
+            d->cap_ring = cap_ring;
+            d->started = 0;
+            ma_name_copy(d->name, names[i], (unsigned)sizeof(d->name));
             ma_log_driver(names[i], pid);
-            ma_device_register_output(names[i]);
-            return 1;
+            ma_device_register_output(slot, names[i]);
+            opened++;
+            continue;
         }
         (void)delta_shm_detach(mem);
         (void)delta_shm_destroy(shm);
+        if (cap_mem) {
+            (void)delta_shm_detach(cap_mem);
+            (void)delta_shm_destroy(cap_shm);
+        }
     }
+    return opened;
+}
+
+/* Драйверы запускаются только на время реального звука: в простое они
+ * блокируются в ожидании IPC и не расходуют CPU на пустые периоды. */
+static void ma_drv_start_all(int capture_needed)
+{
+    unsigned i;
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++) {
+        ma_dev_t *d = &g_devs[i];
+        struct audio_stream_msg msg;
+        int want_cap;
+        if (!d->used || !d->ring)
+            continue;
+        want_cap = capture_needed && d->cap_shm_id > 0;
+        if (d->started && d->cap_on == want_cap)
+            continue;
+        if (!d->started) {
+            d->ring->write_frames = 0u;
+            d->ring->read_frames = 0u;
+            d->ring->underruns = 0u;
+            if (d->cap_ring) {
+                d->cap_ring->write_frames = 0u;
+                d->cap_ring->read_frames = 0u;
+                d->cap_ring->underruns = 0u;
+            }
+        } else if (d->cap_ring && want_cap) {
+            /* Включили захват: сбрасываем старое кольцо, чтобы не читать
+             * накопленные ранее кадры. */
+            d->cap_ring->write_frames = 0u;
+            d->cap_ring->read_frames = 0u;
+            d->cap_ring->underruns = 0u;
+        }
+        ma_zero(&msg, (unsigned)sizeof(msg));
+        msg.cmd = AUDIO_STREAM_CMD_START;
+        msg.shm_id = (uint32_t)d->shm_id;
+        msg.capture_shm_id = (uint32_t)d->cap_shm_id;
+        msg.rate = MA_RATE;
+        msg.channels = 2u;
+        msg.bits = 16u;
+        msg.format = AUDIO_STREAM_FMT_S16LE;
+        msg.ring_frames = d->ring->capacity_frames;
+        msg.period_frames = MA_PERIOD_FRAMES;
+        msg.caps = AUDIO_STREAM_CAP_PLAYBACK |
+                   (want_cap ? AUDIO_STREAM_CAP_CAPTURE : 0u);
+        if (d->pid > 0 &&
+            delta_ipc_send(d->pid, AUDIO_STREAM_IPC_REQ, &msg,
+                           (unsigned)sizeof(msg)) == 0) {
+            d->started = 1;
+            d->cap_on = want_cap ? 1 : 0;
+        }
+    }
+}
+
+static void ma_drv_stop_all(void)
+{
+    unsigned i;
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++) {
+        ma_dev_t *d = &g_devs[i];
+        struct audio_stream_msg msg;
+        if (!d->used || !d->ring || !d->started)
+            continue;
+        ma_zero(&msg, (unsigned)sizeof(msg));
+        msg.cmd = AUDIO_STREAM_CMD_STOP;
+        if (d->pid > 0)
+            (void)delta_ipc_send(d->pid, AUDIO_STREAM_IPC_REQ, &msg,
+                                 (unsigned)sizeof(msg));
+        d->started = 0;
+        d->cap_on = 0;
+    }
+}
+
+static int ma_any_driver_started(void)
+{
+    unsigned i;
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++)
+        if (g_devs[i].used && g_devs[i].started)
+            return 1;
     return 0;
 }
 
-/* Драйвер запускается только на время реального звука: в простое он
- * блокируется в ожидании IPC и не расходует CPU на пустые периоды. */
-static void ma_drv_start(void)
+/* Захват нужен, только если какой-то клиент (APP_SINK) связан с
+ * устройственным источником. Иначе драйвер не запускает запись и не
+ * тратит второй 20-мс период на пустое кольцо захвата. */
+static int ma_capture_needed(void)
 {
-    struct audio_stream_msg msg;
-    if (!g_drv_ring || g_drv_started)
-        return;
-    g_drv_ring->write_frames = 0u;
-    g_drv_ring->read_frames = 0u;
-    g_drv_ring->underruns = 0u;
-    ma_zero(&msg, (unsigned)sizeof(msg));
-    msg.cmd = AUDIO_STREAM_CMD_START;
-    msg.shm_id = (uint32_t)g_drv_shm_id;
-    msg.rate = MA_RATE;
-    msg.channels = 2u;
-    msg.bits = 16u;
-    msg.format = AUDIO_STREAM_FMT_S16LE;
-    msg.ring_frames = g_drv_ring->capacity_frames;
-    msg.period_frames = MA_PERIOD_FRAMES;
-    if (g_drv_pid > 0 &&
-        delta_ipc_send(g_drv_pid, AUDIO_STREAM_IPC_REQ, &msg,
-                       (unsigned)sizeof(msg)) == 0)
-        g_drv_started = 1;
+    unsigned i;
+    int need = 0;
+    ma_graph_lock();
+    for (i = 0u; i < MAX_LINKS; i++) {
+        audio_link_t *l = &g_audio_server.links[i];
+        audio_port_t *op;
+        audio_node_t *src;
+        if (!l->id)
+            continue;
+        op = ma_port_find_locked(l->output_port_id);
+        if (!op || op->is_input)
+            continue;
+        src = ma_node_find_locked(op->node_id);
+        if (src && src->type == NODE_TYPE_DEVICE_SOURCE) {
+            need = 1;
+            break;
+        }
+    }
+    ma_graph_unlock();
+    return need;
 }
 
-static void ma_drv_stop(void)
+static void ma_write_dev_ring(ma_dev_t *d, const int16_t *pcm,
+                              uint32_t frames)
 {
-    struct audio_stream_msg msg;
-    if (!g_drv_ring || !g_drv_started)
+    uint32_t cap, wr, rd, avail;
+    uint8_t *base;
+    uint32_t j, pos, rem, out;
+    if (!d || !d->ring || !d->mem || !d->started)
         return;
-    ma_zero(&msg, (unsigned)sizeof(msg));
-    msg.cmd = AUDIO_STREAM_CMD_STOP;
-    if (g_drv_pid > 0)
-        (void)delta_ipc_send(g_drv_pid, AUDIO_STREAM_IPC_REQ, &msg,
-                             (unsigned)sizeof(msg));
-    g_drv_started = 0;
+    cap = d->ring->capacity_frames;
+    if (cap == 0u)
+        return;
+    wr = d->ring->write_frames;
+    rd = d->ring->read_frames;
+    avail = cap - (wr - rd);
+    if (avail < frames) {
+        /* Коротко ждём места в кольце (драйвер чуть отстаёт по таймеру),
+         * но без длинного busy-wait: иначе периодические пропуски дают
+         * прерывистый звук. Не больше 32 мс на период. */
+        int wait = 0;
+        while (avail < frames && wait < 16) {
+            delta_sleep(2);
+            wait++;
+            rd = d->ring->read_frames;
+            avail = cap - (wr - rd);
+        }
+        if (avail < frames) {
+            d->ring->underruns++;
+            return;
+        }
+    }
+    base = d->mem + AUDIO_STREAM_RING_HEADER;
+    pos = wr % cap;
+    rem = frames;
+    out = 0u;
+    while (rem > 0u) {
+        uint32_t n = cap - pos;
+        if (n > rem)
+            n = rem;
+        for (j = 0u; j < n * 4u; j++)
+            base[pos * 4u + j] = ((const uint8_t *)pcm)[out * 4u + j];
+        pos += n;
+        if (pos >= cap)
+            pos = 0u;
+        out += n;
+        rem -= n;
+    }
+    d->ring->write_frames = wr + frames;
 }
 
 static void ma_stream_add(const char *event)
@@ -796,12 +1559,12 @@ static void ma_mix_and_write(void)
 {
     unsigned i;
     uint32_t j;
-    int any = 0;
-    int output_linked = 0;
-    float *outf;
 
     ma_zero(g_mixf, (unsigned)sizeof(g_mixf));
-    ma_zero(g_devf, (unsigned)sizeof(g_devf));
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++) {
+        ma_zero(g_devf[i], (unsigned)sizeof(g_devf[i]));
+        g_dev_has_input[i] = 0;
+    }
 
     /* Звуки темы (S16 stereo 48 кГц) в float-микшер. */
     for (i = 0u; i < MA_MAX_STREAMS; i++) {
@@ -819,115 +1582,48 @@ static void ma_mix_and_write(void)
             meteorit_audio_free(&g_streams[i].sound);
             g_streams[i].active = 0;
         }
-        any = 1;
     }
 
-    /* Клиентские APP_SOURCE-узлы и связи графа. */
+    /* Клиентские/устройственные источники и граф эффектов. */
     ma_graph_lock();
     for (i = 0u; i < MAX_NODES; i++) {
         audio_node_t *src = &g_audio_server.nodes[i];
-        unsigned li;
         if (!src->id || !src->active || !src->ring || !src->shm_mem)
             continue;
         if (src->type != NODE_TYPE_APP_SOURCE &&
             src->type != NODE_TYPE_DEVICE_SOURCE)
             continue;
+        if (!ma_node_has_out_link_locked(src->id))
+            continue;
         ma_zero(g_srcf, (unsigned)sizeof(g_srcf));
         ma_read_source(src, g_srcf, MA_PERIOD_FRAMES);
-        any = 1;
-        for (li = 0u; li < MAX_LINKS; li++) {
-            audio_link_t *l = &g_audio_server.links[li];
-            audio_port_t *op, *ip;
-            audio_node_t *dst;
-            float vol;
-            if (!l->id)
-                continue;
-            op = ma_port_find_locked(l->output_port_id);
-            if (!op || op->node_id != src->id || op->is_input)
-                continue;
-            ip = ma_port_find_locked(l->input_port_id);
-            if (!ip || !ip->is_input)
-                continue;
-            dst = ma_node_find_locked(ip->node_id);
-            if (!dst)
-                continue;
-            vol = l->volume;
-            if (dst->type == NODE_TYPE_MIXER) {
-                for (j = 0u; j < MA_PERIOD_FRAMES * 2u; j++)
-                    g_mixf[j] += g_srcf[j] * vol;
-            } else if (dst->type == NODE_TYPE_DEVICE_SINK) {
-                for (j = 0u; j < MA_PERIOD_FRAMES * 2u; j++)
-                    g_devf[j] += g_srcf[j] * vol;
-                output_linked = 1;
-            }
-        }
+        ma_route_output(src, g_srcf, MA_PERIOD_FRAMES, 0);
     }
-    // Mixer output to device sinks
-    for (i = 0u; i < MAX_LINKS; i++) {
-        audio_link_t *l = &g_audio_server.links[i];
-        audio_port_t *op, *ip;
-        audio_node_t *dst;
-        if (!l->id)
-            continue;
-        op = ma_port_find_locked(l->output_port_id);
-        ip = ma_port_find_locked(l->input_port_id);
-        if (!op || !ip || op->is_input || !ip->is_input)
-            continue;
-        if (op->node_id != g_audio_server.mixer_node_id)
-            continue;
-        dst = ma_node_find_locked(ip->node_id);
-        if (!dst || dst->type != NODE_TYPE_DEVICE_SINK)
-            continue;
-        for (j = 0u; j < MA_PERIOD_FRAMES * 2u; j++)
-            g_devf[j] += g_mixf[j] * l->volume;
-        output_linked = 1;
+    /* Мастер-обработка профиля и маршрутизация микшера. */
+    ma_profile_apply(g_mixf, MA_PERIOD_FRAMES);
+    {
+        audio_node_t *mixer =
+            ma_node_find_locked(g_audio_server.mixer_node_id);
+        if (mixer)
+            ma_route_output(mixer, g_mixf, MA_PERIOD_FRAMES, 0);
     }
     ma_graph_unlock();
 
-    if (!any && !g_drv_ring)
-        return;
-    outf = output_linked ? g_devf : g_mixf;
-    for (j = 0u; j < MA_PERIOD_FRAMES * 2u; j++) {
-        float v = outf[j];
-        if (v > 1.0f)
-            v = 1.0f;
-        if (v < -1.0f)
-            v = -1.0f;
-        g_mix[j] = (int16_t)(v * 32767.0f);
-    }
-    if (g_drv_ring && g_drv_started) {
-        uint32_t cap = g_drv_ring->capacity_frames;
-        uint32_t wr = g_drv_ring->write_frames;
-        uint32_t rd = g_drv_ring->read_frames;
-        int wait = 0;
-        if (cap == 0u)
-            return;
-        while (cap - (wr - rd) < MA_PERIOD_FRAMES && wait < 200) {
-            delta_sleep(1);
-            wait++;
-            rd = g_drv_ring->read_frames;
+    for (i = 0u; i < DELTA_AUDIO_DEVICES_MAX; i++) {
+        ma_dev_t *d = &g_devs[i];
+        float *outf;
+        if (!d->used || !d->started || !d->ring)
+            continue;
+        outf = g_dev_has_input[i] ? g_devf[i] : g_mixf;
+        for (j = 0u; j < MA_PERIOD_FRAMES * 2u; j++) {
+            float v = outf[j];
+            if (v > 1.0f)
+                v = 1.0f;
+            if (v < -1.0f)
+                v = -1.0f;
+            g_mix[j] = (int16_t)(v * 32767.0f);
         }
-        if (cap - (wr - rd) >= MA_PERIOD_FRAMES) {
-            uint8_t *base = g_drv_mem + AUDIO_STREAM_RING_HEADER;
-            uint32_t pos = wr % cap;
-            uint32_t rem = MA_PERIOD_FRAMES;
-            uint32_t out = 0u;
-            while (rem > 0u) {
-                uint32_t n = cap - pos;
-                if (n > rem)
-                    n = rem;
-                for (j = 0u; j < n * 4u; j++)
-                    base[pos * 4u + j] = ((uint8_t *)g_mix)[out * 4u + j];
-                pos += n;
-                if (pos >= cap)
-                    pos = 0u;
-                out += n;
-                rem -= n;
-            }
-            g_drv_ring->write_frames = wr + MA_PERIOD_FRAMES;
-        } else {
-            g_drv_ring->underruns++;
-        }
+        ma_write_dev_ring(d, g_mix, MA_PERIOD_FRAMES);
     }
 }
 
@@ -957,16 +1653,16 @@ static void *ma_worker(void *arg)
                 any = 1;
         if (!any && ma_graph_has_active())
             any = 1;
-        if (!g_drv_ring &&
-            (int32_t)(delta_uptime_ms() - last_drv_try) >= 1000) {
+        if ((int32_t)(delta_uptime_ms() - last_drv_try) >= 1000) {
             last_drv_try = delta_uptime_ms();
-            (void)ma_try_open_driver();
+            (void)ma_try_open_drivers();
         }
         if (any) {
             uint32_t now;
             last_active = delta_uptime_ms();
-            ma_drv_start();
+            ma_drv_start_all(ma_capture_needed());
             ma_mix_and_write();
+            delta_yield();
             next_ms += 20u;
             now = delta_uptime_ms();
             if ((int32_t)(next_ms - now) > 0)
@@ -975,11 +1671,11 @@ static void *ma_worker(void *arg)
                 next_ms = now;
         } else {
             uint32_t now = delta_uptime_ms();
-            if (g_drv_started &&
+            if (ma_any_driver_started() &&
                 (int32_t)(now - last_active) >= 250) {
-                ma_drv_stop();
+                ma_drv_stop_all();
             }
-            delta_sleep(25);
+            delta_sleep(50);
             next_ms = delta_uptime_ms();
         }
     }
@@ -1006,7 +1702,7 @@ int delta_main(unsigned drive)
     *p = '\0';
     delta_serial_print(line);
     ma_server_init();
-    if (!ma_try_open_driver())
+    if (!ma_try_open_drivers() && !ma_any_driver_open())
         delta_serial_print("METEORIT-AUDIO: no output driver yet\n");
     pthread_attr_init(&attr);
     (void)pthread_attr_setguardsize(&attr, 0);

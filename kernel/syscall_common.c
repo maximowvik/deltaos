@@ -749,6 +749,34 @@ int sys_fd_is_used(int fd)
     return sys_fd_get(fd) != NULL;
 }
 
+/* Минимальная метаинформация открытого fd для fstat:
+ * kind: 0 = file, 1 = dir, 2 = pipe, 3 = console/char. */
+int sys_fd_stat(int fd, uint32_t *size, int *is_dir, uint32_t *kind)
+{
+    sys_file_t *f;
+
+    if (!size || !is_dir || !kind)
+        return 0;
+    *size = 0u;
+    *is_dir = 0;
+    *kind = 0u;
+    f = sys_fd_get(fd);
+    if (!f) {
+        if (fd >= 0 && fd <= 2) {
+            *kind = 3u;
+            return 1;
+        }
+        return 0;
+    }
+    if (f->pipe_dir != 0) {
+        *kind = 2u;
+        return 1;
+    }
+    *size = f->size;
+    *kind = 0u;
+    return 1;
+}
+
 int sys_fd_close_in(sys_file_t *files, int fd);
 
 /* Перенаправление stdio для пользовательской оболочки (bash):

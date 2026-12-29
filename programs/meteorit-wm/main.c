@@ -253,6 +253,8 @@ static void wm_launch_program(uint32_t program_id, uint32_t requester)
         path = "/system/bin/apps/notepad.elf"; break;
     case MD_PROGRAM_GALLERY:
         path = "/programs/widgets-gallery.elf"; break;
+    case MD_PROGRAM_SOUND:
+        path = "/system/bin/meteorit/meteorit-sound.elf"; break;
     case MD_PROGRAM_ENV_DESKTOP:
         path = "/system/bin/env-desktop.elf"; break;
     case MD_PROGRAM_SHUTDOWN:

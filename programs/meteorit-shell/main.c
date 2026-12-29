@@ -1056,6 +1056,8 @@ static uint32_t shell_program_id(const char *line)
         return MD_PROGRAM_NOTEPAD;
     if (sh_ends_with(token, "widgets-gallery.elf"))
         return MD_PROGRAM_GALLERY;
+    if (sh_ends_with(token, "meteorit-sound.elf"))
+        return MD_PROGRAM_SOUND;
     if (sh_ends_with(token, "env-desktop.elf"))
         return MD_PROGRAM_ENV_DESKTOP;
     if (sh_ends_with(token, "filemanager.elf") ||

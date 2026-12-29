@@ -31,7 +31,7 @@ struct audio_stream_msg {
     uint32_t ring_frames;
     uint32_t period_frames;
     uint32_t caps;
-    uint32_t reserved;
+    uint32_t capture_shm_id; /* >0: shm-кольцо для захвата (драйвер пишет) */
 };
 
 struct audio_stream_ring {

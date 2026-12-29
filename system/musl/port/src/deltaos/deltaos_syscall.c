@@ -6,6 +6,37 @@
 #include <errno.h>
 #include <stddef.h>
 
+/* kernel/syscall.h: SYS_FSTAT — минимальный fstat по fd. */
+#define D_SYS_FSTAT 269
+
+#define D_S_IFDIR  0040000u
+#define D_S_IFREG  0100000u
+#define D_S_IFIFO  0010000u
+#define D_S_IFCHR  0020000u
+#define D_S_IFSOCK 0140000u
+
+/* Точная раскладка struct kstat x86_64 musl (arch/x86_64/kstat.h). */
+struct d_kstat {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    uint64_t st_nlink;
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t __pad0;
+    uint64_t st_rdev;
+    int64_t st_size;
+    int64_t st_blksize;
+    int64_t st_blocks;
+    int64_t st_atime_sec;
+    int64_t st_atime_nsec;
+    int64_t st_mtime_sec;
+    int64_t st_mtime_nsec;
+    int64_t st_ctime_sec;
+    int64_t st_ctime_nsec;
+    int64_t __unused[3];
+};
+
 /* Слой порта (deltaos_extras.c / deltaos_net.c). */
 extern void __deltaos_signals_init(void);
 extern void __deltaos_signals_deliver(void);
@@ -238,6 +269,78 @@ static long d_access(const char *path)
     return r == 1 ? 0 : -ENOENT;
 }
 
+static long d_kstat_fill(void *buf, uint64_t size, int is_dir,
+                         uint32_t kind)
+{
+    struct d_kstat *st;
+    unsigned char *p;
+    unsigned long i;
+    if (!buf)
+        return -EFAULT;
+    p = (unsigned char *)buf;
+    for (i = 0; i < sizeof(struct d_kstat); i++)
+        p[i] = 0;
+    st = (struct d_kstat *)buf;
+    st->st_dev = 0;
+    st->st_ino = 1;
+    st->st_nlink = (is_dir || kind == 1u) ? 2 : 1;
+    if (is_dir || kind == 1u)
+        st->st_mode = D_S_IFDIR | 0755u;
+    else if (kind == 2u)
+        st->st_mode = D_S_IFIFO | 0644u;
+    else if (kind == 3u)
+        st->st_mode = D_S_IFCHR | 0666u;
+    else if (kind == 4u)
+        st->st_mode = D_S_IFSOCK | 0600u;
+    else
+        st->st_mode = D_S_IFREG | 0644u;
+    st->st_size = (int64_t)size;
+    st->st_blksize = 4096;
+    st->st_blocks = (int64_t)((size + 511u) / 512u);
+    return 0;
+}
+
+static long d_kstat_path(const char *path, void *buf)
+{
+    unsigned size = 0;
+    int is_dir = 0;
+    long r;
+    if (!path)
+        return -EFAULT;
+    r = delta_raw(36, (long)path, (long)&size, (long)&is_dir, 0, 0, 0);
+    if (r != 1)
+        return -ENOENT;
+    return d_kstat_fill(buf, (uint64_t)size, is_dir, 0u);
+}
+
+static long d_kstat_fd(int fd, void *buf)
+{
+    uint32_t size = 0;
+    int is_dir = 0;
+    uint32_t kind = 0;
+    long r;
+    if (!buf)
+        return -EFAULT;
+    if (fd < 0)
+        return -EBADF;
+    r = delta_raw(D_SYS_FSTAT, (long)fd, (long)&size, (long)&is_dir,
+                  (long)&kind, 0, 0);
+    if (r == 1)
+        return d_kstat_fill(buf, (uint64_t)size, is_dir, kind);
+    if (__deltaos_is_socket_fd(fd))
+        return d_kstat_fill(buf, 0u, 0, 4u);
+    return -EBADF;
+}
+
+static long d_kstat_at(int dirfd, const char *path, void *buf, int flags)
+{
+    if (!path)
+        return -EFAULT;
+    if ((flags & 0x1000) && !*path)
+        return d_kstat_fd(dirfd, buf);
+    return d_kstat_path(path, buf);
+}
+
 static unsigned g_rng = 0x9E3779B9u;
 static long d_getrandom(void *buf, unsigned long len, unsigned flags)
 {
@@ -467,9 +570,11 @@ static long deltaos_syscall_inner(long n, long a1, long a2, long a3,
         return -ENOSYS;
     case SYS_stat:
     case SYS_lstat:
+        return d_kstat_path((const char *)a1, (void *)a2);
     case SYS_fstat:
+        return d_kstat_fd((int)a1, (void *)a2);
     case SYS_newfstatat:
-        return -ENOSYS;
+        return d_kstat_at((int)a1, (const char *)a2, (void *)a3, (int)a4);
     default:
         return -ENOSYS;
     }

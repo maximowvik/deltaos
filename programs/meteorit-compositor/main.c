@@ -3547,6 +3547,8 @@ static uint32_t md_program_id_for_path(const char *line)
         return MD_PROGRAM_NOTEPAD;
     if (wm_ends_with(token, "widgets-gallery.elf"))
         return MD_PROGRAM_GALLERY;
+    if (wm_ends_with(token, "meteorit-sound.elf"))
+        return MD_PROGRAM_SOUND;
     if (wm_ends_with(token, "env-desktop.elf"))
         return MD_PROGRAM_ENV_DESKTOP;
     if ((wm_ncmp(token, "@shutdown", 9) == 0 && !token[8]) ||

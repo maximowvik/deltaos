@@ -326,6 +326,9 @@
  * (shm_id, uint32_t *size, uint32_t *pages, uint32_t *phys, uint32_t max_pages)
  * -> число страниц / -1. При max_pages=0 phys не заполняется (только size). */
 #define SYS_DRV_SHM_PHYS             268
+/* Минимальный fstat по fd: (fd, *size, *is_dir, *kind) -> 1 ok / 0 error.
+ * kind: 0 = обычный файл, 1 = каталог, 2 = pipe/FIFO, 3 = консоль/char. */
+#define SYS_FSTAT                    269
 
 /* Zero-copy дескриптор сообщения (SYS_IPC_SEND_ZC / SYS_IPC_RECV_ZC).
  * Payload лежит в shm_id[offset..offset+length); для RECV_ZC ядро

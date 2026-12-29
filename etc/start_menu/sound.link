@@ -1,0 +1,4 @@
+group=utils
+exec=/system/bin/meteorit/meteorit-sound.elf
+icon=/system/resources/icons/ControlPanel.png
+tips="Sound"

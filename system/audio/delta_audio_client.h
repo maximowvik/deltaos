@@ -319,4 +319,262 @@ static inline void delta_audio_stream_destroy(delta_audio_stream_t *s)
     delta_free(s);
 }
 
+/* --- Захват звука (APP_SINK) ---------------------------------------------
+ * Клиент создаёт узел-приёмник с shm-кольцом; сервер связывает его с
+ * DEVICE_SOURCE (микрофоном/входом драйвера) и пишет кадры в кольцо.
+ * Клиент читает их через delta_audio_capture_read(). */
+typedef struct delta_audio_capture_stream {
+    uint32_t node_id;
+    uint32_t port_id;
+    uint32_t link_id;
+    uint32_t shm_id;
+    uint8_t *mem;
+    struct delta_audio_ring *ring;
+    uint32_t sample_rate;
+    uint32_t channels;
+    uint32_t format;
+    float volume;
+} delta_audio_capture_stream_t;
+
+static inline delta_audio_capture_stream_t *delta_audio_capture_create(
+    uint32_t channels, float volume)
+{
+    delta_audio_capture_stream_t *s;
+    struct delta_audio_server_msg req;
+    struct delta_audio_server_resp resp;
+    uint32_t i;
+
+    if (channels == 0u || channels > 2u)
+        return 0;
+    s = (delta_audio_capture_stream_t *)delta_alloc(
+        (unsigned)sizeof(delta_audio_capture_stream_t));
+    if (!s)
+        return 0;
+    for (i = 0u; i < (uint32_t)sizeof(*s); i++)
+        ((uint8_t *)s)[i] = 0u;
+    s->sample_rate = DELTA_AUDIO_RATE;
+    s->channels = channels;
+    s->format = DELTA_AUDIO_FMT_S16LE;
+    s->volume = volume > 0.0f ? volume : 1.0f;
+    s->shm_id = (uint32_t)delta_shm_create(0u, DELTA_AUDIO_RING_BYTES);
+    if ((int)s->shm_id <= 0) {
+        delta_free(s);
+        return 0;
+    }
+    s->mem = (uint8_t *)delta_shm_attach((int)s->shm_id);
+    if (!s->mem) {
+        (void)delta_shm_destroy((int)s->shm_id);
+        delta_free(s);
+        return 0;
+    }
+    for (i = 0u; i < DELTA_AUDIO_RING_BYTES; i++)
+        s->mem[i] = 0u;
+    s->ring = (struct delta_audio_ring *)(void *)s->mem;
+    s->ring->capacity_frames =
+        (DELTA_AUDIO_RING_BYTES - DELTA_AUDIO_RING_HEADER) / 4u;
+    s->ring->sample_rate = s->sample_rate;
+    s->ring->channels = s->channels;
+    s->ring->format = s->format;
+    s->ring->running = 1u;
+
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_CREATE_NODE;
+    req.node_type = NODE_TYPE_APP_SINK;
+    req.flags = AUDIO_NODE_FLAG_AUTOLINK;
+    req.shm_id = s->shm_id;
+    req.sample_rate = s->sample_rate;
+    req.channels = s->channels;
+    req.format = s->format;
+    req.buffer_frames = s->ring->capacity_frames;
+    req.volume = s->volume;
+    {
+        const char *nm = "app-capture";
+        for (i = 0u; i < 31u && nm[i]; i++)
+            req.name[i] = nm[i];
+    }
+    if (delta_audio_ipc_call(&req, &resp) != 0 || resp.status != 0u) {
+        (void)delta_shm_detach(s->mem);
+        (void)delta_shm_destroy((int)s->shm_id);
+        delta_free(s);
+        return 0;
+    }
+    s->node_id = resp.node_id;
+    s->port_id = resp.port_id;
+    s->link_id = resp.link_id;
+    return s;
+}
+
+static inline int delta_audio_capture_read(delta_audio_capture_stream_t *s,
+                                           int16_t *out, uint32_t max_frames)
+{
+    uint32_t cap, rd, wr, avail, got, i, j, ch;
+    uint8_t *base;
+    if (!s || !s->ring || !s->mem || !out || max_frames == 0u)
+        return -1;
+    cap = s->ring->capacity_frames;
+    if (cap == 0u)
+        return -1;
+    rd = s->ring->read_frames;
+    wr = s->ring->write_frames;
+    avail = wr - rd;
+    if (avail > cap) {
+        rd = wr;
+        avail = 0u;
+    }
+    got = avail > max_frames ? max_frames : avail;
+    if (got == 0u)
+        return 0;
+    ch = s->channels ? s->channels : 1u;
+    base = s->mem + DELTA_AUDIO_RING_HEADER;
+    for (i = 0u; i < got; i++) {
+        uint32_t idx = (rd + i) % cap;
+        const uint8_t *p = base + idx * 4u;
+        for (j = 0u; j < ch; j++) {
+            out[i * ch + j] = (int16_t)((uint16_t)p[j * 2u] |
+                                        ((uint16_t)p[j * 2u + 1u] << 8));
+        }
+    }
+    s->ring->read_frames = rd + got;
+    return (int)got;
+}
+
+static inline void delta_audio_capture_destroy(
+    delta_audio_capture_stream_t *s)
+{
+    struct delta_audio_server_msg req;
+    struct delta_audio_server_resp resp;
+    uint32_t i;
+    if (!s)
+        return;
+    if (s->ring)
+        s->ring->running = 0u;
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_DESTROY_NODE;
+    req.node_id = s->node_id;
+    (void)delta_audio_ipc_call(&req, &resp);
+    if (s->mem)
+        (void)delta_shm_detach(s->mem);
+    if (s->shm_id > 0u)
+        (void)delta_shm_destroy((int)s->shm_id);
+    delta_free(s);
+}
+
+/* --- Эффекты, профили, маршруты ----------------------------------------- */
+
+static inline uint32_t delta_audio_effect_create(uint32_t effect_type,
+                                                 float p1, float p2, float p3,
+                                                 uint32_t *in_port_out,
+                                                 uint32_t *out_port_out)
+{
+    struct delta_audio_server_msg req;
+    struct delta_audio_server_resp resp;
+    uint32_t i;
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_CREATE_NODE;
+    req.node_type = NODE_TYPE_EFFECT;
+    req.sample_rate = DELTA_AUDIO_RATE;
+    req.channels = DELTA_AUDIO_CHANNELS;
+    req.format = DELTA_AUDIO_FMT_S16LE;
+    req.effect_type = effect_type;
+    req.effect_param1 = p1;
+    req.effect_param2 = p2;
+    req.effect_param3 = p3;
+    {
+        const char *nm = "effect";
+        for (i = 0u; i < 31u && nm[i]; i++)
+            req.name[i] = nm[i];
+    }
+    if (delta_audio_ipc_call(&req, &resp) != 0 || resp.status != 0u)
+        return 0u;
+    if (in_port_out)
+        *in_port_out = resp.port_id;
+    if (out_port_out)
+        *out_port_out = resp.out_port_id;
+    return resp.node_id;
+}
+
+static inline int delta_audio_effect_set(uint32_t node_id,
+                                         uint32_t effect_type,
+                                         float p1, float p2, float p3)
+{
+    struct delta_audio_server_msg req;
+    struct delta_audio_server_resp resp;
+    uint32_t i;
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_SET_EFFECT;
+    req.node_id = node_id;
+    req.effect_type = effect_type;
+    req.effect_param1 = p1;
+    req.effect_param2 = p2;
+    req.effect_param3 = p3;
+    if (delta_audio_ipc_call(&req, &resp) != 0 || resp.status != 0u)
+        return -1;
+    return 0;
+}
+
+static inline uint32_t delta_audio_link_create(uint32_t out_port,
+                                               uint32_t in_port,
+                                               float volume)
+{
+    struct delta_audio_server_msg req;
+    struct delta_audio_server_resp resp;
+    uint32_t i;
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_CREATE_LINK;
+    req.output_port_id = out_port;
+    req.input_port_id = in_port;
+    req.volume = volume;
+    if (delta_audio_ipc_call(&req, &resp) != 0 || resp.status != 0u)
+        return 0u;
+    return resp.link_id;
+}
+
+static inline int delta_audio_set_profile(uint32_t profile)
+{
+    struct delta_audio_server_msg req;
+    struct delta_audio_server_resp resp;
+    uint32_t i;
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_SET_PROFILE;
+    req.profile = profile;
+    if (delta_audio_ipc_call(&req, &resp) != 0 || resp.status != 0u)
+        return -1;
+    return 0;
+}
+
+static inline int delta_audio_set_device_route(uint32_t node_id, float volume)
+{
+    struct delta_audio_server_msg req;
+    struct delta_audio_server_resp resp;
+    uint32_t i;
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_SET_DEVICE_ROUTE;
+    req.node_id = node_id;
+    req.volume = volume;
+    if (delta_audio_ipc_call(&req, &resp) != 0 || resp.status != 0u)
+        return -1;
+    return 0;
+}
+
+static inline int delta_audio_query(struct delta_audio_server_resp *resp)
+{
+    struct delta_audio_server_msg req;
+    uint32_t i;
+    if (!resp)
+        return -1;
+    for (i = 0u; i < (uint32_t)sizeof(req); i++)
+        ((uint8_t *)&req)[i] = 0u;
+    req.type = AUDIO_MSG_QUERY;
+    if (delta_audio_ipc_call(&req, resp) != 0 || resp->status != 0u)
+        return -1;
+    return 0;
+}
+
 #endif /* DELTA_AUDIO_CLIENT_H */

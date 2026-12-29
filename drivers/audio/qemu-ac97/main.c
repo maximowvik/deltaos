@@ -6,10 +6,14 @@
 #define AC97_DEVICE       0x2415u
 #define AC97_BDL_BYTES    4096u
 #define AC97_PCM_BYTES    (AUDIO_STREAM_PERIOD_FRAMES * 4u)
+#define AC97_BLOCK_BYTES  (AC97_BDL_BYTES + AC97_PCM_BYTES)
 
 static uint8_t *g_ac97_dma;
 static uint32_t g_ac97_dma_phys;
 static unsigned g_ac97_po;
+static unsigned g_ac97_pi;
+static uint32_t g_ac97_cap_bdl_phys;
+static uint32_t g_ac97_cap_pcm_phys;
 static audio_stream_sink_t g_ac97_sink;
 
 static void mixer_write(unsigned base, unsigned reg, unsigned value)
@@ -77,22 +81,35 @@ static int qemu_ac97_init(unsigned arg)
     }
     nam = bar0 & 0xFFFCu;
     nabm = bar1 & 0xFFFCu;
-    po = nabm + 0x10u;
+    po = nabm + 0x10u; /* PCM Out */
+    g_ac97_pi = nabm + 0x00u; /* PCM In (record) */
 
     /* QEMU AC'97 уже открывает PCM Out на 48 кГц после reset;
      * размьючиваем мастер и PCM-выход (0x0000 = максимальная громкость). */
     mixer_write(nam, 0x02, 0x0000);
     mixer_write(nam, 0x18, 0x0000);
+    /* Вход записи: mic unmuted, record gain 0 dB, запись с микрофона. */
+    mixer_write(nam, 0x0E, 0x0000);
+    mixer_write(nam, 0x1A, 0x0000);
+    mixer_write(nam, 0x1C, 0x0000);
 
-    dma = delta_drv_dma_alloc(AC97_BDL_BYTES + AC97_PCM_BYTES, &dma_phys);
+    dma = delta_drv_dma_alloc(AC97_BLOCK_BYTES * 2u, &dma_phys);
     if (!dma || !dma_phys) {
         delta_serial_print("QEMU-AC97 ERROR: DMA allocation failed\n");
         return 1;
     }
 
+    /* Воспроизведение: BDL в начале блока, PCM после него. */
     put_le32(dma, dma_phys + AC97_BDL_BYTES);
     put_le16(dma + 4, (uint16_t)(AUDIO_STREAM_PERIOD_FRAMES * 2u));
     put_le16(dma + 6, 0x8000u);
+    /* Захват: второй блок BDL+PCM. */
+    g_ac97_cap_bdl_phys = dma_phys + AC97_BLOCK_BYTES;
+    g_ac97_cap_pcm_phys = dma_phys + AC97_BLOCK_BYTES + AC97_BDL_BYTES;
+    put_le32(dma + AC97_BLOCK_BYTES, g_ac97_cap_pcm_phys);
+    put_le16(dma + AC97_BLOCK_BYTES + 4,
+             (uint16_t)(AUDIO_STREAM_PERIOD_FRAMES * 2u));
+    put_le16(dma + AC97_BLOCK_BYTES + 6, 0x8000u);
     g_ac97_dma = dma;
     g_ac97_dma_phys = dma_phys;
     g_ac97_po = po;
@@ -134,9 +151,36 @@ static int ac97_play_period(void *ctx, const int16_t *frames, uint32_t count)
     return 0;
 }
 
+static int ac97_capture_period(void *ctx, int16_t *frames, uint32_t count)
+{
+    uint8_t *bdl, *pcm;
+    uint32_t i;
+    (void)ctx;
+    if (!g_ac97_dma || !frames || count == 0u ||
+        count > AUDIO_STREAM_PERIOD_FRAMES)
+        return -1;
+    bdl = g_ac97_dma + AC97_BLOCK_BYTES;
+    pcm = g_ac97_dma + AC97_BLOCK_BYTES + AC97_BDL_BYTES;
+    put_le32(bdl, g_ac97_cap_pcm_phys);
+    put_le16(bdl + 4, (uint16_t)(count * 2u));
+    put_le16(bdl + 6, 0x8000u);
+    (void)delta_drv_io_write(g_ac97_pi + 0x00u, 4, g_ac97_cap_bdl_phys);
+    (void)delta_drv_io_write(g_ac97_pi + 0x05u, 1, 0);
+    (void)delta_drv_io_write(g_ac97_pi + 0x0Bu, 1, 0x01u);
+    delta_sleep((count * 1000u) / AUDIO_STREAM_RATE);
+    (void)delta_drv_io_write(g_ac97_pi + 0x0Bu, 1, 0x00u);
+    for (i = 0u; i < count * 2u; i++) {
+        uint16_t v = (uint16_t)pcm[i * 2u] |
+                     ((uint16_t)pcm[i * 2u + 1u] << 8);
+        frames[i] = (int16_t)v;
+    }
+    return 0;
+}
+
 int delta_driver_service(void)
 {
-    return audio_stream_service(&g_ac97_sink, ac97_play_period, 0);
+    return audio_stream_service_duplex(&g_ac97_sink, ac97_play_period,
+                                       ac97_capture_period, 0);
 }
 
 unsigned delta_driver_service_interval_ms(void)
