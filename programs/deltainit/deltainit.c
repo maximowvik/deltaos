@@ -1,5 +1,5 @@
-/* programs/deltainit/deltainit.c — DeltaOS init и сервисный менеджер
- * в стиле OpenRC. Запускается как pid 1; проходит runlevels sysinit ->
+/* programs/deltainit/deltainit.c — DeltaOS init и нативный сервисный
+ * менеджер. Запускается как pid 1; проходит runlevels sysinit ->
  * boot -> default, поднимает сервисы и запускает текстовую сессию DeltaTerminal
  * (/system/bin/cmd.elf), которая сама запускает интерпретатор deltaos_comand_line_interpretator.elf.
  * Графический уровень поднимает meteoritd (WM/композитор), после чего
@@ -344,8 +344,8 @@ static int di_cmd_status(void)
     int i;
     for (i = 0; i < g_service_count; i++) {
         di_service_t *s = &g_services[i];
-        di_log_kv(s->started ? "[deltaInit] rc-status started: "
-                             : "[deltaInit] rc-status stopped: ", s->name);
+        di_log_kv(s->started ? "[deltaInit] service running: "
+                             : "[deltaInit] service stopped: ", s->name);
     }
     return 0;
 }
@@ -359,11 +359,11 @@ static int di_cli(const char *args)
         tok[n++] = *args++;
     tok[n] = '\0';
     while (*args == ' ' || *args == '\t') args++;
-    if (di_streq(tok, "rc-status") || di_streq(tok, "status")) {
+    if (di_streq(tok, "status")) {
         di_load_services();
         return di_cmd_status();
     }
-    if (di_streq(tok, "rc-service")) {
+    if (di_streq(tok, "service")) {
         char svc[DI_NAME_MAX];
         n = 0;
         while (*args && *args != ' ' && *args != '\t' && n + 1 < sizeof(svc))
@@ -371,19 +371,19 @@ static int di_cli(const char *args)
         svc[n] = '\0';
         di_load_services();
         if (!di_find_service(svc)) {
-            di_say("[deltaInit] rc-service: unknown service\n");
+            di_say("[deltaInit] service: unknown service\n");
             return 1;
         }
-        di_log_kv("[deltaInit] rc-service requested: ", svc);
+        di_log_kv("[deltaInit] service requested: ", svc);
         return 0;
     }
-    if (di_streq(tok, "openrc") || di_streq(tok, "rc-update")) {
+    if (di_streq(tok, "runlevel")) {
         di_load_services();
         di_log_kv("[deltaInit] runlevel operation: ", tok);
         return 0;
     }
     di_say("deltaInit — service manager\n"
-           "Usage: deltainit [rc-status|rc-service <name> start|stop|status]\n");
+           "Usage: deltainit [status|service <name>|runlevel <name>]\n");
     return 0;
 }
 

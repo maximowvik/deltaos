@@ -1114,8 +1114,14 @@ static void boot_runtime(boot_info_t *info)
      * спят/заблокированы, планировщик переключается сюда и CPU уходит в HLT.
      * Без неё sched_block_wait() не находил готовую задачу, возвращал 0, а
      * вызывающий код крутил sched_yield() до таймаута (100% CPU). */
-    if (sched_create_task_prio("idle", kernel_idle_task, 0, SCHED_PRIO_MAX) < 0)
-        klog_print(KLOG_WARNING, "[sched] failed to create idle task\n");
+    {
+        int idle_tid = sched_create_task_prio("idle", kernel_idle_task, 0,
+                                             SCHED_PRIO_MAX);
+        if (idle_tid < 0)
+            klog_print(KLOG_WARNING, "[sched] failed to create idle task\n");
+        else
+            sched_set_idle_task(idle_tid);
+    }
 
     /* SMP-003/005: LAPIC (EOI/IPI/timer calibration) и реальный запуск AP
      * с handshake. После старта AP разрешаем задачам миграцию на все CPU. */

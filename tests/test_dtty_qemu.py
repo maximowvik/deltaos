@@ -72,7 +72,7 @@ def run(directory):
         ]
         check(order == sorted(order) and all(x >= 0 for x in order),
               f"boot chain order incorrect: {order!r}")
-        for needle in (b"[deltaInit] OpenRC service started: meteoritd",
+        for needle in (b"[deltaInit] service started: meteoritd",
                        b"METEORITD READY",
                        b"[deltaInit] session=cmd.elf",
                        b"[cmd] starting",
@@ -80,7 +80,7 @@ def run(directory):
             check(needle in boot,
                   f"graphics chain marker missing {needle!r}: {boot[-3000:]!r}")
         chain = [
-            boot.find(b"[deltaInit] OpenRC service started: meteoritd"),
+            boot.find(b"[deltaInit] service started: meteoritd"),
             boot.find(b"METEORITD READY"),
             boot.find(b"[deltaInit] session=cmd.elf"),
             boot.find(b"[cmd] starting"),
@@ -88,11 +88,11 @@ def run(directory):
         ]
         check(chain == sorted(chain) and all(x >= 0 for x in chain),
               f"graphics chain order incorrect: {chain!r}")
-        check(b"OpenRC service started: compositor" not in boot,
+        check(b"service started: compositor" not in boot,
               f"legacy compositor should not autostart: {boot[-3000:]!r}")
-        check(b"rc-status stopped: compositor" in boot and
-              b"rc-status started: meteoritd" in boot,
-              f"rc-status for graphics services unexpected: {boot[-3000:]!r}")
+        check(b"service stopped: compositor" in boot and
+              b"service running: meteoritd" in boot,
+              f"service state for graphics services unexpected: {boot[-3000:]!r}")
 
         out = guest.type_command("cat /etc/dtty.conf")
         check(b"width=960" in out and b"height=624" in out and

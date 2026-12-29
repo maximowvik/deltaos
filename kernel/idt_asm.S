@@ -63,8 +63,9 @@ idt_common_stub:
 	popq %r13
 	popq %r14
 	popq %r15
-	addq $16, %rsp
+	addq	$16, %rsp
 	/* Возврат в ring3 требует обратного swapgs. */
+	cli
 	testb $3, 8(%rsp)
 	jz .Lidt_no_gs_out
 	swapgs

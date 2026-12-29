@@ -24,6 +24,7 @@
 
 #include "sched.h"
 #include "spinlock.h"
+#include "timer.h"
 
 #ifndef SCHED_HOST_TEST
 #include "heap.h"
@@ -93,6 +94,7 @@ static uint64_t *g_irq_frames[SCHED_MAX_CPUS];
 /* SMP-001: сериализует очереди/состояния задач всех CPU. Порядок
  * захвата: sched -> vm/heap/physmem; обратного порядка нет. */
 static spinlock_t g_sched_lock = SPINLOCK_INIT;
+static int g_idle_slots[SCHED_MAX_CPUS];
 
 volatile uint64_t sched_switch_cr3;
 volatile void *sched_switch_space;
@@ -579,6 +581,24 @@ static void sched_commit_switch(int cpu, int next_idx, int preempt, int hard)
         sched_request_switch(next);
 }
 
+static int sched_switch_to_idle_locked(int cpu, int prev_idx, int hard)
+{
+    int idle;
+    sched_task_t *t;
+
+    if (!sched_cpu_valid(cpu))
+        return 0;
+    idle = g_idle_slots[cpu];
+    if (idle < 0 || idle >= SCHED_MAX_TASKS || idle == prev_idx)
+        return 0;
+    t = &g_tasks[idle];
+    if (t->state == SCHED_STATE_FREE ||
+        t->state == SCHED_STATE_TERMINATED)
+        return 0;
+    sched_commit_switch(cpu, idle, 0, hard);
+    return t->id;
+}
+
 static int sched_idle_start(int cpu, int hard)
 {
     int next;
@@ -640,6 +660,22 @@ void sched_set_default_affinity(uint32_t mask)
     g_default_affinity = mask;
 }
 
+void sched_set_idle_task(int task_id)
+{
+    uint32_t flags;
+    int slot;
+    int cpu;
+
+    if (!g_initialized || task_id < 1 || task_id > SCHED_MAX_TASKS)
+        return;
+    slot = task_id - 1;
+    flags = irq_save();
+    cpu = g_tasks[slot].cpu;
+    if (sched_cpu_valid(cpu))
+        g_idle_slots[cpu] = slot;
+    irq_restore(flags);
+}
+
 uint32_t sched_default_affinity(void)
 {
     return g_default_affinity;
@@ -689,8 +725,10 @@ void sched_init(void)
         g_tasks[0].stack_guard = (uintptr_t)&_bootstrap_stack_end - 0x2000u;
     }
 #endif
-    for (int i = 0; i < SCHED_MAX_CPUS; i++)
+    for (int i = 0; i < SCHED_MAX_CPUS; i++) {
         g_cpus[i].current = -1;
+        g_idle_slots[i] = -1;
+    }
     g_cpus[0].current = 0;
     g_initialized = 1;
     g_default_affinity = sched_valid_mask();
@@ -1124,6 +1162,11 @@ static uint32_t sched_active_tasks(void)
 static void sched_update_loadavg(void)
 {
     uint32_t active;
+#ifdef SCHED_HOST_TEST
+    const uint32_t window = 1000u;
+#else
+    const uint32_t window = TIMER_HZ;
+#endif
 
     if (!g_initialized || g_cpu_count <= 0)
         return;
@@ -1132,7 +1175,7 @@ static void sched_update_loadavg(void)
         active = 1000u;
     g_load_acc_active += active;
     g_load_samples++;
-    if (g_load_samples < 1000u)
+    if (g_load_samples < window)
         return;
     {
         uint64_t avg_q = ((uint64_t)g_load_acc_active << 16) /
@@ -1189,24 +1232,28 @@ static int sched_tick_on_locked(int cpu, int hard)
     if (!g_initialized || !sched_cpu_valid(cpu))
         return 0;
     g_cpus[cpu].total_ticks++;
+    /* Глобальные часы планировщика и таймеры пробуждения ведёт только BSP:
+     * иначе каждый AP ускоряет timeout'ы, loadavg и балансировку в N раз. */
+    if (cpu == 0) {
+        g_ticks++;
+        sched_update_loadavg();
+        sched_wake_expired(g_ticks);
+        if (g_cpu_count > 1 &&
+            (g_ticks % SCHED_BALANCE_INTERVAL) == 0)
+            (void)sched_balance();
+    }
     if (g_cpus[cpu].current < 0) {
         g_cpus[cpu].idle_ticks++;
-        sched_update_loadavg();
         return sched_idle_start(cpu, hard);
     }
     cur_idx = g_cpus[cpu].current;
     cur = &g_tasks[cur_idx];
     if (cur_idx == 0 || cur->wait_idle)
         g_cpus[cpu].idle_ticks++; /* фоновая петля ядра или SYS_SLEEP_IDLE */
-    g_ticks++;
     g_cpus[cpu].ticks++;
     if (!cur->wait_idle)
         cur->ticks++;
-    sched_update_loadavg();
-    sched_wake_expired(g_ticks);
     sched_age_ready_tasks(cpu);
-    if (g_cpu_count > 1 && (g_ticks % SCHED_BALANCE_INTERVAL) == 0)
-        (void)sched_balance();
 
     if (cur->quantum_left > 0)
         cur->quantum_left--;
@@ -1279,8 +1326,11 @@ static int sched_yield_on_locked(int cpu, uint64_t *regs, int hard)
             cur->esp = (uintptr_t)regs;
         next = sched_ready_pop_highest(cpu);
         if (next < 0) {
-            /* Нет готовых задач: возвращаемся, вызывающий повторит попытку
-             * (на BSP всегда есть фоновая задача ядра). */
+            int idle_id = sched_switch_to_idle_locked(cpu, cur_idx, hard);
+            if (idle_id > 0)
+                return idle_id;
+            /* Нет готовых задач и idle-задачи: возвращаемся, вызывающий
+             * повторит попытку (host-тесты без зарегистрированного idle). */
             cur->state = SCHED_STATE_RUNNING;
             cur->quantum_left = sched_quantum_for(cur);
             return cur->id;
@@ -1309,15 +1359,18 @@ static int sched_yield_on_locked(int cpu, uint64_t *regs, int hard)
 
     next = sched_ready_pop_highest(cpu);
     if (next < 0) {
+        int idle_id = sched_switch_to_idle_locked(cpu, cur_idx, hard);
+        if (idle_id > 0)
+            return idle_id;
         if (cur->state != SCHED_STATE_TERMINATED) {
             if (cur->cpu != cpu) {
                 g_cpus[cpu].current = -1;
                 return 0;
             }
-    cur->state = SCHED_STATE_RUNNING;
-    cur->quantum_left = sched_quantum_for(cur);
-    cur->wait_ticks = 0;
-    return cur->id;
+            cur->state = SCHED_STATE_RUNNING;
+            cur->quantum_left = sched_quantum_for(cur);
+            cur->wait_ticks = 0;
+            return cur->id;
         }
         g_cpus[cpu].current = -1;
         return 0;
@@ -1395,6 +1448,7 @@ int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
 {
     uint32_t flags;
     uint32_t wait_kinds;
+    uint32_t wait_ticks;
     int slot;
     int woken;
 
@@ -1426,11 +1480,19 @@ int sched_block_wait(uint32_t kinds, int id, uint32_t aux,
     }
 #endif
     wait_kinds = kinds ? kinds : SCHED_WAIT_TIMEOUT_BIT;
+#ifdef SCHED_HOST_TEST
+    wait_ticks = timeout_ticks;
+#else
+    /* Вызывающие передают timeout в миллисекундах; g_ticks идёт с частотой
+     * TIMER_HZ (250 Гц), поэтому переводим мс в тики планировщика. */
+    wait_ticks = timeout_ticks ?
+        (timeout_ticks + TIMER_MS_PER_TICK - 1u) / TIMER_MS_PER_TICK : 0u;
+#endif
     g_tasks[slot].wait_kind = wait_kinds;
     g_tasks[slot].wait_pid = (uint32_t)id;
     g_tasks[slot].wait_type = aux;
-    g_tasks[slot].wait_deadline = timeout_ticks ?
-        (uint32_t)(g_ticks + timeout_ticks) : 0u;
+    g_tasks[slot].wait_deadline = wait_ticks ?
+        (uint32_t)(g_ticks + wait_ticks) : 0u;
     g_tasks[slot].state = SCHED_STATE_BLOCKED;
     /* Прерывания остаются выключенными до трапа (чтобы тик не увидел
      * текущую задачу BLOCKED до переключения), но spinlock обязательно

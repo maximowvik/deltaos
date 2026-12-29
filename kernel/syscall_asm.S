@@ -38,7 +38,9 @@
 	.globl	syscall_entry
 syscall_entry:
 	/* SYS-002: SYSCALL не меняет GS; переключаемся на per-CPU блок
-	 * (GS.base = cpu_local), а user GS сохраняется в KERNEL_GS_BASE. */
+	 * (GS.base = cpu_local), а user GS сохраняется в KERNEL_GS_BASE.
+	 * IF снят FMASK; cli страхует от прерывания в окне swapgs. */
+	cli
 	swapgs
 	/* RCX = user RIP, R11 = user RFLAGS (IF уже снят IA32_FMASK). */
 	movq	%rsp, %gs:PC_SAVED_USER_RSP
@@ -121,6 +123,7 @@ syscall_entry:
 	movq	SC_RIP(%rsp), %rcx
 	movq	SC_RFLAGS(%rsp), %r11
 	movq	SC_RSP(%rsp), %rsp
+	cli
 	swapgs
 	sysretq
 
@@ -141,6 +144,7 @@ syscall_entry:
 	popq	%r13
 	popq	%r14
 	popq	%r15
+	cli
 	swapgs
 	iretq
 
@@ -170,6 +174,7 @@ syscall_entry:
 	popq	%r14
 	popq	%r15
 	addq	$16, %rsp
+	cli
 	swapgs
 	iretq
 
@@ -196,6 +201,7 @@ elf_enter_user_frame:
 	popq	%r14
 	popq	%r15
 	addq	$16, %rsp
+	cli
 	swapgs
 	iretq
 

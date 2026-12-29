@@ -28,8 +28,8 @@ void timer_init(void)
     /* PIT channel 0 commands: channel 0, lobyte/hibyte, mode 3 (square wave), binary */
     outb(0x43, 0x36);
 
-    /* Divisor = 1193182 / 1000 ≈ 1193 → 1000 Hz rate */
-    uint16_t divisor = 1193;
+    /* Divisor = 1193182 / TIMER_HZ → 250 Hz (меньше VM-exit в VirtualBox). */
+    uint16_t divisor = (uint16_t)(1193182u / TIMER_HZ);
     outb(0x40, divisor & 0xFF);
     outb(0x40, (divisor >> 8) & 0xFF);
 
@@ -52,5 +52,5 @@ void timer_disable(void)
 
 uint32_t timer_get_ticks(void)
 {
-    return tick_count;
+    return tick_count * TIMER_MS_PER_TICK;
 }

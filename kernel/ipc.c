@@ -907,10 +907,14 @@ static ipc_mail_t *mail_find(int pid, int create)
     return &g_mails[free_idx];
 }
 
-int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
-                     uint32_t len, int32_t sender_pid)
+/* Добавление сообщения в mailbox без пробуждения планировщика.
+ * Вызывается только под g_ipc_lock; sched_wake_mail() нельзя вызывать
+ * под этим lock: sched_block_wait() держит g_sched_lock и сам вызывает
+ * ipc_mail_has() (обратный порядок g_ipc_lock -> g_sched_lock). */
+static int ipc_mail_send_ex_locked(int dst_pid, uint32_t type,
+                                   const void *data, uint32_t len,
+                                   int32_t sender_pid)
 {
-    IPC_GUARD();
     ipc_mail_t *m;
     ipc_msg_t *slot;
     uint32_t i;
@@ -934,11 +938,26 @@ int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
     for (; i < IPC_MSG_MAX; i++)
         slot->data[i] = 0;
     m->count++;
-#ifndef IPC_HOST_TEST
-    /* L1.5: событийное пробуждение задачи, ожидающей сообщение в этой почте. */
-    sched_wake_mail(dst_pid, type);
-#endif
     return 0;
+}
+
+int ipc_mail_send_ex(int dst_pid, uint32_t type, const void *data,
+                     uint32_t len, int32_t sender_pid)
+{
+    int rc;
+
+    {
+        IPC_GUARD();
+        rc = ipc_mail_send_ex_locked(dst_pid, type, data, len, sender_pid);
+    }
+#ifndef IPC_HOST_TEST
+    if (rc == 0) {
+        /* L1.5: событийное пробуждение задачи, ожидающей сообщение в этой
+         * почте. Планировщик берём уже после освобождения g_ipc_lock. */
+        sched_wake_mail(dst_pid, type);
+    }
+#endif
+    return rc;
 }
 
 int ipc_mail_send(int dst_pid, uint32_t type, const void *data, uint32_t len)
@@ -999,41 +1018,47 @@ int ipc_mail_has(int pid, uint32_t type)
 int ipc_mail_send_zc(int dst_pid, uint32_t type, int shm_id,
                      uint32_t offset, uint32_t len, int32_t sender_pid)
 {
-    IPC_GUARD();
-    ipc_mail_t *m;
-    ipc_msg_t *slot;
-    ipc_shm_t *s;
-    uint32_t i;
+    int rc = -1;
 
-    if (dst_pid <= 0 || shm_id <= 0)
-        return -1;
-    s = shm_lookup(shm_id);
-    if (!s || offset > s->size || len > s->size - offset)
-        return -1;
-    m = mail_find(dst_pid, 1);
-    if (!m || !m->msgs || m->count >= IPC_MAIL_SLOTS)
-        return -1;
-    if (s->holds == 0xFFFFFFFFu)
-        return -1;
-    slot = &m->msgs[m->count];
-    slot->type = type;
-    slot->len = len;
-    slot->sender_pid = sender_pid;
-    slot->flags = IPC_MSG_F_ZC;
-    slot->shm_id = (uint32_t)shm_id;
-    slot->offset = offset;
-    slot->reserved = 0;
-    for (i = 0; i < IPC_MSG_MAX; i++)
-        slot->data[i] = 0;
-    s->holds++;
-    m->count++;
+    {
+        IPC_GUARD();
+        ipc_mail_t *m;
+        ipc_msg_t *slot;
+        ipc_shm_t *s;
+        uint32_t i;
+
+        if (dst_pid <= 0 || shm_id <= 0)
+            return -1;
+        s = shm_lookup(shm_id);
+        if (!s || offset > s->size || len > s->size - offset)
+            return -1;
+        m = mail_find(dst_pid, 1);
+        if (!m || !m->msgs || m->count >= IPC_MAIL_SLOTS)
+            return -1;
+        if (s->holds == 0xFFFFFFFFu)
+            return -1;
+        slot = &m->msgs[m->count];
+        slot->type = type;
+        slot->len = len;
+        slot->sender_pid = sender_pid;
+        slot->flags = IPC_MSG_F_ZC;
+        slot->shm_id = (uint32_t)shm_id;
+        slot->offset = offset;
+        slot->reserved = 0;
+        for (i = 0; i < IPC_MSG_MAX; i++)
+            slot->data[i] = 0;
+        s->holds++;
+        m->count++;
+        /* Если у получателя уже есть ожидающие RECV_ZC в SQ/CQ-кольце,
+         * сразу завершаем их zero-copy дескриптором. */
+        ipc_ring_flush_pid(dst_pid);
+        rc = 0;
+    }
 #ifndef IPC_HOST_TEST
-    sched_wake_mail(dst_pid, type);
+    if (rc == 0)
+        sched_wake_mail(dst_pid, type);
 #endif
-    /* Если у получателя уже есть ожидающие RECV_ZC в SQ/CQ-кольце,
-     * сразу завершаем их zero-copy дескриптором. */
-    ipc_ring_flush_pid(dst_pid);
-    return 0;
+    return rc;
 }
 
 /* Приём zero-copy сообщения с маппингом сегмента в адресное пространство
@@ -1127,21 +1152,33 @@ int ipc_mail_watch_exit(int watcher_pid)
 
 void ipc_mail_notify_process_exit(int32_t pid, int32_t status)
 {
-    IPC_GUARD();
     int32_t payload[2];
+    int32_t target = 0;
+    int rc = -1;
 
-    if (pid <= 0)
-        return;
-    if (g_mail_exit_watcher == pid) {
-        g_mail_exit_watcher = 0;
-        return;
+    {
+        IPC_GUARD();
+        if (pid <= 0)
+            return;
+        if (g_mail_exit_watcher == pid) {
+            g_mail_exit_watcher = 0;
+            return;
+        }
+        if (g_mail_exit_watcher > 0) {
+            payload[0] = pid;
+            payload[1] = status;
+            target = g_mail_exit_watcher;
+            rc = ipc_mail_send_ex_locked(target, IPC_MAIL_TYPE_PROC_EXIT,
+                                         payload, sizeof(payload), 0);
+        }
     }
-    if (g_mail_exit_watcher > 0) {
-        payload[0] = pid;
-        payload[1] = status;
-        (void)ipc_mail_send_ex(g_mail_exit_watcher, IPC_MAIL_TYPE_PROC_EXIT,
-                               payload, sizeof(payload), 0);
-    }
+#ifndef IPC_HOST_TEST
+    if (target > 0 && rc == 0)
+        sched_wake_mail(target, IPC_MAIL_TYPE_PROC_EXIT);
+#else
+    (void)target;
+    (void)rc;
+#endif
 }
 
 void ipc_mail_process_exit(int pid)

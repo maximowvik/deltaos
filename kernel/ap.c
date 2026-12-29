@@ -171,10 +171,12 @@ int smp_start_aps(void)
             continue;
         tid = sched_create_task_prio("ap-idle", ap_idle_task,
                                      (void *)(uintptr_t)i, SCHED_PRIO_MAX);
-        if (tid >= 0)
-            (void)sched_set_affinity(tid, 1u << i);
-        else
+        if (tid >= 0) {
+            if (sched_set_affinity(tid, 1u << i) == 0)
+                sched_set_idle_task(tid);
+        } else {
             klog_print(KLOG_WARNING, "[smp] ap-idle task create failed cpu=%d\n", i);
+        }
         stack_phys = alloc_pages(4u);
         if (!stack_phys) {
             klog_print(KLOG_WARNING, "[smp] AP stack alloc failed cpu=%d\n", i);

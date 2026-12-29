@@ -779,7 +779,7 @@ int delta_main(unsigned drive)
             }
         }
         if (!had)
-            (void)delta_ipc_wait(0u, 100u);
+            (void)delta_ipc_wait(MD_IPC_EVENT_TYPE, 100u);
         else
             delta_yield();
     }

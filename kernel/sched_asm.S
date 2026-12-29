@@ -38,6 +38,7 @@ user_resume_ctx:
 	movq	104(%r11), %r14
 	movq	112(%r11), %r15
 	movq	80(%r11), %r11
+	cli
 	swapgs
 	iretq
 

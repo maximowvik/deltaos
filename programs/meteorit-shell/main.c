@@ -3,6 +3,7 @@
  * построенные на meterorit-widgets. Текст берётся из english.lang. */
 #include "libdelta.h"
 #include "meteorit/meteorit.h"
+#include "system/meteorit/src/meteorit_client.h"
 #include "GL/dgl.h"
 #include "meteorit_gui.h"
 #include "meterorit_widgets.h"
@@ -1333,7 +1334,7 @@ int delta_main(unsigned drive)
                 (void)meteorit_window_present(bar_win, frame++);
             }
         }
-        (void)delta_ipc_wait(0u, 250u);
+        (void)delta_ipc_wait(MCL_IPC_EVENT_TYPE, 250u);
     }
     }
     shell_close_menu();

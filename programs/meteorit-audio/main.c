@@ -1734,10 +1734,9 @@ int delta_main(unsigned drive)
                 n = (int)sizeof(event) - 1;
             event[n] = '\0';
             ma_enqueue(event);
-            if (from > 0) {
-                char ok = '1';
-                (void)delta_ipc_send(from, METEORIT_AUDIO_IPC_RESP, &ok, 1u);
-            }
+            /* Aудио-события — fire-and-forget: клиент не ждёт ответа.
+             * Ответ оставался бы в mailbox отправителя и будил его
+             * delta_ipc_wait(0u, ...) в бесконечном busy-loop. */
             did = 1;
         }
         ma_zero(&amsg, (unsigned)sizeof(amsg));

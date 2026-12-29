@@ -174,9 +174,9 @@ def run(directory):
     try:
         guest.wait_for(PROMPT, seconds=90)
         boot = (directory / "serial-meteoritd.log").read_bytes()
-        for needle in (b"[deltaInit] OpenRC service started: meteoritd",
+        for needle in (b"[deltaInit] service started: meteoritd",
                        b"METEORITD READY lease=",
-                       b"rc-status started: meteoritd",
+                       b"service running: meteoritd",
                        b"[cmd] deltaos_comand_line_interpretator.elf started pid=",
                        b"METEORIT_PERF op=page_flip",
                        b"QEMU-VGA 2D: fill=1 copy=1 blit=1 cursor=sw vblank=sw",
@@ -184,7 +184,7 @@ def run(directory):
                        b"METEORITD VBLANK: ok"):
             check(needle in boot,
                   f"meteoritd autostart marker missing {needle!r}: {boot[-3000:]!r}")
-        check(b"OpenRC service started: compositor" not in boot,
+        check(b"service started: compositor" not in boot,
               f"legacy compositor should not autostart: {boot[-3000:]!r}")
         check(b"METEORITD CURSOR: plane=1 hw=0" not in boot,
               f"software cursor plane must not be advertised: {boot[-3000:]!r}")

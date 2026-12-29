@@ -3,6 +3,11 @@
 
 #include <stdint.h>
 
+/* Частота системного тика. timer_get_ticks() возвращает миллисекунды
+ * (с шагом TIMER_MS_PER_TICK), чтобы не менять контракт всех вызывающих. */
+#define TIMER_HZ 250u
+#define TIMER_MS_PER_TICK (1000u / TIMER_HZ)
+
 /* Timer configuration for PIT channel 1 (IRQ0) */
 void timer_init(void);
 

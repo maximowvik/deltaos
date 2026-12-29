@@ -234,14 +234,14 @@ static uint32_t lapic_calibrate_ticks(void)
     g_lapic_calibrating = 1;
     lapic_write(LAPIC_TIMER_DIV, 0x3u); /* divide by 16 */
     /* Unmasked one-shot на диагностический вектор: до underflow ~4 с,
-     * за 10 мс доставки не будет. */
+     * измеряем 50 мс (шаг системного таймера 4 мс даёт ~8% точности). */
     lapic_write(LAPIC_LVT_TIMER, 0x000000FDu);
     lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFFu);
     c0 = lapic_read(LAPIC_TIMER_CUR);
     t0 = timer_get_ticks();
     __asm__ volatile("sti" : : : "memory");
-    for (guard = 0; guard < 10000000u; guard++) {
-        if ((uint32_t)(timer_get_ticks() - t0) >= 10u)
+    for (guard = 0; guard < 50000000u; guard++) {
+        if ((uint32_t)(timer_get_ticks() - t0) >= 50u)
             break;
         __asm__ volatile("pause");
     }
@@ -253,10 +253,10 @@ static uint32_t lapic_calibrate_ticks(void)
     lapic_write(LAPIC_EOI, 0u);
     __asm__ volatile("pushq %0; popfq" : : "r"(flags) : "memory");
 
-    if (guard < 10000000u && c0 > c1) {
+    if (guard < 50000000u && c0 > c1) {
         uint32_t elapsed = c0 - c1;
         if (elapsed > 1000u)
-            return elapsed / 10u;
+            return elapsed / 50u;
     }
     return 0u;
 }
@@ -290,5 +290,5 @@ void lapic_timer_start_ap(void)
     lapic_write(LAPIC_TIMER_DIV, 0x3u);
     lapic_write(LAPIC_LVT_TIMER,
                 LAPIC_TIMER_PERIODIC | LAPIC_TIMER_VECTOR);
-    lapic_write(LAPIC_TIMER_INIT, g_lapic_period);
+    lapic_write(LAPIC_TIMER_INIT, g_lapic_period * TIMER_MS_PER_TICK);
 }

@@ -139,6 +139,11 @@ int sched_set_affinity(int task_id, uint32_t mask);
 uint32_t sched_get_affinity(int task_id);
 int sched_task_cpu(int task_id);
 
+/* Register the per-CPU idle task. It is used when the current task blocks
+ * and no READY task exists on that CPU, instead of resurrecting the blocked
+ * task in a busy loop. */
+void sched_set_idle_task(int task_id);
+
 /* Default affinity for tasks created without explicit affinity (kernel
  * sets it to CPU 0 because only BSP actually executes tasks). */
 void sched_set_default_affinity(uint32_t mask);
