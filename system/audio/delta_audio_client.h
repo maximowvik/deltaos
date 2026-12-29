@@ -74,59 +74,72 @@ static inline void *delta_audio_client_thread(void *arg)
         s->thread_exited = 1;
         return 0;
     }
-    while (s->running) {
-        uint32_t cap, wr = 0u, rd = 0u, free_frames, i;
-        uint32_t ms;
-        uint8_t *base;
-        if (!s->ring)
-            break;
-        s->callback(fbuf, frames, s->user_data);
-        cap = s->ring->capacity_frames;
-        if (cap == 0u) {
-            delta_sleep(5);
-            continue;
-        }
-        base = s->mem + DELTA_AUDIO_RING_HEADER;
-        for (i = 0u; i < frames; i++) {
-            for (;;) {
-                if (!s->running)
-                    break;
+    {
+        uint32_t rate = s->sample_rate ? s->sample_rate : DELTA_AUDIO_RATE;
+        uint32_t ms = (frames * 1000u) / rate;
+        uint32_t next_ms;
+        if (ms == 0u)
+            ms = 1u;
+        next_ms = delta_uptime_ms() + ms;
+        while (s->running) {
+            uint32_t cap, wr, rd, free_frames, i;
+            uint8_t *base;
+            if (!s->ring)
+                break;
+            s->callback(fbuf, frames, s->user_data);
+            cap = s->ring->capacity_frames;
+            if (cap == 0u) {
+                delta_sleep(5);
+                next_ms = delta_uptime_ms() + ms;
+                continue;
+            }
+            base = s->mem + DELTA_AUDIO_RING_HEADER;
+            /* Пишем период целиком, дожидаясь места в кольце одним
+             * коротким ожиданием, а не сном на каждый кадр. */
+            i = 0u;
+            while (i < frames && s->running) {
+                uint32_t chunk, j;
                 wr = s->ring->write_frames;
                 rd = s->ring->read_frames;
                 free_frames = cap - (wr - rd);
-                if (free_frames >= 1u)
-                    break;
-                delta_sleep(1);
+                if (free_frames == 0u) {
+                    delta_sleep(1);
+                    continue;
+                }
+                chunk = frames - i;
+                if (chunk > free_frames)
+                    chunk = free_frames;
+                for (j = 0u; j < chunk; j++, i++, wr++) {
+                    uint32_t idx = wr % cap;
+                    uint32_t k;
+                    for (k = 0u; k < s->channels; k++) {
+                        float v = fbuf[i * s->channels + k];
+                        int32_t iv;
+                        if (v > 1.0f)
+                            v = 1.0f;
+                        if (v < -1.0f)
+                            v = -1.0f;
+                        iv = (int32_t)(v * 32767.0f);
+                        base[idx * 4u + k * 2u] = (uint8_t)(iv & 0xFF);
+                        base[idx * 4u + k * 2u + 1u] =
+                            (uint8_t)((iv >> 8) & 0xFF);
+                    }
+                    if (s->channels == 1u) {
+                        base[idx * 4u + 2u] = base[idx * 4u];
+                        base[idx * 4u + 3u] = base[idx * 4u + 1u];
+                    }
+                }
+                s->ring->write_frames = wr;
             }
-            if (!s->running)
-                break;
             {
-                uint32_t idx = wr % cap;
-                uint32_t j;
-                for (j = 0u; j < s->channels; j++) {
-                    float v = fbuf[i * s->channels + j];
-                    int32_t iv;
-                    if (v > 1.0f)
-                        v = 1.0f;
-                    if (v < -1.0f)
-                        v = -1.0f;
-                    iv = (int32_t)(v * 32767.0f);
-                    base[idx * 4u + j * 2u] = (uint8_t)(iv & 0xFF);
-                    base[idx * 4u + j * 2u + 1u] =
-                        (uint8_t)((iv >> 8) & 0xFF);
-                }
-                if (s->channels == 1u) {
-                    base[idx * 4u + 2u] = base[idx * 4u];
-                    base[idx * 4u + 3u] = base[idx * 4u + 1u];
-                }
-                s->ring->write_frames = wr + 1u;
+                uint32_t now = delta_uptime_ms();
+                if ((int32_t)(next_ms - now) > 0)
+                    delta_sleep(next_ms - now);
+                else if ((int32_t)(now - next_ms) > 200)
+                    next_ms = now;
+                next_ms += ms;
             }
         }
-        ms = (frames * 1000u) / (s->sample_rate ? s->sample_rate
-                                                 : DELTA_AUDIO_RATE);
-        if (ms == 0u)
-            ms = 1u;
-        delta_sleep(ms);
     }
     delta_free(fbuf);
     s->thread_exited = 1;
@@ -242,6 +255,7 @@ static inline int delta_audio_stream_write(delta_audio_stream_t *s,
                                            uint32_t count)
 {
     uint32_t i, cap, wr, rd;
+    uint32_t waited_ms = 0u;
     uint8_t *base;
     if (!s || !frames || !s->ring)
         return -1;
@@ -251,11 +265,16 @@ static inline int delta_audio_stream_write(delta_audio_stream_t *s,
     base = s->mem + DELTA_AUDIO_RING_HEADER;
     for (i = 0u; i < count; i++) {
         for (;;) {
+            if (!s->running)
+                return -1;
             wr = s->ring->write_frames;
             rd = s->ring->read_frames;
             if (cap - (wr - rd) >= 1u)
                 break;
+            if (waited_ms >= 2000u)
+                return -1;
             delta_sleep(1);
+            waited_ms++;
         }
         {
             uint32_t idx = wr % cap;

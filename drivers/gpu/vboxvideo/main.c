@@ -302,8 +302,11 @@ static int vboxvideo_ops_copy(uint32_t sx, uint32_t sy, uint32_t dx,
 
     if (!g_fb_map)
         return -1;
-    if (svga3_rect_copy(sx, sy, dx, dy, w, h) == 0)
+    if (svga3_rect_copy(sx, sy, dx, dy, w, h) == 0) {
+        if (svga3_ready())
+            (void)svga3_present((int32_t)dx, (int32_t)dy, w, h);
         return 0;
+    }
     rc = gpu_plane_copy(g_fb_map, g_fb_map_width, g_fb_map_height,
                         g_fb_map_pitch, GPU_PLANE_FMT_BGR,
                         sx, sy, dx, dy, w, h);

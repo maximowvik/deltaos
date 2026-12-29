@@ -20,6 +20,32 @@ static void dmd_client_copy(void *dst, const void *src, unsigned n)
         *d++ = *s++;
 }
 
+static uint32_t g_dmd_req_seq;
+
+static void dmd_discard_response(dmd_response_t *resp)
+{
+    if (!resp)
+        return;
+    if (resp->magic == DMD_RESP_MAGIC && resp->shm_id > 0)
+        (void)delta_shm_destroy(resp->shm_id);
+    dmd_client_zero(resp, (unsigned)sizeof(*resp));
+}
+
+static void dmd_drain_responses(void)
+{
+    dmd_response_t stale;
+    for (;;) {
+        int from = 0;
+        int n;
+        dmd_client_zero(&stale, (unsigned)sizeof(stale));
+        n = delta_ipc_recv_from(DMD_IPC_RESP, &stale,
+                                (unsigned)sizeof(stale), &from);
+        if (n != (int)sizeof(stale))
+            break;
+        dmd_discard_response(&stale);
+    }
+}
+
 static unsigned dmd_client_len(const char *s)
 {
     unsigned n = 0;
@@ -74,17 +100,28 @@ unsigned dmd_kind_from_path(const char *path)
     return 0;
 }
 
-static int dmd_wait_response(dmd_response_t *resp)
+static int dmd_wait_response(dmd_response_t *resp, int expected_pid,
+                             uint32_t expected_seq)
 {
     unsigned attempt;
-    /* Не блокируем UI на 5 секунд, если сервис-декодер не запущен или
-     * завис: через ~200 мс res_load_image переходит к локальному кодеку. */
-    for (attempt = 0; attempt < 20u; attempt++) {
+    /* Не блокируем UI надолго, если сервис-декодер не запущен или
+     * завис: через ~500 мс res_load_image переходит к локальному кодеку.
+     * Поздние ответы прошлых запросов (другой pid или другой seq)
+     * отбрасываем вместе с их shm, чтобы не принять чужой растр за текущий. */
+    for (attempt = 0; attempt < 50u; attempt++) {
         int from = 0;
-        int n = delta_ipc_recv_from(DMD_IPC_RESP, resp,
-                                    (unsigned)sizeof(*resp), &from);
-        if (n == (int)sizeof(*resp))
-            return 1;
+        int n;
+        dmd_client_zero(resp, (unsigned)sizeof(*resp));
+        n = delta_ipc_recv_from(DMD_IPC_RESP, resp,
+                                (unsigned)sizeof(*resp), &from);
+        if (n == (int)sizeof(*resp)) {
+            if (from == expected_pid &&
+                resp->magic == DMD_RESP_MAGIC &&
+                resp->reserved[0] == expected_seq)
+                return 1;
+            dmd_discard_response(resp);
+            continue;
+        }
         if (delta_ipc_wait(DMD_IPC_RESP, 10u) <= 0)
             continue;
     }
@@ -108,11 +145,15 @@ int dmd_decode_file(unsigned kind, const char *path, res_image_t *out)
     if (pid <= 0)
         return 0;
 
+    dmd_drain_responses();
     dmd_client_zero(&req, (unsigned)sizeof(req));
     req.magic = DMD_REQ_MAGIC;
     req.version = (uint16_t)DMD_PROTO_VERSION;
     req.kind = (uint16_t)kind;
     req.op = DMD_OP_FILE;
+    req.reserved = ++g_dmd_req_seq;
+    if (req.reserved == 0u)
+        req.reserved = ++g_dmd_req_seq;
     path_len = dmd_client_len(path);
     if (path_len >= DMD_PATH_MAX)
         return 0;
@@ -122,14 +163,17 @@ int dmd_decode_file(unsigned kind, const char *path, res_image_t *out)
         return 0;
 
     dmd_client_zero(&resp, (unsigned)sizeof(resp));
-    if (!dmd_wait_response(&resp))
+    if (!dmd_wait_response(&resp, pid, req.reserved))
         return 0;
     if (resp.magic != DMD_RESP_MAGIC ||
         resp.status != DMD_STATUS_OK ||
         resp.width <= 0 || resp.height <= 0 ||
         resp.bytes == 0 || resp.bytes > (64u * 1024u * 1024u) ||
-        resp.shm_id <= 0)
+        resp.shm_id <= 0) {
+        if (resp.shm_id > 0)
+            (void)delta_shm_destroy(resp.shm_id);
         return 0;
+    }
 
     if (resp.bytes != (uint32_t)resp.width * (uint32_t)resp.height * 4u)
         return 0;

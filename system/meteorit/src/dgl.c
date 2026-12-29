@@ -685,7 +685,8 @@ unsigned dglCyclesPerMs(void)
     if (cached) return cached;
     u64 t0 = dglRdtsc();
     u32 ms0 = delta_uptime_ms();
-    while (delta_uptime_ms() - ms0 < 5u) { }
+    while (delta_uptime_ms() - ms0 < 5u)
+        delta_sleep(1);
     u64 t1 = dglRdtsc();
     u32 d = delta_uptime_ms() - ms0;
     if (!d) d = 1;

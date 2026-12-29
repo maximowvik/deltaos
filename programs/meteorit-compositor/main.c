@@ -127,6 +127,7 @@ static struct sys_drm_plane_req g_plane_req[DRM_PLANE_COUNT];
 static uint32_t g_cursor_bo_id;
 static uint32_t *g_cursor_bo_map;
 static uint32_t g_cursor_synced_serial;
+static uint32_t g_cursor_content_synced = 0xFFFFFFFFu;
 static int g_cursor_plane_logged;
 /* Retained damage двойной буферизации: damage, накопленный для каждого
  * выходного FB-буфера, пока он не был текущим front. Позволяет
@@ -1025,7 +1026,8 @@ static void md_cursor_plane_close(void)
         g_cursor_bo_id = 0;
     }
     g_cursor_plane = 0;
-    g_cursor_synced_serial = 0;
+    g_cursor_synced_serial = 0xFFFFFFFFu;
+    g_cursor_content_synced = 0xFFFFFFFFu;
     g_cursor_plane_logged = 0;
     md_set_default_cursor_plane(0);
     md_set_cursor_plane(&g_comp, 0);
@@ -1039,7 +1041,8 @@ static int md_cursor_plane_open(uint32_t caps)
     g_cursor_plane = 0;
     g_cursor_bo_id = 0;
     g_cursor_bo_map = 0;
-    g_cursor_synced_serial = 0;
+    g_cursor_synced_serial = 0xFFFFFFFFu;
+    g_cursor_content_synced = 0xFFFFFFFFu;
     g_cursor_plane_logged = 0;
     if (!(caps & DRM_CAP_CURSOR_PLANE) || !(caps & DRM_CAP_PAGE_FLIP))
         return 0;
@@ -1072,40 +1075,49 @@ static void md_sync_cursor_plane(void)
     if (g_comp.cursor_plane &&
         g_comp.cursor_serial == g_cursor_synced_serial)
         return;
-    dst = g_cursor_bo_map;
-    for (y = 0u; y < 64u; y++)
-        for (x = 0u; x < 64u; x++)
-            dst[y * 64u + x] = 0u;
-    if (g_comp.cursor.has_pixels) {
-        w = g_comp.cursor.width;
-        h = g_comp.cursor.height;
-        if (w > 64u) w = 64u;
-        if (h > 64u) h = 64u;
-        for (y = 0u; y < h; y++) {
-            for (x = 0u; x < w; x++) {
-                if (x < g_comp.cursor.width && y < g_comp.cursor.height)
-                    dst[y * 64u + x] =
-                        g_comp.cursor.pixels[y * g_comp.cursor.width + x];
+    /* Перерисовываем пиксели BO только при смене содержимого курсора
+     * (форма/битмап), а не на каждом движении мыши: перемещение
+     * ограничивается обновлением позиции плоскости. */
+    if (g_comp.cursor.content_serial != g_cursor_content_synced) {
+        dst = g_cursor_bo_map;
+        for (i = 0u; i < 64u * 64u; i++)
+            dst[i] = 0u;
+        if (g_comp.cursor.has_pixels) {
+            w = g_comp.cursor.width;
+            h = g_comp.cursor.height;
+            if (w > 64u) w = 64u;
+            if (h > 64u) h = 64u;
+            for (y = 0u; y < h; y++) {
+                const uint32_t *src = g_comp.cursor.pixels +
+                    y * g_comp.cursor.width;
+                uint32_t *row = dst + y * 64u;
+                for (x = 0u; x < w; x++)
+                    row[x] = src[x];
+            }
+        } else {
+            for (y = 0u; y < 20u; y++) {
+                for (x = 0u; x < 16u; x++) {
+                    uint8_t v = g_comp.cursor.bitmap[y][x];
+                    if (v == 1u)
+                        dst[y * 64u + x] =
+                            g_comp.cursor.color | 0xFF000000u;
+                    else if (v == 2u)
+                        dst[y * 64u + x] =
+                            g_comp.cursor.outline | 0xFF000000u;
+                }
             }
         }
-    } else {
-        for (y = 0u; y < 20u; y++) {
-            for (x = 0u; x < 16u; x++) {
-                uint8_t v = g_comp.cursor.bitmap[y][x];
-                if (v == 1u)
-                    dst[y * 64u + x] = g_comp.cursor.color | 0xFF000000u;
-                else if (v == 2u)
-                    dst[y * 64u + x] = g_comp.cursor.outline | 0xFF000000u;
-            }
-        }
+        g_cursor_content_synced = g_comp.cursor.content_serial;
     }
     for (i = 0; i < sizeof(req); i++)
         ((uint8_t *)&req)[i] = 0;
     req.card = 0;
     req.plane = DRM_PLANE_CURSOR;
     req.fb_id = g_comp.cursor.visible ? g_cursor_bo_id : 0u;
-    req.x = g_comp.cursor.x;
-    req.y = g_comp.cursor.y;
+    /* Драйвер плоскости курсора трактует x/y как позицию указателя и
+     * сам вычитает hot spot, поэтому передаём координаты указателя. */
+    req.x = g_comp.cursor.x + g_comp.cursor.hot_x;
+    req.y = g_comp.cursor.y + g_comp.cursor.hot_y;
     req.width = g_comp.cursor.width ? g_comp.cursor.width : 64u;
     req.height = g_comp.cursor.height ? g_comp.cursor.height : 64u;
     if (req.width > 64u) req.width = 64u;
@@ -1906,7 +1918,6 @@ static int md_server_present(void)
         delta_perf_record(METEORIT_PERF_APPLY_PENDING,
                           delta_perf_now_us() - apply_t0, 0);
     }
-    wm_sync_overlay_planes();
     /* L0.1: композит в RAM-тень; в VRAM уходит только damage. Если
      * выделить тень не удалось — работаем напрямую в VRAM (старый путь). */
     shadow_state = md_shadow_ensure(g_card_w, g_card_h, g_card_pitch,
@@ -1922,6 +1933,10 @@ static int md_server_present(void)
     dcount = md_damage_count(&g_comp);
     if (!full && dcount == 0u)
         return 0;
+    /* Синхронизация overlay-плоскостей нужна только при наличии работы
+     * (новый damage/коммиты), чтобы не перебирать поверхности на каждом
+     * пустом кадровом такте. */
+    wm_sync_overlay_planes();
     if (g_fb_count < 2 || !g_fb_map_b) {
         uint32_t perf_c0 = delta_perf_now_us();
         int cr;
@@ -3549,6 +3564,10 @@ static uint32_t md_program_id_for_path(const char *line)
         return MD_PROGRAM_GALLERY;
     if (wm_ends_with(token, "meteorit-sound.elf"))
         return MD_PROGRAM_SOUND;
+    if (wm_ends_with(token, "meteorit-player.elf"))
+        return MD_PROGRAM_PLAYER;
+    if (wm_ends_with(token, "meteorit-viewer.elf"))
+        return MD_PROGRAM_VIEWER;
     if (wm_ends_with(token, "env-desktop.elf"))
         return MD_PROGRAM_ENV_DESKTOP;
     if ((wm_ncmp(token, "@shutdown", 9) == 0 && !token[8]) ||
@@ -5770,7 +5789,8 @@ int delta_main(unsigned drive)
                            md_damage_full(&g_comp) ||
                            md_damage_count(&g_comp) > 0u ||
                            g_input_perf_us != 0u || g_comp.preview_active ||
-                           g_drag_id != 0u || g_resize_id != 0u;
+                           g_drag_id != 0u || g_resize_id != 0u ||
+                           g_repeat_active;
                 if (!g_wm_res_done)
                     wait_ms = 1u;
                 else if (!work)
@@ -5778,6 +5798,14 @@ int delta_main(unsigned drive)
                 else
                     wait_ms = elapsed < frame_period_ms ?
                               frame_period_ms - elapsed : 1u;
+            }
+            /* Не усыплять цикл дольше ближайшего автоповтора клавиши. */
+            if (g_repeat_active) {
+                uint32_t rnow = delta_uptime_ms();
+                int32_t due = (int32_t)(g_repeat_next_ms - rnow);
+                uint32_t rwait = due <= 0 ? 1u : (uint32_t)due;
+                if (rwait < wait_ms)
+                    wait_ms = rwait;
             }
             if (wait_ms)
                 (void)delta_ipc_wait(0u, wait_ms);

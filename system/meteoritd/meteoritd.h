@@ -209,6 +209,7 @@ typedef struct md_cursor {
     uint8_t bitmap[20][16];
     int has_pixels;
     uint32_t pixels[32 * 32];
+    uint32_t content_serial;
 } md_cursor_t;
 
 typedef struct md_input_event {

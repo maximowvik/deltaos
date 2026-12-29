@@ -182,8 +182,20 @@ static int svga3_op_write(svga3_fifo_op_t *op, const void *data, uint32_t len)
             volatile uint8_t *dst =
                 (volatile uint8_t *)g_svga3.fifo + op->off;
             uint32_t i;
-            for (i = 0u; i < chunk; i++)
-                dst[i] = p[i];
+            if (((op->off & 3u) == 0u) && ((chunk & 3u) == 0u)) {
+                volatile uint32_t *w = (volatile uint32_t *)(void *)dst;
+                uint32_t words = chunk >> 2;
+                for (i = 0u; i < words; i++) {
+                    uint32_t v = (uint32_t)p[i * 4u] |
+                                 ((uint32_t)p[i * 4u + 1u] << 8) |
+                                 ((uint32_t)p[i * 4u + 2u] << 16) |
+                                 ((uint32_t)p[i * 4u + 3u] << 24);
+                    w[i] = v;
+                }
+            } else {
+                for (i = 0u; i < chunk; i++)
+                    dst[i] = p[i];
+            }
             svga3_barrier();
             op->off += chunk;
             if (op->off >= g_svga3.fifo_max)

@@ -255,6 +255,10 @@ static void wm_launch_program(uint32_t program_id, uint32_t requester)
         path = "/programs/widgets-gallery.elf"; break;
     case MD_PROGRAM_SOUND:
         path = "/system/bin/meteorit/meteorit-sound.elf"; break;
+    case MD_PROGRAM_PLAYER:
+        path = "/system/bin/meteorit/meteorit-player.elf"; break;
+    case MD_PROGRAM_VIEWER:
+        path = "/system/bin/meteorit/meteorit-viewer.elf"; break;
     case MD_PROGRAM_ENV_DESKTOP:
         path = "/system/bin/env-desktop.elf"; break;
     case MD_PROGRAM_SHUTDOWN:

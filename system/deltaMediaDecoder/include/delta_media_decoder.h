@@ -34,7 +34,7 @@ typedef struct dmd_request {
     uint16_t version;
     uint16_t kind;
     uint32_t op;
-    uint32_t reserved;
+    uint32_t reserved; /* request id; эхируется в response.reserved[0] */
     char path[DMD_PATH_MAX];
 } dmd_request_t;
 

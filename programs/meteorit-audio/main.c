@@ -1675,7 +1675,7 @@ static void *ma_worker(void *arg)
                 (int32_t)(now - last_active) >= 250) {
                 ma_drv_stop_all();
             }
-            delta_sleep(50);
+            delta_sleep(10);
             next_ms = delta_uptime_ms();
         }
     }

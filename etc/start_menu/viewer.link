@@ -1,0 +1,4 @@
+group=multimedia
+exec=/system/bin/meteorit/meteorit-viewer.elf
+icon=/system/resources/icons/MyPictures.png
+tips="Просмотр"

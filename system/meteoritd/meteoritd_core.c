@@ -1231,6 +1231,7 @@ void md_cursor_init(md_cursor_t *cur)
     cur->height = 20u;
     cur->color = 0x00F2F2F2u;
     cur->outline = 0x00000000u;
+    cur->content_serial = 1u;
     for (y = 0; y < 20u; y++) {
         for (x = 0; x < 16u; x++) {
             char ch = rows[y][x];
@@ -1334,6 +1335,7 @@ static void md_cursor_load_shape(md_cursor_t *cur, uint32_t shape)
     if (shape >= MD_CURSOR_COUNT)
         shape = MD_CURSOR_ARROW;
     cur->shape = shape;
+    cur->content_serial++;
     if (shape == MD_CURSOR_ARROW) {
         cur->width = 16u;
         cur->height = 20u;
@@ -1406,7 +1408,7 @@ void md_cursor_set_shape(md_compositor_t *c, uint32_t shape)
         return;
     if (shape >= MD_CURSOR_COUNT)
         shape = MD_CURSOR_ARROW;
-    if (c->cursor.visible) {
+    if (c->cursor.visible && !c->cursor_plane) {
         md_cursor_rect(&c->cursor, &r);
         md_damage_add(c, r);
     }
@@ -1414,7 +1416,7 @@ void md_cursor_set_shape(md_compositor_t *c, uint32_t shape)
     c->cursor.x = c->pointer_x - c->cursor.hot_x;
     c->cursor.y = c->pointer_y - c->cursor.hot_y;
     c->cursor_serial++;
-    if (c->cursor.visible) {
+    if (c->cursor.visible && !c->cursor_plane) {
         md_cursor_rect(&c->cursor, &r);
         md_damage_add(c, r);
     }
@@ -1426,29 +1428,38 @@ void md_cursor_set_bitmap(md_compositor_t *c, const uint32_t *pixels,
     uint32_t x, y;
     md_rect_t r;
     if (!c) return;
-    if (c->cursor.visible) {
+    if (c->cursor.visible && !c->cursor_plane) {
         md_cursor_rect(&c->cursor, &r);
         md_damage_add(c, r);
     }
     if (!pixels || w == 0u || h == 0u) {
         c->cursor.has_pixels = 0;
+        c->cursor.width = 16u;
+        c->cursor.height = 20u;
     } else {
+        uint32_t src_w = w;
         if (w > 32u) w = 32u;
         if (h > 32u) h = 32u;
         md_zero(c->cursor.pixels, (uint32_t)sizeof(c->cursor.pixels));
         for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
-                c->cursor.pixels[y * w + x] = pixels[y * w + x];
+                c->cursor.pixels[y * w + x] =
+                    pixels[y * src_w + x];
         c->cursor.has_pixels = 1;
         c->cursor.width = w;
         c->cursor.height = h;
+        if (hot_x < 0) hot_x = 0;
+        if (hot_y < 0) hot_y = 0;
+        if ((uint32_t)hot_x >= w) hot_x = (int32_t)w - 1;
+        if ((uint32_t)hot_y >= h) hot_y = (int32_t)h - 1;
         c->cursor.hot_x = hot_x;
         c->cursor.hot_y = hot_y;
         c->cursor.x = c->pointer_x - hot_x;
         c->cursor.y = c->pointer_y - hot_y;
     }
+    c->cursor.content_serial++;
     c->cursor_serial++;
-    if (c->cursor.visible) {
+    if (c->cursor.visible && !c->cursor_plane) {
         md_cursor_rect(&c->cursor, &r);
         md_damage_add(c, r);
     }

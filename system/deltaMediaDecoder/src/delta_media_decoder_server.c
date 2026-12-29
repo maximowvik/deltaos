@@ -103,6 +103,8 @@ int dmd_server_run(unsigned kind)
         dmd_server_zero(&resp, (unsigned)sizeof(resp));
         resp.magic = DMD_RESP_MAGIC;
         resp.status = DMD_STATUS_ERR;
+        if (n == (int)sizeof(req))
+            resp.reserved[0] = req.reserved;
         if (from <= 0 || n != (int)sizeof(req) ||
             req.magic != DMD_REQ_MAGIC ||
             req.version != (uint16_t)DMD_PROTO_VERSION ||

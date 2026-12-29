@@ -88,7 +88,9 @@
 #define MD_PROGRAM_SHUTDOWN     8u /* системно-модальный диалог завершения работы */
 #define MD_PROGRAM_FILES        9u /* графический файловый менеджер */
 #define MD_PROGRAM_SOUND        10u /* панель управления звуком */
-#define MD_PROGRAM_MAX          10u
+#define MD_PROGRAM_PLAYER       11u /* медиаплеер */
+#define MD_PROGRAM_VIEWER       12u /* просмотрщик изображений */
+#define MD_PROGRAM_MAX          12u
 
 /* Идентификаторы сервисов для MD_OP_SERVICE_REGISTER. */
 #define MD_SERVICE_SHELL        1u

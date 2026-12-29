@@ -126,11 +126,10 @@ static int qemu_ac97_init(unsigned arg)
     return 0;
 }
 
-static int ac97_play_period(void *ctx, const int16_t *frames, uint32_t count)
+static int ac97_play_start(const int16_t *frames, uint32_t count)
 {
     uint8_t *pcm;
     uint32_t i;
-    (void)ctx;
     if (!g_ac97_dma || !frames || count == 0u ||
         count > AUDIO_STREAM_PERIOD_FRAMES)
         return -1;
@@ -146,41 +145,137 @@ static int ac97_play_period(void *ctx, const int16_t *frames, uint32_t count)
     (void)delta_drv_io_write(g_ac97_po + 0x05u, 1, 0);
     (void)delta_drv_io_write(g_ac97_po + 0x06u, 2, 0x001Cu);
     (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x01u);
-    delta_sleep((count * 1000u) / AUDIO_STREAM_RATE);
-    (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x00u);
     return 0;
 }
 
-static int ac97_capture_period(void *ctx, int16_t *frames, uint32_t count)
+static void ac97_play_stop(void)
 {
-    uint8_t *bdl, *pcm;
-    uint32_t i;
-    (void)ctx;
-    if (!g_ac97_dma || !frames || count == 0u ||
+    (void)delta_drv_io_write(g_ac97_po + 0x0Bu, 1, 0x00u);
+}
+
+static int ac97_capture_start(uint32_t count)
+{
+    uint8_t *bdl;
+    if (!g_ac97_dma || count == 0u ||
         count > AUDIO_STREAM_PERIOD_FRAMES)
         return -1;
     bdl = g_ac97_dma + AC97_BLOCK_BYTES;
-    pcm = g_ac97_dma + AC97_BLOCK_BYTES + AC97_BDL_BYTES;
     put_le32(bdl, g_ac97_cap_pcm_phys);
     put_le16(bdl + 4, (uint16_t)(count * 2u));
     put_le16(bdl + 6, 0x8000u);
     (void)delta_drv_io_write(g_ac97_pi + 0x00u, 4, g_ac97_cap_bdl_phys);
     (void)delta_drv_io_write(g_ac97_pi + 0x05u, 1, 0);
+    (void)delta_drv_io_write(g_ac97_pi + 0x06u, 2, 0x001Cu);
     (void)delta_drv_io_write(g_ac97_pi + 0x0Bu, 1, 0x01u);
-    delta_sleep((count * 1000u) / AUDIO_STREAM_RATE);
+    return 0;
+}
+
+static void ac97_capture_finish(int16_t *frames, uint32_t count)
+{
+    const uint8_t *pcm = g_ac97_dma + AC97_BLOCK_BYTES + AC97_BDL_BYTES;
+    uint32_t i;
     (void)delta_drv_io_write(g_ac97_pi + 0x0Bu, 1, 0x00u);
     for (i = 0u; i < count * 2u; i++) {
         uint16_t v = (uint16_t)pcm[i * 2u] |
                      ((uint16_t)pcm[i * 2u + 1u] << 8);
         frames[i] = (int16_t)v;
     }
-    return 0;
+}
+
+static void ac97_read_play(uint32_t want)
+{
+    uint32_t cap, write, read, avail, got, i, pos, rem, out;
+    uint8_t *base, *dst;
+    const uint8_t *src;
+    cap = g_ac97_sink.ring->capacity_frames;
+    if (cap == 0u)
+        return;
+    write = g_ac97_sink.ring->write_frames;
+    read = g_ac97_sink.ring->read_frames;
+    avail = write - read;
+    if (avail > cap)
+        avail = 0u;
+    got = avail >= want ? want : avail;
+    base = g_ac97_sink.mem + AUDIO_STREAM_RING_HEADER;
+    dst = (uint8_t *)g_audio_stream_period;
+    pos = read % cap;
+    rem = got;
+    out = 0u;
+    while (rem > 0u) {
+        uint32_t chunk = cap - pos;
+        if (chunk > rem)
+            chunk = rem;
+        src = base + pos * 4u;
+        for (i = 0u; i < chunk * 4u; i++)
+            dst[out * 4u + i] = src[i];
+        out += chunk;
+        pos += chunk;
+        if (pos >= cap)
+            pos = 0u;
+        rem -= chunk;
+    }
+    for (i = got * 4u; i < want * 4u; i++)
+        dst[i] = 0u;
+    if (got < want)
+        g_ac97_sink.ring->underruns++;
+    g_ac97_sink.ring->read_frames = read + got;
 }
 
 int delta_driver_service(void)
 {
-    return audio_stream_service_duplex(&g_ac97_sink, ac97_play_period,
-                                       ac97_capture_period, 0);
+    struct audio_stream_msg msg;
+    uint32_t want = 0u, cwant = 0u, frames;
+    int play_on, cap_on;
+
+    while (delta_ipc_recv(AUDIO_STREAM_IPC_REQ, &msg,
+                          (unsigned)sizeof(msg)) > 0)
+        audio_stream_handle_msg(&g_ac97_sink, &msg);
+
+    play_on = g_ac97_sink.opened && g_ac97_sink.running &&
+              g_ac97_sink.ring != 0 && g_ac97_sink.mem != 0;
+    cap_on = g_ac97_sink.cap_opened && g_ac97_sink.cap_running &&
+             g_ac97_sink.cap_ring != 0;
+    if (!play_on && !cap_on)
+        return 0;
+    if (play_on) {
+        want = g_ac97_sink.period_frames ? g_ac97_sink.period_frames :
+               AUDIO_STREAM_PERIOD_FRAMES;
+        if (want > AUDIO_STREAM_PERIOD_FRAMES)
+            want = AUDIO_STREAM_PERIOD_FRAMES;
+        if (want == 0u)
+            want = AUDIO_STREAM_PERIOD_FRAMES;
+        ac97_read_play(want);
+    }
+    if (cap_on) {
+        uint32_t i;
+        cwant = g_ac97_sink.cap_period_frames ?
+                g_ac97_sink.cap_period_frames :
+                AUDIO_STREAM_PERIOD_FRAMES;
+        if (cwant > AUDIO_STREAM_PERIOD_FRAMES)
+            cwant = AUDIO_STREAM_PERIOD_FRAMES;
+        if (cwant == 0u)
+            cwant = AUDIO_STREAM_PERIOD_FRAMES;
+        for (i = 0u; i < cwant * 2u; i++)
+            g_audio_stream_capture_period[i] = 0;
+    }
+    if (play_on)
+        (void)ac97_play_start(g_audio_stream_period, want);
+    if (cap_on)
+        (void)ac97_capture_start(cwant);
+    /* Один период ожидания на оба канала: захват идёт параллельно
+     * воспроизведению, не удваивая длительность 20-мс периода. */
+    frames = play_on ? want : cwant;
+    if (frames == 0u)
+        frames = AUDIO_STREAM_PERIOD_FRAMES;
+    delta_sleep((frames * 1000u) / AUDIO_STREAM_RATE);
+    if (play_on)
+        ac97_play_stop();
+    if (cap_on) {
+        ac97_capture_finish(g_audio_stream_capture_period, cwant);
+        audio_stream_write_capture(&g_ac97_sink,
+                                   g_audio_stream_capture_period, cwant);
+    }
+    return 1;
 }
 
 unsigned delta_driver_service_interval_ms(void)

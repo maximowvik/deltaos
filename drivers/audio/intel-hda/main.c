@@ -266,6 +266,8 @@ static int hda_corb_init(void)
     for (i = 0; i < 100000u; i++) {
         if ((hda_r16(HDA_REG_CORBRP) & HDA_CORBRP_RST) == 0)
             break;
+        if ((i & 0x3FFu) == 0x3FFu)
+            delta_sleep(1);
     }
     hda_w16(HDA_REG_CORBWP, 0);
     hda_w16(HDA_REG_RIRBWP, HDA_RIRBWP_RST);
@@ -671,6 +673,8 @@ static int hda_play_period(void *ctx, const int16_t *frames, uint32_t count)
     for (i = 0u; i < 100000u; i++) {
         if ((hda_r32(g_hda_sd + HDA_SD_CTL) & HDA_SD_CTL_RESET) == 0)
             break;
+        if ((i & 0x3FFu) == 0x3FFu)
+            delta_sleep(1);
     }
     hda_w32(g_hda_sd + HDA_SD_CBL, bytes);
     hda_w16(g_hda_sd + HDA_SD_LVI, 0u);

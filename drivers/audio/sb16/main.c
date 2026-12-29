@@ -30,6 +30,8 @@ static int sb_dsp_reset(void)
             int data = delta_drv_io_read(sb_base + 0x0Au, 1);
             return data == 0xAA ? 0 : -1;
         }
+        if ((i & 0x3FFu) == 0x3FFu)
+            delta_sleep(1);
     }
     return -1;
 }
@@ -42,6 +44,8 @@ static void sb_dsp_cmd(unsigned cmd)
         int st = delta_drv_io_read(sb_base + 0x0Cu, 1);
         if (st < 0 || (st & 0x80) == 0)
             break;
+        if ((i & 0x3FFu) == 0x3FFu)
+            delta_sleep(1);
     }
     (void)delta_drv_io_write(sb_base + 0x0Cu, 1, cmd);
 }
@@ -54,6 +58,8 @@ static int sb_dsp_read_data(void)
         int st = delta_drv_io_read(sb_base + 0x0Eu, 1);
         if (st >= 0 && (st & 0x80) != 0)
             return delta_drv_io_read(sb_base + 0x0Au, 1);
+        if ((i & 0x3FFu) == 0x3FFu)
+            delta_sleep(1);
     }
     return -1;
 }

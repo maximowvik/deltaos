@@ -21,6 +21,7 @@ void delta_free(void *p)
     free(p);
 }
 uint32_t delta_uptime_ms(void) { static uint32_t t; return ++t; }
+void delta_sleep(unsigned milliseconds) { (void)milliseconds; }
 static const char *host_path(const char *path)
 {
     if (path && path[0] == '/' && path[1] == 's' && path[2] == 'y' &&

@@ -304,6 +304,10 @@ static void shell_load_items(void)
         shell_add_item("Notepad", "/system/bin/apps/notepad.elf", "");
         shell_add_item("File Manager", "/system/bin/apps/filemanager.elf", "");
         shell_add_item("Widgets Gallery", "/programs/widgets-gallery.elf", "");
+        shell_add_item("Meteorit Player", "/system/bin/meteorit/meteorit-player.elf",
+                       "/system/resources/icons/player.ico");
+        shell_add_item("Meteorit Viewer", "/system/bin/meteorit/meteorit-viewer.elf",
+                       "/system/resources/icons/MyPictures.png");
     }
 }
 
@@ -321,6 +325,10 @@ static const char *shell_app_title(const char *exec, const char *fallback)
         return ml_get("app_glcube", "OpenGL Cube");
     if (sh_contains(exec, "notepad.elf"))
         return ml_get("app_notepad", "Notepad");
+    if (sh_contains(exec, "meteorit-player.elf"))
+        return ml_get("app_player", "Meteorit Player");
+    if (sh_contains(exec, "meteorit-viewer.elf"))
+        return ml_get("app_viewer", "Meteorit Viewer");
     if (sh_contains(exec, "cmd.elf"))
         return ml_get("app_terminal", "Terminal");
     return (fallback && fallback[0]) ? fallback : "Application";
@@ -340,6 +348,10 @@ static const char *shell_app_icon(const char *exec)
         return "/system/resources/icons/GameController.png";
     if (sh_contains(exec, "notepad.elf"))
         return "/system/resources/icons/Notepad.png";
+    if (sh_contains(exec, "meteorit-player.elf"))
+        return "/system/resources/icons/win7-windows-media-player/player.ico";
+    if (sh_contains(exec, "meteorit-viewer.elf"))
+        return "/system/resources/icons/MyPictures.png";
     if (sh_contains(exec, "cmd.elf"))
         return "/system/resources/icons/CommandPrompt.png";
     return "/system/resources/icons/ApplicationWindow.png";
@@ -1058,6 +1070,10 @@ static uint32_t shell_program_id(const char *line)
         return MD_PROGRAM_GALLERY;
     if (sh_ends_with(token, "meteorit-sound.elf"))
         return MD_PROGRAM_SOUND;
+    if (sh_ends_with(token, "meteorit-player.elf"))
+        return MD_PROGRAM_PLAYER;
+    if (sh_ends_with(token, "meteorit-viewer.elf"))
+        return MD_PROGRAM_VIEWER;
     if (sh_ends_with(token, "env-desktop.elf"))
         return MD_PROGRAM_ENV_DESKTOP;
     if (sh_ends_with(token, "filemanager.elf") ||

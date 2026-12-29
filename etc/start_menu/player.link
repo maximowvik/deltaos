@@ -1,0 +1,4 @@
+group=multimedia
+exec=/system/bin/meteorit/meteorit-player.elf
+icon=/system/resources/icons/player.ico
+tips="Медиаплеер"
