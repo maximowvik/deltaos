@@ -33,10 +33,20 @@
 #define VM_PAGE_PS       0x080ULL /* large page (PD/PDPT) */
 #define VM_PAGE_COW      0x200ULL
 #define VM_PAGE_NO_REF   0x400ULL
+/* Программный флаг API для NX: в PTE он превращается в бит 63. */
+#define VM_PAGE_NX       0x800ULL
+#define VM_PAGE_NX_BIT   (1ULL << 63)
 
 #define VM_PAGE_ALLOWED_INPUT \
     (VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PWT | VM_PAGE_PCD | \
-     VM_PAGE_ACCESSED | VM_PAGE_DIRTY | VM_PAGE_PAT | VM_PAGE_NO_REF)
+     VM_PAGE_ACCESSED | VM_PAGE_DIRTY | VM_PAGE_PAT | VM_PAGE_NO_REF | \
+     VM_PAGE_NX)
+/* Права, которые сравниваются/задаются для пользовательских страниц.
+ * ACCESSED/DIRTY меняет аппаратура, поэтому в сравнение не входят. */
+#define VM_PAGE_RIGHTS_MASK \
+    (VM_PAGE_USER | VM_PAGE_WRITABLE | VM_PAGE_PWT | VM_PAGE_PCD | \
+     VM_PAGE_PAT | VM_PAGE_NX)
+#define VM_PAGE_USER_ALLOWED VM_PAGE_RIGHTS_MASK
 
 #define VM_OK             0
 #define VM_ERR_INVAL     (-1)
@@ -44,6 +54,7 @@
 #define VM_ERR_EXIST     (-3)
 #define VM_ERR_NOTFOUND  (-4)
 #define VM_ERR_REFCOUNT  (-5)
+#define VM_ERR_UNSUPPORTED (-6)
 
 #define VM_PF_PRESENT 0x001u
 #define VM_PF_WRITE   0x002u
@@ -80,12 +91,30 @@ typedef struct vm_space {
 int vm_space_create(vm_space_t *space, const vm_ops_t *ops);
 int vm_space_init(vm_space_t *space, uint64_t pd_phys, const vm_ops_t *ops);
 void vm_space_destroy(vm_space_t *space);
+/* Транзакционный fork/CoW (VM-003): при ошибке parent не изменяется
+ * (таблицы/refcount ребёнка откатываются); при успехе writable PTE
+ * родителя переводятся в !WRITABLE|COW с TLB flush. */
 int vm_space_fork(const vm_space_t *parent, vm_space_t *child);
 int vm_user_space_create(vm_space_t *space);
+/* Контракт (VM-001/VM-002):
+ *  vm_user_ensure_page — гарантирует наличие страницы с ТОЧНО заданными
+ *  правами. Для новой страницы выделяет и отображает её; для существующей
+ *  возвращает VM_OK только при совпадении прав, иначе VM_ERR_EXIST (права
+ *  существующей PTE не меняет неявно).
+ *  vm_user_alloc_page — только выделение новой страницы с точными правами;
+ *  если страница уже отображена, возвращает VM_ERR_EXIST.
+ *  vm_user_protect — явное изменение прав существующей пользовательской
+ *  страницы (COW-страницы отклоняются). */
 int vm_user_ensure_page(vm_space_t *space, uintptr_t virt, uint32_t flags,
                         uint64_t *phys_out);
 int vm_user_alloc_page(vm_space_t *space, uintptr_t virt, uint32_t flags,
                        uint64_t *phys_out);
+/* Явная гарантия writable user page (только для мест, которым запись
+ * действительно нужна): ensure с правами USER|WRITABLE и NX, если CPU
+ * поддерживает NX (иначе страница была бы исполняемой). */
+int vm_user_ensure_writable_page(vm_space_t *space, uintptr_t virt,
+                                 uint64_t *phys_out);
+int vm_user_protect(vm_space_t *space, uintptr_t virt, uint32_t flags);
 
 int map_memory(vm_space_t *space, uintptr_t virt, uint64_t phys,
                uint32_t flags);
@@ -119,5 +148,7 @@ void vmem_switch_space(vm_space_t *space);
 /* Encoded CR3 value (PCID + no-flush bit when supported). */
 uint64_t vmem_cr3_for_space(vm_space_t *space);
 bool vmem_pcid_enabled(void);
+/* Поддержка NX (EFER.NXE) и признак её успешного включения. */
+bool vmem_nx_enabled(void);
 
 #endif /* KERNEL_VMEM_H */

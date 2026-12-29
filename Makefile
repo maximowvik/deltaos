@@ -656,6 +656,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu \
 	test-heap test-heap-qemu test-exceptions test-keyinput test-nano test-iso9660 test-cdrom \
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
+	test-page-protection-qemu \
 	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-process test-threads test-ipc \
 	test-deltaipc test-meteorit-ipc test-wayland test-ringpolicy meteoritd-test test-meteorit-memory \
 	test-meteorit-compute test-gpu-contract test-svga3 test-drm-render test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu
@@ -677,7 +678,7 @@ test-host: \
 test-qemu: \
 	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
 	test-physmem-qemu test-vmem-qemu test-heap-qemu test-shell-qemu \
-	test-shell-commands-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
+	test-shell-commands-qemu test-page-protection-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
 	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-btop-qemu test-meteoritd-qemu \
 	test-chipset-qemu
 
@@ -730,6 +731,9 @@ $(BUILD_DIR)/vmem-test: $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c $(
 
 test-vmem-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_vmem_qemu.py
+
+test-page-protection-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_page_protection_qemu.py
 
 test-heap: $(BUILD_DIR)/heap-test
 	$<
@@ -1771,6 +1775,7 @@ help:
 	@echo "  test-physmem-qemu - Проверка инициализации физ. памяти в QEMU (маркеры GMAPKCY)"
 	@echo "  test-vmem         - Host-тесты виртуальной памяти и CoW (пункт 1.2.2)"
 	@echo "  test-vmem-qemu    - Проверка включения paging в QEMU (маркеры GMAPKCYV)"
+	@echo "  test-page-protection-qemu - Ring3 #PF при записи в RO-страницу и исполнении NX-стека"
 	@echo "  test-heap         - Host-тесты slab-кучи: kmalloc/kfree, пулы, статистика (пункт 1.2.3)"
 	@echo "  test-heap-qemu    - Проверка инициализации кучи в QEMU (маркеры GMAPKCYVH)"
 

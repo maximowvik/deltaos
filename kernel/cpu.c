@@ -67,6 +67,23 @@ int cpu_has_pcid(void)
 #endif
 }
 
+int cpu_has_nx(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    uint32_t a, b, c, d;
+
+    if (!cpu_has_cpuid())
+        return 0;
+    cpuid(0x80000000u, &a, &b, &c, &d);
+    if (a < 0x80000001u)
+        return 0;
+    cpuid(0x80000001u, &a, &b, &c, &d);
+    return (d & (1u << 20)) != 0u;
+#else
+    return 0;
+#endif
+}
+
 int cpu_has_mtrr(void)
 {
 #if defined(__i386__) || defined(__x86_64__)

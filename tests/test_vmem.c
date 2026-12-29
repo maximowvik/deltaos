@@ -23,6 +23,7 @@ typedef struct {
     uint8_t ram[FAKE_RAM_SIZE];
     uint8_t used[FAKE_FRAMES];
     uint16_t refs[FAKE_FRAMES];
+    int alloc_budget; /* -1 = unlimited; 0 = fail next alloc; >0 = allow N */
 } FakeRam;
 
 static FakeRam fake;
@@ -39,6 +40,10 @@ static uint64_t fake_alloc_frame(void *ud)
 {
     FakeRam *f = (FakeRam *)ud;
     uint32_t i;
+    if (f->alloc_budget == 0)
+        return 0;
+    if (f->alloc_budget > 0)
+        f->alloc_budget--;
     for (i = 0; i < FAKE_FRAMES; i++) {
         if (!f->used[i]) {
             f->used[i] = 1;
@@ -86,6 +91,7 @@ static void fill_page(uint64_t phys, uint8_t byte)
 static void reset_fake(void)
 {
     memset(&fake, 0, sizeof(fake));
+    fake.alloc_budget = -1;
 }
 
 static vm_ops_t make_ops(bool with_refs)
@@ -360,11 +366,15 @@ static void test_cow_fork_and_faults(void)
     ram_ptr(cphys)[0] = 0xCC;
     assert(ram_ptr(pa)[0] == 0xAA);
 
-    /* Теперь у родителя refcount==1: запись разрешится на месте. */
+    /* Теперь у родителя refcount==1: запись разрешится на месте,
+     * а запись в обе копии независима. */
     assert(vm_cow_resolve(&parent, va) == VM_OK);
     assert(vm_translate(&parent, va, &phys, &flags));
     assert(phys == pa && (flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
     assert(vm_frame_refcount(&parent, pa) == 1u);
+    ram_ptr(pa)[0] = 0xDD;
+    assert(ram_ptr(pa)[0] == 0xDD);
+    assert(ram_ptr(cphys)[0] == 0xCC);
 
     /* Уничтожение ребёнка: его копия кадра и PT/PD освобождены,
      * родительские кадры (включая разделяемую read-only) целы. */
@@ -398,36 +408,40 @@ static void test_fork_requires_refcounts(void)
 static void test_fork_rollback_on_nomem(void)
 {
     vm_space_t parent, child;
-    uint64_t p1, p2, filler[FAKE_FRAMES];
-    uint32_t nfill = 0, flags;
+    uint64_t p1, p2;
+    uint32_t flags, base_used;
 
     reset_fake();
     create_space(&parent, true);
     p1 = alloc_data();
     p2 = alloc_data();
-    /* Две страницы в разных PDE: fork'у нужны PD + две PT на ребёнка. */
+    fill_page(p1, 0x11);
+    fill_page(p2, 0x22);
+    /* Две страницы в разных PDE: fork'у нужны PML4 + PDPT + PD + две PT. */
     assert(map_memory(&parent, 0x400000u, p1, VM_PAGE_WRITABLE) == VM_OK);
     assert(map_memory(&parent, 0x800000u, p2, VM_PAGE_WRITABLE) == VM_OK);
+    base_used = fake_used_count();
 
-    /* Оставляем ровно два свободных кадра: PD и первую PT ребёнка
-     * хватит, на вторую PT — нет. Родитель обязан остаться как был. */
-    while (fake_used_count() < FAKE_FRAMES - 2u) {
-        uint64_t f = fake_alloc_frame(&fake);
-        assert(f != 0);
-        filler[nfill++] = f;
+    /* Отказ на каждом этапе: root, PDPT, PD, первая PT и вторая PT.
+     * При budget=4 первая страница уже обработана (refcount увеличен,
+     * child leaf создан), но fork обязан всё откатить. */
+    for (int budget = 0; budget < 5; budget++) {
+        memset(&child, 0, sizeof(child));
+        fake.alloc_budget = budget;
+        int rc = vm_space_fork(&parent, &child);
+        fake.alloc_budget = -1;
+        assert(rc == VM_ERR_NOMEM);
+        assert(!child.ready);
+        assert(fake_used_count() == base_used);
+        assert(vm_translate(&parent, 0x400000u, NULL, &flags));
+        assert((flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
+        assert(vm_translate(&parent, 0x800000u, NULL, &flags));
+        assert((flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
+        assert(vm_frame_refcount(&parent, p1) == 1u);
+        assert(vm_frame_refcount(&parent, p2) == 1u);
+        assert(ram_ptr(p1)[0] == 0x11 && ram_ptr(p2)[0] == 0x22);
     }
-    memset(&child, 0, sizeof(child));
-    assert(vm_space_fork(&parent, &child) == VM_ERR_NOMEM);
-    assert(!child.ready);
-    assert(vm_translate(&parent, 0x400000u, NULL, &flags));
-    assert((flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
-    assert(vm_translate(&parent, 0x800000u, NULL, &flags));
-    assert((flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
-    assert(vm_frame_refcount(&parent, p1) == 1u);
-    assert(vm_frame_refcount(&parent, p2) == 1u);
 
-    while (nfill > 0)
-        fake_free_frame(&fake, filler[--nfill]);
     vm_space_destroy(&parent);
     assert(fake_used_count() == 0u);
     printf("fork rollback on nomem: OK\n");
@@ -436,21 +450,174 @@ static void test_fork_rollback_on_nomem(void)
 static void test_fork_refcount_overflow(void)
 {
     vm_space_t parent, child;
-    uint64_t p;
-    uint32_t flags;
+    uint64_t p1, p2, idx2;
+    uint32_t flags, base_used;
 
     reset_fake();
     create_space(&parent, true);
-    p = alloc_data();
-    assert(map_memory(&parent, 0x400000u, p, VM_PAGE_WRITABLE) == VM_OK);
-    fake.refs[(p - FAKE_PHYS_BASE) / VM_PAGE_SIZE] = 0xFFFFu; /* переполнен */
+    p1 = alloc_data();
+    p2 = alloc_data();
+    fill_page(p1, 0x33);
+    fill_page(p2, 0x44);
+    assert(map_memory(&parent, 0x400000u, p1, VM_PAGE_WRITABLE) == VM_OK);
+    assert(map_memory(&parent, 0x401000u, p2, VM_PAGE_WRITABLE) == VM_OK);
+    idx2 = (p2 - FAKE_PHYS_BASE) / VM_PAGE_SIZE;
+    assert(fake.refs[idx2] == 1u);
+    fake.refs[idx2] = 0xFFFFu; /* переполнен на втором листе */
+    base_used = fake_used_count();
     memset(&child, 0, sizeof(child));
     assert(vm_space_fork(&parent, &child) == VM_ERR_REFCOUNT);
     assert(!child.ready);
+    assert(fake_used_count() == base_used);
     assert(vm_translate(&parent, 0x400000u, NULL, &flags));
     assert((flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
-    assert(vm_frame_refcount(&parent, p) == 0xFFFFu);
+    assert(vm_translate(&parent, 0x401000u, NULL, &flags));
+    assert((flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
+    assert(vm_frame_refcount(&parent, p1) == 1u);
+    assert(vm_frame_refcount(&parent, p2) == 0xFFFFu);
+    assert(ram_ptr(p1)[0] == 0x33 && ram_ptr(p2)[0] == 0x44);
+    fake.refs[idx2] = 1u; /* восстановить валидный refcount для destroy */
+    vm_space_destroy(&parent);
+    assert(fake_used_count() == 0u);
     printf("fork refcount overflow: OK\n");
+}
+
+static void test_user_page_permissions(void)
+{
+    vm_space_t sp;
+    uint64_t ro = 0, rw = 0, ex = 0, nx = 0, phys = 0;
+    uint32_t flags = 0;
+
+    reset_fake();
+    create_space(&sp, true);
+
+    /* VM-001: read-only user page не должна незаметно стать writable. */
+    assert(vm_user_alloc_page(&sp, 0x400000u, VM_PAGE_USER, &ro) == VM_OK);
+    assert(ro != 0);
+    assert(vm_translate(&sp, 0x400000u, &phys, &flags));
+    assert(phys == ro);
+    assert((flags & VM_PAGE_PRESENT) && (flags & VM_PAGE_USER));
+    assert(!(flags & VM_PAGE_WRITABLE));
+    assert(ram_ptr(ro)[0] == 0u && ram_ptr(ro)[VM_PAGE_SIZE - 1] == 0u);
+    assert(!vm_handle_page_fault(&sp, 0x400000u,
+                                 VM_PF_PRESENT | VM_PF_WRITE | VM_PF_USER));
+
+    /* Writable user page получается только по явному запросу. */
+    assert(vm_user_alloc_page(&sp, 0x401000u,
+                              VM_PAGE_USER | VM_PAGE_WRITABLE, &rw) == VM_OK);
+    assert(vm_translate(&sp, 0x401000u, &phys, &flags));
+    assert(phys == rw);
+    assert((flags & VM_PAGE_USER) && (flags & VM_PAGE_WRITABLE));
+
+    /* VM-002: ensure для существующей страницы проверяет права и не
+     * меняет PTE неявно. */
+    assert(vm_user_ensure_page(&sp, 0x400000u, VM_PAGE_USER, &ex) == VM_OK);
+    assert(ex == ro);
+    assert(vm_user_ensure_page(&sp, 0x400000u,
+                               VM_PAGE_USER | VM_PAGE_WRITABLE, &ex) ==
+           VM_ERR_EXIST);
+    assert(vm_translate(&sp, 0x400000u, &phys, &flags));
+    assert(phys == ro && !(flags & VM_PAGE_WRITABLE));
+    assert(vm_user_ensure_page(&sp, 0x401000u, VM_PAGE_USER, &ex) ==
+           VM_ERR_EXIST);
+    assert(vm_translate(&sp, 0x401000u, &phys, &flags));
+    assert(phys == rw && (flags & VM_PAGE_WRITABLE));
+
+    /* ensure создаёт новую страницу с ровно запрошенными правами. */
+    assert(vm_user_ensure_page(&sp, 0x402000u, VM_PAGE_USER, &ex) == VM_OK);
+    assert(vm_translate(&sp, 0x402000u, &phys, &flags));
+    assert(phys == ex);
+    assert((flags & VM_PAGE_USER) && !(flags & VM_PAGE_WRITABLE));
+
+    /* alloc на существующую страницу — EXIST даже при совпадающих правах. */
+    assert(vm_user_alloc_page(&sp, 0x400000u, VM_PAGE_USER, &ex) ==
+           VM_ERR_EXIST);
+
+    /* Недопустимые комбинации флагов отклоняются. */
+    assert(vm_user_alloc_page(&sp, 0x403000u, VM_PAGE_WRITABLE, &ex) ==
+           VM_ERR_INVAL);
+    assert(vm_user_ensure_page(&sp, 0x403000u,
+                               VM_PAGE_USER | VM_PAGE_NO_REF, &ex) ==
+           VM_ERR_INVAL);
+    assert(vm_user_ensure_page(&sp, 0x403000u,
+                               VM_PAGE_USER | VM_PAGE_COW, &ex) ==
+           VM_ERR_INVAL);
+    assert(!vm_translate(&sp, 0x403000u, NULL, NULL));
+
+    /* Явная обёртка для действительно writable-страниц. */
+    assert(vm_user_ensure_writable_page(&sp, 0x400000u, &ex) ==
+           VM_ERR_EXIST); /* существующая RO не повышается */
+    assert(vm_user_ensure_writable_page(&sp, 0x405000u, &ex) == VM_OK);
+    assert(vm_translate(&sp, 0x405000u, &phys, &flags));
+    assert(phys == ex && (flags & VM_PAGE_USER) &&
+           (flags & VM_PAGE_WRITABLE) && (flags & VM_PAGE_NX));
+
+    /* Явное изменение прав через vm_user_protect. */
+    assert(vm_user_protect(&sp, 0x400000u,
+                           VM_PAGE_USER | VM_PAGE_WRITABLE) == VM_OK);
+    assert(vm_translate(&sp, 0x400000u, &phys, &flags));
+    assert(phys == ro && (flags & VM_PAGE_WRITABLE));
+    assert(vm_user_protect(&sp, 0x400000u, VM_PAGE_USER) == VM_OK);
+    assert(vm_translate(&sp, 0x400000u, &phys, &flags));
+    assert(!(flags & VM_PAGE_WRITABLE));
+    assert(vm_user_protect(&sp, 0x403000u, VM_PAGE_USER) == VM_ERR_NOTFOUND);
+    assert(vm_user_protect(&sp, 0x400000u, VM_PAGE_WRITABLE) == VM_ERR_INVAL);
+
+    /* NX (ELF-001/W^X): программный флаг NX хранится в бите 63 PTE,
+     * учитывается при проверке прав и снимается/ставится protect'ом. */
+    assert(vm_user_alloc_page(&sp, 0x406000u,
+                              VM_PAGE_USER | VM_PAGE_NX, &nx) == VM_OK);
+    assert(vm_translate(&sp, 0x406000u, &phys, &flags));
+    assert(phys == nx && (flags & VM_PAGE_USER) &&
+           (flags & VM_PAGE_NX) && !(flags & VM_PAGE_WRITABLE));
+    assert(vm_user_ensure_page(&sp, 0x406000u, VM_PAGE_USER, &ex) ==
+           VM_ERR_EXIST);
+    assert(vm_user_ensure_page(&sp, 0x406000u,
+                               VM_PAGE_USER | VM_PAGE_NX, &ex) == VM_OK);
+    assert(ex == nx);
+    assert(vm_user_protect(&sp, 0x406000u, VM_PAGE_USER) == VM_OK);
+    assert(vm_translate(&sp, 0x406000u, &phys, &flags));
+    assert(phys == nx && !(flags & VM_PAGE_NX));
+    assert(vm_user_protect(&sp, 0x406000u,
+                           VM_PAGE_USER | VM_PAGE_NX) == VM_OK);
+    assert(vm_translate(&sp, 0x406000u, &phys, &flags));
+    assert((flags & VM_PAGE_NX) && !(flags & VM_PAGE_WRITABLE));
+
+    /* Супервизорное отображение не отдаётся как пользовательское. */
+    {
+        uint64_t kp = alloc_data();
+        assert(map_memory(&sp, 0x404000u, kp, 0) == VM_OK);
+        assert(vm_user_ensure_page(&sp, 0x404000u, VM_PAGE_USER, &ex) ==
+               VM_ERR_EXIST);
+        assert(vm_translate(&sp, 0x404000u, &phys, &flags));
+        assert(phys == kp && !(flags & VM_PAGE_USER));
+    }
+
+    /* protect CoW-страницы отклоняется до явного resolve. */
+    {
+        vm_space_t child;
+        assert(vm_space_fork(&sp, &child) == VM_OK);
+        assert(vm_translate(&child, 0x401000u, &phys, &flags));
+        assert(flags & VM_PAGE_COW);
+        assert(vm_user_protect(&child, 0x401000u,
+                               VM_PAGE_USER | VM_PAGE_WRITABLE) ==
+               VM_ERR_EXIST);
+        /* CoW resolve сохраняет NX и выдаёт writable-страницу. */
+        assert(vm_translate(&child, 0x405000u, &phys, &flags));
+        assert((flags & VM_PAGE_COW) && (flags & VM_PAGE_NX) &&
+               !(flags & VM_PAGE_WRITABLE));
+        assert(vm_handle_page_fault(&child, 0x405000u,
+                                    VM_PF_PRESENT | VM_PF_WRITE |
+                                    VM_PF_USER));
+        assert(vm_translate(&child, 0x405000u, &phys, &flags));
+        assert((flags & VM_PAGE_WRITABLE) && (flags & VM_PAGE_NX) &&
+               !(flags & VM_PAGE_COW));
+        vm_space_destroy(&child);
+    }
+
+    vm_space_destroy(&sp);
+    assert(fake_used_count() == 0u);
+    printf("user page permissions: OK\n");
 }
 
 int main(void)
@@ -463,6 +630,7 @@ int main(void)
     test_fork_requires_refcounts();
     test_fork_rollback_on_nomem();
     test_fork_refcount_overflow();
+    test_user_page_permissions();
     puts("Vmem tests passed");
     return 0;
 }

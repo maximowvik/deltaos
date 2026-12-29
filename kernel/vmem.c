@@ -5,6 +5,25 @@
 #include "vmem.h"
 #include "elf.h"
 
+#if defined(__x86_64__) && !defined(VM_HOST_TEST)
+static bool g_nx_enabled;
+static bool vm_nx_available(void)
+{
+    return g_nx_enabled;
+}
+#else
+static bool vm_nx_available(void)
+{
+    /* Host-тест проверяет раскладку NX-бита без реального CPU. */
+    return true;
+}
+#endif
+
+bool vmem_nx_enabled(void)
+{
+    return vm_nx_available();
+}
+
 static void vm_zero_bytes(void *dst, uint64_t n)
 {
     uint8_t *p = (uint8_t *)dst;
@@ -266,6 +285,8 @@ int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
     if ((virt & (VM_PAGE_SIZE - 1)) != 0 ||
         (phys & (VM_PAGE_SIZE - 1)) != 0)
         return VM_ERR_INVAL;
+    if ((flags & (uint32_t)VM_PAGE_NX) && !vm_nx_available())
+        return VM_ERR_UNSUPPORTED;
 
     flags = (flags & (uint32_t)VM_PAGE_ALLOWED_INPUT) | (uint32_t)VM_PAGE_PRESENT;
     flags &= ~(uint32_t)VM_PAGE_COW;
@@ -292,7 +313,9 @@ int map_memory(vm_space_t *space, uintptr_t virt_in, uint64_t phys,
     ref = (flags & (uint32_t)VM_PAGE_NO_REF) ? 0 : ref_ptr(space, phys);
     if (ref && *ref == 0xFFFFu)
         return VM_ERR_REFCOUNT;
-    *pte = (phys & VM_PAGE_MASK) | (uint64_t)flags;
+    *pte = (phys & VM_PAGE_MASK) |
+           (uint64_t)(flags & ~(uint32_t)VM_PAGE_NX) |
+           ((flags & (uint32_t)VM_PAGE_NX) ? VM_PAGE_NX_BIT : 0ULL);
     if (ref)
         (*ref)++;
     vm_tlb_flush_space_page(space, virt);
@@ -408,6 +431,14 @@ int vm_unmap_range(vm_space_t *space, uintptr_t virt, uint32_t pages)
     return first;
 }
 
+static uint32_t vm_pte_flags(uint64_t e)
+{
+    uint32_t fl = (uint32_t)(e & 0xFFFu) & ~(uint32_t)VM_PAGE_NO_REF;
+    if (e & VM_PAGE_NX_BIT)
+        fl |= (uint32_t)VM_PAGE_NX;
+    return fl;
+}
+
 bool vm_translate(const vm_space_t *space, uintptr_t virt_in,
                   uint64_t *phys_out, uint32_t *flags_out)
 {
@@ -427,7 +458,7 @@ bool vm_translate(const vm_space_t *space, uintptr_t virt_in,
     if (!(e & VM_PAGE_PRESENT)) return false;
     if (e & VM_PAGE_PS) {
         phys = (e & 0x000FFFFFC0000000ULL) | (virt & ((1ULL << 30) - 1));
-        flags = (uint32_t)(e & 0xFFFu) & ~(uint32_t)VM_PAGE_NO_REF;
+        flags = vm_pte_flags(e);
         if (phys_out) *phys_out = phys;
         if (flags_out) *flags_out = flags;
         return true;
@@ -438,7 +469,7 @@ bool vm_translate(const vm_space_t *space, uintptr_t virt_in,
     if (!(e & VM_PAGE_PRESENT)) return false;
     if (e & VM_PAGE_PS) {
         phys = (e & 0x000FFFFFFFE00000ULL) | (virt & ((1ULL << 21) - 1));
-        flags = (uint32_t)(e & 0xFFFu) & ~(uint32_t)VM_PAGE_NO_REF;
+        flags = vm_pte_flags(e);
         if (phys_out) *phys_out = phys;
         if (flags_out) *flags_out = flags;
         return true;
@@ -448,7 +479,7 @@ bool vm_translate(const vm_space_t *space, uintptr_t virt_in,
     e = pt->entries[idx_pt(virt)];
     if (!(e & VM_PAGE_PRESENT)) return false;
     phys = (e & VM_PAGE_MASK) | (virt & (VM_PAGE_SIZE - 1));
-    flags = (uint32_t)(e & 0xFFFu) & ~(uint32_t)VM_PAGE_NO_REF;
+    flags = vm_pte_flags(e);
     if (phys_out) *phys_out = phys;
     if (flags_out) *flags_out = flags;
     return true;
@@ -591,12 +622,30 @@ int vm_user_space_create(vm_space_t *space)
 }
 #endif
 
+/* Инварианты fork/CoW (VM-003):
+ *  - Для каждой present-страницы без VM_PAGE_NO_REF PTE владеет одной
+ *    ссылкой на физический кадр; refcount кадра равен числу таких PTE во
+ *    всех адресных пространствах.
+ *  - Страницы с VM_PAGE_NO_REF (MMIO/framebuffer/IPC/DMA) не владеют кадром,
+ *    не меняют refcount и не переводятся в CoW.
+ *  - После успешного fork writable-страницы родителя и ребёнка имеют
+ *    !WRITABLE|COW; запись разрешается через vm_cow_resolve().
+ *
+ * Fork двухфазный:
+ *  1. clone_fork_table() только строит таблицы child и увеличивает refcount
+ *     листовых страниц, не изменяя PTE родителя. При любой ошибке
+ *     vm_space_destroy(child) освобождает таблицы и откатывает все уже
+ *     увеличенные refcount; адресное пространство родителя не меняется.
+ *  2. commit_fork_table() после успешного клонирования и vm_pcid_assign()
+ *     переводит writable PTE родителя в !WRITABLE|COW с TLB flush.
+ *     Эта фаза не выделяет память и не может завершиться ошибкой. */
 static int clone_fork_table(vm_space_t *parent, vm_space_t *child,
                             uint64_t ptbl_phys, uint64_t ctbl_phys, int level,
                             uint64_t virt_base)
 {
     vm_page_table_t *pt = table_of(parent, ptbl_phys);
     vm_page_table_t *ct = table_of(child, ctbl_phys);
+    (void)virt_base;
     if (!pt || !ct) return VM_ERR_INVAL;
     for (uint32_t i = 0; i < VM_TABLE_ENTRIES; i++) {
         uint64_t e = pt->entries[i];
@@ -612,16 +661,10 @@ static int clone_fork_table(vm_space_t *parent, vm_space_t *child,
             if (ref) {
                 if (*ref == 0xFFFFu) return VM_ERR_REFCOUNT;
                 (*ref)++;
-                pt->entries[i] &= ~VM_PAGE_NO_REF;
-                child_e &= ~VM_PAGE_NO_REF;
             }
             if (e & VM_PAGE_WRITABLE) {
-                pt->entries[i] &= ~(VM_PAGE_WRITABLE);
-                pt->entries[i] |= VM_PAGE_COW;
-                child_e &= ~(VM_PAGE_WRITABLE);
+                child_e &= ~VM_PAGE_WRITABLE;
                 child_e |= VM_PAGE_COW;
-                vm_tlb_flush_space_page(parent,
-                    virt_base + (uint64_t)i * VM_PAGE_SIZE);
             }
             ct->entries[i] = child_e;
         } else if (e & VM_PAGE_PS) {
@@ -643,6 +686,27 @@ static int clone_fork_table(vm_space_t *parent, vm_space_t *child,
         }
     }
     return VM_OK;
+}
+
+static void commit_fork_table(vm_space_t *parent, uint64_t ptbl_phys,
+                              int level, uint64_t virt_base)
+{
+    vm_page_table_t *pt = table_of(parent, ptbl_phys);
+    if (!pt) return;
+    for (uint32_t i = 0; i < VM_TABLE_ENTRIES; i++) {
+        uint64_t e = pt->entries[i];
+        if (!(e & VM_PAGE_PRESENT)) continue;
+        if (level == 0) {
+            if (!(e & VM_PAGE_NO_REF) && (e & VM_PAGE_WRITABLE)) {
+                pt->entries[i] = (e & ~VM_PAGE_WRITABLE) | VM_PAGE_COW;
+                vm_tlb_flush_space_page(parent,
+                    virt_base + (uint64_t)i * VM_PAGE_SIZE);
+            }
+        } else if (!(e & VM_PAGE_PS)) {
+            commit_fork_table(parent, e & VM_PAGE_MASK, level - 1,
+                              virt_base + ((uint64_t)i << (12 + 9 * level)));
+        }
+    }
 }
 
 int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
@@ -673,6 +737,9 @@ int vm_space_fork(const vm_space_t *parent_in, vm_space_t *child)
         vm_space_destroy(child);
         return VM_ERR_NOMEM;
     }
+    /* Все точки отказа пройдены: commit не выделяет память и не меняет
+     * refcount, поэтому PTE родителя можно менять без rollback-веток. */
+    commit_fork_table(parent, parent->pd_phys, 3, 0);
     return VM_OK;
 }
 
@@ -722,8 +789,10 @@ int vm_cow_resolve(vm_space_t *space, uintptr_t virt_in)
     (*ref)--;
     new_ref = ref_ptr(space, new_phys);
     if (new_ref) *new_ref = 1;
-    *pte = (new_phys & VM_PAGE_MASK) | (e & (VM_PAGE_ALLOWED_INPUT & ~VM_PAGE_NO_REF)) |
-           VM_PAGE_PRESENT | VM_PAGE_WRITABLE;
+    *pte = (new_phys & VM_PAGE_MASK) |
+           (e & (VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PWT |
+                 VM_PAGE_PCD | VM_PAGE_PAT)) |
+           VM_PAGE_PRESENT | VM_PAGE_WRITABLE | (e & VM_PAGE_NX_BIT);
     *pte &= ~(VM_PAGE_COW | VM_PAGE_NO_REF);
     vm_tlb_flush_space_page(space, virt & ~(VM_PAGE_SIZE - 1));
     return VM_OK;
@@ -740,6 +809,98 @@ bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code)
     if ((err_code & VM_PF_USER) && !(*pte & VM_PAGE_USER))
         return false;
     return vm_cow_resolve(space, addr) == VM_OK;
+}
+
+/* --- Пользовательские страницы ----------------------------------------- */
+
+static int vm_user_flags_valid(uint32_t flags)
+{
+    /* Пользовательская страница обязана иметь USER и не может содержать
+     * служебные/неизвестные биты. */
+    if (!(flags & VM_PAGE_USER))
+        return 0;
+    if (flags & ~VM_PAGE_USER_ALLOWED)
+        return 0;
+    return 1;
+}
+
+int vm_user_ensure_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
+                        uint64_t *phys_out)
+{
+    uint64_t virt = (uint64_t)virt_in & ~(VM_PAGE_SIZE - 1);
+    uint64_t phys, existing;
+    uint32_t fl;
+    int rc;
+    if (!space || !space->ready) return VM_ERR_INVAL;
+    if (!vm_user_flags_valid(flags)) return VM_ERR_INVAL;
+    if ((flags & (uint32_t)VM_PAGE_NX) && !vm_nx_available())
+        return VM_ERR_UNSUPPORTED;
+    if (vm_translate(space, virt, &existing, &fl)) {
+        /* Существующее отображение должно быть пользовательским и иметь
+         * ровно запрошенные права. Ядровые/супервизорные и чужие
+         * отображения в окне процесса не отдаём; права существующей
+         * страницы не меняем неявно (см. vm_user_protect). */
+        if (!(fl & VM_PAGE_USER))
+            return VM_ERR_EXIST;
+        if ((fl & VM_PAGE_RIGHTS_MASK) != (flags & VM_PAGE_RIGHTS_MASK))
+            return VM_ERR_EXIST;
+        if (phys_out) *phys_out = existing & VM_PAGE_MASK;
+        return VM_OK;
+    }
+    phys = alloc_frame_zeroed(space);
+    if (phys == 0) return VM_ERR_NOMEM;
+    rc = map_memory(space, (uintptr_t)virt, phys, flags);
+    if (rc != VM_OK) {
+        if (space->ops.free_frame) space->ops.free_frame(space->ops.ud, phys);
+        return rc;
+    }
+    if (phys_out) *phys_out = phys;
+    return VM_OK;
+}
+
+int vm_user_alloc_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
+                       uint64_t *phys_out)
+{
+    uint64_t virt = (uint64_t)virt_in & ~(VM_PAGE_SIZE - 1);
+    if (!space || !space->ready) return VM_ERR_INVAL;
+    if (!vm_user_flags_valid(flags)) return VM_ERR_INVAL;
+    if ((flags & (uint32_t)VM_PAGE_NX) && !vm_nx_available())
+        return VM_ERR_UNSUPPORTED;
+    if (vm_translate(space, virt, 0, 0))
+        return VM_ERR_EXIST;
+    return vm_user_ensure_page(space, virt_in, flags, phys_out);
+}
+
+int vm_user_ensure_writable_page(vm_space_t *space, uintptr_t virt_in,
+                                 uint64_t *phys_out)
+{
+    uint32_t flags = VM_PAGE_WRITABLE | VM_PAGE_USER;
+    if (vm_nx_available())
+        flags |= (uint32_t)VM_PAGE_NX;
+    return vm_user_ensure_page(space, virt_in, flags, phys_out);
+}
+
+int vm_user_protect(vm_space_t *space, uintptr_t virt_in, uint32_t flags)
+{
+    uint64_t virt = (uint64_t)virt_in & ~(VM_PAGE_SIZE - 1);
+    uint64_t *pte, e;
+    if (!space || !space->ready) return VM_ERR_INVAL;
+    if (!vm_user_flags_valid(flags)) return VM_ERR_INVAL;
+    if ((flags & (uint32_t)VM_PAGE_NX) && !vm_nx_available())
+        return VM_ERR_UNSUPPORTED;
+    pte = find_pte(space, virt, 0);
+    if (!pte || !(*pte & VM_PAGE_PRESENT)) return VM_ERR_NOTFOUND;
+    e = *pte;
+    if (!(e & VM_PAGE_USER)) return VM_ERR_EXIST;
+    if (e & VM_PAGE_COW) return VM_ERR_EXIST; /* CoW требует отдельного resolve */
+    *pte = (e & VM_PAGE_MASK) |
+           (uint64_t)(flags & ~(uint32_t)VM_PAGE_NX) |
+           VM_PAGE_PRESENT |
+           (e & (VM_PAGE_ACCESSED | VM_PAGE_DIRTY)) |
+           (e & VM_PAGE_NO_REF) |
+           ((flags & (uint32_t)VM_PAGE_NX) ? VM_PAGE_NX_BIT : 0ULL);
+    vm_tlb_flush_space_page(space, virt);
+    return VM_OK;
 }
 
 /* --- hardware wrapper ---------------------------------------------------- */
@@ -761,6 +922,26 @@ static bool g_paging_on;
 static bool g_pcid_enabled;
 static uint8_t g_pcid_used[VM_PCID_MAX + 1u];
 static uint16_t g_pcid_next = 1u;
+
+static void vmem_nx_enable(void)
+{
+    uint32_t lo, hi;
+    const uint32_t msr = 0xC0000080u;
+
+    if (!cpu_has_nx()) {
+        g_nx_enabled = false;
+        klog_print(KLOG_WARNING,
+                   "[vmem] NX unsupported: W^X cannot be enforced\n");
+        return;
+    }
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+    if (!(lo & (1u << 11))) {
+        lo |= (1u << 11); /* EFER.NXE */
+        __asm__ volatile("wrmsr" : : "a"(lo), "d"(hi), "c"(msr));
+    }
+    g_nx_enabled = true;
+    klog_print(KLOG_INFO, "[vmem] NX enabled (EFER.NXE)\n");
+}
 
 static void vmem_pcid_enable(void)
 {
@@ -866,44 +1047,6 @@ static void kernel_free_frame(void *ud, uint64_t phys)
 {
     (void)ud;
     free_page(phys);
-}
-
-int vm_user_ensure_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
-                        uint64_t *phys_out)
-{
-    uint64_t virt = (uint64_t)virt_in & ~(VM_PAGE_SIZE - 1);
-    uint64_t phys, existing;
-    uint32_t fl;
-    int rc;
-    if (!space || !space->ready) return VM_ERR_INVAL;
-    if (vm_translate(space, virt, &existing, &fl)) {
-        /* Уже существующее отображение можно переиспользовать только если
-         * это пользовательская страница. Ядровые (scratch/identity) и
-         * чужие супервизорные отображения в окне процесса не отдаём:
-         * иначе процесс получил бы физическую память ядра. */
-        if (!(fl & VM_PAGE_USER))
-            return VM_ERR_EXIST;
-        if (phys_out) *phys_out = existing & VM_PAGE_MASK;
-        return VM_OK;
-    }
-    phys = alloc_frame_zeroed(space);
-    if (phys == 0) return VM_ERR_NOMEM;
-    rc = map_memory(space, (uintptr_t)virt, phys,
-                    flags | VM_PAGE_WRITABLE | VM_PAGE_USER);
-    if (rc != VM_OK) {
-        if (space->ops.free_frame) space->ops.free_frame(space->ops.ud, phys);
-        return rc;
-    }
-    if (phys_out) *phys_out = phys;
-    return VM_OK;
-}
-
-int vm_user_alloc_page(vm_space_t *space, uintptr_t virt_in, uint32_t flags,
-                       uint64_t *phys_out)
-{
-    return vm_user_ensure_page(space, virt_in,
-                               (flags & ~VM_PAGE_WRITABLE) | VM_PAGE_USER,
-                               phys_out);
 }
 
 static uint64_t kernel_ensure_2m_table(vm_space_t *space, uint64_t *entry,
@@ -1051,6 +1194,7 @@ bool vmem_init(void)
     g_kernel_space.is_kernel = true;
     g_vmem_ready = true;
     vmem_current_ptr = &g_kernel_space;
+    vmem_nx_enable();
 
     /* Low 2 MiB: 4-KiB identity map (guard page can be unmapped). */
     if (!kernel_map_4k_identity(&g_kernel_space, 0, 0x200000ULL,

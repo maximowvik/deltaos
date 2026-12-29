@@ -1274,7 +1274,7 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
         if (vm_user_page_shared(parent, va))
             continue; /* внешний/разделяемый ресурс, не приватная память */
         pflags &= VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PWT |
-                  VM_PAGE_PCD | VM_PAGE_PAT;
+                  VM_PAGE_PCD | VM_PAGE_PAT | VM_PAGE_NX;
         if (vm_user_alloc_page(child, va,
                                (pflags | VM_PAGE_USER) & ~VM_PAGE_NO_REF,
                                &cphys) != VM_OK)
@@ -1917,8 +1917,7 @@ static int proc_map_user_stack(vm_space_t *vm, uint32_t *base_out)
     if (proc_find_free_block(vm, THREAD_STACK_PAGES, &base) != 0)
         return -1;
     for (va = base; va < base + stack_size; va += VM_PAGE_SIZE) {
-        if (vm_user_ensure_page(vm, va,
-                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+        if (vm_user_ensure_writable_page(vm, va, 0) != VM_OK) {
             (void)vm_unmap_range(vm, base, (va - base) / VM_PAGE_SIZE);
             return -1;
         }
@@ -1949,7 +1948,7 @@ int proc_user_map_shared(int pid, const uint64_t *phys, uint32_t pages,
     for (i = 0; i < pages; i++) {
         if (map_memory(vm, base + i * VM_PAGE_SIZE, phys[i],
                        VM_PAGE_WRITABLE | VM_PAGE_USER |
-                       VM_PAGE_NO_REF) != VM_OK) {
+                       VM_PAGE_NO_REF | VM_PAGE_NX) != VM_OK) {
             if (i)
                 (void)vm_unmap_range(vm, base, i);
             return -1;
@@ -2001,7 +2000,7 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
         if (map_memory(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
                        phys + (uint64_t)i * VM_PAGE_SIZE,
                        VM_PAGE_WRITABLE | VM_PAGE_USER | VM_PAGE_PCD |
-                       VM_PAGE_PWT | VM_PAGE_NO_REF) != VM_OK) {
+                       VM_PAGE_PWT | VM_PAGE_NO_REF | VM_PAGE_NX) != VM_OK) {
             if (i)
                 (void)vm_unmap_range(vm, base, i);
             return -1;
@@ -2045,7 +2044,7 @@ int proc_user_map_fb_current(uint64_t phys, uint32_t length,
         if (map_memory(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
                        phys + (uint64_t)i * VM_PAGE_SIZE,
                        VM_PAGE_WRITABLE | VM_PAGE_USER |
-                       VM_PAGE_NO_REF | VM_PAGE_PAT) != VM_OK) {
+                       VM_PAGE_NO_REF | VM_PAGE_PAT | VM_PAGE_NX) != VM_OK) {
             if (i)
                 (void)vm_unmap_range(vm, base, i);
             return -1;
@@ -2155,6 +2154,8 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
         return -1;
     if ((prot & DELTA_PROT_READ) == 0 && (prot & DELTA_PROT_WRITE) == 0)
         return -1;
+    if ((prot & DELTA_PROT_WRITE) && (prot & DELTA_PROT_EXEC))
+        return -1; /* W^X */
     if (flags & DELTA_MAP_SHARED)
         return -1;
     if ((flags & (DELTA_MAP_PRIVATE | DELTA_MAP_ANONYMOUS)) == 0)
@@ -2194,6 +2195,8 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
     pte_flags = VM_PAGE_USER;
     if (prot & DELTA_PROT_WRITE)
         pte_flags |= VM_PAGE_WRITABLE;
+    if (!(prot & DELTA_PROT_EXEC))
+        pte_flags |= (uint32_t)VM_PAGE_NX;
     for (i = 0; i < pages; i++) {
         uint64_t phys = 0;
         uint8_t *dst;
@@ -2331,8 +2334,9 @@ int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out)
     if (proc_find_free_block(vm, pages, &base) != 0)
         return -1;
     for (i = 0; i < pages; i++) {
-        if (vm_user_ensure_page(vm, base + (uintptr_t)i * VM_PAGE_SIZE,
-                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+        if (vm_user_ensure_writable_page(vm,
+                                         base + (uintptr_t)i * VM_PAGE_SIZE,
+                                         0) != VM_OK) {
             if (i)
                 (void)vm_unmap_range(vm, base, i);
             return -1;

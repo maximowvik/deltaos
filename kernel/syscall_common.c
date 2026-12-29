@@ -1100,6 +1100,8 @@ uint32_t sys_mmap(const struct sys_mmap_args *args)
         return 0;
     if ((args->prot & (DELTA_PROT_READ | DELTA_PROT_WRITE)) == 0)
         return 0;
+    if ((args->prot & DELTA_PROT_WRITE) && (args->prot & DELTA_PROT_EXEC))
+        return 0; /* W^X */
     if (args->flags & DELTA_MAP_SHARED)
         return 0;
     is_anon = (args->flags & DELTA_MAP_ANONYMOUS) != 0;

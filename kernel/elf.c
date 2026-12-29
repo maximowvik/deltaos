@@ -9,6 +9,7 @@
  * kernel mappings stay shared for syscalls and interrupts.
  */
 #include "elf.h"
+#include "vmem.h"
 #include "drivers/video/vga.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/fatfs/string.h"
@@ -99,6 +100,9 @@ typedef struct {
 #define ELF_ET_EXEC 2u
 #define ELF_EM_X86_64 62u
 #define PT_LOAD     1u
+#define PF_X        1u
+#define PF_W        2u
+#define PF_R        4u
 
 static void elf_error(const char *what, const char *path)
 {
@@ -112,13 +116,15 @@ static void elf_error(const char *what, const char *path)
 }
 
 static int elf_ensure_segment_pages(vm_space_t *space, uint64_t start,
-                                    uint64_t end)
+                                    uint64_t end, uint32_t flags)
 {
     uint64_t va = start & VM_PAGE_MASK;
 
     while (va < end) {
-        if (vm_user_ensure_page(space, (uintptr_t)va,
-                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK)
+        int rc = vm_user_ensure_page(space, (uintptr_t)va, flags, 0);
+        if (rc == VM_ERR_UNSUPPORTED)
+            return -2;
+        if (rc != VM_OK)
             return -1;
         va += VM_PAGE_SIZE;
     }
@@ -194,6 +200,7 @@ static int elf_load_into_space_locked(const char *path, vm_space_t *space,
                                    i * sizeof(elf64_phdr_t));
         const uint8_t *src;
         uint64_t seg_end;
+        uint32_t pte_flags;
 
         if (ph->p_type != PT_LOAD) continue;
         if (ph->p_memsz == 0 && ph->p_filesz == 0) continue;
@@ -212,9 +219,31 @@ static int elf_load_into_space_locked(const char *path, vm_space_t *space,
         if (ph->p_memsz == 0)
             continue;
         seg_end = ph->p_vaddr + ph->p_memsz;
-        if (elf_ensure_segment_pages(space, ph->p_vaddr, seg_end) != 0) {
-            elf_error("out of memory mapping segments", path);
+        if ((ph->p_flags & PF_W) && (ph->p_flags & PF_X)) {
+            elf_error("W^X violation: segment has both PF_W and PF_X", path);
             return -1;
+        }
+        pte_flags = VM_PAGE_USER;
+        if (ph->p_flags & PF_W)
+            pte_flags |= VM_PAGE_WRITABLE;
+        if (!(ph->p_flags & PF_X))
+            pte_flags |= (uint32_t)VM_PAGE_NX;
+        if ((pte_flags & (uint32_t)VM_PAGE_NX) && !vmem_nx_enabled()) {
+            elf_error("NX unsupported: cannot enforce W^X", path);
+            return -1;
+        }
+        {
+            int rc = elf_ensure_segment_pages(space, ph->p_vaddr, seg_end,
+                                              pte_flags);
+            if (rc == -2) {
+                elf_error("NX unsupported: cannot enforce W^X", path);
+                return -1;
+            }
+            if (rc != 0) {
+                elf_error("out of memory or conflicting segment permissions",
+                          path);
+                return -1;
+            }
         }
         src = (const uint8_t *)ELF_FILE_BUF + ph->p_offset;
         if (ph->p_filesz &&
@@ -229,7 +258,7 @@ static int elf_load_into_space_locked(const char *path, vm_space_t *space,
             elf_error("bss zeroing failed", path);
             return -1;
         }
-        if (ehdr->e_entry >= ph->p_vaddr &&
+        if ((ph->p_flags & PF_X) && ehdr->e_entry >= ph->p_vaddr &&
             ehdr->e_entry < ph->p_vaddr + ph->p_filesz)
             entry_ok = 1;
     }
@@ -244,14 +273,12 @@ static int elf_load_into_space_locked(const char *path, vm_space_t *space,
          * оставляем её незамапленной для детекции stack overflow. */
         if (i + 1u == ELF_STACK_PAGES)
             continue;
-        if (vm_user_ensure_page(space, va,
-                                VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+        if (vm_user_ensure_writable_page(space, va, 0) != VM_OK) {
             elf_error("out of memory mapping stack", path);
             return -1;
         }
     }
-    if (vm_user_ensure_page(space, ELF_CTX_PAGE,
-                            VM_PAGE_WRITABLE | VM_PAGE_USER, 0) != VM_OK) {
+    if (vm_user_ensure_writable_page(space, ELF_CTX_PAGE, 0) != VM_OK) {
         elf_error("out of memory mapping context page", path);
         return -1;
     }
