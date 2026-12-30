@@ -16,6 +16,17 @@
   включение SMBus I/O decode и бита SMBHSTCFG, чтение статуса.
 - `i801-smbus/` — Intel ICH SMBus (`8086:2413..2930`): выбор I/O BAR
   (BAR4/BAR0), включение I/O decode, чтение статуса хоста.
+- `amd-host/` — AMD host bridge / root complex (`1022:1100`, `1200`,
+  `1300`, `1400`, `1440`, `1450`, `1480`, `1576` Stoney Ridge, fallback
+  class `060000`).
+- `amd-lpc/` — AMD LPC/ISA bridge (`1022:439D`, `780E`, `790E`, fallback
+  class `060100`): включение I/O+memory decode.
+- `amd-smbus/` — AMD SB600/700/800/Hudson/FCH SMBus (`1022:4385`,
+  `780B`, `790B`, включая Stoney Ridge): SMBBA (`0x90`), `SMBHSTCFG`,
+  статус/конфигурация и PIIX4-совместимые byte/word/block-чтение и
+  block-запись с проверкой адреса/базы (лимит блока 32 байта).
 
 Автозагрузка задаётся в `etc/drivers.conf` и встроенных политиках
-`programs/delta-driver/main.c`. Документация: `Documents/os/2.3.9-chipset-drivers.md`.
+`programs/delta-driver/main.c` (для `amd-gpu` используется match
+`pci-vendor:1002`). Документация: `Documents/os/2.3.9-chipset-drivers.md`,
+`Documents/os/2.3.10-amd-drivers.md`.

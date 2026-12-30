@@ -30,7 +30,7 @@ int main(void)
     check(strcmp(m.name, "okdrv") == 0 && strcmp(m.binary, "okdrv.drv") == 0 &&
           strcmp(m.version, "1.0.0") == 0 && m.driver_type == LCOMPAT_DRV_GENERIC &&
           m.max_restarts == 0 && !m.has_conf && m.dep_count == 0 &&
-          m.ring == 2u,
+          m.ring == 2u && m.description[0] == '\0',
           "minimal defaults");
 
     check(parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
@@ -61,6 +61,33 @@ int main(void)
           m.has_conf && m.driver_type == LCOMPAT_DRV_NET &&
           m.max_restarts == 3,
           "full manifest fields");
+
+    check(parse_ok("{\"format\":1,\"name\":\"amd-gpu\",\"version\":\"1.0.0\","
+                   "\"type\":\"drm_kms\",\"max_restarts\":2,"
+                   "\"deps\":[\"drm-kms\"],"
+                   "\"description\":\"AMD/ATI GPU display driver (firmware framebuffer, software 2D/cursor/vblank)\"}",
+                   &m) &&
+          strcmp(m.description,
+                 "AMD/ATI GPU display driver (firmware framebuffer, software 2D/cursor/vblank)") == 0 &&
+          m.dep_count == 1 && strcmp(m.deps[0], "drm-kms") == 0,
+          "long description and deps accepted");
+    check(parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                   "\"description\":\"\"}", &m) &&
+          m.description[0] == '\0',
+          "empty description accepted");
+    check(!parse_ok("{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                    "\"description\":\"x\",\"description\":\"y\"}", &m),
+          "duplicate description rejected");
+    {
+        char json[512];
+        char desc[300];
+        memset(desc, 'x', sizeof(desc) - 1);
+        desc[sizeof(desc) - 1] = '\0';
+        snprintf(json, sizeof(json),
+                 "{\"format\":1,\"name\":\"a\",\"version\":\"1.0\","
+                 "\"description\":\"%s\"}", desc);
+        check(!parse_ok(json, &m), "overlong description rejected");
+    }
 
     check(parse_ok("{\"format\":1,\"name\":\"net_drv\",\"version\":\"1.0\","
                    "\"deps\":[\"base\",\"bus\"]}", &m) &&

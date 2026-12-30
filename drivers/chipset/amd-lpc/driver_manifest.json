@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "amd-lpc",
+  "version": "1.0.0",
+  "binary": "amd-lpc.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "AMD SB7xx/SB8xx/Hudson/FCH LPC bridge driver"
+}

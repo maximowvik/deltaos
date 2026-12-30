@@ -240,7 +240,8 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
         SEEN_TYPE = 1u << 5,
         SEEN_RESTARTS = 1u << 6,
         SEEN_DEPS = 1u << 7,
-        SEEN_RING = 1u << 8
+        SEEN_RING = 1u << 8,
+        SEEN_DESCRIPTION = 1u << 9
     };
 
     if (!json || !out || len == 0)
@@ -281,57 +282,60 @@ int driverpkg_parse_manifest(const char *json, unsigned len,
             return -1;
 
         if (p.s[p.pos] == '"') {
-            uint32_t dummy = 0;
-            if (dp_parse_string(&p, val, sizeof(val)) != 0)
-                return -1;
-            if (dp_streq(key, "name")) {
-                if (seen & SEEN_NAME)
+            if (dp_streq(key, "description")) {
+                if (seen & SEEN_DESCRIPTION)
                     return -1;
-                if (!driverpkg_name_valid(val) ||
-                    dp_copy(out->name, sizeof(out->name), val,
-                            (unsigned)strlen(val)) != 0)
+                if (dp_parse_string(&p, out->description,
+                                    sizeof(out->description)) != 0)
                     return -1;
-                seen |= SEEN_NAME;
-            } else if (dp_streq(key, "version")) {
-                if (seen & SEEN_VERSION)
-                    return -1;
-                if (!dp_version_valid(val) ||
-                    dp_copy(out->version, sizeof(out->version), val,
-                            (unsigned)strlen(val)) != 0)
-                    return -1;
-                seen |= SEEN_VERSION;
-            } else if (dp_streq(key, "binary")) {
-                if (seen & SEEN_BINARY)
-                    return -1;
-                if (!driverpkg_file_valid(val, ".drv",
-                                          sizeof(out->binary)) ||
-                    dp_copy(out->binary, sizeof(out->binary), val,
-                            (unsigned)strlen(val)) != 0)
-                    return -1;
-                seen |= SEEN_BINARY;
-            } else if (dp_streq(key, "conf")) {
-                if (seen & SEEN_CONF)
-                    return -1;
-                if (!driverpkg_file_valid(val, ".conf",
-                                          sizeof(out->conf)) ||
-                    dp_copy(out->conf, sizeof(out->conf), val,
-                            (unsigned)strlen(val)) != 0)
-                    return -1;
-                out->has_conf = 1;
-                seen |= SEEN_CONF;
-            } else if (dp_streq(key, "type")) {
-                if (seen & SEEN_TYPE)
-                    return -1;
-                if (dp_type_parse(val, &out->driver_type) != 0)
-                    return -1;
-                seen |= SEEN_TYPE;
-            } else if (dp_streq(key, "description")) {
-                /* необязательное человекочитаемое поле, в ядре не хранится */
-            } else if (dp_streq(key, "format") || dp_streq(key, "max_restarts")) {
-                (void)dummy;
-                return -1;
+                seen |= SEEN_DESCRIPTION;
             } else {
-                return -1;
+                if (dp_parse_string(&p, val, sizeof(val)) != 0)
+                    return -1;
+                if (dp_streq(key, "name")) {
+                    if (seen & SEEN_NAME)
+                        return -1;
+                    if (!driverpkg_name_valid(val) ||
+                        dp_copy(out->name, sizeof(out->name), val,
+                                (unsigned)strlen(val)) != 0)
+                        return -1;
+                    seen |= SEEN_NAME;
+                } else if (dp_streq(key, "version")) {
+                    if (seen & SEEN_VERSION)
+                        return -1;
+                    if (!dp_version_valid(val) ||
+                        dp_copy(out->version, sizeof(out->version), val,
+                                (unsigned)strlen(val)) != 0)
+                        return -1;
+                    seen |= SEEN_VERSION;
+                } else if (dp_streq(key, "binary")) {
+                    if (seen & SEEN_BINARY)
+                        return -1;
+                    if (!driverpkg_file_valid(val, ".drv",
+                                              sizeof(out->binary)) ||
+                        dp_copy(out->binary, sizeof(out->binary), val,
+                                (unsigned)strlen(val)) != 0)
+                        return -1;
+                    seen |= SEEN_BINARY;
+                } else if (dp_streq(key, "conf")) {
+                    if (seen & SEEN_CONF)
+                        return -1;
+                    if (!driverpkg_file_valid(val, ".conf",
+                                              sizeof(out->conf)) ||
+                        dp_copy(out->conf, sizeof(out->conf), val,
+                                (unsigned)strlen(val)) != 0)
+                        return -1;
+                    out->has_conf = 1;
+                    seen |= SEEN_CONF;
+                } else if (dp_streq(key, "type")) {
+                    if (seen & SEEN_TYPE)
+                        return -1;
+                    if (dp_type_parse(val, &out->driver_type) != 0)
+                        return -1;
+                    seen |= SEEN_TYPE;
+                } else {
+                    return -1;
+                }
             }
         } else if (p.s[p.pos] == '[') {
             uint32_t d;

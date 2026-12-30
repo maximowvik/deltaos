@@ -81,6 +81,34 @@ int sys_drv_pci_find(unsigned vendor, unsigned device)
     return ctx.found ? (int)ctx.packed : -1;
 }
 
+typedef struct sys_pci_find_vendor_ctx {
+    uint16_t vendor;
+    int found;
+} sys_pci_find_vendor_ctx_t;
+
+static void sys_pci_find_vendor_cb(unsigned bus, unsigned device,
+                                   unsigned function, void *ctx)
+{
+    sys_pci_find_vendor_ctx_t *c = (sys_pci_find_vendor_ctx_t *)ctx;
+
+    if (!c || c->found)
+        return;
+    if (pci_config_read16(bus, device, function, 0x00) != c->vendor)
+        return;
+    c->found = 1;
+}
+
+static int sys_drv_pci_find_vendor(unsigned vendor)
+{
+    sys_pci_find_vendor_ctx_t ctx = { 0, 0 };
+
+    if (vendor > 0xFFFFu)
+        return 0;
+    ctx.vendor = (uint16_t)vendor;
+    (void)pci_enumerate(sys_pci_find_vendor_cb, &ctx);
+    return ctx.found;
+}
+
 typedef struct {
     unsigned class_code;
     unsigned index;
@@ -164,7 +192,7 @@ int sys_hw_probe_sb16(unsigned base)
     sys_outb((uint16_t)(base + 0x06u), 1);
     for (i = 0; i < 1000u; i++)
         (void)sys_inb(0x80u);
-    sys_sleep_ms(1);
+    sys_sleep_idle_ms(1);
     sys_outb((uint16_t)(base + 0x06u), 0);
     for (i = 0; i < 20000u; i++) {
         uint8_t st = sys_inb((uint16_t)(base + 0x0Eu));
@@ -230,6 +258,18 @@ int sys_hw_match(const char *spec)
         if (code <= 0xFFFFu)
             code <<= 8;
         return sys_drv_pci_find_class(code, 0) >= 0 ? 1 : 0;
+    }
+    if (buf[0] == 'p' && buf[1] == 'c' && buf[2] == 'i' &&
+        buf[3] == '-' && buf[4] == 'v' && buf[5] == 'e' &&
+        buf[6] == 'n' && buf[7] == 'd' && buf[8] == 'o' &&
+        buf[9] == 'r' && buf[10] == ':') {
+        unsigned vendor = 0;
+        p = buf + 11;
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+            p += 2;
+        if (sys_hw_parse_hex(&p, '\0', &vendor) != 0 || vendor > 0xFFFFu)
+            return -1;
+        return sys_drv_pci_find_vendor(vendor) ? 1 : 0;
     }
     if (buf[0] == 'u' && buf[1] == 's' && buf[2] == 'b' &&
         buf[3] == '-' && buf[4] == 'c' && buf[5] == 'l' &&
@@ -717,20 +757,12 @@ void sys_serial_putc(char c)
         g_serial_line_start = 1;
 }
 
-/* PIT channel 2 one-shot; ~1.19 MHz, so N ms needs N*1193 counts.
- * status.c uses PIT channel 0 ticks (IRQ0), so channel 2 here is free. */
+/* PIT channel 2 one-shot после init может не выставлять бит 0x20 порта 0x61
+ * (в частности, когда gate таймера 2 закрыт firmware); это приводило к
+ * бесконечному ожиданию в probe SB16 на реальном железе. */
 void sys_sleep_ms(uint32_t ms)
 {
-    while (ms) {
-        uint32_t chunk = ms > 50u ? 50u : ms;
-        uint32_t count = chunk * 1193u;
-        if (count > 65535u) count = 65535u;
-        sys_outb(0x43, 0xB0);
-        sys_outb(0x42, (uint8_t)(count & 0xFF));
-        sys_outb(0x42, (uint8_t)((count >> 8) & 0xFF));
-        while (!(sys_inb(0x61) & 0x20)) { }
-        ms -= chunk;
-    }
+    sys_sleep_idle_ms(ms);
 }
 
 /* L1.5: блокирующий сон на 1000 Гц тике через событийное ожидание

@@ -172,6 +172,8 @@ static void drv_policy_defaults(void)
     drv_policy_add("e1000", "pci:8086:100e|pci:8086:100f|pci:8086:1004", 1);
     drv_policy_add("vboxguest", "pci:80ee:cafe", 1);
     drv_policy_add("vboxvideo", "pci:80ee:beef|pci:15ad:0405", 1);
+    drv_policy_add("amd-gpu", "pci-vendor:1002", 1);
+    drv_policy_add("amd-stoney", "pci:1002:98e4", 0);
     drv_policy_add("drm-kms", "any", 1);
     drv_policy_add("stdvga", "none", 0);
     drv_policy_add("usb-uhci", "pci-class:0c0300", 1);
@@ -184,6 +186,9 @@ static void drv_policy_defaults(void)
     drv_policy_add("intel-lpc", "pci:8086:7000|pci:8086:7110|pci:8086:2440|pci:8086:24d0|pci:8086:27b8|pci:8086:2918|pci:8086:3a18", 1);
     drv_policy_add("piix4-smbus", "pci:8086:7113", 1);
     drv_policy_add("i801-smbus", "pci:8086:2413|pci:8086:2443|pci:8086:24c3|pci:8086:24d3|pci:8086:266a|pci:8086:27da|pci:8086:283e|pci:8086:2930|pci:8086:3a30", 1);
+    drv_policy_add("amd-host", "pci:1022:1100|pci:1022:1200|pci:1022:1300|pci:1022:1400|pci:1022:1440|pci:1022:1450|pci:1022:1480|pci:1022:1576", 1);
+    drv_policy_add("amd-lpc", "pci:1022:439d|pci:1022:780e|pci:1022:790e", 1);
+    drv_policy_add("amd-smbus", "pci:1022:4385|pci:1022:780b|pci:1022:790b", 1);
     drv_policy_add("usb-hub", "usb-class:09", 1);
     drv_policy_add("usb-storage", "usb-class:08", 1);
     drv_policy_add("usb-audio", "usb-class:01", 1);

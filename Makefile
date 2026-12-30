@@ -693,7 +693,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test test-host test-qemu test-matrix test-matrix-check test-report static-check \
 	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
-	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
+	test-driver-dirs test-driver-pkg test-amd-drivers test-gdt-tss test-driver-entry test-driver-packages \
 	test-vbox-drivers test-chipset-qemu test-status test-boot test-iso test-iso-qemu test-mkfs test-uefi test-legacy \
 	test-panic test-bsod test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-elf test-syscall \
 	test-syscall-qemu \
@@ -714,7 +714,7 @@ test: test-host test-qemu
 test-host: \
 	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
-	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
+	test-driver-dirs test-driver-pkg test-amd-drivers test-gdt-tss test-driver-entry test-driver-packages \
 	test-panic test-bsod test-printk test-physmem test-vmem test-elf test-syscall test-heap test-ringpolicy test-sched \
 	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
@@ -1006,6 +1006,13 @@ test-lcompat-types:
 
 test-driver-dirs:
 	$(PYTHON) $(SRC_DIR)/tests/test_driver_dirs.py
+
+test-amd-drivers: $(BUILD_DIR)/amd-gpu-test
+	$(PYTHON) $(SRC_DIR)/tests/test_amd_drivers.py
+	$<
+
+$(BUILD_DIR)/amd-gpu-test: $(SRC_DIR)/tests/test_amd_gpu.c $(SRC_DIR)/drivers/gpu/amd-gpu/amd_gpu_ids.h $(SRC_DIR)/drivers/gpu/gpu_driver.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/drivers $(SRC_DIR)/tests/test_amd_gpu.c -o $@
 
 test-nano:
 	$(PYTHON) $(SRC_DIR)/tests/test_nano_qemu.py
@@ -1858,6 +1865,7 @@ help:
 	@echo "  test-lcompat      - Host-тест Linux Driver Compatibility Layer: транслятор HAL, символы и зависимости модулей"
 	@echo "  test-lcompat-types- Host-тест типов драйверов: input, DRM/KMS, ALSA PCM и network netdev"
 	@echo "  test-driver-dirs  - Host-тест структуры /drivers/: канонические каталоги, README и legacy-драйверы"
+	@echo "  test-amd-drivers  - Host-тест AMD GPU/chipset-драйверов: манифесты, политики, ID и режимы"
 	@echo "  test-driver-pkg   - Host-тест разбора driver_manifest.json внешних драйверов"
 	@echo "  test-driver-entry - Host-тест шаблона driver_entry.c и макроса DELTA_DRIVER_REGISTER"
 	@echo "  test-driver-packages - Собрать тестовые пакеты *.drv (tests/drivers/*)"

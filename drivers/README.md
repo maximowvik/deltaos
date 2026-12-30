@@ -8,11 +8,11 @@
 | `drivers/input/` | Ввод: клавиатуры, мыши, touchscreen | PS/2-клавиатура (`keyboard/`), PS/2-мышь (`mouse/`) |
 | `drivers/block/` | Блочные устройства: SATA/AHCI, NVMe, USB storage | Каталог класса; существующие реализации ATA/ATAPI, AHCI и floppy пока находятся в `drivers/storage/` |
 | `drivers/net/` | Сетевые устройства: Ethernet, Wi-Fi, Bluetooth | Каталог класса; встроенный loopback `lo` пока находится в `kernel/lcompat_types.c` |
-| `drivers/gpu/` | Графика: DRM/KMS-драйверы GPU | `qemu-vga/` — внешний драйвер QEMU std VGA (Bochs VBE); `drm-kms/` — внешний DRM/KMS-сервис (режимы, page flip, VRAM-буферы); VGA/framebuffer-бэкенд ядра пока в `drivers/video/` |
+| `drivers/gpu/` | Графика: DRM/KMS-драйверы GPU | `qemu-vga/` — внешний драйвер QEMU std VGA (Bochs VBE); `amd-gpu/` — AMD/ATI GPU (firmware framebuffer, software 2D/cursor/vblank); `drm-kms/` — внешний DRM/KMS-сервис (режимы, page flip, VRAM-буферы); VGA/framebuffer-бэкенд ядра пока в `drivers/video/` |
 | `drivers/audio/` | Звук: HDA, USB Audio | `qemu-ac97/`, `intel-hda/` (универсальный HDA), `es1371/` (ES1370/1371/1373), `sb16/`; встроенный `sndnull` в `kernel/lcompat_types.c` |
 | `drivers/usb/` | USB-контроллеры и устройства | Встроенный UHCI-хост и HID boot-клавиатура (fallback); внешние HCD-пакеты `usb-uhci/`, `usb-ohci/`, `usb-ehci/`, `usb-xhci/` (общий `usb_core.c` для OHCI/EHCI/xHCI) и class-пакеты `usb-hub/` |
 | `drivers/virt/` | Виртуальные устройства гипервизоров | `vboxguest/` — внешний драйвер Oracle VirtualBox VMMDev (`80EE:CAFE`) |
-| `drivers/chipset/` | Чипсет: host bridge, LPC/ISA, SMBus | `intel-host/`, `intel-lpc/`, `piix4-smbus/`, `i801-smbus/` — внешние драйверы Intel i440FX/Q35/PIIX/ICH |
+| `drivers/chipset/` | Чипсет: host bridge, LPC/ISA, SMBus | `intel-host/`, `intel-lpc/`, `piix4-smbus/`, `i801-smbus/` — внешние драйверы Intel i440FX/Q35/PIIX/ICH; `amd-host/`, `amd-lpc/`, `amd-smbus/` — AMD host/LPC/SMBus |
 
 Вспомогательные подсистемы и существующие пути:
 
@@ -60,5 +60,10 @@ sandbox-нарушения и падения драйверов приводят
 
 Дополнительно (6.3.1): `acpi` (`drivers/acpi/acpi/`) — внешний
 ACPI/AML-драйвер с ранним встроенным fallback в `drivers/acpi/acpi.c`.
+
+AMD-пакеты (2.3.10): `amd-gpu` (`drivers/gpu/amd-gpu/`), `amd-host`
+(`drivers/chipset/amd-host/`), `amd-lpc` (`drivers/chipset/amd-lpc/`),
+`amd-smbus` (`drivers/chipset/amd-smbus/`). Подробности:
+`Documents/os/2.3.10-amd-drivers.md`.
 
 Файловые системы: `drivers/fs/exfat/`, `drivers/fs/ntfs/`, `drivers/fs/ext/` (2.3.7).

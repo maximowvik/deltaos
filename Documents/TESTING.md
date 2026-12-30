@@ -124,6 +124,7 @@ make test                 # оба агрегатора
 | `test-abi` | unit | gpu | ABI-версии, handle/generation, права, wire v2/legacy shim, backend-контексты, enum ошибок | gcc | `test-host` |
 | `test-meteoritd-qemu` | qemu | gpu | meteoritd в QEMU: DRM scene, modeset, zero-copy, perf-гейт, COMMIT p95, glcube FPS, input->present, burst ввода | python3, qemu-system-x86_64 | `test-qemu` |
 | `test-meteorit-baseline` | qemu | gpu | Meteorit baseline-сценарий в QEMU | python3, qemu-system-x86_64 | — |
+| `test-amd-drivers` | host | drivers | AMD GPU и chipset-драйверы: манифесты, политики, ID/режимы, интеграция | python3, gcc | `test-host` |
 <!-- TEST-MATRIX:END -->
 
 ## Раннер `tests/run_tests.py`

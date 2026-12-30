@@ -79,6 +79,7 @@
 - [2.3.6-usb-and-cd-drivers.md](2.3.6-usb-and-cd-drivers.md) — USB и CD
 - [2.3.7-fs-drivers.md](2.3.7-fs-drivers.md) — драйверы ФС
 - [2.3.9-chipset-drivers.md](2.3.9-chipset-drivers.md) — chipset-драйверы
+- [2.3.10-amd-drivers.md](2.3.10-amd-drivers.md) — AMD GPU и chipset-драйверы
 - [2.4-driver-manager.md](2.4-driver-manager.md) — менеджер драйверов
 - [6.3.1-acpi.md](6.3.1-acpi.md) — ACPI
 

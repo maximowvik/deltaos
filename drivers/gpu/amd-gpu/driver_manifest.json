@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "amd-gpu",
+  "version": "1.0.0",
+  "binary": "amd-gpu.drv",
+  "type": "drm_kms",
+  "max_restarts": 2,
+  "deps": [
+    "drm-kms"
+  ],
+  "description": "AMD/ATI GPU display driver (firmware framebuffer, software 2D/cursor/vblank)"
+}

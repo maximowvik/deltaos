@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "amd-stoney",
+  "version": "0.1.0",
+  "binary": "amd-stoney.drv",
+  "type": "drm_kms",
+  "max_restarts": 2,
+  "deps": [
+    "drm-kms"
+  ],
+  "description": "Stoney Ridge (1002:98e4) custom KMD skeleton (display-only milestone 1 TODO scaffold)"
+}

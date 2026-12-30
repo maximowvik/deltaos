@@ -283,6 +283,9 @@ TARGETS = [
     dict(name="test-meteorit-baseline", type="qemu", group="gpu",
          description="Meteorit baseline-сценарий в QEMU",
          tools=["python3", "qemu-system-x86_64"]),
+    dict(name="test-amd-drivers", type="host", group="drivers",
+         description="AMD GPU и chipset-драйверы: манифесты, политики, ID/режимы, интеграция",
+         tools=["python3", "gcc"]),
 ]
 
 BY_NAME = {t["name"]: t for t in TARGETS}

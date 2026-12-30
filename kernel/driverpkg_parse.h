@@ -13,6 +13,7 @@
 #define DRIVERPKG_VERSION_MAX     16u
 #define DRIVERPKG_FILE_MAX        32u
 #define DRIVERPKG_DEPS_MAX         4u
+#define DRIVERPKG_DESC_MAX       256u /* человекочитаемое описание (необязательное) */
 
 typedef struct driverpkg_manifest {
     uint32_t format;
@@ -26,6 +27,7 @@ typedef struct driverpkg_manifest {
     uint32_t ring; /* логический ring-класс: 1 system или 2 service (default 2) */
     uint32_t dep_count;
     char deps[DRIVERPKG_DEPS_MAX][DRIVERPKG_NAME_MAX];
+    char description[DRIVERPKG_DESC_MAX];
 } driverpkg_manifest_t;
 
 int driverpkg_parse_manifest(const char *json, unsigned len,

@@ -16,6 +16,18 @@
   Реализует `fill/copy/blit_locked`, software `cursor_set` и `vblank_wait`
   по отображённому LFB (`ACCEL2D | CURSOR_PLANE` только после map).
   Документация: `Documents/os/2.3.3-qemu-drivers.md`.
+- `drivers/gpu/amd-gpu/` — AMD/ATI GPU (vendor `1002`, политика
+  `pci-vendor:1002`): обнаружение display-устройств классов
+  `030000`/`030200`, чтение BAR0/BAR2/BAR5, работа с активным firmware
+  framebuffer, software 2D/cursor/vblank и общий `gpu_driver_ops_t`;
+  аппаратный modeset/3D не выполняются. Документация:
+  `Documents/os/2.3.10-amd-drivers.md`.
+- `drivers/gpu/amd-stoney/` — каркас кастомного KMD Stoney Ridge
+  (`1002:98E4`, A9-9420): `entry.c` (`DELTA_DRIVER_REGISTER`), `reg.c`
+  (прямой MMIO и заготовка `MM_INDEX/MM_DATA`), `amd_stoney.h`;
+  безопасный probe BAR0 без записи в DCE/MC, TODO на milestone 1.
+  Политика `pci:1002:98e4 manual`. Документация:
+  `Documents/os/2.3.10-amd-drivers.md`.
 - `drivers/gpu/vboxvideo/` — Oracle VirtualBox VBoxVideo (`80EE:BEEF`,
   VBoxVGA/VBoxSVGA) и VMware SVGA II (`15AD:0405`, VMSVGA):
   VBE-режим 1280x1024x32 (descriptor max 1920x1200), framebuffer из BAR0/BAR1 через `SYS_DRV_FB_SET`,
@@ -58,7 +70,8 @@ VBE/VirtIO, а также `gpu_driver_ops_t` vtable для DRM/KMS-операц�
 `virtio-gpu`. Общие VBE-операции — `drivers/gpu/gpu_vbe.h`, software
 2D и cursor plane — `drivers/gpu/gpu_plane.h`, канонические форматы и
 конверсии — `drivers/gpu/delta_fmt.h`, VRAM-аллокатор — `drivers/gpu/drm-kms/vram_alloc.h`.
-Все пять драйверов публикуют `ops`-таблицу `gpu_driver_ops_t` в
+Все GPU-драйверы (`qemu-vga`, `amd-gpu`, `vboxvideo`, `stdvga`,
+`drm-kms`, `virtio-gpu`) публикуют `ops`-таблицу `gpu_driver_ops_t` в
 `gpu_driver_desc_t` (проверяется `gpu_driver_desc_valid`); `drm-kms`
 дополнительно использует общее shm-кольцо запросов/ответов
 (`kernel/drm_ring.h`) с приоритетами и батч-операциями

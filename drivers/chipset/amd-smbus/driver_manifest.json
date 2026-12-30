@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "amd-smbus",
+  "version": "1.0.0",
+  "binary": "amd-smbus.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "AMD SB600/700/800/Hudson/FCH SMBus controller driver"
+}
