@@ -41,7 +41,7 @@
 - 🔧 **Пользовательская программа:** `cfdisk` — редактор таблиц разделов (отдельный ELF)
 - 🗂 **Пользовательская программа:** `mc` — двухпанельный файловый менеджер в стиле Midnight Commander с мышью, просмотрщиком и базовыми операциями (`mkdir`/удаление)
 - ✍️ **Пользовательская программа:** `nano` — текстовый редактор в стиле GNU nano (отдельный ELF; открытие/сохранение целых файлов через сисколлы `SYS_FILE_READ`/`SYS_FILE_WRITE`, имя файла — аргументом: `./nano.elf /файл`)
-- 🧪 **Тесты:** host-тесты (`tests/*.c`) и QEMU-тесты (`tests/test_*_qemu.py`); до графического режима и запуска shell ядро выполняет монохромный boot-самотест подсистем с Linux-подобными строками `[done] load ...` и итогом `BOOT SELF-TEST: PASS/FAIL` в VGA и COM1, а shell очищает экран перед стартом; также загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор
+- 🧪 **Тесты:** host-тесты (`tests/*.c`) и QEMU-тесты (`tests/test_*_qemu.py`); до графического режима и запуска shell ядро выполняет монохромный boot-самотест подсистем с Linux-подобными строками `[done] load ...` и итогом `BOOT SELF-TEST: PASS/FAIL` в VGA и COM1, а shell очищает экран перед стартом; также загрузка (BIOS/UEFI/ISO), файловая система, паника, RTC, статус, nano, мышь и SVG-курсор; матрица тестов, раннер с логами и CI-пайплайн описаны в `Documents/TESTING.md` (`make test-matrix-check`, `make static-check`)
 - 🧩 **POSIX-совместимый слой:** `open/close/read/write/lseek`, `fork/exec/wait/exit`, `mmap/munmap`, `ioctl` (`programs/common/posix.h`, syscall 115–117)
 - ⚙️ **DeltaOS-вызовы:** `delta_spawn/yield`, `delta_ipc_send/recv`, `delta_create_file/directory/device/blockdev`, `delta_driver_load/unload` (syscall 118–126, обёртки в `programs/common/libdelta.c`)
 
@@ -208,6 +208,8 @@ make clean
 | `test-gdt-tss` / `test-ringpolicy` / `test-keyinput` / `test-iso9660` | Host-тесты GDT/TSS, ringpolicy, ввода и ISO9660 |
 | `meteoritd-test` / `test-meteorit-memory` / `test-meteorit-compute` / `test-gpu-contract` / `test-meteorit-ipc` / `test-abi` | Host-тесты meteoritd, памяти, compute, GPU-контракта, IPC Meteorit и ABI |
 | `test-qemu` / `test-host` / `test` | Агрегаторы: все QEMU-тесты, все host-тесты и оба набора |
+| `test-matrix` / `test-matrix-check` / `test-report` | Матрица тестов, её проверка против Makefile/документации и раннер с логами/exit code (`Documents/TESTING.md`) |
+| `static-check` | Статическая проверка синтаксиса Python/shell-скриптов (`compileall`, `sh -n`) |
 | `clean` | Удалить артефакты сборки |
 | `help` | Справка по целям Makefile |
 

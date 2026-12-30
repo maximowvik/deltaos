@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix-and-static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check test matrix
+        run: python3 tests/run_tests.py --check
+      - name: Static checks (Python/shell syntax)
+        run: make static-check
+
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3
+      - name: Run host-side unit and script tests
+        run: python3 tests/run_tests.py --type unit --type host --strict --timeout 600
+      - name: Upload host test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-host
+          path: distr/test-logs/
+          if-no-files-found: ignore
+
+  sanitizer-tests:
+    runs-on: ubuntu-latest
+    env:
+      HOST_CFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+      CFLAGS: "-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+      ASAN_OPTIONS: "detect_leaks=0:abort_on_error=1"
+      UBSAN_OPTIONS: "halt_on_error=1:print_stacktrace=1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3
+      - name: Run host unit tests with ASan/UBSan
+        run: python3 tests/run_tests.py --type unit --strict --timeout 600
+      - name: Upload sanitizer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-sanitizer
+          path: distr/test-logs/
+          if-no-files-found: ignore
+
+  kernel-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm python3
+      - name: Build kernel and exFAT boot image on clean runner
+        run: make -j"$(nproc)" all
+      - name: Verify kernel and image artifacts
+        run: |
+          test -s distr/kernel/kernel.elf
+          test -s distr/simple_disk.img
+          ls -lh distr/kernel/kernel.elf distr/simple_disk.img
+      - name: Upload boot disk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deltaos-disk
+          path: distr/simple_disk.img
+          retention-days: 1
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deltaos-kernel
+          path: distr/kernel/kernel.elf
+          retention-days: 1
+
+  iso-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm python3
+      - name: Build bootable ISO
+        run: make -j"$(nproc)" iso
+      - name: Verify ISO artifact
+        run: |
+          test -s distr/deltaos.iso
+          ls -lh distr/deltaos.iso
+      - name: Upload ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deltaos-iso
+          path: distr/deltaos.iso
+          retention-days: 1
+
+  qemu-smoke:
+    runs-on: ubuntu-latest
+    needs: [kernel-build, iso-build]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86
+      - name: Download boot disk artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: deltaos-disk
+          path: distr
+      - name: Download ISO artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: deltaos-iso
+          path: distr
+      - name: QEMU boot smoke (boot marker, serial logs)
+        run: |
+          test -s distr/simple_disk.img
+          test -s distr/deltaos.iso
+          python3 tests/ci_boot_smoke.py \
+            --hdd distr/simple_disk.img \
+            --iso distr/deltaos.iso \
+            --log-dir distr/test-logs/ci-boot-smoke \
+            --timeout 180
+      - name: Upload boot smoke serial/debug/QEMU logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-smoke-logs
+          path: distr/test-logs/ci-boot-smoke/
+          if-no-files-found: ignore

@@ -173,6 +173,9 @@ NASM_ELF_FLAGS  := -f elf64
 # Доп. флаги для тестовых сборок (например, инъекция отказа AP).
 EXTRA_CFLAGS ?=
 
+# Доп. флаги для host-тестов (например, санитайзеры в CI: -fsanitize=address,undefined).
+HOST_CFLAGS ?=
+
 # GCC flags for 64-bit freestanding kernel (long mode, link at 0x10000)
 CFLAGS       := -m64 -ffreestanding -nostdlib -Os \
                 -mno-sse -mno-sse2 -mno-mmx -msoft-float -mno-red-zone \
@@ -687,7 +690,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # Phony targets
 # =============================================================================
 .PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help \
-	test test-host test-qemu \
+	test test-host test-qemu test-matrix test-matrix-check test-report static-check \
 	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
@@ -695,11 +698,14 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-panic test-bsod test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-elf test-syscall \
 	test-syscall-qemu \
 	test-heap test-heap-qemu test-exceptions test-keyinput test-nano test-iso9660 test-cdrom \
-	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
+	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu test-btop-qemu \
 	test-page-protection-qemu \
 	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-percpu test-smp-qemu test-process test-threads test-ipc \
 	test-deltaipc test-meteorit-ipc test-wayland test-ringpolicy meteoritd-test test-meteorit-memory \
-	test-meteorit-compute test-gpu-contract test-svga3 test-drm-render test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu
+	test-meteorit-compute test-gpu-contract test-svga3 test-blitter test-meteorit2d test-meteorit-gui \
+	test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-drm-render test-client-damage \
+	test-meteorit-registry test-delta-fmt test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu \
+	test-meteorit-baseline
 
 # Aggregate test targets. Host tests need only GCC/Python; QEMU tests use the
 # remaining guest applications and boot/ISO checks.
@@ -710,7 +716,7 @@ test-host: \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
 	test-panic test-bsod test-printk test-physmem test-vmem test-elf test-syscall test-heap test-ringpolicy test-sched \
-	test-smp test-percpu test-smp-qemu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
+	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-svga3 test-meteorit-sdk \
 	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-llvmpipe test-drm-render test-client-damage test-meteorit-registry test-delta-fmt
@@ -720,7 +726,25 @@ test-qemu: \
 	test-physmem-qemu test-vmem-qemu test-heap-qemu test-shell-qemu \
 	test-shell-commands-qemu test-page-protection-qemu test-syscall-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
 	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-btop-qemu test-meteoritd-qemu \
-	test-chipset-qemu
+	test-chipset-qemu test-smp-qemu
+
+# Единая матрица тестов и раннер (TEST-001; см. Documents/TESTING.md).
+# test-report запускает раннер с логами/exit code; TEST_ARGS можно переопределить,
+# например: make test-report TEST_ARGS="--type qemu --timeout 1800"
+test-matrix:
+	$(PYTHON) $(SRC_DIR)/tests/run_tests.py --list
+
+test-matrix-check:
+	$(PYTHON) $(SRC_DIR)/tests/run_tests.py --check
+
+test-report:
+	$(PYTHON) $(SRC_DIR)/tests/run_tests.py $(TEST_ARGS)
+
+# Статическая проверка синтаксиса Python/shell-скриптов (CI, TEST-002).
+static-check:
+	$(PYTHON) -m compileall -q tests tools
+	@for f in tests/run_*.sh; do sh -n "$$f" || exit 1; done
+	@echo "static-check: OK"
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -743,19 +767,19 @@ test-panic: $(BUILD_DIR)/panic-test
 	$<
 
 $(BUILD_DIR)/panic-test: $(SRC_DIR)/tests/test_panic.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_panic.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_panic.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c -o $@
 
 test-bsod: $(BUILD_DIR)/bsod-test
 	$<
 
 $(BUILD_DIR)/bsod-test: $(SRC_DIR)/tests/test_bsod.c $(SRC_DIR)/kernel/bsod.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/bsod.h $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/acpi/acpi.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DBSOD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel $(SRC_DIR)/tests/test_bsod.c $(SRC_DIR)/kernel/bsod.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DBSOD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel $(SRC_DIR)/tests/test_bsod.c $(SRC_DIR)/kernel/bsod.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c -o $@
 
 test-printk: $(BUILD_DIR)/printk-test
 	$<
 
 $(BUILD_DIR)/printk-test: $(SRC_DIR)/tests/printk_test.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/printk.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/printk_test.c $(SRC_DIR)/kernel/printk.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/printk_test.c $(SRC_DIR)/kernel/printk.c -o $@
 
 test-printk-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_printk_qemu.py
@@ -764,7 +788,7 @@ test-physmem: $(BUILD_DIR)/physmem-test
 	$<
 
 $(BUILD_DIR)/physmem-test: $(SRC_DIR)/tests/test_physmem.c $(SRC_DIR)/kernel/physmem.c $(SRC_DIR)/kernel/physmem.h $(SRC_DIR)/boot/bootinfo.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_physmem.c $(SRC_DIR)/kernel/physmem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_physmem.c $(SRC_DIR)/kernel/physmem.c -o $@
 
 test-physmem-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_physmem_qemu.py
@@ -773,7 +797,7 @@ test-vmem: $(BUILD_DIR)/vmem-test
 	$<
 
 $(BUILD_DIR)/vmem-test: $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DVM_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DVM_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c -o $@
 
 test-vmem-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_vmem_qemu.py
@@ -783,16 +807,16 @@ test-elf: $(BUILD_DIR)/elf-test $(BUILD_DIR)/elf-load-test
 	$(BUILD_DIR)/elf-load-test
 
 $(BUILD_DIR)/elf-test: $(SRC_DIR)/tests/test_elf.c $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/elf_validate.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_elf.c $(SRC_DIR)/kernel/elf_validate.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_elf.c $(SRC_DIR)/kernel/elf_validate.c -o $@
 
 $(BUILD_DIR)/elf-load-test: $(SRC_DIR)/tests/test_elf_load.c $(SRC_DIR)/kernel/elf_load_image.c $(SRC_DIR)/kernel/elf_load_image.h $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/elf_validate.h $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/elf.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DVM_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_elf_load.c $(SRC_DIR)/kernel/elf_load_image.c $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/vmem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DVM_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_elf_load.c $(SRC_DIR)/kernel/elf_load_image.c $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/vmem.c -o $@
 
 test-syscall: $(BUILD_DIR)/syscall-safe-copy-test
 	$(BUILD_DIR)/syscall-safe-copy-test
 
 $(BUILD_DIR)/syscall-safe-copy-test: $(SRC_DIR)/tests/test_syscall_safe_copy.c $(SRC_DIR)/kernel/syscall_common.c $(SRC_DIR)/kernel/ipc.c $(SRC_DIR)/kernel/syscall_internal.h $(SRC_DIR)/kernel/ipc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-comment -ffunction-sections -fdata-sections -DIPC_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel $(SRC_DIR)/tests/test_syscall_safe_copy.c $(SRC_DIR)/kernel/syscall_common.c $(SRC_DIR)/kernel/ipc.c -Wl,--gc-sections -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -Wno-comment -ffunction-sections -fdata-sections -DIPC_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel $(SRC_DIR)/tests/test_syscall_safe_copy.c $(SRC_DIR)/kernel/syscall_common.c $(SRC_DIR)/kernel/ipc.c -Wl,--gc-sections -o $@
 
 test-page-protection-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_page_protection_qemu.py
@@ -804,7 +828,7 @@ test-heap: $(BUILD_DIR)/heap-test
 	$<
 
 $(BUILD_DIR)/heap-test: $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c $(SRC_DIR)/kernel/heap.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_heap.c $(SRC_DIR)/kernel/heap.c -o $@
 
 test-heap-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_heap_qemu.py
@@ -827,25 +851,25 @@ test-ringpolicy: $(BUILD_DIR)/ringpolicy-test
 	$<
 
 $(BUILD_DIR)/ringpolicy-test: $(SRC_DIR)/tests/ringpolicy_test.c $(SRC_DIR)/kernel/ringpolicy.c $(SRC_DIR)/kernel/ringpolicy.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/ringpolicy_test.c $(SRC_DIR)/kernel/ringpolicy.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/ringpolicy_test.c $(SRC_DIR)/kernel/ringpolicy.c -o $@
 
 test-sched: $(BUILD_DIR)/sched-test
 	$<
 
 $(BUILD_DIR)/sched-test: $(SRC_DIR)/tests/test_sched.c $(SRC_DIR)/kernel/sched.c $(SRC_DIR)/kernel/sched.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DSCHED_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_sched.c $(SRC_DIR)/kernel/sched.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DSCHED_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_sched.c $(SRC_DIR)/kernel/sched.c -o $@
 
 test-smp: $(BUILD_DIR)/smp-test
 	$<
 
 $(BUILD_DIR)/smp-test: $(SRC_DIR)/tests/test_smp.c $(SRC_DIR)/kernel/smp.c $(SRC_DIR)/kernel/smp.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DSMP_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_smp.c $(SRC_DIR)/kernel/smp.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DSMP_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_smp.c $(SRC_DIR)/kernel/smp.c -o $@
 
 test-percpu: $(BUILD_DIR)/percpu-test
 	$<
 
 $(BUILD_DIR)/percpu-test: $(SRC_DIR)/tests/test_percpu.c $(SRC_DIR)/kernel/percpu.c $(SRC_DIR)/kernel/percpu.h $(SRC_DIR)/kernel/smp.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DSMP_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_percpu.c $(SRC_DIR)/kernel/percpu.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DSMP_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_percpu.c $(SRC_DIR)/kernel/percpu.c -o $@
 
 test-smp-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_smp_qemu.py
@@ -854,19 +878,19 @@ test-process: $(BUILD_DIR)/process-test
 	$<
 
 $(BUILD_DIR)/process-test: $(SRC_DIR)/tests/test_process.c $(SRC_DIR)/kernel/process.c $(SRC_DIR)/kernel/process.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DPROC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_process.c $(SRC_DIR)/kernel/process.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DPROC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_process.c $(SRC_DIR)/kernel/process.c -o $@
 
 test-threads: $(BUILD_DIR)/threads-test
 	$<
 
 $(BUILD_DIR)/threads-test: $(SRC_DIR)/tests/test_threads.c $(SRC_DIR)/kernel/thread.c $(SRC_DIR)/kernel/thread.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DTHREAD_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_threads.c $(SRC_DIR)/kernel/thread.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DTHREAD_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_threads.c $(SRC_DIR)/kernel/thread.c -o $@
 
 test-ipc: $(BUILD_DIR)/ipc-test
 	$<
 
 $(BUILD_DIR)/ipc-test: $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c $(SRC_DIR)/kernel/ipc.h $(SRC_DIR)/kernel/ipc_ring.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DIPC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DIPC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_ipc.c $(SRC_DIR)/kernel/ipc.c -o $@
 
 test-deltaipc: $(BUILD_DIR)/deltaipc-test
 	$<
@@ -875,28 +899,28 @@ test-meteorit-ipc: $(BUILD_DIR)/meteorit-ipc-test
 	$<
 
 $(BUILD_DIR)/meteorit-ipc-test: $(SRC_DIR)/tests/test_meteorit_ipc.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_meteorit_ipc.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_meteorit_ipc.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 
 $(BUILD_DIR)/deltaipc-test: $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_deltaipc.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 
 test-wayland: $(BUILD_DIR)/wayland-test
 	$<
 
 $(BUILD_DIR)/wayland-test: $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c $(PROG_COMMON_DIR)/deltaway.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAWAY_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTAWAY_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c -o $@
 
 test-dinput: $(BUILD_DIR)/dinput-test
 	$<
 
 $(BUILD_DIR)/dinput-test: $(SRC_DIR)/tests/test_dinput.c $(PROG_COMMON_DIR)/dinput.c $(PROG_COMMON_DIR)/dinput.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dinput.c $(PROG_COMMON_DIR)/dinput.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dinput.c $(PROG_COMMON_DIR)/dinput.c -o $@
 
 test-dsys: $(BUILD_DIR)/dsys-test
 	$<
 
 $(BUILD_DIR)/dsys-test: $(SRC_DIR)/tests/test_dsys.c $(PROG_COMMON_DIR)/dsys.c $(PROG_COMMON_DIR)/dsys.h $(SRC_DIR)/drivers/system/compositor/compositor.dsys | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(PROG_COMMON_DIR) -DDSYS_TEST_FILE='"$(SRC_DIR)/drivers/system/compositor/compositor.dsys"' $(SRC_DIR)/tests/test_dsys.c $(PROG_COMMON_DIR)/dsys.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(PROG_COMMON_DIR) -DDSYS_TEST_FILE='"$(SRC_DIR)/drivers/system/compositor/compositor.dsys"' $(SRC_DIR)/tests/test_dsys.c $(PROG_COMMON_DIR)/dsys.c -o $@
 
 test-scrollback-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_scrollback_qemu.py
@@ -908,19 +932,19 @@ test-keyinput: $(BUILD_DIR)/keyinput-test
 	$<
 
 $(BUILD_DIR)/keyinput-test: $(SRC_DIR)/tests/test_keyinput.c $(SRC_DIR)/kernel/keyinput.c $(SRC_DIR)/kernel/keyinput.h $(SRC_DIR)/drivers/input/keyboard/ps2.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_keyinput.c $(SRC_DIR)/kernel/keyinput.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_keyinput.c $(SRC_DIR)/kernel/keyinput.c -o $@
 
 test-exceptions: $(BUILD_DIR)/exceptions-test
 	$<
 
 $(BUILD_DIR)/exceptions-test: $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/vmem.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DEXC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DEXC_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_exceptions.c $(SRC_DIR)/kernel/exceptions.c $(SRC_DIR)/kernel/printk.c -o $@
 
 test-iso9660: $(BUILD_DIR)/iso9660-test
 	$<
 
 $(BUILD_DIR)/iso9660-test: $(SRC_DIR)/tests/test_iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.h $(SRC_DIR)/drivers/filesystem/block.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_iso9660.c $(SRC_DIR)/drivers/filesystem/iso9660.c -o $@
 
 test-cdrom:
 	$(PYTHON) $(SRC_DIR)/tests/test_cdrom_qemu.py
@@ -929,13 +953,13 @@ test-rtc-format-gnu: $(BUILD_DIR)/rtc-format-gnu-helper
 	$(PYTHON) $(SRC_DIR)/tests/rtc_format_gnu.py $<
 
 $(BUILD_DIR)/rtc-format-gnu-helper: $(SRC_DIR)/tests/rtc_format_gnu_helper.c $(SRC_DIR)/kernel/rtc_format.c $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc/rtc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/rtc_format_gnu_helper.c $(SRC_DIR)/kernel/rtc_format.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/rtc_format_gnu_helper.c $(SRC_DIR)/kernel/rtc_format.c -o $@
 
 test-rtc-format: $(BUILD_DIR)/rtc-format-test
 	$<
 
 $(BUILD_DIR)/rtc-format-test: $(SRC_DIR)/tests/rtc_format_test.c $(SRC_DIR)/kernel/rtc_format.c $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/rtc/rtc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/rtc_format_test.c $(SRC_DIR)/kernel/rtc_format.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/rtc_format_test.c $(SRC_DIR)/kernel/rtc_format.c -o $@
 
 test-status:
 	$(PYTHON) $(SRC_DIR)/tests/test_status_qemu.py
@@ -996,7 +1020,7 @@ test-rtc: $(BUILD_DIR)/rtc-test
 	$<
 
 $(BUILD_DIR)/rtc-test: $(SRC_DIR)/tools/test_rtc.c $(SRC_DIR)/drivers/rtc/rtc.c $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/fatfs/ffconf.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DRTC_TEST_IO -I$(SRC_DIR) $(SRC_DIR)/tools/test_rtc.c $(SRC_DIR)/drivers/rtc/rtc.c $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DRTC_TEST_IO -I$(SRC_DIR) $(SRC_DIR)/tools/test_rtc.c $(SRC_DIR)/drivers/rtc/rtc.c $(SRC_DIR)/drivers/filesystem/fatfs/time_delta.c -o $@
 
 # Default target: build everything and create disk image
 all: $(DISK_IMG)
@@ -1600,88 +1624,88 @@ meteoritd-test: $(BUILD_DIR)/meteoritd-test
 test-meteorit-memory: $(BUILD_DIR)/meteorit-memory-test
 	$<
 $(BUILD_DIR)/meteorit-memory-test: $(SRC_DIR)/tests/test_meteorit_memory.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_meteorit_memory.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_meteorit_memory.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
 test-meteorit-registry: $(BUILD_DIR)/delta-mem-registry-test
 	$<
 $(BUILD_DIR)/delta-mem-registry-test: $(SRC_DIR)/tests/test_delta_mem_registry.c $(SRC_DIR)/kernel/delta_mem.c $(SRC_DIR)/kernel/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/memobj.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_delta_mem_registry.c $(SRC_DIR)/kernel/delta_mem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_delta_mem_registry.c $(SRC_DIR)/kernel/delta_mem.c -o $@
 test-delta-fmt: $(BUILD_DIR)/delta-fmt-test
 	$<
 $(BUILD_DIR)/delta-fmt-test: $(SRC_DIR)/tests/test_delta_fmt.c $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/memobj.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteoritd $(SRC_DIR)/tests/test_delta_fmt.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteoritd $(SRC_DIR)/tests/test_delta_fmt.c -o $@
 test-meteorit-compute: $(BUILD_DIR)/meteorit-compute-test
 	$<
 $(BUILD_DIR)/meteorit-compute-test: $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h $(SRC_DIR)/system/meteorit/include/meteorit/vulkan.h $(SRC_DIR)/system/meteorit/include/meteorit/opencl.h $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_vulkan.h $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTAIPC_HOST_TEST -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTAIPC_HOST_TEST -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_compute_skeleton.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@
 test-gpu-contract: $(BUILD_DIR)/gpu-contract-test
 	$<
 $(BUILD_DIR)/gpu-contract-test: $(SRC_DIR)/tests/test_gpu_contract.c $(SRC_DIR)/drivers/gpu/gpu_driver.h $(SRC_DIR)/drivers/gpu/gpu_plane.h $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/drivers/gpu/drm-kms/vram_alloc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/drm_ring.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_gpu_contract.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_gpu_contract.c -o $@
 test-svga3: $(BUILD_DIR)/svga3-test
 	$<
 $(BUILD_DIR)/svga3-test: $(SRC_DIR)/tests/test_svga3.c $(SRC_DIR)/drivers/gpu/vboxvideo/svga3.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_svga3.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_svga3.c -o $@
 test-meteorit-sdk: $(BUILD_DIR)/meteorit-sdk-test
 	$<
 $(BUILD_DIR)/meteorit-sdk-test: $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteorit/src/meteorit_client.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_meteorit_sdk.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c -o $@
 $(BUILD_DIR)/meteoritd-test: $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d_region.h $(SRC_DIR)/system/meteorit2d/src/region.c | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DMETEORITD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteorit2d/src/region.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DMETEORITD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include $(SRC_DIR)/tests/test_meteoritd.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteorit2d/src/region.c -o $@
 
 test-abi: $(BUILD_DIR)/abi-test
 	$<
 $(BUILD_DIR)/abi-test: $(SRC_DIR)/tests/test_abi.c $(SRC_DIR)/kernel/meteorit_abi.c $(SRC_DIR)/kernel/meteorit_abi.h $(SRC_DIR)/system/meteorit/src/backend.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteorit/include/meteorit/abi.h $(SRC_DIR)/system/meteorit/include/meteorit/wire.h $(SRC_DIR)/system/meteorit/include/meteorit/backend.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -DMETEORITD_HOST_TEST -DMETEORIT_ABI_HOST_TEST $(SRC_DIR)/tests/test_abi.c $(SRC_DIR)/kernel/meteorit_abi.c $(SRC_DIR)/system/meteorit/src/backend.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -DMETEORITD_HOST_TEST -DMETEORIT_ABI_HOST_TEST $(SRC_DIR)/tests/test_abi.c $(SRC_DIR)/kernel/meteorit_abi.c $(SRC_DIR)/system/meteorit/src/backend.c $(SRC_DIR)/system/meteorit/src/meteorit_client.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c -o $@
 
 test-blitter: $(BUILD_DIR)/blitter-test
 	$<
 $(BUILD_DIR)/blitter-test: $(SRC_DIR)/tests/test_blitter.c $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d_region.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include $(SRC_DIR)/tests/test_blitter.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include $(SRC_DIR)/tests/test_blitter.c -o $@
 
 test-meteorit2d: $(BUILD_DIR)/meteorit2d-test
 	$<
 $(BUILD_DIR)/meteorit2d-test: $(SRC_DIR)/tests/test_meteorit2d.c $(SRC_DIR)/system/meteorit2d/src/region.c $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d_region.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit2d/include $(SRC_DIR)/tests/test_meteorit2d.c $(SRC_DIR)/system/meteorit2d/src/region.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit2d/include $(SRC_DIR)/tests/test_meteorit2d.c $(SRC_DIR)/system/meteorit2d/src/region.c -o $@
 
 test-meteorit-gui: $(BUILD_DIR)/meteorit-gui-test
 	$<
 $(BUILD_DIR)/meteorit-gui-test: $(SRC_DIR)/tests/test_meteorit_gui.c $(SRC_DIR)/system/meteorit-gui/include/meteorit_gui.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include $(SRC_DIR)/tests/test_meteorit_gui.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include -I$(SRC_DIR)/system/meteorit-gui/include $(SRC_DIR)/tests/test_meteorit_gui.c -o $@
 
 test-meterorit-widgets: $(BUILD_DIR)/meterorit-widgets-test
 	$<
 $(BUILD_DIR)/meterorit-widgets-test: $(SRC_DIR)/tests/test_meterorit_widgets.c $(SRC_DIR)/system/meterorit-widgets/src/meterorit_widgets.c $(SRC_DIR)/system/meterorit-widgets/src/mw_internal.h $(SRC_DIR)/system/meterorit-widgets/include/meterorit_widgets.h $(SRC_DIR)/system/meteorit-gui/include/meteorit_gui.h $(SRC_DIR)/system/meteorit/include/GL/dgl.h $(SRC_DIR)/drivers/gpu/delta_fmt.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meterorit-widgets/include $(SRC_DIR)/tests/test_meterorit_widgets.c $(SRC_DIR)/system/meterorit-widgets/src/meterorit_widgets.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-gui/include -I$(SRC_DIR)/system/meterorit-widgets/include $(SRC_DIR)/tests/test_meterorit_widgets.c $(SRC_DIR)/system/meterorit-widgets/src/meterorit_widgets.c -o $@
 
 test-meteorit-gl: $(BUILD_DIR)/meteorit-gl-test
 	$<
 $(BUILD_DIR)/meteorit-gl-test: $(SRC_DIR)/tests/test_meteorit_gl.c $(SRC_DIR)/system/meteorit-gl/include/meteorit_gl.h $(SRC_DIR)/system/meteorit/include/GL/dgl.h $(SRC_DIR)/system/meteorit/include/meteorit/meteorit.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-gl/include $(SRC_DIR)/tests/test_meteorit_gl.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-gl/include $(SRC_DIR)/tests/test_meteorit_gl.c -o $@
 
 test-meteorit-vulkan: $(BUILD_DIR)/meteorit-vulkan-test
 	$<
 $(BUILD_DIR)/meteorit-vulkan-test: $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_vulkan.h $(SRC_DIR)/system/meteorit-vulkan/include/meteorit_venus.h $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c $(SRC_DIR)/system/meteorit/delta_mem.h $(SRC_DIR)/system/meteorit/include/meteorit/delta_compute.h $(SRC_DIR)/kernel/gpu3d_rpc.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTA_MEM_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit-vulkan/include $(SRC_DIR)/tests/test_meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_vulkan.c $(SRC_DIR)/system/meteorit-vulkan/src/meteorit_venus.c $(SRC_DIR)/system/meteorit/src/compute.c $(SRC_DIR)/system/meteorit/delta_mem.c -o $@
 
 test-client-damage: $(BUILD_DIR)/client-damage-test
 	$<
 $(BUILD_DIR)/client-damage-test: $(SRC_DIR)/tests/test_client_damage.c $(SRC_DIR)/system/meteorit/include/meteorit/damage.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_client_damage.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_client_damage.c -o $@
 
 test-dgl-host: $(BUILD_DIR)/dgl-host-test
 	$<
 $(BUILD_DIR)/dgl-host-test: $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(SRC_DIR)/system/meteorit/include/meteorit/llvmpipe.h $(SRC_DIR)/system/meteorit/include/meteorit/virgl.h $(SRC_DIR)/system/meteorit/include/meteorit/blitter.h $(SRC_DIR)/system/meteorit/include/meteorit/accel.h $(PROG_COMMON_DIR)/res_font.c $(PROG_COMMON_DIR)/resources.h | $(BUILD_DIR)
-	$(CC) -std=c11 -O2 -DDGL_HOST_TEST -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -idirafter $(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(PROG_COMMON_DIR)/res_font.c -o $@
+	$(CC) -std=c11 -O2 $(HOST_CFLAGS) -DDGL_HOST_TEST -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit -idirafter $(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_dgl_host.c $(SRC_DIR)/system/meteorit/src/dgl.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/src/virgl.c $(PROG_COMMON_DIR)/res_font.c -o $@
 
 test-llvmpipe: $(BUILD_DIR)/llvmpipe-test
 	$<
 $(BUILD_DIR)/llvmpipe-test: $(SRC_DIR)/tests/test_llvmpipe.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c $(SRC_DIR)/system/meteorit/include/meteorit/llvmpipe.h | $(BUILD_DIR)
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_llvmpipe.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c -o $@
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(HOST_CFLAGS) -DLLVMPIPE_HOST_TEST -pthread -I$(SRC_DIR)/system/meteorit/include $(SRC_DIR)/tests/test_llvmpipe.c $(SRC_DIR)/system/meteorit/src/llvmpipe.c -o $@
 
 test-drm-render: $(BUILD_DIR)/drm-render-test
 	$<
 $(BUILD_DIR)/drm-render-test: $(SRC_DIR)/tests/test_drm_render.c $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/drivers/gpu/delta_fmt.h | $(BUILD_DIR)
-	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_drm_render.c -o $@
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) $(SRC_DIR)/tests/test_drm_render.c -o $@
 
 test-meteoritd-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteoritd_qemu.py
@@ -1821,6 +1845,10 @@ help:
 	@echo "  test              - Все тесты: host + оставшиеся QEMU-тесты (test-host + test-qemu)"
 	@echo "  test-host         - Все host-тесты (gcc/python)"
 	@echo "  test-qemu         - Все оставшиеся QEMU-тесты"
+	@echo "  test-matrix       - Таблица матрицы тестов (тип, группа, требования, агрегат; TEST-001)"
+	@echo "  test-matrix-check - Проверить матрицу против Makefile и Documents/TESTING.md"
+	@echo "  test-report       - Запустить раннер с логами и exit code (TEST_ARGS, по умолчанию host)"
+	@echo "  static-check      - Проверка синтаксиса Python/shell-скриптов (compileall, sh -n)"
 	@echo "  test-rtc, test-rtc-format, test-rtc-format-gnu, test-fs - Тесты"
 	@echo "  test-fs           - Тесты путей файловой системы (host)"
 	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"

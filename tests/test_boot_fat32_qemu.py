@@ -91,13 +91,35 @@ def run(directory):
     boot(no_kernel, directory, "nokernel", b"exFAT: cannot load KERNEL.BIN")
 
 
+def save_failure_artifacts(directory):
+    target = os.environ.get("DELTA_TEST_ARTIFACT_DIR")
+    if not target:
+        return
+    dest = Path(target)
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        for path in directory.glob("*"):
+            if path.is_file():
+                shutil.copy2(path, dest / path.name)
+    except OSError as exc:
+        print(f"WARN: cannot save boot artifacts to {dest}: {exc}",
+              file=sys.stderr)
+        return
+    print(f"Boot serial/debug artifacts saved to {dest}", file=sys.stderr)
+
+
 def main():
     temp_base = os.environ.get("TMPDIR")
     if temp_base is None and Path("/tmp/gigatool").is_dir():
         temp_base = "/tmp/gigatool"
     try:
         with tempfile.TemporaryDirectory(prefix="deltaos-exfat-", dir=temp_base) as tmp:
-            run(Path(tmp))
+            tmp_path = Path(tmp)
+            try:
+                run(tmp_path)
+            except Exception:
+                save_failure_artifacts(tmp_path)
+                raise
     except Exception as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

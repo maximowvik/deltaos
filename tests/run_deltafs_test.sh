@@ -15,7 +15,7 @@ WORK=$(mktemp -d "$TEMP_BASE/deltaos-deltafs.XXXXXXXX")
 trap 'rm -rf -- "$WORK"' EXIT HUP INT TERM
 # shellcheck disable=SC2086
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror ${CFLAGS:--O2 -g} \
-    -I"$ROOT" -I"$ROOT/drivers" \
+    -I"$ROOT" -I"$ROOT/drivers" -I"$ROOT/kernel" \
     "$ROOT/tests/deltafs_host_test.c" \
     "$ROOT/tests/block_resolve_host_stub.c" \
     "$ROOT/drivers/filesystem/deltafs.c" \

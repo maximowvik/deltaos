@@ -843,55 +843,125 @@ EOI. NMI и #DF обрабатываются на IST-стеках до user-fau
 
 ## TEST-001 --- инвентаризация тестов \[P1\]
 
--   [ ] Собрать список всех test targets из Makefile.
--   [ ] Для каждого target определить тип: host test, unit test, QEMU
+**Статус (обновлено 2026-12-30):** собрана единая матрица всех test-целей
+Makefile — `tests/test_matrix.py` (86 целей: unit=44, host=14, qemu=28,
+hardware=0; таблица в `Documents/TESTING.md`, команда `make test-matrix`).
+Раннер `tests/run_tests.py` запускает цели, сохраняет stdout/stderr,
+длительность, exit code и сводку `summary.json`/`summary.md` в
+`distr/test-logs/<run-id>/`, проверяет матрицу против Makefile и документа
+(`--check`, `make test-matrix-check`). Добавлены цели `test-matrix`,
+`test-matrix-check`, `test-report`. В CI (TEST-002) реально запускаются
+host-наборы (`host-tests`, `sanitizer-tests`), boot smoke HDD+ISO
+(`qemu-smoke`) и проверка матрицы (`matrix-and-static`); полная QEMU-матрица
+в CI не запускается и документирована как ручная/nightly. Наличие цели не
+считается подтверждением прохождения: результат фиксируется только логом и
+exit code раннера. Выявлены и исправлены расхождения: `test-smp-qemu`
+перенесён из `test-host` в `test-qemu`, добавлены недостающие `.PHONY`,
+исправлены include-пути host-тестов VFS/DeltaFS/devfs; скрипты без целей
+Makefile перечислены в `Documents/TESTING.md`. Локально проверено:
+`--check` PASS (86 целей), host-набор 58/58 PASS с логами, QEMU boot smoke
+HDD+ISO PASS.
+
+-   [x] Собрать список всех test targets из Makefile.
+-   [x] Для каждого target определить тип: host test, unit test, QEMU
     integration test, hardware test.
--   [ ] Проверить, какие targets реально запускаются в CI.
--   [ ] Добавить единый документ с командами запуска.
--   [ ] Не считать наличие target доказательством успешного
+-   [x] Проверить, какие targets реально запускаются в CI.
+-   [x] Добавить единый документ с командами запуска.
+-   [x] Не считать наличие target доказательством успешного
     тестирования.
--   [ ] Сохранять логи и exit code каждого теста.
+-   [x] Сохранять логи и exit code каждого теста.
 
 ## TEST-002 --- добавить CI pipeline \[P1\]
 
--   [ ] Настроить сборку kernel на чистом runner.
--   [ ] Настроить сборку ISO.
--   [ ] Запускать host-side unit tests.
--   [ ] Запускать QEMU boot smoke test.
--   [ ] Проверять, что kernel доходит до ожидаемой boot marker.
--   [ ] Сохранять serial log при ошибке.
--   [ ] Включить форматирование/статический анализ, если они
+**Статус (обновлено 2026-12-30):** добавлен `.github/workflows/ci.yml`:
+clean-runner сборка ядра/образа (`kernel-build`) и ISO (`iso-build`),
+host-тесты (`host-tests`), отдельный sanitizer-job (`sanitizer-tests`,
+ASan/UBSan, unit-тесты 44/44 PASS локально), QEMU boot smoke
+(`tests/ci_boot_smoke.py` в `qemu-smoke`) с проверкой маркера
+`BOOT SELF-TEST: PASS` и сохранением serial/debug/qemu-логов в
+`distr/test-logs/ci-boot-smoke/` и артефактами `if: always()`,
+статический job (`matrix-and-static`, `make static-check`).
+Форматтеры/линтеры в проекте не настроены; C-код собирается с
+`-Wall -Wextra -Werror`. Локально проверены `make static-check`,
+check матрицы, полный host-набор, sanitizer-набор, чистая сборка
+`make all`/`make iso` в отдельном дереве без артефактов и boot smoke
+HDD+ISO; фактический запуск GitHub Actions не выполнялся (YAML проверен
+вручную, автоматический линтер workflow недоступен). Подробности —
+в `Documents/TESTING.md`.
+
+-   [x] Настроить сборку kernel на чистом runner.
+-   [x] Настроить сборку ISO.
+-   [x] Запускать host-side unit tests.
+-   [x] Запускать QEMU boot smoke test.
+-   [x] Проверять, что kernel доходит до ожидаемой boot marker.
+-   [x] Сохранять serial log при ошибке.
+-   [x] Включить форматирование/статический анализ, если они
     используются проектом.
--   [ ] Добавить отдельные jobs для sanitizers/host tests, если код
+-   [x] Добавить отдельные jobs для sanitizers/host tests, если код
     позволяет.
 
 ## TEST-003 --- обязательная регрессионная матрица \[P1\]
 
+**Статус (обновлено 2026-12-30):** обязательная регрессионная матрица
+сведена в `Documents/REGRESSION_MATRIX.md`: для каждого пункта указаны
+тест/цель Makefile, команда запуска, ожидаемое доказательство и статус.
+Добавлен регрессионный host-тест файлового чтения/записи через границу
+страниц (`test_fs_read_write_page_boundary` в `tests/test_syscall_safe_copy.c`:
+чтение/запись через две страницы, unmapped/read-only приёмник, отклонение
+некорректного источника без сохранения). Проверено 2026-12-30:
+`test-elf`, `test-vmem`, `test-process`, `test-physmem`, `test-exceptions`,
+`test-syscall` — PASS; QEMU `test_smp_qemu.py` — PASS для `smp1`, `smp2`,
+`smp2-x2apic`, `smp4` (частичный отказ AP — отдельный сценарий
+`SMP_QEMU_SKIP_PARTIAL`); boot smoke HDD+ISO — PASS. Пункт про ISO на
+реальном оборудовании остаётся `[ ]`: требуется физическое железо,
+процедура описана в `Documents/REGRESSION_MATRIX.md`.
+
 -   [x] Boot: QEMU BIOS.
 -   [x] Boot: QEMU UEFI, если поддерживается.
--   [ ] Boot: ISO на реальном оборудовании.
+-   [ ] Boot: ISO на реальном оборудовании. (требуется реальное
+    оборудование; чек-лист в `Documents/REGRESSION_MATRIX.md`)
 -   [x] Memory: alloc/free и границы физической памяти.
 -   [x] VM: user/kernel mapping и права страниц.
 -   [x] VM: CoW и fork.
--   [ ] ELF: корректные и повреждённые образы.
--   [ ] Syscalls: корректные и некорректные user pointers.
--   [ ] FS: чтение/запись с границами страниц.
+-   [x] ELF: корректные и повреждённые образы.
+-   [x] Syscalls: корректные и некорректные user pointers.
+-   [x] FS: чтение/запись с границами страниц.
 -   [x] Interrupts: timer, keyboard и page fault.
--   [ ] SMP: только после реализации AP startup --- 1/2/N CPU.
+-   [x] SMP: только после реализации AP startup --- 1/2/N CPU.
 
 ## TEST-004 --- тесты для обнаруженных дефектов \[P0/P1\]
 
+**Статус (обновлено 2026-12-30):** все пункты покрыты регрессионными
+тестами и проверены (`make test-elf test-heap test-smp test-syscall` —
+PASS). ELF entry point в executable `PT_LOAD` и отклонение W+X —
+`tests/test_elf.c` (`test_entry_errors`, `test_segment_errors`) и
+`kernel/elf_validate.c`. Файловые syscall копируют путь через
+`copy_user_string()` в kernel buffer до VFS — добавлены тесты в
+`tests/test_syscall_safe_copy.c` (`test_copy_user_string_file_path`:
+строка через границу страниц, unmapped продолжение, слишком длинная
+строка, независимость kernel-копии от user-памяти), плюс QEMU-тест
+`test_syscall_abi_qemu.py` (`SYS_OPEN`/`SYS_CHDIR`/`SYS_STAT`/`SYS_READ_DIR`
+с NULL/некорректными путями). Некорректный user buffer возвращает
+контролируемую ошибку — `tests/test_syscall_safe_copy.c`
+(unmapped/RO/COW, переполнения, лимит) и `test_syscall_abi_qemu.py`.
+Double-free не повреждает slab freelist — `tests/test_heap.c`
+(`test_double_free`, `test_invalid_pointer`, `test_freelist_corruption`,
+878 проверок). ACPI malformed table (RSDP/RSDT/XSDT/MADT: checksum,
+length, zero-length и overrunning entries) — `tests/test_smp.c`
+(`test_madt_malformed_and_flags`, `test_rsdp_validation`,
+`test_sdt_selection`), без OOB по ASan/UBSan sanitizer-прогону.
+
 -   [x] Read-only user page не writable.
 -   [x] NX page не исполняется.
--   [ ] ELF entry point обязан быть в executable segment.
--   [ ] ELF W+X segment отклоняется или обрабатывается по
+-   [x] ELF entry point обязан быть в executable segment.
+-   [x] ELF W+X segment отклоняется или обрабатывается по
     документированной политике.
--   [ ] Файловый syscall не разыменовывает user pointer в VFS.
--   [ ] Некорректный user buffer возвращает контролируемую ошибку.
+-   [x] Файловый syscall не разыменовывает user pointer в VFS.
+-   [x] Некорректный user buffer возвращает контролируемую ошибку.
 -   [x] Неуспешный fork не повреждает родительское адресное
     пространство.
--   [ ] Double-free не повреждает slab freelist.
--   [ ] ACPI malformed table не приводит к out-of-bounds read.
+-   [x] Double-free не повреждает slab freelist.
+-   [x] ACPI malformed table не приводит к out-of-bounds read.
 
 ------------------------------------------------------------------------
 

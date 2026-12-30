@@ -7,7 +7,12 @@
  *   - read-only destination и COW-страницу;
  *   - некорректные и переполняющиеся длины;
  *   - лимит SYS_USER_COPY_MAX и семантику частичного копирования;
- *   - pipe read/write через kernel buffer и частичное копирование чанков.
+ *   - pipe read/write через kernel buffer и частичное копирование чанков;
+ *   - файловое read/write (POSIX fd-слой) с буферами на границе страниц
+ *     и некорректными user pointers (TEST-003 FS regression);
+ *   - copy_user_string для путей файловых syscall: граница страниц,
+ *     unmapped/слишком длинная строка, копирование в kernel buffer
+ *     (TEST-004: VFS не получает user pointer).
  */
 
 #include <stdint.h>
@@ -184,11 +189,57 @@ void kfree(void *ptr)
     free(ptr);
 }
 
+/* TEST-003: fake-файл для проверки файлового read/write через границу
+ * страниц на уровне POSIX fd syscall-слоя (sys_fd_read/sys_fd_write). */
+static uint8_t g_fs_read_data[2048];
+static uint32_t g_fs_read_size;
+static uint8_t g_fs_write_data[8192];
+static uint32_t g_fs_write_len;
+static int g_fs_write_calls;
+
+int fs_stat_path(const char *path, uint32_t *size, int *is_dir)
+{
+    if (path && strcmp(path, "/TEST.TXT") == 0) {
+        if (size)
+            *size = g_fs_read_size;
+        if (is_dir)
+            *is_dir = 0;
+        return 1;
+    }
+    if (size)
+        *size = 0;
+    if (is_dir)
+        *is_dir = 0;
+    return 0;
+}
+
+int fs_read_file_full(const char *path, void *buffer, unsigned capacity,
+                      unsigned *out_len)
+{
+    unsigned n;
+
+    if (!path || strcmp(path, "/TEST.TXT") != 0 || !buffer)
+        return 0;
+    n = g_fs_read_size < capacity ? g_fs_read_size : capacity;
+    memcpy(buffer, g_fs_read_data, n);
+    if (out_len)
+        *out_len = n;
+    return 1;
+}
+
 int fs_write_file_full(const char *path, const void *buffer, unsigned length)
 {
     (void)path;
-    (void)buffer;
-    (void)length;
+    g_fs_write_calls++;
+    if (length == 0) {
+        g_fs_write_len = 0;
+        return 1;
+    }
+    if (length > sizeof(g_fs_write_data))
+        return 0;
+    if (buffer)
+        memcpy(g_fs_write_data, buffer, length);
+    g_fs_write_len = length;
     return 1;
 }
 
@@ -462,6 +513,196 @@ static int test_pipe_boundary_and_chunks(void)
     return 0;
 }
 
+/* TEST-003: FS read/write с буферами на границе страниц. */
+static int test_fs_read_write_page_boundary(void)
+{
+    uint8_t *p;
+    uint8_t *p1;
+    unsigned i;
+    int fd;
+
+    memset(g_fs_read_data, 0, sizeof(g_fs_read_data));
+    for (i = 0; i < 768u; i++)
+        g_fs_read_data[i] = (uint8_t)(0x40u + (i & 0x3Fu));
+    g_fs_read_size = 768u;
+    g_fs_write_len = 0;
+    g_fs_write_calls = 0;
+
+    /* Чтение файла в буфер, пересекающий границу двух страниц. */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map fs page 0");
+    CHECK(map_page(0x401000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map fs page 1");
+    fd = sys_fd_open("/TEST.TXT", SYS_O_RDONLY);
+    CHECK(fd >= 3, "open read-only file");
+    p = user_ptr(0x400000u + UPAGE - 16u);
+    CHECK(p != NULL, "fs read destination pointer");
+    memset(p, 0, 64u);
+    CHECK(sys_fd_read(fd, (void *)(uintptr_t)(0x400000u + UPAGE - 16u),
+                      64u) == 64, "fs read across page boundary");
+    p = user_ptr(0x400000u + UPAGE - 16u);
+    p1 = user_ptr(0x401000u);
+    CHECK(p != NULL && p1 != NULL, "fs read boundary pages");
+    for (i = 0; i < 16u; i++)
+        CHECK(p[i] == g_fs_read_data[i], "fs read first page data");
+    for (i = 0; i < 48u; i++)
+        CHECK(p1[i] == g_fs_read_data[16u + i], "fs read second page data");
+    CHECK(sys_fd_close(fd) == 0, "close read file");
+
+    /* Некорректный unmapped приёмник: ошибка и pos не сдвигается. */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map unmapped test page");
+    CHECK(map_page(0x402000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map unmapped test page 2");
+    fd = sys_fd_open("/TEST.TXT", SYS_O_RDONLY);
+    CHECK(fd >= 3, "open file for unmapped destination");
+    CHECK(sys_fd_read(fd, (void *)(uintptr_t)(0x400000u + UPAGE - 8u),
+                      32u) == -1, "fs read rejects unmapped middle page");
+    p = user_ptr(0x400000u);
+    CHECK(p != NULL, "fs read valid retry pointer");
+    CHECK(sys_fd_read(fd, (void *)(uintptr_t)0x400000u, 16u) == 16,
+          "fs read after failed destination");
+    for (i = 0; i < 16u; i++)
+        CHECK(p[i] == g_fs_read_data[i], "fs read failed copy did not advance");
+    CHECK(sys_fd_close(fd) == 0, "close unmapped-read file");
+
+    /* Read-only приёмник отклоняется. */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map ro retry page");
+    CHECK(map_page(0x402000u, VM_PAGE_PRESENT | VM_PAGE_USER) != NULL,
+          "map read-only destination");
+    fd = sys_fd_open("/TEST.TXT", SYS_O_RDONLY);
+    CHECK(fd >= 3, "open file for read-only destination");
+    CHECK(sys_fd_read(fd, (void *)(uintptr_t)0x402000u, 16u) == -1,
+          "fs read rejects read-only destination");
+    p = user_ptr(0x400000u);
+    CHECK(p != NULL, "fs read valid retry pointer 2");
+    CHECK(sys_fd_read(fd, (void *)(uintptr_t)0x400000u, 16u) == 16,
+          "fs read after read-only destination");
+    for (i = 0; i < 16u; i++)
+        CHECK(p[i] == g_fs_read_data[i], "fs read ro rejection no advance");
+    CHECK(sys_fd_close(fd) == 0, "close ro-read file");
+
+    /* Запись файла из буфера, пересекающего границу страниц. */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map fs write page 0");
+    CHECK(map_page(0x401000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map fs write page 1");
+    p = user_ptr(0x400000u + UPAGE - 16u);
+    CHECK(p != NULL, "fs write source pointer");
+    for (i = 0; i < 64u; i++)
+        p[i] = (uint8_t)(0x80u + i);
+    fd = sys_fd_open("/OUT.TXT", SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC);
+    CHECK(fd >= 3, "open output file");
+    CHECK(sys_fd_write(fd, (const void *)(uintptr_t)(0x400000u + UPAGE - 16u),
+                       64u) == 64, "fs write across page boundary");
+    CHECK(sys_fd_close(fd) == 0, "close output file");
+    CHECK(g_fs_write_len == 64u, "fs close persisted full boundary write");
+    for (i = 0; i < 64u; i++)
+        CHECK(g_fs_write_data[i] == (uint8_t)(0x80u + i),
+              "fs written boundary data");
+
+    /* Некорректный unmapped источник записи отклоняется без сохранения. */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map bad-write page");
+    fd = sys_fd_open("/OUT2.TXT", SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC);
+    CHECK(fd >= 3, "open second output file");
+    {
+        int calls = g_fs_write_calls;
+        CHECK(sys_fd_write(fd, (const void *)(uintptr_t)(0x400000u + UPAGE - 8u),
+                           32u) == -1, "fs write rejects unmapped middle page");
+        CHECK(sys_fd_close(fd) == 0, "close rejected output file");
+        CHECK(g_fs_write_calls == calls, "rejected write did not persist");
+    }
+    return 0;
+}
+
+/* TEST-004: файловые syscall копируют путь из user memory в kernel buffer
+ * через copy_user_string() и передают в VFS уже kernel-owned строку. */
+static int test_copy_user_string_file_path(void)
+{
+    char dst[16];
+    char path[16];
+    uint8_t *p;
+    uint8_t *p1;
+
+    /* Строка пересекает границу двух страниц: "ABCD\0" (2 байта в конце
+     * первой страницы, остальное во второй). */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map path page 0");
+    CHECK(map_page(0x401000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map path page 1");
+    p = user_ptr(0x400000u + UPAGE - 2u);
+    p1 = user_ptr(0x401000u);
+    CHECK(p != NULL && p1 != NULL, "path boundary pointers");
+    p[0] = 'A';
+    p[1] = 'B';
+    p1[0] = 'C';
+    p1[1] = 'D';
+    p1[2] = '\0';
+    memset(dst, 0x5A, sizeof(dst));
+    CHECK(copy_user_string(dst, sizeof(dst), 0x400000u + UPAGE - 2u) == 4,
+          "copy_user_string across page boundary");
+    CHECK(memcmp(dst, "ABCD", 5u) == 0, "copy_user_string boundary content");
+    CHECK(dst[5] == 0x5A, "copy_user_string writes only through NUL");
+
+    /* Копия независима от последующих изменений user memory (kernel buffer). */
+    p = user_ptr(0x400000u);
+    CHECK(p != NULL, "kernel copy source pointer");
+    memcpy(p, "/README\0", 8u);
+    CHECK(copy_user_string(path, sizeof(path), 0x400000u) == 7,
+          "copy_user_string normal path");
+    CHECK(strcmp(path, "/README") == 0, "copy_user_string normal content");
+    memset(p, 'X', 8u);
+    CHECK(strcmp(path, "/README") == 0,
+          "kernel path copy independent of user view");
+
+    /* Unmapped page в середине строки: контролируемая ошибка, без OOB. */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map unmapped string page");
+    p = user_ptr(0x400000u + UPAGE - 3u);
+    CHECK(p != NULL, "unmapped string pointer");
+    p[0] = 'X';
+    p[1] = 'Y';
+    p[2] = 'Z';
+    memset(dst, 0x33, sizeof(dst));
+    CHECK(copy_user_string(dst, sizeof(dst), 0x400000u + UPAGE - 3u) == -1,
+          "copy_user_string rejects unmapped continuation");
+    CHECK(dst[0] == 'X' && dst[1] == 'Y' && dst[2] == 'Z' && dst[3] == 0x33,
+          "copy_user_string failure keeps prefix in kernel dst");
+
+    /* Слишком длинная строка без NUL в пределах cap. */
+    reset_user();
+    CHECK(map_page(0x400000u, VM_PAGE_PRESENT | VM_PAGE_USER |
+                               VM_PAGE_WRITABLE) != NULL, "map long string page");
+    p = user_ptr(0x400000u);
+    memset(p, 'Q', 16u);
+    memset(dst, 0x44, sizeof(dst));
+    CHECK(copy_user_string(dst, 8u, 0x400000u) == -1,
+          "copy_user_string rejects unterminated capped string");
+    CHECK(dst[7] == '\0' && dst[0] == 'Q',
+          "copy_user_string terminates dst[cap-1] on overflow");
+
+    /* NULL/unmapped src и нулевые аргументы отклоняются. */
+    reset_user();
+    CHECK(copy_user_string(dst, sizeof(dst), 0u) == -1,
+          "copy_user_string rejects NULL src");
+    CHECK(copy_user_string(dst, sizeof(dst), 0x500000u) == -1,
+          "copy_user_string rejects unmapped src");
+    CHECK(copy_user_string(NULL, sizeof(dst), 0x400000u) == -1,
+          "copy_user_string rejects NULL dst");
+    CHECK(copy_user_string(dst, 0u, 0x400000u) == -1,
+          "copy_user_string rejects zero capacity");
+    return 0;
+}
+
 int main(void)
 {
     int failed = 0;
@@ -472,11 +713,13 @@ int main(void)
     failed |= test_invalid_lengths();
     failed |= test_copy_limit_and_partial();
     failed |= test_pipe_boundary_and_chunks();
+    failed |= test_fs_read_write_page_boundary();
+    failed |= test_copy_user_string_file_path();
 
     if (failed) {
-        fprintf(stderr, "SYS-001/SYS-004 safe copy tests: FAILED\n");
+        fprintf(stderr, "SYS-001/SYS-004/test-003 safe copy tests: FAILED\n");
         return 1;
     }
-    printf("SYS-001/SYS-004 safe copy tests: OK\n");
+    printf("SYS-001/SYS-004 + FS page-boundary tests: OK\n");
     return 0;
 }
