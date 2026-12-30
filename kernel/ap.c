@@ -34,22 +34,22 @@ extern const unsigned char _binary_ap_tramp_bin_end[];
 extern char _bootstrap_stack_end;
 
 static spinlock_t g_tlb_lock = SPINLOCK_INIT;
-static volatile uint64_t g_tlb_virt[SMP_MAX_CPUS];
-static volatile uint32_t g_tlb_gen[SMP_MAX_CPUS];
-static volatile uint32_t g_tlb_ack[SMP_MAX_CPUS];
+static volatile uint64_t g_tlb_virt;
+static volatile uint16_t g_tlb_gen[SMP_MAX_CPUS];
+static volatile uint16_t g_tlb_ack[SMP_MAX_CPUS];
 static volatile uint8_t g_tlb_full[SMP_MAX_CPUS];
-static volatile uint32_t g_tlb_seq;
+static volatile uint16_t g_tlb_seq;
 static volatile uint32_t g_tlb_count;
 static volatile uint32_t g_test_ipi_ack;
 static volatile uint32_t g_tlb_ack_events;
-static uint32_t g_tlb_if0_mode;
-static volatile uint32_t g_tlb_if0_entered;
-static volatile uint32_t g_tlb_if0_release;
+static volatile uint8_t g_tlb_if0_mode;
+static volatile uint8_t g_tlb_if0_entered;
+static volatile uint8_t g_tlb_if0_release;
 static volatile uint32_t g_tlb_full_flushes;
 static uint64_t g_bsp_cr0;
 static uint64_t g_bsp_cr4;
 static uint64_t g_bsp_xcr0;
-static uint32_t g_bsp_has_xcr0;
+static uint8_t g_bsp_has_xcr0;
 
 static void ap_idle_task(void *arg)
 {
@@ -171,15 +171,17 @@ int smp_start_aps(void)
             continue;
         tid = sched_create_task_prio("ap-idle", ap_idle_task,
                                      (void *)(uintptr_t)i, SCHED_PRIO_MAX);
-        if (tid >= 0) {
-            if (sched_set_affinity(tid, 1u << i) == 0)
-                sched_set_idle_task(tid);
-        } else {
+        if (tid < 0) {
             klog_print(KLOG_WARNING, "[smp] ap-idle task create failed cpu=%d\n", i);
+            smp_mark_cpu_failed(i);
+            continue;
         }
+        if (sched_set_affinity(tid, 1u << i) == 0)
+            sched_set_idle_task(tid);
         stack_phys = alloc_pages(4u);
         if (!stack_phys) {
             klog_print(KLOG_WARNING, "[smp] AP stack alloc failed cpu=%d\n", i);
+            smp_mark_cpu_failed(i);
             continue;
         }
         stack_top = stack_phys + 4u * 4096u;
@@ -187,13 +189,20 @@ int smp_start_aps(void)
         ap_write_var(AP_TRAMP_STACK, stack_top);
         __asm__ volatile("mfence" ::: "memory");
 
-        lapic_send_init(c->apic_id);
-        ap_delay_ms(10u);
-        lapic_send_init_deassert(c->apic_id);
-        ap_delay_ms(2u);
-        lapic_send_sipi(c->apic_id, (uint8_t)(AP_TRAMP_ADDR >> 12));
-        ap_delay_ms(2u);
-        lapic_send_sipi(c->apic_id, (uint8_t)(AP_TRAMP_ADDR >> 12));
+#ifdef DELTA_SMP_TEST_FAIL_AP_IDX
+        if (i == DELTA_SMP_TEST_FAIL_AP_IDX) {
+            /* Тестовая инъекция: AP получает INIT/SIPI не будет и уйдёт в timeout. */
+        } else
+#endif
+        {
+            lapic_send_init(c->apic_id);
+            ap_delay_ms(10u);
+            lapic_send_init_deassert(c->apic_id);
+            ap_delay_ms(2u);
+            lapic_send_sipi(c->apic_id, (uint8_t)(AP_TRAMP_ADDR >> 12));
+            ap_delay_ms(2u);
+            lapic_send_sipi(c->apic_id, (uint8_t)(AP_TRAMP_ADDR >> 12));
+        }
 
         {
             uint32_t t0 = timer_get_ticks();
@@ -210,6 +219,12 @@ int smp_start_aps(void)
         } else {
             klog_print(KLOG_WARNING, "[smp] AP%d startup timeout apic=%u\n",
                        i, c->apic_id);
+            smp_mark_cpu_failed(i);
+            /* Сбросить не стартовавший AP, чтобы он не стартовал позже
+             * с перезаписанными параметрами трамплина. */
+            lapic_send_init(c->apic_id);
+            ap_delay_ms(10u);
+            lapic_send_init_deassert(c->apic_id);
         }
     }
     return started;
@@ -222,7 +237,7 @@ void smp_tlb_shootdown_handler(void)
 
     if (cpu >= SMP_MAX_CPUS)
         return;
-    virt = g_tlb_virt[cpu];
+    virt = g_tlb_virt;
     if (g_tlb_full[cpu]) {
         /* Один или несколько shootdown не были подтверждены (целевой CPU
          * был с IF=0); сбрасываем весь TLB, чтобы не потерять инвалидации. */
@@ -256,7 +271,7 @@ static void smp_tlb_shootdown_impl(uint64_t virt, uint32_t spin_limit)
 {
     uint32_t flags;
     uint32_t self;
-    uint32_t seq;
+    uint16_t seq;
     uint32_t targets = 0;
     int count;
 
@@ -267,12 +282,12 @@ static void smp_tlb_shootdown_impl(uint64_t virt, uint32_t spin_limit)
     seq = ++g_tlb_seq;
     if (seq == 0u)
         seq = ++g_tlb_seq;
+    g_tlb_virt = virt;
     count = smp_cpu_count();
     for (int i = 0; i < count && i < SMP_MAX_CPUS; i++) {
         const smp_cpu_t *c = smp_cpu_at(i);
         if ((uint32_t)i == self || !c || !c->hw_started)
             continue;
-        g_tlb_virt[i] = virt;
         g_tlb_gen[i] = seq;
         g_tlb_ack[i] = 0u;
         targets++;
@@ -386,9 +401,8 @@ int smp_runtime_selftest(void)
 {
     uint32_t ipi_before;
     uint32_t tlb_before;
+    uint32_t timer_before;
     uint32_t i;
-    int base_ok;
-    int if0_ok;
 
     if (smp_hw_count() <= 1)
         return 0;
@@ -398,11 +412,19 @@ int smp_runtime_selftest(void)
     for (i = 0; i < 2000000u && g_test_ipi_ack == ipi_before; i++)
         __asm__ volatile("pause");
     smp_tlb_shootdown(0x12345000ULL);
-    base_ok = (g_test_ipi_ack > ipi_before &&
-               __atomic_load_n(&g_tlb_ack_events, __ATOMIC_SEQ_CST) >
-                   tlb_before) ? 1 : -1;
-    if0_ok = smp_tlb_if0_selftest();
-    return (base_ok > 0 && if0_ok > 0) ? 1 : -1;
+    if (g_test_ipi_ack <= ipi_before ||
+        __atomic_load_n(&g_tlb_ack_events, __ATOMIC_SEQ_CST) <= tlb_before)
+        return -1;
+    if (smp_tlb_if0_selftest() <= 0)
+        return -1;
+
+    /* LAPIC timer AP: >=2 IRQ на каждый online AP. Это проверяет также
+     * повторный EOI: без EOI второй IRQ не придёт. Само ожидание
+     * опирается на BSP-таймер, т.е. проверяет и его EOI. */
+    timer_before = lapic_timer_irq_count();
+    ap_delay_ms(32u);
+    return (lapic_timer_irq_count() - timer_before >=
+            (uint32_t)(smp_hw_count() - 1) * 2u) ? 1 : -1;
 }
 
 /* Стресс-тест миграции: две kernel-задачи стартуют на CPU0, затем
@@ -411,7 +433,8 @@ int smp_runtime_selftest(void)
 typedef struct smp_mig_worker {
     int tid;
     volatile uint32_t last_cpu;
-    volatile uint32_t done;
+    volatile uint16_t heap_ops;
+    volatile uint8_t done;
 } smp_mig_worker_t;
 
 static smp_mig_worker_t g_mig_workers[2];
@@ -423,7 +446,16 @@ static void smp_mig_worker_fn(void *arg)
 
     for (;;) {
         uint32_t cpu = delta_cpu_id();
+        void *p;
+
         __atomic_store_n(&w->last_cpu, cpu, __ATOMIC_SEQ_CST);
+        p = kmalloc(64u);
+        if (!p) {
+            w->heap_ops = 0u;
+            break;
+        }
+        kfree(p);
+        w->heap_ops++;
         if (__atomic_load_n(&g_mig_release, __ATOMIC_SEQ_CST) != 0u)
             break;
         for (volatile uint32_t i = 0; i < 100u; i++)
@@ -479,6 +511,7 @@ int smp_sched_migration_selftest(void)
         g_mig_workers[i].tid = -1;
         g_mig_workers[i].last_cpu = 0xFFFFFFFFu;
         g_mig_workers[i].done = 0u;
+        g_mig_workers[i].heap_ops = 0u;
         tid = sched_create_task_prio("smp-mig", smp_mig_worker_fn,
                                      &g_mig_workers[i], SCHED_PRIO_MAX);
         if (tid < 0 || sched_set_affinity(tid, 1u) != 0) {
@@ -515,6 +548,9 @@ int smp_sched_migration_selftest(void)
             }
         }
     }
+    if (g_mig_workers[0].heap_ops == 0u ||
+        g_mig_workers[1].heap_ops == 0u)
+        failed = 1;
     if (native_prio >= 0 && boot_id > 0)
         (void)sched_set_priority(boot_id, native_prio);
     if (failed) {
@@ -523,7 +559,128 @@ int smp_sched_migration_selftest(void)
         return -1;
     }
     klog_print(KLOG_INFO,
-               "[smp] sched migration test PASS (workers=2 moves=%u)\n",
-               moves);
+               "[smp] sched migration test PASS "
+               "(workers=2 moves=%u heap_ops=%u)\n",
+               moves, (unsigned)g_mig_workers[0].heap_ops +
+                     (unsigned)g_mig_workers[1].heap_ops);
+    return 1;
+}
+
+/* Стресс-тест live-миграции RUNNING-задач: worker непрерывно крутится на
+ * CPU1, BSP меняет affinity на CPU0 -> scheduler IPI (0xFA) должен
+ * немедленно переселить RUNNING-задачу; затем READY-миграция обратно на
+ * CPU1 пробуждает AP через IPI. Повторяется два цикла. */
+typedef struct smp_live_worker {
+    int tid;
+    volatile uint32_t last_cpu;
+    volatile uint32_t loops;
+    volatile uint8_t done;
+    volatile uint8_t stop;
+} smp_live_worker_t;
+
+static smp_live_worker_t g_live_worker;
+
+static void smp_live_worker_fn(void *arg)
+{
+    smp_live_worker_t *w = (smp_live_worker_t *)arg;
+
+    for (;;) {
+        __atomic_store_n(&w->last_cpu, delta_cpu_id(), __ATOMIC_SEQ_CST);
+        __atomic_add_fetch(&w->loops, 1u, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&w->stop, __ATOMIC_SEQ_CST))
+            break;
+        for (volatile uint32_t i = 0; i < 64u; i++)
+            __asm__ volatile("pause" ::: "memory");
+    }
+    __atomic_store_n(&w->done, 1u, __ATOMIC_SEQ_CST);
+}
+
+static int smp_live_wait(uint32_t cpu, int need_current, uint32_t timeout_ticks)
+{
+    uint32_t t0 = timer_get_ticks();
+
+    while ((uint32_t)(timer_get_ticks() - t0) < timeout_ticks) {
+        if (__atomic_load_n(&g_live_worker.last_cpu, __ATOMIC_SEQ_CST) ==
+            cpu &&
+            (!need_current ||
+             sched_cpu_current_id((int)cpu) == g_live_worker.tid))
+            return 0;
+        sched_yield();
+    }
+    return -1;
+}
+
+int smp_sched_live_selftest(void)
+{
+    const smp_cpu_t *c1;
+    int boot_id;
+    int native_prio;
+    int tid;
+    int moves = 0;
+    int failed = 0;
+    uint32_t live_before;
+    uint32_t live_delta;
+
+    if (smp_hw_count() <= 1)
+        return 0;
+    c1 = smp_cpu_at(1);
+    if (!c1 || !c1->hw_started || !c1->online)
+        return 0;
+    boot_id = sched_current_id();
+    native_prio = sched_get_priority(boot_id);
+    if (boot_id > 0)
+        (void)sched_set_priority(boot_id, SCHED_PRIO_MIN);
+    g_live_worker.tid = -1;
+    g_live_worker.last_cpu = 0xFFFFFFFFu;
+    g_live_worker.loops = 0u;
+    g_live_worker.done = 0u;
+    g_live_worker.stop = 0u;
+    tid = sched_create_task_prio("smp-live", smp_live_worker_fn,
+                                 &g_live_worker, SCHED_PRIO_MIN);
+    g_live_worker.tid = tid;
+    if (tid < 0 || sched_set_affinity(tid, 0x2u) != 0)
+        failed = 1;
+    live_before = sched_live_migration_count();
+    for (int iter = 0; !failed && iter < 2; iter++) {
+        (void)sched_set_priority(tid, SCHED_PRIO_MIN);
+        if (sched_set_affinity(tid, 0x2u) != 0 ||
+            smp_live_wait(1u, 1, 600u) != 0) {
+            failed = 1;
+            break;
+        }
+        if (sched_cpu_current_id(1) != tid) {
+            failed = 1;
+            break;
+        }
+        if (sched_set_affinity(tid, 0x1u) != 0 ||
+            smp_live_wait(0u, 0, 600u) != 0) {
+            failed = 1;
+            break;
+        }
+        moves++;
+    }
+    live_delta = sched_live_migration_count() - live_before;
+    __atomic_store_n(&g_live_worker.stop, 1u, __ATOMIC_SEQ_CST);
+    {
+        uint32_t t0 = timer_get_ticks();
+        while (__atomic_load_n(&g_live_worker.done, __ATOMIC_SEQ_CST) == 0u &&
+               (uint32_t)(timer_get_ticks() - t0) < 600u)
+            sched_yield();
+    }
+    if (g_live_worker.done == 0u || g_live_worker.loops == 0u ||
+        live_delta == 0u)
+        failed = 1;
+    if (native_prio >= 0 && boot_id > 0)
+        (void)sched_set_priority(boot_id, native_prio);
+    if (failed) {
+        klog_print(KLOG_WARNING,
+                   "[smp] sched live migration test FAIL "
+                   "(moves=%d live=%u)\n", moves, live_delta);
+        return -1;
+    }
+    klog_print(KLOG_INFO,
+               "[smp] sched live migration test PASS "
+               "(moves=%d live=%u ipi=%u)\n",
+               moves, live_delta, sched_ipi_notify_count());
     return 1;
 }

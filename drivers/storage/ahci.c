@@ -82,7 +82,7 @@ static unsigned port_count;
 static unsigned char cmd_list[1024] __attribute__((aligned(1024)));
 static unsigned char recv_fis[1024] __attribute__((aligned(1024)));
 static unsigned char cmd_table[1024] __attribute__((aligned(1024)));
-static unsigned char bounce[2048] __attribute__((aligned(2048)));
+static unsigned char bounce[2048] __attribute__((aligned(1024)));
 
 /* Command header (AHCI 1.3.1, 5.2): exactly 32 bytes.
  * DW0: byte0 = CFL(4:0) A(5) W(6) P(7), byte1 = R(0) B(1) C(2) RSVD(3)

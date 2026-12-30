@@ -2,9 +2,10 @@
  *
  * SYSCALL (x86-64): RAX=номер, RDI=arg1, RSI=arg2, RDX=arg3,
  * R10=arg4, R8=arg5. CPU сохраняет RIP в RCX, RFLAGS в R11 и НЕ
- * переключает стек, поэтому syscall_entry сам загружает kernel-стек
- * из зеркала TSS.RSP0 (syscall_kernel_rsp0) и строит кадр, совместимый
- * с syscall_dispatch()/fork. Возврат — SYSRETQ (с fallback на IRETQ).
+ * переключает стек, поэтому syscall_entry берёт верх kernel-стека из
+ * per-CPU поля syscall_kernel_rsp0 (GS.base -> cpu_local, SYS-002) и
+ * строит кадр, совместимый с syscall_dispatch()/fork. Возврат — SYSRETQ
+ * (с fallback на IRETQ).
  */
 	.text
 
@@ -13,6 +14,7 @@
 	.equ	PC_REDIRECT_ESP,   24
 	.equ	PC_REDIRECT_CR3,   32
 	.equ	PC_REDIRECT_SPACE, 40
+	.equ	PC_SWITCH_SPACE,   72
 
 	.equ	SC_RDI,     0
 	.equ	SC_RSI,     8
@@ -39,7 +41,9 @@
 syscall_entry:
 	/* SYS-002: SYSCALL не меняет GS; переключаемся на per-CPU блок
 	 * (GS.base = cpu_local), а user GS сохраняется в KERNEL_GS_BASE.
-	 * IF снят FMASK; cli страхует от прерывания в окне swapgs. */
+	 * FMASK снимает IF/TF/DF/AC/IOPL/NT, поэтому #DB/строковые и IRQ не
+	 * входят до swapgs; NMI/#DF/#MC идут на IST-стеки и не пишут поля
+	 * syscall (offsets 8..40). cli дополнительно страхует окно swapgs. */
 	cli
 	swapgs
 	/* RCX = user RIP, R11 = user RFLAGS (IF уже снят IA32_FMASK). */
@@ -153,7 +157,7 @@ syscall_entry:
 	movq	%gs:PC_REDIRECT_CR3, %rax
 	movq	%rax, %cr3
 	movq	%gs:PC_REDIRECT_SPACE, %rax
-	movq	%rax, %gs:72
+	movq	%rax, %gs:PC_SWITCH_SPACE
 	movq	$0, %gs:PC_REDIRECT_ESP
 	movq	$0, %gs:PC_REDIRECT_CR3
 	movq	$0, %gs:PC_REDIRECT_SPACE
@@ -182,7 +186,7 @@ syscall_entry:
 elf_enter_user_frame:
 	/* rdi=frame_esp, rsi=cr3, rdx=vm_space */
 	movq	%rsi, %cr3
-	movq	%rdx, %gs:72
+	movq	%rdx, %gs:PC_SWITCH_SPACE
 	movq	%rdi, %rsp
 	popq	%rdi
 	popq	%rsi
@@ -204,7 +208,3 @@ elf_enter_user_frame:
 	cli
 	swapgs
 	iretq
-
-	.data
-	.globl	syscall_saved_user_rsp
-syscall_saved_user_rsp:	.quad	0

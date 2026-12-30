@@ -1022,6 +1022,61 @@ int vm_cow_resolve(vm_space_t *space, uintptr_t virt_in)
     return rc;
 }
 
+/* SYS-004: один page-chunk user<->kernel копирования удерживает VM-lock,
+ * поэтому конкурентный unmap/free не может освободить кадр во время
+ * memcpy; отдельный pin/refcount не нужен, а удержание lock ограничено
+ * одним 4-KiB чанком. */
+int vm_user_copy_page(vm_space_t *space, uintptr_t virt_in, int write,
+                      vm_user_copy_page_fn fn, void *ctx)
+{
+    uint32_t lf;
+    uint64_t phys = 0, page_phys;
+    uint32_t flags = 0;
+    uint32_t page_off, max_len;
+    void *page;
+    int rc;
+
+    if (!space || !space->ready || !fn)
+        return VM_ERR_INVAL;
+    lf = spin_lock_irqsave(&g_vmem_lock);
+    if (!vm_translate_locked(space, virt_in, &phys, &flags)) {
+        spin_unlock_irqrestore(&g_vmem_lock, lf);
+        return VM_ERR_NOTFOUND;
+    }
+    if (!(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER)) {
+        spin_unlock_irqrestore(&g_vmem_lock, lf);
+        return VM_ERR_INVAL;
+    }
+    if (write && !(flags & VM_PAGE_WRITABLE)) {
+        if (!(flags & VM_PAGE_COW)) {
+            spin_unlock_irqrestore(&g_vmem_lock, lf);
+            return VM_ERR_EXIST;
+        }
+        rc = vm_cow_resolve_locked(space, virt_in);
+        if (rc != VM_OK) {
+            spin_unlock_irqrestore(&g_vmem_lock, lf);
+            return rc;
+        }
+        if (!vm_translate_locked(space, virt_in, &phys, &flags) ||
+            !(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER) ||
+            !(flags & VM_PAGE_WRITABLE)) {
+            spin_unlock_irqrestore(&g_vmem_lock, lf);
+            return VM_ERR_EXIST;
+        }
+    }
+    page_off = (uint32_t)((uint64_t)virt_in & (VM_PAGE_SIZE - 1u));
+    max_len = (uint32_t)(VM_PAGE_SIZE - page_off);
+    page_phys = phys & ~(uint64_t)(VM_PAGE_SIZE - 1u);
+    page = space->ops.frame_ptr(space->ops.ud, page_phys);
+    if (!page) {
+        spin_unlock_irqrestore(&g_vmem_lock, lf);
+        return VM_ERR_INVAL;
+    }
+    rc = fn(ctx, page, page_off, max_len);
+    spin_unlock_irqrestore(&g_vmem_lock, lf);
+    return rc;
+}
+
 static bool vm_handle_page_fault_locked(vm_space_t *space, uintptr_t addr,
                                         uint32_t err_code)
 {
@@ -1504,10 +1559,10 @@ bool vmem_init(void)
 
     ram_end = PHYS_BASE_ADDR + (uint64_t)total * PHYS_PAGE_SIZE;
     /* 2 MiB pages for [2 MiB, 4 GiB), excluding the user VA window
-     * (ELF_PROG_BASE..ELF_VA_END). */
+     * (USER_VA_PROG_BASE..USER_VA_END). */
     for (addr = 0x200000ULL; addr < 0x100000000ULL; addr += 0x200000ULL) {
         uint64_t flags = VM_PAGE_WRITABLE | VM_PAGE_NO_REF;
-        if (addr >= (uint64_t)ELF_PROG_BASE && addr < (uint64_t)ELF_VA_END)
+        if (user_va_in_full_window(addr))
             continue;
         if (addr >= ram_end)
             flags |= VM_PAGE_PCD;
@@ -1519,9 +1574,9 @@ bool vmem_init(void)
     /* ELF loader scratch buffer sits inside the user window; map it with
      * 4 KiB supervisor identity pages so the kernel can always reach it. */
     if (!kernel_map_4k_identity(&g_kernel_space,
-                                (uint64_t)ELF_SCRATCH_BASE,
-                                (uint64_t)ELF_SCRATCH_BASE +
-                                (uint64_t)ELF_SCRATCH_SIZE,
+                                (uint64_t)USER_VA_SCRATCH_BASE,
+                                (uint64_t)USER_VA_SCRATCH_BASE +
+                                (uint64_t)USER_VA_SCRATCH_SIZE,
                                 VM_PAGE_WRITABLE | VM_PAGE_NO_REF)) {
         klog_print(KLOG_ERR, "[vmem] ELF scratch map failed\n");
         return false;

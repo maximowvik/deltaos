@@ -21,7 +21,6 @@
 #define MSR_X2APIC_ICR    0x830u
 
 #define LAPIC_SVR_ENABLE  0x100u
-#define LAPIC_SVR_VECTOR  0xFFu
 
 #define LAPIC_TIMER_PERIODIC (1u << 17)
 #define LAPIC_TIMER_MASKED   (1u << 16)
@@ -117,7 +116,7 @@ static void lapic_enable_local(void)
         g_lapic = (volatile uint32_t *)(uintptr_t)(msr_base ? msr_base
                                                             : smp_apic_base());
     }
-    lapic_write(LAPIC_SVR, LAPIC_SVR_ENABLE | LAPIC_SVR_VECTOR);
+    lapic_write(LAPIC_SVR, LAPIC_SVR_ENABLE | LAPIC_SPURIOUS_VECTOR);
     /* TPR=0: разрешить все приоритеты. */
     lapic_write(0x080u, 0u);
     lapic_write(LAPIC_EOI, 0u);
@@ -218,11 +217,11 @@ uint32_t lapic_timer_irq_count(void)
     return g_timer_irq_count;
 }
 
-/* Калибровка LAPIC timer по 10 тикам PIT IRQ0 (1 мс): LVT timer должен
- * быть unmasked (в QEMU masked timer не обновляет current count), а
- * sched_tick на время ожидания подавляется, чтобы загрузочная задача
- * не была вытеснена и интервал не исказился. Один тик = 1 мс при текущем
- * timer_init (divisor 1193). Возвращает ticks/мс при делителе /16. */
+/* Калибровка LAPIC timer по 50 мс системного таймера PIT (250 Гц, шаг
+ * 4 мс): LVT timer должен быть unmasked (в QEMU masked timer не обновляет
+ * current count), а sched_tick на время ожидания подавляется, чтобы
+ * загрузочная задача не была вытеснена и интервал не исказился.
+ * Возвращает ticks/мс при делителе /16. */
 static uint32_t lapic_calibrate_ticks(void)
 {
     uint64_t flags;

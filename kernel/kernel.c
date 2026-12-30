@@ -989,9 +989,9 @@ static void boot_runtime(boot_info_t *info)
         thread_init();
         ipc_init();
         klog_print(KLOG_INFO,
-                   "[smp] cpus=%d present=%d online=%d hw=%d madt=%d apic=0x%x\n",
-                   smp_cpu_count(), smp_present_count(), smp_online_count(),
-                   smp_hw_count(), smp_madt_found(), smp_apic_base());
+                   "[smp] cpus=%d hw=%d madt=%d apic=0x%x BSP-only\n",
+                   smp_cpu_count(), smp_hw_count(), smp_madt_found(),
+                   smp_apic_base());
     }
 
     /* PIC (пункт 1.3.1 TODO): настраиваем 8259A, включаем IRQ0 (таймер). */
@@ -1130,17 +1130,24 @@ static void boot_runtime(boot_info_t *info)
     {
         int aps = smp_start_aps();
         int sync = smp_runtime_selftest();
-        sched_set_default_affinity(0xFFFFFFFFu);
+        const char *mode = "BSP-only";
+        uint32_t mask = smp_online_mask();
+
+        if (aps > 0) {
+            sched_set_default_affinity(mask);
+            mode = "SMP";
+        }
         klog_print(KLOG_INFO,
-                   "[smp] AP online=%d hw=%d tlb=%u ipi=%u\n",
-                   aps, smp_hw_count(), smp_tlb_shootdown_count(),
-                   lapic_ipi_count());
+                   "[smp] AP online=%d hw=%d %s mask=0x%x tlb=%u ipi=%u\n",
+                   aps, aps + 1, mode, mask,
+                   smp_tlb_shootdown_count(), lapic_ipi_count());
         if (sync > 0)
-            klog_print(KLOG_INFO, "[smp] sync test PASS (IPI/TLB)\n");
+            klog_print(KLOG_INFO, "[smp] sync test PASS (IPI/TLB/timer)\n");
         else if (smp_hw_count() > 1)
             klog_print(KLOG_WARNING,
                        "[smp] sync test FAIL (IPI/TLB)\n");
         (void)smp_sched_migration_selftest();
+        (void)smp_sched_live_selftest();
     }
 
     /* User-space boot chain: deltaInit (pid 1) -> DeltaTerminal (cmd.elf) ->

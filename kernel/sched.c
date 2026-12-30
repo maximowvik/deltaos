@@ -38,18 +38,21 @@
 #include "thread.h"
 #include "drm_fence.h"
 #include "percpu.h"
+#include "lapic.h"
+#include "smp.h"
 extern char _bootstrap_stack_end;
 #endif
 
 #ifdef SCHED_HOST_TEST
-/* Host test supplies stack storage. */
+/* Host test supplies stack storage and records scheduler IPI delivery. */
 extern void *sched_test_alloc_stack(uint32_t size);
+extern void sched_test_send_ipi(int cpu);
 #endif
 
 typedef struct {
-    int head;
-    int tail;
-    uint32_t count;
+    int8_t head;   /* -1 или слот задачи 0..63 */
+    int8_t tail;
+    uint8_t count; /* 0..SCHED_MAX_TASKS */
 } sched_queue_t;
 
 typedef struct {
@@ -95,6 +98,8 @@ static uint64_t *g_irq_frames[SCHED_MAX_CPUS];
  * захвата: sched -> vm/heap/physmem; обратного порядка нет. */
 static spinlock_t g_sched_lock = SPINLOCK_INIT;
 static int g_idle_slots[SCHED_MAX_CPUS];
+static uint32_t g_live_migrations;
+static uint32_t g_ipi_notifies;
 
 volatile uint64_t sched_switch_cr3;
 volatile void *sched_switch_space;
@@ -119,6 +124,39 @@ static uint32_t irq_save(void)
 static void irq_restore(uint32_t flags)
 {
     spin_unlock_irqrestore(&g_sched_lock, flags);
+}
+
+/* Отметить CPU, которому нужен scheduler IPI: после освобождения
+ * g_sched_lock ему уйдёт LAPIC_RESCHED_VECTOR (или хук host-теста). */
+static void sched_want_cpu_locked(uint32_t *notify, int cpu)
+{
+    if (!notify || !sched_cpu_valid(cpu))
+        return;
+    *notify |= 1u << cpu;
+}
+
+/* Отправить scheduler IPI (вне g_sched_lock): на стартовавшие CPU —
+ * LAPIC_RESCHED_VECTOR, в host-тесте — хук sched_test_send_ipi(). */
+static void sched_notify_mask(uint32_t mask)
+{
+    mask &= sched_valid_mask();
+    if (!mask)
+        return;
+    for (int cpu = 0; cpu < g_cpu_count; cpu++) {
+        if (!(mask & (1u << cpu)))
+            continue;
+#ifdef SCHED_HOST_TEST
+        sched_test_send_ipi(cpu);
+#else
+        {
+            const smp_cpu_t *c = smp_cpu_at(cpu);
+            if (!c || !c->hw_started)
+                continue;
+            lapic_send_ipi(c->apic_id, LAPIC_RESCHED_VECTOR);
+        }
+#endif
+        g_ipi_notifies++;
+    }
 }
 
 static void *sched_alloc_stack(uint32_t size)
@@ -368,7 +406,7 @@ static int sched_ready_pop_highest(int cpu)
 
 /* Put a task that just became READY into the appropriate CPU queue,
  * honoring affinity/migrate_pending. */
-static void sched_place_ready(int slot)
+static int sched_place_ready(int slot)
 {
     sched_task_t *t = &g_tasks[slot];
     uint32_t mask = t->affinity_mask & sched_valid_mask();
@@ -390,6 +428,7 @@ static void sched_place_ready(int slot)
     }
     t->wait_ticks = 0;
     sched_ready_push(slot);
+    return t->cpu;
 }
 
 static void sched_reset_task(sched_task_t *t)
@@ -768,6 +807,7 @@ int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
                            int priority)
 {
     uint32_t flags;
+    uint32_t notify = 0;
     int slot = -1;
     int prio;
     uint32_t mask;
@@ -831,9 +871,11 @@ int sched_create_task_prio(const char *name, void (*entry)(void *), void *arg,
     g_tasks[slot].page_dir = 0;
     sched_build_initial_frame(&g_tasks[slot]);
     sched_ready_push(slot);
+    sched_want_cpu_locked(&notify, cpu);
 
     irq_restore(flags);
-    return g_tasks[slot].id;
+    sched_notify_mask(notify);
+    return slot + 1;
 }
 
 int sched_create_task(const char *name, void (*entry)(void *), void *arg)
@@ -845,6 +887,7 @@ int sched_create_user_task(const char *name, const uint64_t *user_frame,
                            void *vm_space, uint64_t page_dir, int priority)
 {
     uint32_t flags;
+    uint32_t notify = 0;
     int slot = -1;
     int prio;
     uint32_t mask;
@@ -926,9 +969,11 @@ int sched_create_user_task(const char *name, const uint64_t *user_frame,
     g_tasks[slot].vm_space = vm_space;
     g_tasks[slot].page_dir = page_dir;
     sched_ready_push(slot);
+    sched_want_cpu_locked(&notify, cpu);
 
     irq_restore(flags);
-    return g_tasks[slot].id;
+    sched_notify_mask(notify);
+    return slot + 1;
 }
 
 uintptr_t sched_current_install_frame(const uint64_t *frame_src)
@@ -965,6 +1010,7 @@ void sched_current_set_space(void *vm_space, uint64_t page_dir,
 int sched_set_priority(int task_id, int priority)
 {
     uint32_t flags;
+    uint32_t notify = 0;
     int slot;
     int prio;
     sched_task_t *t;
@@ -987,7 +1033,11 @@ int sched_set_priority(int task_id, int priority)
     if (t->state == SCHED_STATE_RUNNING && sched_cpu_valid(t->cpu) &&
         g_cpus[t->cpu].current == slot)
         t->quantum_left = sched_quantum_for(t);
+    if ((t->state == SCHED_STATE_READY || t->state == SCHED_STATE_RUNNING) &&
+        sched_cpu_valid(t->cpu))
+        sched_want_cpu_locked(&notify, t->cpu);
     irq_restore(flags);
+    sched_notify_mask(notify);
     return 0;
 }
 
@@ -1004,9 +1054,11 @@ int sched_get_priority(int task_id)
 int sched_set_affinity(int task_id, uint32_t mask)
 {
     uint32_t flags;
+    uint32_t notify = 0;
     int slot;
     sched_task_t *t;
     int target;
+    int old_cpu;
 
     if (!g_initialized || task_id < 1 || task_id > SCHED_MAX_TASKS)
         return -1;
@@ -1018,6 +1070,7 @@ int sched_set_affinity(int task_id, uint32_t mask)
     if (!mask)
         return -1;
     flags = irq_save();
+    old_cpu = t->cpu;
     t->affinity_mask = mask;
     if (t->state == SCHED_STATE_READY) {
         if (g_in_queue[slot])
@@ -1030,13 +1083,19 @@ int sched_set_affinity(int task_id, uint32_t mask)
         t->wait_ticks = 0;
         t->migrate_pending = 0;
         sched_ready_push(slot);
+        if (target >= 0 && target != old_cpu)
+            sched_want_cpu_locked(&notify, target);
     } else if (t->state == SCHED_STATE_RUNNING) {
-        if (!sched_cpu_valid(t->cpu) || !(mask & (1u << t->cpu)))
+        if (!sched_cpu_valid(t->cpu) || !(mask & (1u << t->cpu))) {
             t->migrate_pending = 1;
-        else
+            if (sched_cpu_valid(old_cpu))
+                sched_want_cpu_locked(&notify, old_cpu);
+        } else {
             t->migrate_pending = 0;
+        }
     }
     irq_restore(flags);
+    sched_notify_mask(notify);
     return 0;
 }
 
@@ -1060,14 +1119,10 @@ int sched_task_cpu(int task_id)
     return g_tasks[task_id - 1].cpu;
 }
 
-int sched_balance(void)
+static int sched_balance_locked(uint32_t *notify)
 {
-    uint32_t flags;
     int moved = 0;
 
-    if (!g_initialized || g_cpu_count <= 1)
-        return 0;
-    flags = irq_save();
     for (int iter = 0; iter < SCHED_MAX_TASKS; iter++) {
         int best_slot = -1;
         int best_src = -1;
@@ -1114,17 +1169,42 @@ int sched_balance(void)
         g_tasks[best_slot].cpu = best_dst;
         g_tasks[best_slot].wait_ticks = 0;
         sched_ready_push(best_slot);
+        sched_want_cpu_locked(notify, best_dst);
         moved++;
         (void)best_src;
     }
     g_balance_moves += (uint32_t)moved;
+    return moved;
+}
+
+int sched_balance(void)
+{
+    uint32_t flags;
+    uint32_t notify = 0;
+    int moved;
+
+    if (!g_initialized || g_cpu_count <= 1)
+        return 0;
+    flags = irq_save();
+    moved = sched_balance_locked(&notify);
     irq_restore(flags);
+    sched_notify_mask(notify);
     return moved;
 }
 
 uint32_t sched_balance_count(void)
 {
     return g_balance_moves;
+}
+
+uint32_t sched_live_migration_count(void)
+{
+    return g_live_migrations;
+}
+
+uint32_t sched_ipi_notify_count(void)
+{
+    return g_ipi_notifies;
 }
 
 void sched_set_irq_frame(uint64_t *regs)
@@ -1188,7 +1268,7 @@ static void sched_update_loadavg(void)
     g_load_samples = 0u;
 }
 
-static void sched_wake_slot_locked(int slot)
+static void sched_wake_slot_locked(int slot, uint32_t *notify)
 {
     sched_task_t *t = &g_tasks[slot];
     t->wait_kind = 0u;
@@ -1197,7 +1277,7 @@ static void sched_wake_slot_locked(int slot)
     t->wait_deadline = 0u;
     t->state = SCHED_STATE_READY;
     t->wait_ticks = 0u;
-    sched_place_ready(slot);
+    sched_want_cpu_locked(notify, sched_place_ready(slot));
 }
 
 static void sched_kick_current_locked(void)
@@ -1210,7 +1290,7 @@ static void sched_kick_current_locked(void)
 }
 
 /* L1.5: будим задачи, ожидающие событие с истёкшим таймаутом. */
-static void sched_wake_expired(uint32_t now)
+static void sched_wake_expired(uint32_t now, uint32_t *notify)
 {
     int slot;
     for (slot = 0; slot < SCHED_MAX_TASKS; slot++) {
@@ -1219,15 +1299,16 @@ static void sched_wake_expired(uint32_t now)
             continue;
         if ((int32_t)(now - t->wait_deadline) < 0)
             continue;
-        sched_wake_slot_locked(slot);
+        sched_wake_slot_locked(slot, notify);
     }
 }
 
-static int sched_tick_on_locked(int cpu, int hard)
+static int sched_tick_on_locked(int cpu, int hard, uint32_t *notify)
 {
     sched_task_t *cur;
     int cur_idx;
     int next;
+    int target;
 
     if (!g_initialized || !sched_cpu_valid(cpu))
         return 0;
@@ -1237,10 +1318,10 @@ static int sched_tick_on_locked(int cpu, int hard)
     if (cpu == 0) {
         g_ticks++;
         sched_update_loadavg();
-        sched_wake_expired(g_ticks);
+        sched_wake_expired(g_ticks, notify);
         if (g_cpu_count > 1 &&
             (g_ticks % SCHED_BALANCE_INTERVAL) == 0)
-            (void)sched_balance();
+            (void)sched_balance_locked(notify);
     }
     if (g_cpus[cpu].current < 0) {
         g_cpus[cpu].idle_ticks++;
@@ -1269,7 +1350,9 @@ static int sched_tick_on_locked(int cpu, int hard)
         cur->esp = (uintptr_t)g_irq_frames[cpu];
     cur->state = SCHED_STATE_READY;
     sched_demote_task(cur);
-    sched_place_ready(cur_idx);
+    target = sched_place_ready(cur_idx);
+    if (target != cpu)
+        sched_want_cpu_locked(notify, target);
 
     next = sched_ready_pop_highest(cpu);
     if (next < 0) {
@@ -1294,8 +1377,10 @@ static int sched_tick_on_locked(int cpu, int hard)
 static int sched_tick_on(int cpu, int hard)
 {
     uint32_t flags = irq_save();
-    int ret = sched_tick_on_locked(cpu, hard);
+    uint32_t notify = 0;
+    int ret = sched_tick_on_locked(cpu, hard, &notify);
     irq_restore(flags);
+    sched_notify_mask(notify);
     return ret;
 }
 
@@ -1309,11 +1394,13 @@ int sched_tick_cpu(int cpu)
     return sched_tick_on(cpu, 0);
 }
 
-static int sched_yield_on_locked(int cpu, uint64_t *regs, int hard)
+static int sched_yield_on_locked(int cpu, uint64_t *regs, int hard,
+                                 uint32_t *notify)
 {
     sched_task_t *cur;
     int cur_idx;
     int next;
+    int target;
 
     if (!g_initialized || !sched_cpu_valid(cpu))
         return 0;
@@ -1347,7 +1434,9 @@ static int sched_yield_on_locked(int cpu, uint64_t *regs, int hard)
         next = sched_ready_pop_highest(cpu);
         if (next >= 0) {
             cur->state = SCHED_STATE_READY;
-            sched_place_ready(cur_idx);
+            target = sched_place_ready(cur_idx);
+            if (target != cpu)
+                sched_want_cpu_locked(notify, target);
             sched_commit_switch(cpu, next, 0, hard);
             return g_tasks[next].id;
         }
@@ -1382,8 +1471,10 @@ static int sched_yield_on_locked(int cpu, uint64_t *regs, int hard)
 static int sched_yield_on(int cpu, uint64_t *regs, int hard)
 {
     uint32_t flags = irq_save();
-    int ret = sched_yield_on_locked(cpu, regs, hard);
+    uint32_t notify = 0;
+    int ret = sched_yield_on_locked(cpu, regs, hard, &notify);
     irq_restore(flags);
+    sched_notify_mask(notify);
     return ret;
 }
 
@@ -1395,6 +1486,96 @@ void sched_handle_yield_trap(uint64_t *regs)
 int sched_yield_cpu(int cpu)
 {
     return sched_yield_on(cpu, 0, 0);
+}
+
+/* Scheduler IPI: пересмотреть выбор на CPU. Мигрирует RUNNING-задачу с
+ * migrate_pending (и увеличивает g_live_migrations), либо вытесняет
+ * текущую задачу более приоритетной READY / будит idle-цепочку. */
+static int sched_resched_on_locked(int cpu, uint64_t *regs, int hard,
+                                   uint32_t *notify)
+{
+    sched_task_t *cur;
+    int cur_idx;
+    int next;
+    int target;
+    int has_ready;
+    int hp;
+    int migrate;
+
+    if (!g_initialized || !sched_cpu_valid(cpu))
+        return 0;
+    cur_idx = g_cpus[cpu].current;
+    if (cur_idx < 0)
+        return sched_idle_start(cpu, hard);
+    cur = &g_tasks[cur_idx];
+    if (cur->state != SCHED_STATE_RUNNING)
+        return sched_yield_on_locked(cpu, regs, hard, notify);
+
+    has_ready = g_cpus[cpu].ready_count > 0;
+    hp = has_ready ? sched_cpu_highest_ready_priority(cpu) : -1;
+    migrate = cur->migrate_pending ||
+              !(cur->affinity_mask & (1u << cpu));
+    if (migrate)
+        cur->migrate_pending = 1;
+    if (!migrate && !(cur->wait_idle && has_ready) &&
+        !(has_ready && hp >= 0 && hp < cur->priority))
+        return cur->id;
+
+    if (hard && regs)
+        cur->esp = (uintptr_t)regs;
+    if (migrate) {
+        cur->state = SCHED_STATE_READY;
+        target = sched_place_ready(cur_idx);
+        if (target >= 0 && target != cpu) {
+            g_live_migrations++;
+            sched_want_cpu_locked(notify, target);
+        }
+        next = sched_ready_pop_highest(cpu);
+        if (next >= 0) {
+            sched_commit_switch(cpu, next, 1, hard);
+            return g_tasks[next].id;
+        }
+        {
+            int idle_id = sched_switch_to_idle_locked(cpu, cur_idx, hard);
+            if (idle_id > 0)
+                return idle_id;
+        }
+        g_cpus[cpu].current = -1;
+        return 0;
+    }
+
+    next = sched_ready_pop_highest(cpu);
+    if (next < 0) {
+        cur->quantum_left = sched_quantum_for(cur);
+        return cur->id;
+    }
+    cur->state = SCHED_STATE_READY;
+    (void)sched_place_ready(cur_idx);
+    sched_commit_switch(cpu, next, 1, hard);
+    return g_tasks[next].id;
+}
+
+static int sched_resched_on(int cpu, uint64_t *regs, int hard)
+{
+    uint32_t flags;
+    uint32_t notify = 0;
+    int ret;
+
+    flags = irq_save();
+    ret = sched_resched_on_locked(cpu, regs, hard, &notify);
+    irq_restore(flags);
+    sched_notify_mask(notify);
+    return ret;
+}
+
+void sched_handle_resched_trap(uint64_t *regs)
+{
+    (void)sched_resched_on(sched_current_cpu(), regs, 1);
+}
+
+int sched_resched_cpu(int cpu)
+{
+    return sched_resched_on(cpu, 0, 0);
 }
 
 void sched_set_waiting(int waiting)
@@ -1522,6 +1703,7 @@ static int sched_wake_waiters(uint32_t kindbit, int id, int match_id,
                               uint32_t type, int match_type)
 {
     uint32_t flags;
+    uint32_t notify = 0;
     int slot;
     int woke = 0;
 
@@ -1538,12 +1720,13 @@ static int sched_wake_waiters(uint32_t kindbit, int id, int match_id,
         if (match_type && type != 0u && t->wait_type != 0u &&
             t->wait_type != type)
             continue;
-        sched_wake_slot_locked(slot);
+        sched_wake_slot_locked(slot, &notify);
         woke = 1;
     }
     if (woke)
         sched_kick_current_locked();
     irq_restore(flags);
+    sched_notify_mask(notify);
     return woke;
 }
 
@@ -1825,3 +2008,22 @@ const char *sched_state_name(sched_state_t state)
     default:                     return "?";
     }
 }
+
+#ifdef SCHED_HOST_TEST
+void sched_test_block_task(int task_id, uint32_t kind, uint32_t deadline)
+{
+    uint32_t flags;
+    int slot;
+
+    if (!g_initialized || task_id < 1 || task_id > SCHED_MAX_TASKS)
+        return;
+    slot = task_id - 1;
+    flags = irq_save();
+    if (g_in_queue[slot])
+        sched_ready_remove(slot);
+    g_tasks[slot].state = SCHED_STATE_BLOCKED;
+    g_tasks[slot].wait_kind = kind;
+    g_tasks[slot].wait_deadline = deadline;
+    irq_restore(flags);
+}
+#endif

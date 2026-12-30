@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "kernel/vmem.h"
+#include "kernel/user_va.h"
 
 #define FAKE_FRAMES 256u
 #define FAKE_RAM_SIZE (FAKE_FRAMES * VM_PAGE_SIZE)
@@ -899,6 +900,185 @@ static void test_nx_unsupported_fallback(void)
     printf("NX unsupported fallback: OK\n");
 }
 
+typedef struct {
+    const uint8_t *src;
+    uint8_t *dst;
+    uint32_t len;
+    uint32_t page_off;
+    uint32_t max_len;
+} copy_cb_ctx_t;
+
+static int vmem_read_copy_cb(void *ctx, void *page, uint32_t page_off,
+                             uint32_t max_len)
+{
+    copy_cb_ctx_t *c = (copy_cb_ctx_t *)ctx;
+    uint32_t chunk = c->len < max_len ? c->len : max_len;
+    c->page_off = page_off;
+    c->max_len = max_len;
+    memcpy(c->dst, (const uint8_t *)page + page_off, chunk);
+    return (int)chunk;
+}
+
+static int vmem_write_copy_cb(void *ctx, void *page, uint32_t page_off,
+                              uint32_t max_len)
+{
+    copy_cb_ctx_t *c = (copy_cb_ctx_t *)ctx;
+    uint32_t chunk = c->len < max_len ? c->len : max_len;
+    c->page_off = page_off;
+    c->max_len = max_len;
+    memcpy((uint8_t *)page + page_off, c->src, chunk);
+    return (int)chunk;
+}
+
+static void test_user_copy_page(void)
+{
+    vm_space_t parent, child;
+    uint64_t pa, pc, ro, psup, cphys = 0, child_base;
+    uint32_t flags = 0;
+    copy_cb_ctx_t ctx;
+    uint8_t buf[8];
+    const uint8_t wbuf[4] = { 1, 2, 3, 4 };
+    const uint32_t va = 0x400000u, vr = 0x401000u, vc = 0x402000u,
+                   vs = 0x403000u;
+
+    reset_fake();
+    create_space(&parent, true);
+    pa = alloc_data();
+    fill_page(pa, 0xAB);
+    assert(map_memory(&parent, va, pa,
+                      VM_PAGE_WRITABLE | VM_PAGE_USER) == VM_OK);
+
+    memset(&ctx, 0, sizeof(ctx));
+    memset(buf, 0, sizeof(buf));
+    ctx.dst = buf;
+    ctx.len = (uint32_t)sizeof(buf);
+    assert(vm_user_copy_page(&parent, va + 16u, 0, vmem_read_copy_cb,
+                             &ctx) == (int)sizeof(buf));
+    assert(ctx.page_off == 16u && ctx.max_len == VM_PAGE_SIZE - 16u);
+    assert(buf[0] == 0xAB && buf[7] == 0xAB);
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.dst = buf;
+    ctx.len = (uint32_t)sizeof(buf);
+    assert(vm_user_copy_page(&parent, va + VM_PAGE_SIZE - 2u, 0,
+                             vmem_read_copy_cb, &ctx) == 2);
+    assert(ctx.page_off == VM_PAGE_SIZE - 2u && ctx.max_len == 2u);
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src = wbuf;
+    ctx.len = (uint32_t)sizeof(wbuf);
+    assert(vm_user_copy_page(&parent, va + 8u, 1, vmem_write_copy_cb,
+                             &ctx) == 4);
+    assert(ram_ptr(pa)[8] == 1 && ram_ptr(pa)[11] == 4);
+
+    assert(vm_user_copy_page(&parent, 0x404000u, 0, vmem_read_copy_cb,
+                             &ctx) < 0);
+
+    psup = alloc_data();
+    assert(map_memory(&parent, vs, psup, 0) == VM_OK);
+    assert(vm_user_copy_page(&parent, vs, 0, vmem_read_copy_cb, &ctx) < 0);
+    assert(vm_user_copy_page(&parent, vs, 1, vmem_write_copy_cb, &ctx) < 0);
+
+    assert(vm_user_alloc_page(&parent, vr, VM_PAGE_USER, &ro) == VM_OK);
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.dst = buf;
+    ctx.len = (uint32_t)sizeof(buf);
+    assert(vm_user_copy_page(&parent, vr, 0, vmem_read_copy_cb, &ctx) ==
+           (int)sizeof(buf));
+    ctx.src = wbuf;
+    ctx.len = (uint32_t)sizeof(wbuf);
+    assert(vm_user_copy_page(&parent, vr, 1, vmem_write_copy_cb, &ctx) < 0);
+    assert(ram_ptr(ro)[0] == 0u);
+
+    pc = alloc_data();
+    fill_page(pc, 0xCC);
+    assert(map_memory(&parent, vc, pc,
+                      VM_PAGE_WRITABLE | VM_PAGE_USER) == VM_OK);
+    assert(vm_space_fork(&parent, &child) == VM_OK);
+    assert(vm_translate(&child, vc, &cphys, &flags));
+    assert(cphys == pc && (flags & VM_PAGE_COW) &&
+           !(flags & VM_PAGE_WRITABLE));
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.src = wbuf;
+    ctx.len = (uint32_t)sizeof(wbuf);
+    assert(vm_user_copy_page(&child, vc + 8u, 1, vmem_write_copy_cb,
+                             &ctx) == 4);
+    assert(vm_translate(&child, vc + 8u, &cphys, &flags));
+    child_base = cphys & ~(VM_PAGE_SIZE - 1u);
+    assert(child_base != pc);
+    assert((flags & VM_PAGE_WRITABLE) && !(flags & VM_PAGE_COW));
+    assert(ram_ptr(pc)[8] == 0xCC);
+    assert(ram_ptr(child_base)[8] == 1 && ram_ptr(child_base)[11] == 4);
+    assert(vm_frame_refcount(&parent, pc) == 1u);
+
+    vm_space_destroy(&child);
+    vm_space_destroy(&parent);
+    assert(fake_used_count() == 0u);
+    printf("user copy page: OK\n");
+}
+
+static void test_user_va_layout(void)
+{
+    assert(USER_VA_PROG_BASE < USER_VA_LOAD_LIMIT);
+    assert(USER_VA_LOAD_LIMIT <= USER_VA_CTX_PAGE);
+    assert(USER_VA_SYSCALL_END == USER_VA_CTX_PAGE + USER_VA_PAGE_SIZE);
+    assert(USER_VA_SYSCALL_END <= USER_VA_MMIO_BASE);
+    assert(USER_VA_MMIO_BASE < USER_VA_MMIO_LIMIT);
+    assert(USER_VA_MMIO_LIMIT == USER_VA_END);
+    assert(USER_VA_STACK_TOP == USER_VA_LOAD_LIMIT);
+    assert(USER_VA_STACK_GUARD >= USER_VA_PROG_BASE);
+    assert(USER_VA_STACK_GUARD < USER_VA_STACK_TOP);
+    assert(USER_VA_SCRATCH_BASE >= USER_VA_PROG_BASE);
+    assert(USER_VA_SCRATCH_BASE + USER_VA_SCRATCH_SIZE <= USER_VA_LOAD_LIMIT);
+
+    assert(user_va_syscall_range_valid(USER_VA_PROG_BASE, 1u));
+    assert(user_va_syscall_range_valid(USER_VA_SYSCALL_END - 1u, 1u));
+    assert(user_va_syscall_range_valid(USER_VA_PROG_BASE,
+                                       USER_VA_SYSCALL_END -
+                                       USER_VA_PROG_BASE));
+    assert(user_va_syscall_range_valid(USER_VA_PROG_BASE, 0u));
+    assert(!user_va_syscall_range_valid(USER_VA_PROG_BASE - 1u, 1u));
+    assert(!user_va_syscall_range_valid(USER_VA_SYSCALL_END, 1u));
+    assert(!user_va_syscall_range_valid(USER_VA_PROG_BASE - 1u, 0u));
+    assert(!user_va_syscall_range_valid(USER_VA_PROG_BASE,
+                                        USER_VA_SYSCALL_END -
+                                        USER_VA_PROG_BASE + 1u));
+    assert(!user_va_syscall_range_valid(USER_VA_PROG_BASE, UINT64_MAX));
+    assert(!user_va_syscall_range_valid((uintptr_t)(UINT64_MAX - 3u),
+                                        UINT64_MAX));
+    /* MMIO/VRAM-отображения не входят в syscall-окно. */
+    assert(!user_va_syscall_range_valid(USER_VA_MMIO_BASE, 1u));
+    assert(!user_va_in_syscall_window(USER_VA_MMIO_BASE));
+    assert(user_va_mmio_range_valid(USER_VA_MMIO_BASE,
+                                    USER_VA_MMIO_LIMIT -
+                                    USER_VA_MMIO_BASE));
+    assert(!user_va_mmio_range_valid(USER_VA_MMIO_LIMIT, 1u));
+    assert(!user_va_mmio_range_valid(USER_VA_MMIO_BASE - 1u, 1u));
+    assert(user_va_mmio_size_valid(USER_VA_MMIO_LIMIT - USER_VA_MMIO_BASE));
+    assert(!user_va_mmio_size_valid(USER_VA_MMIO_LIMIT -
+                                    USER_VA_MMIO_BASE + 1u));
+
+    assert(user_va_regular_range_valid(USER_VA_PROG_BASE,
+                                       USER_VA_LOAD_LIMIT -
+                                       USER_VA_PROG_BASE));
+    assert(!user_va_regular_range_valid(USER_VA_PROG_BASE,
+                                        USER_VA_LOAD_LIMIT -
+                                        USER_VA_PROG_BASE + 1u));
+    assert(!user_va_regular_range_valid(USER_VA_LOAD_LIMIT, 1u));
+    assert(user_va_regular_size_valid(USER_VA_LOAD_LIMIT -
+                                      USER_VA_PROG_BASE));
+    assert(!user_va_regular_size_valid(USER_VA_LOAD_LIMIT -
+                                       USER_VA_PROG_BASE + 1u));
+
+    assert(user_va_full_range_valid(USER_VA_PROG_BASE,
+                                    USER_VA_END - USER_VA_PROG_BASE));
+    assert(!user_va_full_range_valid(USER_VA_END, 1u));
+    assert(user_va_in_full_window(USER_VA_MMIO_LIMIT - 1u));
+    assert(!user_va_in_full_window(USER_VA_END));
+    assert(!user_va_full_range_valid((uintptr_t)(UINT64_MAX - 4u), 8u));
+    printf("user VA layout policy: OK\n");
+}
+
 int main(void)
 {
     test_basic_map_unmap();
@@ -914,6 +1094,8 @@ int main(void)
     test_fork_refcount_overflow();
     test_user_page_permissions();
     test_nx_unsupported_fallback();
+    test_user_copy_page();
+    test_user_va_layout();
     puts("Vmem tests passed");
     return 0;
 }

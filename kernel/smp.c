@@ -9,8 +9,13 @@
 #endif
 
 #define SMP_LAPIC_DEFAULT 0xFEE00000u
-#define SMP_RSDP_SIGNATURE "RSD PTR "
-#define SMP_MADT_SIGNATURE "APIC"
+#define SMP_RSDP_SIG0 0x20445352u /* "RSD " */
+#define SMP_RSDP_SIG1 0x20525450u /* "PTR " */
+#define SMP_RSDT_SIG 0x54445352u  /* "RSDT" */
+#define SMP_XSDT_SIG 0x54445358u  /* "XSDT" */
+#define SMP_MADT_SIG 0x43495041u  /* "APIC" */
+#define SMP_RSDP_MAX_LEN 4096u
+#define SMP_SDT_MAX_LEN 0x100000u
 
 typedef struct __attribute__((packed)) {
     char signature[8];
@@ -60,18 +65,6 @@ static uint64_t smp_read64(const uint8_t *p)
     return (uint64_t)smp_read32(p) | ((uint64_t)smp_read32(p + 4) << 32);
 }
 
-static int smp_memcmp(const void *a, const void *b, uint32_t n)
-{
-    const uint8_t *pa = (const uint8_t *)a;
-    const uint8_t *pb = (const uint8_t *)b;
-    for (uint32_t i = 0; i < n; i++) {
-        if (pa[i] != pb[i])
-            return (int)pa[i] - (int)pb[i];
-    }
-    return 0;
-}
-
-#ifndef SMP_HOST_TEST
 static uint8_t smp_checksum(const void *data, uint32_t length)
 {
     const uint8_t *p = (const uint8_t *)data;
@@ -80,7 +73,90 @@ static uint8_t smp_checksum(const void *data, uint32_t length)
         sum = (uint8_t)(sum + p[i]);
     return sum;
 }
-#endif
+
+static int smp_rsdp_valid(const uint8_t *p, uint32_t available)
+{
+    uint32_t len;
+
+    if (!p || available < 20)
+        return 0;
+    if (smp_read32(p) != SMP_RSDP_SIG0 ||
+        smp_read32(p + 4) != SMP_RSDP_SIG1)
+        return 0;
+    if (smp_checksum(p, 20) != 0)
+        return 0;
+    if (p[15] >= 2) {
+        if (available < 36)
+            return 0;
+        len = smp_read32(p + 20);
+        if (len < 36 || len > SMP_RSDP_MAX_LEN || len > available)
+            return 0;
+        if (smp_checksum(p, len) != 0)
+            return 0;
+    }
+    return 1;
+}
+
+static uint64_t smp_find_madt_in_sdt(uint64_t sdt_addr)
+{
+    const uint8_t *base;
+    uint32_t length;
+    uint32_t entry_size;
+    uint32_t count;
+    int is_xsdt;
+
+    if (sdt_addr == 0)
+        return 0;
+    base = (const uint8_t *)(uintptr_t)sdt_addr;
+    if (smp_read32(base) == SMP_RSDT_SIG)
+        is_xsdt = 0;
+    else if (smp_read32(base) == SMP_XSDT_SIG)
+        is_xsdt = 1;
+    else
+        return 0;
+    length = smp_read32(base + 4);
+    if (length < 36u || length > SMP_SDT_MAX_LEN)
+        return 0;
+    if (smp_checksum(base, length) != 0)
+        return 0;
+    entry_size = is_xsdt ? 8u : 4u;
+    count = (length - 36u) / entry_size;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *entry = base + 36u + i * entry_size;
+        uint64_t addr = is_xsdt ? smp_read64(entry) :
+                                   (uint64_t)smp_read32(entry);
+        const uint8_t *table;
+        uint32_t table_len;
+
+        if (addr == 0)
+            continue;
+        table = (const uint8_t *)(uintptr_t)addr;
+        table_len = smp_read32(table + 4);
+        if (table_len >= 36u && table_len <= SMP_SDT_MAX_LEN &&
+            smp_checksum(table, table_len) == 0 &&
+            smp_read32(table) == SMP_MADT_SIG)
+            return addr;
+    }
+    return 0;
+}
+
+uint64_t smp_rsdp_find_madt(const void *rsdp)
+{
+    const smp_rsdp_t *r = (const smp_rsdp_t *)rsdp;
+    uint64_t madt;
+
+    if (!rsdp || !smp_rsdp_valid((const uint8_t *)rsdp,
+                                 SMP_RSDP_MAX_LEN))
+        return 0;
+    if (r->revision >= 2 && r->xsdt_addr != 0) {
+        madt = smp_find_madt_in_sdt(r->xsdt_addr);
+        if (madt != 0)
+            return madt;
+    }
+    if (r->rsdt_addr != 0)
+        return smp_find_madt_in_sdt((uint64_t)r->rsdt_addr);
+    return 0;
+}
 
 static int smp_find_apic(uint32_t apic_id)
 {
@@ -105,6 +181,7 @@ static int smp_add_cpu(uint32_t apic_id, int present, int enabled,
     g_smp_cpus[idx].enabled = enabled;
     g_smp_cpus[idx].online = online;
     g_smp_cpus[idx].hw_started = hw_started;
+    g_smp_cpus[idx].failed = 0;
     g_smp_cpus[idx].source = source;
     return idx;
 }
@@ -112,13 +189,8 @@ static int smp_add_cpu(uint32_t apic_id, int present, int enabled,
 void smp_reset(void)
 {
     for (int i = 0; i < SMP_MAX_CPUS; i++) {
-        g_smp_cpus[i].cpu_id = i;
-        g_smp_cpus[i].apic_id = 0;
-        g_smp_cpus[i].present = 0;
-        g_smp_cpus[i].enabled = 0;
-        g_smp_cpus[i].online = 0;
-        g_smp_cpus[i].hw_started = 0;
-        g_smp_cpus[i].source = 0;
+        g_smp_cpus[i] = (smp_cpu_t){ 0 };
+        g_smp_cpus[i].cpu_id = (uint8_t)i;
     }
     g_smp_count = 0;
     g_smp_ioapic_count = 0;
@@ -152,17 +224,28 @@ int smp_parse_madt(const void *table, uint32_t length)
     const uint8_t *base = (const uint8_t *)table;
     uint32_t madt_len;
     uint32_t off = 44;
+    uint32_t scan;
     int added = 0;
 
     if (!base || length < 44)
         return 0;
-    if (smp_memcmp(base, SMP_MADT_SIGNATURE, 4) != 0)
+    if (smp_read32(base) != SMP_MADT_SIG)
         return 0;
     madt_len = smp_read32(base + 4);
-    if (madt_len < 44)
+    if (madt_len < 44 || madt_len > length)
         return 0;
-    if (madt_len > length)
-        madt_len = length;
+    if (smp_checksum(base, madt_len) != 0)
+        return 0;
+    scan = 44;
+    while (scan < madt_len) {
+        uint8_t elen;
+        if (madt_len - scan < 2)
+            return 0;
+        elen = base[scan + 1];
+        if (elen < 2 || (uint32_t)elen > madt_len - scan)
+            return 0;
+        scan += elen;
+    }
     g_smp_madt_found = 1;
     {
         uint32_t lapic = smp_read32(base + 36);
@@ -170,32 +253,25 @@ int smp_parse_madt(const void *table, uint32_t length)
             g_smp_apic_base = lapic;
     }
 
-    while (off + 2 <= madt_len) {
+    while (off < madt_len) {
         uint8_t type = base[off];
         uint8_t elen = base[off + 1];
-        if (elen < 2 || (uint32_t)off + elen > madt_len)
-            break;
-        if (type == 0 && elen >= 8) {
-            uint32_t flags = smp_read32(base + off + 4);
-            uint8_t apic_id = base[off + 3];
-            g_smp_present++;
-            if (flags & 1u) {
-                if (smp_find_apic(apic_id) < 0) {
-                    if (smp_add_cpu(apic_id, 1, 1, 1, 0, "madt") >= 0)
-                        added++;
-                }
+
+        if ((type == 0 && elen >= 8) || (type == 9 && elen >= 16)) {
+            uint32_t apic_id;
+            uint32_t flags;
+            if (type == 0) {
+                apic_id = base[off + 3];
+                flags = smp_read32(base + off + 4);
+            } else {
+                apic_id = smp_read32(base + off + 4);
+                flags = smp_read32(base + off + 8);
             }
-        } else if (type == 9 && elen >= 16) {
-            /* Processor Local x2APIC: 32-bit APIC ID (offset 4), flags (8). */
-            uint32_t apic_id = smp_read32(base + off + 4);
-            uint32_t flags = smp_read32(base + off + 8);
             g_smp_present++;
-            if (flags & 1u) {
-                if (smp_find_apic(apic_id) < 0) {
-                    if (smp_add_cpu(apic_id, 1, 1, 1, 0, "madt") >= 0)
-                        added++;
-                }
-            }
+            /* bit0 Enabled; bit1 Online Capable без hotplug не включаем. */
+            if ((flags & 1u) && smp_find_apic(apic_id) < 0 &&
+                smp_add_cpu(apic_id, 1, 1, 0, 0, "madt") >= 0)
+                added++;
         } else if (type == 1 && elen >= 12) {
             /* I/O APIC: id (2), reserved (3), address (4), gsi_base (8). */
             if (g_smp_ioapic_count < SMP_MAX_IOAPICS) {
@@ -244,16 +320,6 @@ static uint32_t smp_hw_bsp_apic_id(void)
     return (ebx >> 24) & 0xFFu;
 }
 
-static uint32_t smp_hw_logical_count(void)
-{
-    uint32_t eax, ebx, ecx, edx;
-    smp_cpuid1(&eax, &ebx, &ecx, &edx);
-    (void)eax;
-    (void)ecx;
-    (void)edx;
-    return (ebx >> 16) & 0xFFu;
-}
-
 static uint32_t smp_scan_rsdp(void)
 {
     uint32_t starts[2] = { 0xE0000u, 0x9FC00u };
@@ -262,54 +328,9 @@ static uint32_t smp_scan_rsdp(void)
     for (int r = 0; r < 2; r++) {
         for (uint32_t addr = starts[r]; addr + 20 <= ends[r]; addr += 16) {
             const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
-            if (smp_memcmp(p, SMP_RSDP_SIGNATURE, 8) == 0 &&
-                smp_checksum(p, 20) == 0)
+            if (smp_rsdp_valid(p, ends[r] - addr))
                 return addr;
         }
-    }
-    return 0;
-}
-
-static uint32_t smp_find_sdt_in_sdt(uint32_t sdt_addr)
-{
-    const smp_sdt_t *sdt;
-    const uint8_t *base;
-    uint32_t length;
-    uint32_t entry_size;
-    uint32_t count;
-    int is_xsdt;
-
-    if (sdt_addr == 0)
-        return 0;
-    base = (const uint8_t *)(uintptr_t)sdt_addr;
-    if (smp_memcmp(base, "RSDT", 4) == 0) {
-        is_xsdt = 0;
-    } else if (smp_memcmp(base, "XSDT", 4) == 0) {
-        is_xsdt = 1;
-    } else {
-        return 0;
-    }
-    sdt = (const smp_sdt_t *)base;
-    length = sdt->length;
-    if (length < sizeof(smp_sdt_t) || length > 0x100000u)
-        return 0;
-    if (smp_checksum(base, length) != 0)
-        return 0;
-    entry_size = is_xsdt ? 8u : 4u;
-    count = (length - (uint32_t)sizeof(smp_sdt_t)) / entry_size;
-    for (uint32_t i = 0; i < count; i++) {
-        const uint8_t *entry = base + sizeof(smp_sdt_t) + i * entry_size;
-        uint64_t addr = is_xsdt ? smp_read64(entry) : smp_read32(entry);
-        const uint8_t *table;
-        uint32_t table_len;
-        if (addr == 0 || addr > 0xFFFFFFFFULL)
-            continue;
-        table = (const uint8_t *)(uintptr_t)addr;
-        table_len = smp_read32(table + 4);
-        if (table_len >= sizeof(smp_sdt_t) && table_len <= 0x100000u &&
-            smp_checksum(table, table_len) == 0 &&
-            smp_memcmp(table, SMP_MADT_SIGNATURE, 4) == 0)
-            return (uint32_t)addr;
     }
     return 0;
 }
@@ -319,67 +340,30 @@ int smp_init(void)
     const boot_info_t *bi = (const boot_info_t *)(uintptr_t)BOOT_INFO_ADDR;
     uint32_t bsp = smp_hw_bsp_apic_id();
     uint32_t rsdp_addr = 0;
-    uint32_t madt_addr = 0;
+    uint64_t madt_addr = 0;
 
     smp_reset();
     smp_set_bsp_apic(bsp);
 
     if (bi->magic == BOOTINFO_MAGIC && bi->rsdp_addr != 0)
         rsdp_addr = bi->rsdp_addr;
-    if (rsdp_addr != 0) {
-        const uint8_t *p = (const uint8_t *)(uintptr_t)rsdp_addr;
-        if (smp_memcmp(p, SMP_RSDP_SIGNATURE, 8) != 0 ||
-            smp_checksum(p, 20) != 0)
-            rsdp_addr = 0;
-    }
-    if (rsdp_addr == 0)
-        rsdp_addr = smp_scan_rsdp();
-
-    if (rsdp_addr != 0) {
-        const smp_rsdp_t *rsdp = (const smp_rsdp_t *)(uintptr_t)rsdp_addr;
-        uint32_t sdt_addr = rsdp->rsdt_addr;
-        if (sdt_addr == 0 && rsdp->revision >= 2 &&
-            rsdp->length >= 36 && rsdp->xsdt_addr != 0 &&
-            rsdp->xsdt_addr <= 0xFFFFFFFFULL)
-            sdt_addr = (uint32_t)rsdp->xsdt_addr;
-        madt_addr = smp_find_sdt_in_sdt(sdt_addr);
+    if (rsdp_addr != 0)
+        madt_addr = smp_rsdp_find_madt((const void *)(uintptr_t)rsdp_addr);
+    if (madt_addr == 0) {
+        uint32_t scan = smp_scan_rsdp();
+        if (scan != 0)
+            madt_addr = smp_rsdp_find_madt(
+                (const void *)(uintptr_t)scan);
     }
     if (madt_addr != 0) {
         const uint8_t *madt = (const uint8_t *)(uintptr_t)madt_addr;
         uint32_t len = smp_read32(madt + 4);
         (void)smp_parse_madt(madt, len);
     }
-
-    if (!g_smp_madt_found) {
-        int total = 1;
-        uint32_t logical = smp_hw_logical_count();
-        if (logical > 1)
-            total = (int)logical;
-        if (bi->magic == BOOTINFO_MAGIC && bi->num_cpu > (uint32_t)total)
-            total = (int)bi->num_cpu;
-        if (total > SMP_MAX_CPUS)
-            total = SMP_MAX_CPUS;
-        for (int i = 1; i < total; i++) {
-            int idx = smp_add_cpu(bsp + (uint32_t)i, 1, 1, 1, 0, "cpuid");
-            if (idx < 0)
-                break;
-        }
-        g_smp_present = g_smp_count;
-    }
+    /* Без валидной MADT остаётся BSP-only: APIC ID не синтезируем. */
 
     if (g_smp_present < g_smp_count)
         g_smp_present = g_smp_count;
-    if (g_smp_count > 0) {
-        int bsp_idx = smp_find_apic(bsp);
-        if (bsp_idx < 0)
-            bsp_idx = 0;
-        g_smp_cpus[bsp_idx].present = 1;
-        g_smp_cpus[bsp_idx].enabled = 1;
-        g_smp_cpus[bsp_idx].online = 1;
-        g_smp_cpus[bsp_idx].hw_started = 1;
-        g_smp_cpus[bsp_idx].source = "bsp";
-        g_smp_bsp_apic = g_smp_cpus[bsp_idx].apic_id;
-    }
     return g_smp_count;
 }
 
@@ -418,6 +402,15 @@ int smp_hw_count(void)
         if (g_smp_cpus[i].hw_started)
             count++;
     return count;
+}
+
+uint32_t smp_online_mask(void)
+{
+    uint32_t mask = 0;
+    for (int i = 0; i < g_smp_count && i < 32; i++)
+        if (g_smp_cpus[i].online)
+            mask |= 1u << i;
+    return mask;
 }
 
 int smp_madt_found(void)
@@ -485,6 +478,17 @@ void smp_mark_cpu_started(int cpu_index)
 {
     if (cpu_index < 0 || cpu_index >= g_smp_count)
         return;
+    if (g_smp_cpus[cpu_index].failed)
+        return;
     g_smp_cpus[cpu_index].online = 1;
     g_smp_cpus[cpu_index].hw_started = 1;
+}
+
+void smp_mark_cpu_failed(int cpu_index)
+{
+    if (cpu_index < 0 || cpu_index >= g_smp_count)
+        return;
+    g_smp_cpus[cpu_index].failed = 1;
+    g_smp_cpus[cpu_index].online = 0;
+    g_smp_cpus[cpu_index].hw_started = 0;
 }

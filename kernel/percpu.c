@@ -53,9 +53,22 @@ void percpu_init_bsp(void)
 
 #else /* host test / non-x86 */
 
+#ifdef SMP_HOST_TEST
+static uint32_t g_host_cpu;
+
+void percpu_host_set_cpu(uint32_t cpu)
+{
+    g_host_cpu = cpu < SMP_MAX_CPUS ? cpu : 0u;
+}
+#endif
+
 uint32_t delta_cpu_id(void)
 {
+#ifdef SMP_HOST_TEST
+    return g_host_cpu;
+#else
     return 0u;
+#endif
 }
 
 void percpu_init_cpu(uint32_t cpu, uint32_t apic_id)

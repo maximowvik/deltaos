@@ -47,6 +47,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* SYS-001: пределы временных kernel-буферов на границе syscall. */
+#define SYS_FILE_MAX 0x400000u /* 4 MiB: максимальный образ файла в ядре */
+#define SYS_IO_CHUNK 512u      /* размер чанка для device/pipe копирования */
+#define SYS_SCREEN_SNAPSHOT_MAX 131072u
+/* SYS-004: единый предел одного вызова copy_from_user/copy_to_user;
+ * внутри диапазон обрабатывается page-чанками (<= 4 KiB). */
+#define SYS_USER_COPY_MAX 0x400000u
+
 /* SYS-002: redirect-поля принадлежат текущему CPU (GS.base). */
 #define syscall_redirect_esp   (percpu_this()->redirect_esp)
 #define syscall_redirect_cr3   (percpu_this()->redirect_cr3)

@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "kernel/heap.h"
+#include "kernel/spinlock.h"
 
 #define FAKE_PAGES 96u
 #define FAKE_RAM_SIZE (FAKE_PAGES * HEAP_PAGE_SIZE)
@@ -19,6 +20,7 @@
 static uint8_t fake_ram[FAKE_RAM_SIZE] __attribute__((aligned(4096)));
 static uint8_t page_used[FAKE_PAGES];
 static uint32_t pages_granted;
+static uint32_t heap_meta_pages;
 
 static int checks;
 static int failures;
@@ -37,6 +39,7 @@ static void reset_fake(void)
     memset(page_used, 0, sizeof(page_used));
     memset(fake_ram, 0xA5, sizeof(fake_ram));
     pages_granted = 0;
+    heap_meta_pages = 0;
 }
 
 static void *fake_alloc_pages(void *ud, uint32_t count)
@@ -80,6 +83,14 @@ static void fake_free_pages(void *ud, void *page, uint32_t count)
         pages_granted -= count;
 }
 
+static uint32_t raw_live_pages(void)
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < FAKE_PAGES; i++)
+        n += page_used[i] ? 1u : 0u;
+    return n;
+}
+
 static bool heap_up(void)
 {
     heap_ops_t ops;
@@ -88,15 +99,17 @@ static bool heap_up(void)
     ops.ud = NULL;
     ops.alloc_pages = fake_alloc_pages;
     ops.free_pages = fake_free_pages;
-    return heap_init(&ops);
+    if (!heap_init(&ops))
+        return false;
+    heap_meta_pages = raw_live_pages();
+    return true;
 }
 
 static uint32_t live_pages(void)
 {
-    uint32_t i, n = 0;
-    for (i = 0; i < FAKE_PAGES; i++)
-        n += page_used[i] ? 1u : 0u;
-    return n;
+    uint32_t n = raw_live_pages();
+
+    return n > heap_meta_pages ? n - heap_meta_pages : 0;
 }
 
 static void test_init(void)
@@ -291,6 +304,10 @@ static void test_stats(void)
     heap_get_stats(&st);
     check(st.pages_total == 0 && st.objects_used == 0,
           "fresh heap has no pages");
+    check(st.allocations == 0 && st.frees == 0 &&
+          st.double_frees == 0 && st.invalid_frees == 0 &&
+          st.freelist_corruptions == 0,
+          "fresh heap has zero diagnostic counters");
 
     p = kmalloc(100);
     heap_get_stats(&st);
@@ -298,14 +315,247 @@ static void test_stats(void)
     check(st.pages_in_use == st.pages_total, "in-use pages match total");
     check(st.bytes_total == HEAP_PAGE_SIZE, "bytes_total is page capacity");
     check(st.bytes_used >= 100, "bytes_used counts the live object");
+    check(st.allocations == 1 && st.frees == 0,
+          "slab allocation counter increments");
     kfree(p);
+    heap_get_stats(&st);
+    check(st.frees == 1, "slab free counter increments");
 
     p = kmalloc(10000);
     heap_get_stats(&st);
     check(st.pages_total >= 3, "large allocation adds pages");
+    check(st.allocations == 2, "large allocation counter increments");
     kfree(p);
     heap_get_stats(&st);
     check(st.objects_used == 0, "all objects released");
+    check(st.frees == 2, "large free counter increments");
+}
+
+static void test_double_free(void)
+{
+    heap_stats_t before, st;
+    void *a;
+    void *b;
+    void *c;
+    void *d;
+    void *large;
+
+    check(heap_up(), "heap init for double-free");
+    a = kmalloc(32);
+    b = kmalloc(32);
+    c = kmalloc(32);
+    check(a && b && c && a != b && b != c && a != c,
+          "three distinct objects for double-free test");
+
+    kfree(a);
+    heap_get_stats(&st);
+    check(st.frees == 1 && st.double_frees == 0,
+          "first free succeeds and is counted");
+
+    kfree(a);
+    heap_get_stats(&st);
+    check(st.double_frees == 1, "double-free detected");
+    check(st.frees == 1, "double-free is not counted as successful");
+    check(st.objects_used == 2, "double-free leaves other objects live");
+    check(heap_object_size(a) == 0, "double-freed pointer is no longer live");
+    check(heap_object_size(b) == 32 && heap_object_size(c) == 32,
+          "neighbouring objects survive rejected double-free");
+
+    d = kmalloc(32);
+    check(d == a, "partially free slab reuses object exactly once");
+    check(d != b && d != c, "reused object is distinct from live objects");
+
+    kfree(b);
+    kfree(c);
+    kfree(d);
+    heap_get_stats(&st);
+    check(st.objects_used == 0, "all slab objects freed after double-free test");
+    check(st.frees == 4, "successful slab frees are counted");
+
+    large = kmalloc(5000);
+    check(large != NULL, "large object for double-free test");
+    kfree(large);
+    heap_get_stats(&before);
+    kfree(large);
+    heap_get_stats(&st);
+    check(st.invalid_frees == before.invalid_frees + 1u,
+          "repeated free of large object rejected");
+    check(st.frees == before.frees && st.large_count == 0 &&
+          st.large_bytes == 0,
+          "rejected large double-free changes no accounting");
+    check(st.pages_total == before.pages_total &&
+          st.pages_in_use == before.pages_in_use,
+          "rejected large double-free returns no extra pages");
+}
+
+static void test_invalid_pointer(void)
+{
+    heap_stats_t before, st;
+    kmem_cache_t *pool_a;
+    kmem_cache_t *pool_b;
+    void *a;
+    void *b;
+    void *p;
+    uint8_t local = 0;
+
+    check(heap_up(), "heap init for invalid pointers");
+    a = kmalloc(64);
+    b = kmalloc(64);
+    check(a && b && a != b, "objects for invalid pointer test");
+
+    heap_get_stats(&before);
+    kfree((void *)&local);
+    heap_get_stats(&st);
+    check(st.invalid_frees == before.invalid_frees + 1u,
+          "non-heap pointer counted as invalid free");
+    check(st.objects_used == before.objects_used,
+          "non-heap free leaves heap objects untouched");
+
+    before = st;
+    kfree((void *)((uint8_t *)a + 8));
+    heap_get_stats(&st);
+    check(st.invalid_frees == before.invalid_frees + 1u,
+          "interior/misaligned slab pointer rejected");
+    check(heap_object_size(a) == 64,
+          "allocation survives invalid interior free");
+    check(st.objects_used == before.objects_used,
+          "interior free changes no live objects");
+
+    pool_a = kmem_cache_create("pool-a", 48);
+    pool_b = kmem_cache_create("pool-b", 48);
+    check(pool_a && pool_b, "two pools for wrong-cache test");
+    p = kmem_cache_alloc(pool_a);
+    check(p != NULL, "object allocated from first pool");
+    heap_get_stats(&before);
+    kmem_cache_free(pool_b, p);
+    heap_get_stats(&st);
+    check(st.invalid_frees == before.invalid_frees + 1u,
+          "free through wrong memory pool rejected");
+    check(heap_object_size(p) == 48,
+          "pool object survives wrong-cache free");
+    kmem_cache_free(pool_a, p);
+    check(heap_object_size(p) == 0, "pool object freed through own cache");
+    kmem_cache_destroy(pool_a);
+    kmem_cache_destroy(pool_b);
+
+    kfree(b);
+    kfree(a);
+    heap_get_stats(&st);
+    check(st.objects_used == 0, "all objects freed after invalid-pointer tests");
+}
+
+static void test_freelist_corruption(void)
+{
+    heap_stats_t before, st;
+    void *a;
+    void *b;
+    void *c;
+    void *d;
+
+    check(heap_up(), "heap init for freelist corruption");
+    a = kmalloc(64);
+    b = kmalloc(64);
+    check(a && b && a != b, "two objects for freelist corruption test");
+    kfree(a);
+    *(void **)a = (void *)(uintptr_t)0xDEADBEEFu;
+
+    heap_get_stats(&before);
+    c = kmalloc(64);
+    check(c != NULL, "head allocation succeeds before corrupted next");
+    d = kmalloc(64);
+    heap_get_stats(&st);
+    check(d != NULL, "allocation recovers after corrupted freelist");
+    check(st.freelist_corruptions == before.freelist_corruptions + 1u,
+          "corrupted freelist detected");
+    check(heap_object_size(d) >= 64, "object after recovery is valid");
+    check(d != b && d != c, "recovery does not return a live object");
+
+    kfree(d);
+    kfree(c);
+    kfree(b);
+    heap_get_stats(&st);
+    check(st.objects_used == 0, "objects freed after corruption recovery");
+    check(st.frees == 4, "successful frees counted after recovery");
+    check(st.double_frees == 0 && st.invalid_frees == 0,
+          "corruption recovery does not report false free errors");
+}
+
+static uint32_t class_objs_per_slab(uint32_t obj_size)
+{
+    uint32_t i, n = heap_cache_count();
+
+    for (i = 0; i < n; i++) {
+        kmem_cache_t *c = heap_cache_at(i);
+        if (c && c->obj_size == obj_size)
+            return c->objs_per_slab;
+    }
+    return 0;
+}
+
+static void test_full_slab_reuse(void)
+{
+    heap_stats_t st;
+    void *ptrs[8];
+    uint32_t per_slab, i, j;
+    int duplicate = 0;
+
+    check(heap_up(), "heap init for full slab reuse");
+    per_slab = class_objs_per_slab(1024);
+    check(per_slab > 0 && per_slab <= 8,
+          "1024-byte class has a small objects-per-slab count");
+
+    for (i = 0; i < per_slab; i++) {
+        ptrs[i] = kmalloc(1024);
+        check(ptrs[i] != NULL, "fill slab with 1024-byte objects");
+    }
+    heap_get_stats(&st);
+    check(st.slabs == 1, "full 1024-byte slab count is one");
+    check(st.objects_used == per_slab,
+          "full slab reports all objects allocated");
+    check(live_pages() == 1, "full slab uses one page");
+
+    for (i = 0; i < per_slab; i++)
+        kfree(ptrs[i]);
+    heap_get_stats(&st);
+    check(st.objects_used == 0, "full slab completely freed");
+    check(st.slabs == 1 && live_pages() == 1,
+          "empty slab stays cached for reuse");
+
+    for (i = 0; i < per_slab; i++) {
+        ptrs[i] = kmalloc(1024);
+        check(ptrs[i] != NULL, "reallocate from cached slab");
+        for (j = 0; j < i; j++) {
+            if (ptrs[i] == ptrs[j])
+                duplicate = 1;
+        }
+    }
+    heap_get_stats(&st);
+    check(!duplicate, "reused slab returns distinct objects");
+    check(st.slabs == 1 && live_pages() == 1,
+          "reuse does not allocate a new slab page");
+    check(st.objects_used == per_slab,
+          "reused slab tracks live objects correctly");
+
+    for (i = 0; i < per_slab; i++)
+        kfree(ptrs[i]);
+    heap_get_stats(&st);
+    check(st.objects_used == 0, "reused slab freed again");
+}
+
+static void test_spinlock_ownership(void)
+{
+    spinlock_t lock = SPINLOCK_INIT;
+    uint32_t f;
+
+    check(!spin_lock_owned(&lock), "host spinlock starts unowned");
+    f = spin_lock_irqsave(&lock);
+    check(spin_lock_owned(&lock), "host spinlock owned after lock");
+    (void)spin_lock_irqsave(&lock);
+    check(spin_lock_owned(&lock), "nested host spinlock still owned");
+    spin_unlock_irqrestore(&lock, 0u);
+    check(spin_lock_owned(&lock), "recursive unlock keeps ownership");
+    spin_unlock_irqrestore(&lock, f);
+    check(!spin_lock_owned(&lock), "host spinlock released");
 }
 
 int main(void)
@@ -318,6 +568,11 @@ int main(void)
     test_kzalloc_krealloc();
     test_pools();
     test_stats();
+    test_double_free();
+    test_invalid_pointer();
+    test_freelist_corruption();
+    test_full_slab_reuse();
+    test_spinlock_ownership();
 
     printf("%d checks, %d failure(s)\n", checks, failures);
     if (failures) {

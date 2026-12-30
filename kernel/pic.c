@@ -89,6 +89,17 @@ void pic_set_irq_trigger(uint8_t irq, int level)
         outb(port, inb(port) & (uint8_t)~bit);
 }
 
+int pic_irq_spurious_action(uint8_t irq)
+{
+    uint8_t port;
+
+    if (irq != 7u && irq != 15u)
+        return 0;
+    port = (irq == 7u) ? PIC1_COMMAND : PIC2_COMMAND;
+    outb(port, 0x0Bu); /* OCW3: read ISR */
+    return pic_spurious_action(irq, inb(port));
+}
+
 void pic_send_eoi(uint8_t irq)
 {
     if (irq == 0xFF) {

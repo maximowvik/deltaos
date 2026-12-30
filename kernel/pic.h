@@ -26,6 +26,19 @@
 /* Enable IRQ0 (timer) */
 #define PIC1_ENABLE 0x01
 
+/* Классификация spurious IRQ7/IRQ15 по прочитанному ISR:
+ * 0 — реальное прерывание, 1 — spurious IRQ7 (EOI не нужен),
+ * 2 — spurious IRQ15 (нужен EOI только master PIC). */
+static inline int pic_spurious_action(uint8_t irq, uint8_t isr)
+{
+    if (irq != 7u && irq != 15u)
+        return 0;
+    if (isr & 0x80u)
+        return 0;
+    return irq == 15u ? 2 : 1;
+}
+int pic_irq_spurious_action(uint8_t irq);
+
 /* PIC initialization */
 void pic_init(void);
 void pic_enable_irq(uint8_t irq);

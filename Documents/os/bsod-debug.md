@@ -37,6 +37,35 @@
   `RSP/SS` с содержимым возвратного кадра, который пытался применить CPU
   (читается с проверкой границ kernel-стека текущей задачи).
 
+Регистры и stack trace (INT-002):
+
+- для CPU-исключений регистры берутся из кадра `idt_common_stub`
+  (`RIP`, `CS`, `RFLAGS`, `RAX..RDI`, `RBP`, `RSP`, `CR2`);
+- при программном останове (`panic()`, `SYS_BSOD`, ошибки драйверов;
+  `frame == NULL`) регистры снимаются на входе `bsod_fatal()`
+  (`RAX`, `RBX`, `RCX`, `RDX`, `RSI`, `RDI`, `RBP`, `RSP`, `RFLAGS`,
+  `RIP` = адрес возврата в вызывающего); часть GP-регистров может
+  содержать аргументы вызова `bsod_fatal()`, в отчёте выводится
+  `CPU ERROR: none`;
+- stack trace — ограниченный скан kernel-стека
+  (`exc_stack_low()..exc_stack_high()`) с фильтром адресов в диапазоне
+  `[_start, _code_end)` (символ `_code_end` добавлен в `kernel.ld` сразу
+  после `.text`); выводятся до 8 кандидатов строкой `STACK: #N 0x...`
+  на экране (строка 22, если не занята `IRET->`) и в COM1; если границы
+  стека не заданы или адресов нет — `STACK: unavailable`. Точный unwind
+  не поддерживается: ядро собирается с `-fomit-frame-pointer` и
+  `-fno-asynchronous-unwind-tables`, поэтому это эвристический скан.
+
+Fallback консоли:
+
+- весь текстовый отчёт (заголовок, дата/время, центрированные строки,
+  `TECHNICAL INFORMATION`, `STACK`, нижняя строка) всегда дублируется в
+  COM1, поэтому при недоступной VGA/framebuffer-консоли
+  (`vga_fallback_com1()` или нулевой размер экрана) диагностика остаётся
+  полной; вызовы `vga_put_cell` при этом безопасны (no-op/нулевые циклы);
+- если UART не отвечает (таймаут ожидания `THRE` в LSR COM1), вывод
+  переключается на debugcon (порт `0xE9`), без бесконечного ожидания.
+
 После отрисовки CPU остаётся в цикле опроса (с `cli`), а не в
 безусловном `hlt`, чтобы можно было выйти без сброса питания:
 
@@ -50,9 +79,12 @@
 
 ## Триггеры и отладочные команды
 
-- `panic()` — программная паника ядра.
+- `panic()` — программная паника ядра (на x86_64 вызывает `bsod_fatal()`
+  со STOP-кодом `KERNEL_PANIC`, раньше вызов был отключён проверкой
+  `__i386__`).
 - Фатальное исключение в ring0 (например, shell-команды `fault div0`,
-  `fault gp`, `fault pf`) — дамп регистров, `CPU ERROR`, `DIAG`, BSOD.
+  `fault gp`, `fault pf`) — дамп регистров, `CPU ERROR`, `DIAG`,
+  stack trace, BSOD.
 - `SYS_BSOD` (127) — управляемый STOP-код из kernel-контекста.
 - Ошибки загрузчика драйверов: невалидный пакет (`0xC0`), sandbox-нарушение
   (`0xC1`), падение user-space драйвера (`0xC2`).
@@ -84,8 +116,13 @@
 
 - `make test-exceptions` — host-тесты `kernel/exceptions.c`: имена и
   декодирование исключений, CoW #PF, guard/canary, фатальные #PF/#DE/#GP.
-- `make test-panic` — host-тест `kernel/panic.c` (если цель доступна в
-  текущей сборке).
+- `make test-panic` — host-тест `kernel/panic.c`.
+- `make test-bsod` — host-тест `kernel/bsod.c` + `kernel/panic.c`:
+  кадр исключения (`#PF`) с регистрами, `CPU ERROR`, `DIAG`, `TASK`,
+  stack trace и отрисовкой на экране; fallback при нулевом размере экрана
+  (полный отчёт в COM1, без вызовов `vga_put_cell`); программный останов
+  (`CPU ERROR: none`, register dump); таймаут UART и переключение на
+  debugcon `0xE9`; вызов `bsod_fatal()` из `panic()`.
 - QEMU-проверки загрузки (BIOS/ISO/UEFI) проверяют отсутствие
   неожиданных `PANIC`/`BSOD` и корректный вывод boot-самотеста;
   отдельной утилиты `/programs/debug/bsod.elf` или `testmenu.elf`

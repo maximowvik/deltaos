@@ -617,8 +617,24 @@ void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs)
         lapic_eoi();
         return;
     }
+    if (vector == LAPIC_RESCHED_VECTOR) {
+        lapic_eoi();
+        sched_handle_resched_trap(regs);
+        return;
+    }
     if (vector >= 32 && vector < 48) {
+        uint8_t irq = (uint8_t)(vector - 32);
         /* IRQ 0..15: диспетчеризация в kernel/irq.c (пункт 1.3.1). */
+        if (!ioapic_active() && (irq == 7u || irq == 15u)) {
+            int sp = pic_irq_spurious_action(irq);
+            if (sp) {
+                /* Spurious IRQ7 не требует EOI; spurious IRQ15 требует
+                 * EOI только master PIC (каскадный IRQ2). */
+                if (sp == 2)
+                    pic_send_eoi(0);
+                return;
+            }
+        }
         if (vector == 32) {
             /* EOI до любых действий обработчика: иначе при потере EOI
              * PIC держит IRQ0 in-service и BSP навсегда остаётся без тиков.
@@ -631,7 +647,11 @@ void idt_exception_handler(uint32_t vector, uint32_t err_code, uint64_t *regs)
                 lapic_eoi();
             sched_set_irq_frame(regs);
         }
-        irq_handler_entry((uint8_t)(vector - 32));
+        irq_handler_entry(irq);
+        return;
+    }
+    if (vector == LAPIC_SPURIOUS_VECTOR) {
+        /* Spurious interrupt LAPIC: EOI не требуется. */
         return;
     }
     if (vector >= 48) {

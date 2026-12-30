@@ -403,6 +403,12 @@ static void shell_heap(void) {
               st.bytes_used, st.bytes_total, st.objects_used,
               st.objects_total, st.slabs, st.large_count, st.large_bytes);
     dbg_print(buf);
+    ksnprintf(buf, sizeof(buf),
+              "heap diag: alloc=%u free=%u double-free=%u "
+              "invalid-free=%u freelist-corrupt=%u\n",
+              st.allocations, st.frees, st.double_frees,
+              st.invalid_frees, st.freelist_corruptions);
+    dbg_print(buf);
 
     n = heap_cache_count();
     for (i = 0; i < n; i++) {

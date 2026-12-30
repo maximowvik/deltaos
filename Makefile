@@ -170,12 +170,15 @@ GDB          := gdb
 NASM_BIN_FLAGS  := -f bin
 NASM_ELF_FLAGS  := -f elf64
 
+# Доп. флаги для тестовых сборок (например, инъекция отказа AP).
+EXTRA_CFLAGS ?=
+
 # GCC flags for 64-bit freestanding kernel (long mode, link at 0x10000)
 CFLAGS       := -m64 -ffreestanding -nostdlib -Os \
                 -mno-sse -mno-sse2 -mno-mmx -msoft-float -mno-red-zone \
                 -fomit-frame-pointer -fno-stack-protector \
                 -fno-asynchronous-unwind-tables -fno-pie -fno-pic -ffunction-sections -fdata-sections \
-                -Wall -Wextra \
+                -Wall -Wextra $(EXTRA_CFLAGS) \
                 -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel
 
 # LD flags for 64-bit kernel (link at 0x10000)
@@ -396,7 +399,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(VT_
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
                   $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(DRM_LEASE_O) $(DRM_FENCE_O) $(DRIVER_EVENT_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_common.o $(KERNEL_DIR)/syscall_fs.o $(KERNEL_DIR)/syscall_proc.o \
                   $(KERNEL_DIR)/syscall_thread.o $(KERNEL_DIR)/syscall_ipc.o $(KERNEL_DIR)/syscall_mem.o \
-                  $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_dmem.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/meteorit_abi.o $(KERNEL_DIR)/delta_mem.o $(KERNEL_DIR)/elf.o \
+                  $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_dmem.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/meteorit_abi.o $(KERNEL_DIR)/delta_mem.o $(KERNEL_DIR)/elf.o $(KERNEL_DIR)/elf_validate.o $(KERNEL_DIR)/elf_load_image.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
                   $(KERNEL_DIR)/idt.o $(KERNEL_DIR)/idt_asm.o $(GDT_O) $(TSS_O) $(KSTACK_O) $(KERNEL_DIR)/panic.o $(KERNEL_DIR)/exceptions.o \
                   $(PRINTK_O) $(BSOD_O) $(VBE_O) $(VBE_TRAMP_O) $(CPU_O) $(CACHE_O) $(SCHED_O) $(SCHED_ASM_O) $(RUNTIME_STACK_O) $(RUNTIME_STACK_ASM_O) $(RINGPOLICY_O) $(SMP_O) $(PERCPU_O) $(LAPIC_O) $(IOAPIC_O) $(AP_O) $(AP_TRAMP_O) $(PROCESS_O) $(THREAD_O) $(IPC_O) $(DRIVER_O) \
@@ -404,6 +407,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(VT_
 
 # Compiler flags and object lists live here; rebuild objects when they change.
 $(KERNEL_OBJECTS): $(MAKEFILE_DIR)/Makefile
+$(KERNEL_OBJECTS): $(SRC_DIR)/kernel/smp.h $(SRC_DIR)/kernel/ap.h
 
 $(KERNEL_DIR)/fs.o: $(SRC_DIR)/drivers/filesystem/fs.c $(SRC_DIR)/drivers/filesystem/fs.h $(SRC_DIR)/drivers/filesystem/fatfs/ff.h $(SRC_DIR)/drivers/filesystem/block.h $(SRC_DIR)/drivers/filesystem/part.h $(SRC_DIR)/drivers/filesystem/fatmap.h $(SRC_DIR)/drivers/filesystem/ntfs/ntfs_delta.h $(SRC_DIR)/drivers/filesystem/iso9660.h $(SRC_DIR)/drivers/filesystem/deltafs.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -DDELTAFS_KERNEL -I$(SRC_DIR)/drivers/filesystem/fatfs -c $< -o $@
@@ -446,7 +450,13 @@ $(DEVFS_O): $(SRC_DIR)/drivers/filesystem/devfs.c $(SRC_DIR)/drivers/filesystem/
 $(KERNEL_DIR)/syscall_asm.o: $(SRC_DIR)/kernel/syscall_asm.S | $(KERNEL_DIR)
 	$(CC) -m64 -c $< -o $@
 
-$(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
+$(KERNEL_DIR)/elf.o: $(SRC_DIR)/kernel/elf.c $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/elf_validate.h $(SRC_DIR)/drivers/filesystem/fs.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/elf_validate.o: $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/elf_validate.h | $(KERNEL_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL_DIR)/elf_load_image.o: $(SRC_DIR)/kernel/elf_load_image.c $(SRC_DIR)/kernel/elf_load_image.h $(SRC_DIR)/kernel/elf_validate.h $(SRC_DIR)/kernel/elf.h $(SRC_DIR)/kernel/vmem.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/idt.o: $(SRC_DIR)/kernel/idt.c $(SRC_DIR)/kernel/idt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/irq.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/gdt.h | $(KERNEL_DIR)
@@ -682,7 +692,8 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
 	test-vbox-drivers test-chipset-qemu test-status test-boot test-iso test-iso-qemu test-mkfs test-uefi test-legacy \
-	test-panic test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu \
+	test-panic test-bsod test-printk test-printk-qemu test-physmem test-physmem-qemu test-vmem test-vmem-qemu test-elf test-syscall \
+	test-syscall-qemu \
 	test-heap test-heap-qemu test-exceptions test-keyinput test-nano test-iso9660 test-cdrom \
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu \
 	test-page-protection-qemu \
@@ -698,7 +709,7 @@ test-host: \
 	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-gdt-tss test-driver-entry test-driver-packages \
-	test-panic test-printk test-physmem test-vmem test-heap test-ringpolicy test-sched \
+	test-panic test-bsod test-printk test-physmem test-vmem test-elf test-syscall test-heap test-ringpolicy test-sched \
 	test-smp test-percpu test-smp-qemu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-svga3 test-meteorit-sdk \
@@ -707,7 +718,7 @@ test-host: \
 test-qemu: \
 	test-boot test-mkfs test-iso test-uefi test-legacy test-printk-qemu \
 	test-physmem-qemu test-vmem-qemu test-heap-qemu test-shell-qemu \
-	test-shell-commands-qemu test-page-protection-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
+	test-shell-commands-qemu test-page-protection-qemu test-syscall-qemu test-dtty-qemu test-scrollback-qemu test-shell-gl-qemu \
 	test-cdrom test-status test-fs-qemu test-nano test-mc-qemu test-btop-qemu test-meteoritd-qemu \
 	test-chipset-qemu
 
@@ -733,6 +744,12 @@ test-panic: $(BUILD_DIR)/panic-test
 
 $(BUILD_DIR)/panic-test: $(SRC_DIR)/tests/test_panic.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_panic.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c -o $@
+
+test-bsod: $(BUILD_DIR)/bsod-test
+	$<
+
+$(BUILD_DIR)/bsod-test: $(SRC_DIR)/tests/test_bsod.c $(SRC_DIR)/kernel/bsod.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c $(SRC_DIR)/kernel/bsod.h $(SRC_DIR)/kernel/panic.h $(SRC_DIR)/kernel/printk.h $(SRC_DIR)/kernel/exceptions.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/sched.h $(SRC_DIR)/drivers/video/vga.h $(SRC_DIR)/drivers/rtc/rtc.h $(SRC_DIR)/kernel/rtc_format.h $(SRC_DIR)/drivers/acpi/acpi.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DBSOD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel $(SRC_DIR)/tests/test_bsod.c $(SRC_DIR)/kernel/bsod.c $(SRC_DIR)/kernel/panic.c $(SRC_DIR)/kernel/printk.c -o $@
 
 test-printk: $(BUILD_DIR)/printk-test
 	$<
@@ -761,8 +778,27 @@ $(BUILD_DIR)/vmem-test: $(SRC_DIR)/tests/test_vmem.c $(SRC_DIR)/kernel/vmem.c $(
 test-vmem-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_vmem_qemu.py
 
+test-elf: $(BUILD_DIR)/elf-test $(BUILD_DIR)/elf-load-test
+	$<
+	$(BUILD_DIR)/elf-load-test
+
+$(BUILD_DIR)/elf-test: $(SRC_DIR)/tests/test_elf.c $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/elf_validate.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(SRC_DIR) $(SRC_DIR)/tests/test_elf.c $(SRC_DIR)/kernel/elf_validate.c -o $@
+
+$(BUILD_DIR)/elf-load-test: $(SRC_DIR)/tests/test_elf_load.c $(SRC_DIR)/kernel/elf_load_image.c $(SRC_DIR)/kernel/elf_load_image.h $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/elf_validate.h $(SRC_DIR)/kernel/vmem.c $(SRC_DIR)/kernel/vmem.h $(SRC_DIR)/kernel/elf.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -DVM_HOST_TEST -I$(SRC_DIR) $(SRC_DIR)/tests/test_elf_load.c $(SRC_DIR)/kernel/elf_load_image.c $(SRC_DIR)/kernel/elf_validate.c $(SRC_DIR)/kernel/vmem.c -o $@
+
+test-syscall: $(BUILD_DIR)/syscall-safe-copy-test
+	$(BUILD_DIR)/syscall-safe-copy-test
+
+$(BUILD_DIR)/syscall-safe-copy-test: $(SRC_DIR)/tests/test_syscall_safe_copy.c $(SRC_DIR)/kernel/syscall_common.c $(SRC_DIR)/kernel/ipc.c $(SRC_DIR)/kernel/syscall_internal.h $(SRC_DIR)/kernel/ipc.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Wno-comment -ffunction-sections -fdata-sections -DIPC_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/drivers -I$(SRC_DIR)/kernel $(SRC_DIR)/tests/test_syscall_safe_copy.c $(SRC_DIR)/kernel/syscall_common.c $(SRC_DIR)/kernel/ipc.c -Wl,--gc-sections -o $@
+
 test-page-protection-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_page_protection_qemu.py
+
+test-syscall-qemu:
+	$(PYTHON) $(SRC_DIR)/tests/test_syscall_abi_qemu.py
 
 test-heap: $(BUILD_DIR)/heap-test
 	$<
@@ -1851,6 +1887,7 @@ help:
 	@echo "  test-mc-qemu      - Проверка mc (две панели, мышь, просмотр, выход) в QEMU"
 	@echo "  test-btop-qemu    - Проверка btop (UI, графики, мышь, меню, фильтр, выход) в QEMU"
 	@echo "  test-exceptions   - Host-тесты обработчиков исключений: #PF/#DE/#GP, стек (пункт 1.3.2)"
+	@echo "  test-bsod         - Host-тест диагностики BSOD: регистры, stack trace, fallback COM1/debugcon (INT-002)"
 	@echo "  programs          - Собрать все программы из programs/ (см. Documents/PROGRAMS.md)"
 	@echo "  clean             - Удалить артефакты сборки (готовые programs/*.elf не трогает)"
 	@echo "  help              - Эта справка"

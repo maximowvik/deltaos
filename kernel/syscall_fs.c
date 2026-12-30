@@ -145,7 +145,11 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_FILE_READ: {
         unsigned len = 0;
         uint32_t cap = (uint32_t)a3;
+        uint32_t size = 0;
+        int is_dir = 0;
         char path[FS_PATH_CAP];
+        void *kbuf;
+        unsigned zero = 0;
         if (a4 && !is_user_ptr_writable((void *)(uintptr_t)a4, sizeof(unsigned))) {
             ret = 0;
             break;
@@ -153,28 +157,77 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
             a3 > 0xFFFFFFFFu || !a2 || cap == 0 ||
             !is_user_ptr_writable((void *)(uintptr_t)a2, cap)) {
-            if (a4) {
-                unsigned zero = 0;
+            if (a4)
                 (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
-            }
             ret = 0;
             break;
         }
-        ret = fs_read_file_full(path, (void *)(uintptr_t)a2, cap, &len) ? 1 : 0;
-        if (a4 && copy_to_user((uintptr_t)a4, &len, sizeof(len)) != 0)
+        if (!fs_stat_path(path, &size, &is_dir) || is_dir ||
+            size > cap || size > SYS_FILE_MAX) {
+            if (a4)
+                (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
             ret = 0;
+            break;
+        }
+        kbuf = kmalloc(size ? size : 1u);
+        if (!kbuf) {
+            if (a4)
+                (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
+            ret = 0;
+            break;
+        }
+        if (!fs_read_file_full(path, kbuf, size ? size : 1u, &len)) {
+            kfree(kbuf);
+            if (a4)
+                (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
+            ret = 0;
+            break;
+        }
+        if (len > size)
+            len = size;
+        ret = 1;
+        if (len && copy_to_user((uintptr_t)a2, kbuf, len) != 0)
+            ret = 0;
+        kfree(kbuf);
+        if (ret) {
+            if (a4 && copy_to_user((uintptr_t)a4, &len, sizeof(len)) != 0)
+                ret = 0;
+        } else if (a4) {
+            (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
+        }
         break;
     }
     case SYS_FILE_WRITE: {
         char path[FS_PATH_CAP];
+        uint32_t count = (uint32_t)a3;
+        char dummy = 0;
+        void *kbuf;
         if (copy_user_string(path, sizeof(path), (uintptr_t)a1) < 0 ||
-            a3 > 0xFFFFFFFFu ||
-            (a3 && !is_user_ptr_valid((const void *)(uintptr_t)a2, (uint32_t)a3))) {
+            a3 > 0xFFFFFFFFu || (!count && !a2) ||
+            (count && !is_user_ptr_valid((const void *)(uintptr_t)a2, count))) {
             ret = 0;
             break;
         }
-        ret = fs_write_file_full(path, (const void *)(uintptr_t)a2,
-                                 (uint32_t)a3) ? 1 : 0;
+        if (count == 0) {
+            ret = fs_write_file_full(path, &dummy, 0) ? 1u : 0u;
+            break;
+        }
+        if (count > SYS_FILE_MAX) {
+            ret = 0;
+            break;
+        }
+        kbuf = kmalloc(count);
+        if (!kbuf) {
+            ret = 0;
+            break;
+        }
+        if (copy_from_user(kbuf, (uintptr_t)a2, count) != 0) {
+            kfree(kbuf);
+            ret = 0;
+            break;
+        }
+        ret = fs_write_file_full(path, kbuf, count) ? 1u : 0u;
+        kfree(kbuf);
         break;
     }
     case SYS_GET_MODS:
@@ -509,13 +562,28 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         break;
     case SYS_SCREEN_SNAPSHOT: {
         uint32_t cap = (uint32_t)a2;
-        if (cap > 131072u)
-            cap = 131072u;
-        if (a1 && cap > 0 && !is_user_ptr_writable((void *)(uintptr_t)a1, cap)) {
-            ret = 0;
-            break;
+        uint32_t need;
+        void *kbuf = NULL;
+        if (cap > SYS_SCREEN_SNAPSHOT_MAX)
+            cap = SYS_SCREEN_SNAPSHOT_MAX;
+        if (a1 && cap > 0) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a1, cap)) {
+                ret = 0;
+                break;
+            }
+            kbuf = kmalloc(cap);
+            if (!kbuf) {
+                ret = 0;
+                break;
+            }
         }
-        ret = vga_screen_snapshot((void *)(uintptr_t)a1, cap);
+        need = vga_screen_snapshot(kbuf, cap);
+        if (a1 && kbuf && need > 0 && need <= cap &&
+            copy_to_user((uintptr_t)a1, kbuf, need) != 0)
+            need = 0;
+        if (kbuf)
+            kfree(kbuf);
+        ret = need;
         break;
     }
     case SYS_SCROLL:
@@ -540,17 +608,32 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_VT_SNAPSHOT: {
         int v = proc_current_vt();
         uint32_t cap = (uint32_t)a2;
+        uint32_t need;
+        void *kbuf = NULL;
         if (v <= 0) {
             ret = 0;
             break;
         }
-        if (cap > 131072u)
-            cap = 131072u;
-        if (a1 && cap > 0 && !is_user_ptr_writable((void *)(uintptr_t)a1, cap)) {
-            ret = 0;
-            break;
+        if (cap > SYS_SCREEN_SNAPSHOT_MAX)
+            cap = SYS_SCREEN_SNAPSHOT_MAX;
+        if (a1 && cap > 0) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a1, cap)) {
+                ret = 0;
+                break;
+            }
+            kbuf = kmalloc(cap);
+            if (!kbuf) {
+                ret = 0;
+                break;
+            }
         }
-        ret = vt_snapshot(v, (void *)(uintptr_t)a1, cap);
+        need = vt_snapshot(v, kbuf, cap);
+        if (a1 && kbuf && need > 0 && need <= cap &&
+            copy_to_user((uintptr_t)a1, kbuf, need) != 0)
+            need = 0;
+        if (kbuf)
+            kfree(kbuf);
+        ret = need;
         break;
     }
     case SYS_VT_SCROLL: {
@@ -597,33 +680,108 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     }
     case SYS_DELTA_DEVICE_READ: {
         uint32_t count = (uint32_t)a3;
+        uint32_t done = 0;
+        uint8_t tmp[SYS_IO_CHUNK];
+        int failed = 0;
         if (a3 > 0xFFFFFFFFu ||
             (count && !is_user_ptr_writable((void *)(uintptr_t)a2, count))) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)devfs_device_read((int)a1, (void *)(uintptr_t)a2, count);
+        if (count == 0) {
+            uint8_t dummy = 0;
+            ret = devfs_device_read((int)a1, &dummy, 0) == 0
+                      ? 0u : (uint32_t)-1;
+            break;
+        }
+        while (done < count) {
+            uint32_t chunk = count - done;
+            int n;
+            if (chunk > sizeof(tmp))
+                chunk = (uint32_t)sizeof(tmp);
+            n = devfs_device_read((int)a1, tmp, chunk);
+            if (n < 0) {
+                if (!done)
+                    failed = 1;
+                break;
+            }
+            if (n == 0)
+                break;
+            if ((uint32_t)n > chunk)
+                n = (int)chunk;
+            if (copy_to_user((uintptr_t)a2 + done, tmp, (uint32_t)n) != 0) {
+                failed = 1;
+                break;
+            }
+            done += (uint32_t)n;
+        }
+        ret = failed ? (uint32_t)-1 : done;
         break;
     }
     case SYS_DELTA_DEVICE_WRITE: {
         uint32_t count = (uint32_t)a3;
+        uint32_t done = 0;
+        uint8_t tmp[SYS_IO_CHUNK];
+        int failed = 0;
         if (a3 > 0xFFFFFFFFu ||
             (count && !is_user_ptr_valid((const void *)(uintptr_t)a2, count))) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)devfs_device_write((int)a1,
-                                           (const void *)(uintptr_t)a2, count);
-        break;
-    }
-    case SYS_DELTA_DEVICE_IOCTL:
-        if (a3 && !is_user_ptr_valid((const void *)(uintptr_t)a3, 1)) {
-            ret = (uint32_t)-1;
+        if (count == 0) {
+            uint8_t dummy = 0;
+            ret = devfs_device_write((int)a1, &dummy, 0) == 0
+                      ? 0u : (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)devfs_device_ioctl((int)a1, (int)a2,
-                                           (void *)(uintptr_t)a3);
+        while (done < count) {
+            uint32_t chunk = count - done;
+            int r;
+            if (chunk > sizeof(tmp))
+                chunk = (uint32_t)sizeof(tmp);
+            if (copy_from_user(tmp, (uintptr_t)a2 + done, chunk) != 0) {
+                failed = 1;
+                break;
+            }
+            r = devfs_device_write((int)a1, tmp, chunk);
+            if (r < 0) {
+                if (!done)
+                    failed = 1;
+                break;
+            }
+            if ((uint32_t)r == 0)
+                break;
+            done += (uint32_t)r;
+            if ((uint32_t)r < chunk)
+                break;
+        }
+        ret = failed ? (uint32_t)-1 : done;
         break;
+    }
+    case SYS_DELTA_DEVICE_IOCTL: {
+        if (a2 == DELTA_DEV_IOCTL_GET_INFO) {
+            blockdev_info_t info;
+            if (!a3 ||
+                !is_user_ptr_writable((void *)(uintptr_t)a3, sizeof(info))) {
+                ret = (uint32_t)-1;
+                break;
+            }
+            if (devfs_device_ioctl((int)a1, (int)a2, &info) != 0) {
+                ret = (uint32_t)-1;
+                break;
+            }
+            ret = copy_to_user((uintptr_t)a3, &info,
+                               (uint32_t)sizeof(info)) == 0
+                      ? 0u : (uint32_t)-1;
+        } else {
+            if (a3 && !is_user_ptr_valid((const void *)(uintptr_t)a3, 1)) {
+                ret = (uint32_t)-1;
+                break;
+            }
+            ret = (uint32_t)devfs_device_ioctl((int)a1, (int)a2, NULL);
+        }
+        break;
+    }
     case SYS_DELTA_DEVICE_CLOSE:
         ret = (uint32_t)devfs_device_close((int)a1);
         break;
@@ -639,29 +797,69 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_DELTA_BLOCKDEV_READ: {
         uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
         uint64_t bytes = (uint64_t)a3 * 512u;
+        uint32_t blocks = (uint32_t)a3;
+        uint32_t done = 0;
+        uint8_t tmp[8u * 512u];
+        int failed = 0;
         if (a3 > 0xFFFFFFFFu || bytes > 0xFFFFFFFFu ||
             (bytes && !is_user_ptr_writable((void *)(uintptr_t)a2,
                                             (uint32_t)bytes))) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)devfs_blockdev_read((int)a1,
-                                            (void *)(uintptr_t)a2,
-                                            (uint32_t)a3, off);
+        while (done < blocks) {
+            uint32_t chunk = blocks - done;
+            int r;
+            if (chunk > 8u)
+                chunk = 8u;
+            r = devfs_blockdev_read((int)a1, tmp, chunk,
+                                    off + (uint64_t)done * 512u);
+            if (r != (int)chunk) {
+                failed = 1;
+                break;
+            }
+            if (copy_to_user((uintptr_t)a2 + (uint64_t)done * 512u, tmp,
+                             chunk * 512u) != 0) {
+                failed = 1;
+                break;
+            }
+            done += chunk;
+        }
+        ret = failed ? (uint32_t)-1 : blocks;
         break;
     }
     case SYS_DELTA_BLOCKDEV_WRITE: {
         uint64_t off = (uint64_t)a4 | ((uint64_t)a5 << 32);
         uint64_t bytes = (uint64_t)a3 * 512u;
+        uint32_t blocks = (uint32_t)a3;
+        uint32_t done = 0;
+        uint8_t tmp[8u * 512u];
+        int failed = 0;
         if (a3 > 0xFFFFFFFFu || bytes > 0xFFFFFFFFu ||
             (bytes && !is_user_ptr_valid((const void *)(uintptr_t)a2,
                                          (uint32_t)bytes))) {
             ret = (uint32_t)-1;
             break;
         }
-        ret = (uint32_t)devfs_blockdev_write((int)a1,
-                                             (const void *)(uintptr_t)a2,
-                                             (uint32_t)a3, off);
+        while (done < blocks) {
+            uint32_t chunk = blocks - done;
+            int r;
+            if (chunk > 8u)
+                chunk = 8u;
+            if (copy_from_user(tmp, (uintptr_t)a2 + (uint64_t)done * 512u,
+                               chunk * 512u) != 0) {
+                failed = 1;
+                break;
+            }
+            r = devfs_blockdev_write((int)a1, tmp, chunk,
+                                     off + (uint64_t)done * 512u);
+            if (r != (int)chunk) {
+                failed = 1;
+                break;
+            }
+            done += chunk;
+        }
+        ret = failed ? (uint32_t)-1 : blocks;
         break;
     }
     case SYS_DELTA_BLOCKDEV_FLUSH:

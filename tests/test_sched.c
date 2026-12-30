@@ -22,6 +22,20 @@
 volatile uintptr_t sched_switch_esp;
 void sched_task_trampoline(void) { }
 
+static int ipi_sent[SCHED_MAX_CPUS];
+
+void sched_test_send_ipi(int cpu)
+{
+    if (cpu >= 0 && cpu < SCHED_MAX_CPUS)
+        ipi_sent[cpu]++;
+}
+
+static void reset_ipi_counts(void)
+{
+    for (int i = 0; i < SCHED_MAX_CPUS; i++)
+        ipi_sent[i] = 0;
+}
+
 static unsigned char host_stacks[SCHED_MAX_TASKS][SCHED_STACK_SIZE]
     __attribute__((aligned(16)));
 static int host_stack_next;
@@ -471,6 +485,89 @@ static int test_smp_affinity_balance(void)
     return 0;
 }
 
+static int test_smp_ipi_wakeup(void)
+{
+    reset_host_stacks();
+    sched_configure_cpus(2);
+    sched_init();
+    reset_ipi_counts();
+    int t = sched_create_task_prio("ipi", worker_a, 0, 100);
+    CHECK(t == 2, "wakeup task id");
+    CHECK(sched_cpu_ready_count(1) == 1, "task placed on CPU 1");
+    CHECK(ipi_sent[1] >= 1, "creation notifies target CPU via IPI");
+
+    reset_ipi_counts();
+    sched_test_block_task(t, SCHED_WAIT_INPUT, 0);
+    CHECK(sched_task_at(t - 1)->state == SCHED_STATE_BLOCKED,
+          "task blocked before wake");
+    CHECK(sched_cpu_ready_count(1) == 0, "blocked task not queued");
+    sched_wake_input();
+    CHECK(sched_task_at(t - 1)->state == SCHED_STATE_READY,
+          "cross-CPU wake marks task READY");
+    CHECK(sched_task_at(t - 1)->cpu == 1, "woken task stays on CPU 1");
+    CHECK(ipi_sent[1] >= 1, "wake sends scheduler IPI to CPU 1");
+    CHECK(sched_resched_cpu(1) == t, "CPU 1 picks woken task");
+    CHECK(sched_cpu_current_id(1) == t &&
+          sched_task_at(t - 1)->state == SCHED_STATE_RUNNING,
+          "woken task running on CPU 1");
+    return 0;
+}
+
+static int test_smp_ipi_preempt(void)
+{
+    uint64_t frame[23] = {0};
+    (void)frame;
+    reset_host_stacks();
+    sched_configure_cpus(2);
+    sched_init();
+    int high = sched_create_task_prio("high", worker_a, 0, 50);
+    CHECK(high == 2, "preempt task id");
+    CHECK(sched_set_affinity(high, 0x1u) == 0, "pin high task to CPU 0");
+    CHECK(sched_cpu_ready_count(0) == 1, "high task READY on CPU 0");
+    reset_ipi_counts();
+    uint32_t preempt_before = sched_preempt_count();
+    CHECK(sched_resched_cpu(0) == high, "scheduler IPI preempts CPU 0");
+    CHECK(sched_current_id() == high, "high-priority task is current");
+    CHECK(sched_task_at(0)->state == SCHED_STATE_READY,
+          "preempted boot task is READY");
+    CHECK(sched_preempt_count() == preempt_before + 1,
+          "IPI preemption counter");
+    CHECK(ipi_sent[0] == 0, "no redundant notify after local resched");
+    return 0;
+}
+
+static int test_smp_ipi_live_migration(void)
+{
+    reset_host_stacks();
+    sched_configure_cpus(2);
+    sched_init();
+    int t = sched_create_task_prio("live", worker_a, 0, 100);
+    CHECK(t == 2, "live task id");
+    CHECK(sched_set_affinity(t, 0x2u) == 0, "pin live task to CPU 1");
+    CHECK(sched_resched_cpu(1) == t, "start live task on CPU 1");
+    CHECK(sched_cpu_current_id(1) == t &&
+          sched_task_at(t - 1)->state == SCHED_STATE_RUNNING,
+          "live task RUNNING on CPU 1");
+
+    reset_ipi_counts();
+    uint32_t live_before = sched_live_migration_count();
+    CHECK(sched_set_affinity(t, 0x1u) == 0, "move affinity to CPU 0");
+    CHECK(sched_task_at(t - 1)->migrate_pending == 1,
+          "migrate_pending for RUNNING task");
+    CHECK(ipi_sent[1] >= 1, "affinity change notifies running CPU 1");
+
+    reset_ipi_counts();
+    CHECK(sched_resched_cpu(1) == 0, "CPU 1 becomes idle after migration");
+    CHECK(sched_cpu_current_id(1) == 0, "CPU 1 current cleared");
+    CHECK(sched_task_at(t - 1)->cpu == 0, "RUNNING task migrated to CPU 0");
+    CHECK(sched_task_at(t - 1)->state == SCHED_STATE_READY,
+          "migrated task READY on CPU 0");
+    CHECK(sched_live_migration_count() == live_before + 1,
+          "live migration counter incremented");
+    CHECK(ipi_sent[0] >= 1, "destination CPU 0 notified by IPI");
+    return 0;
+}
+
 int main(void)
 {
     if (test_init_and_create() != 0)
@@ -491,6 +588,13 @@ int main(void)
         return 1;
     if (test_smp_affinity_balance() != 0)
         return 1;
-    printf("PASS: scheduler PCB, frames, MLFQ, SMP per-CPU, affinity and balance\n");
+    if (test_smp_ipi_wakeup() != 0)
+        return 1;
+    if (test_smp_ipi_preempt() != 0)
+        return 1;
+    if (test_smp_ipi_live_migration() != 0)
+        return 1;
+    printf("PASS: scheduler PCB, frames, MLFQ, SMP per-CPU, affinity, balance "
+           "and scheduler IPI\n");
     return 0;
 }

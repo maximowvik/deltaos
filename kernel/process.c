@@ -1248,7 +1248,7 @@ static void proc_fill_user_frame(uint64_t *frame, uint64_t entry, uint64_t arg)
     frame[18] = entry;                 /* RIP */
     frame[19] = GDT_SEL_USER_CS;       /* CS: ring3 */
     frame[20] = 0x202u;                /* RFLAGS: IF=1 */
-    frame[21] = ELF_STACK_TOP;         /* RSP */
+    frame[21] = USER_VA_STACK_TOP;     /* RSP */
     frame[22] = GDT_SEL_USER_SS;       /* SS: ring3 */
 }
 
@@ -1263,7 +1263,7 @@ static int proc_clone_user_space(const vm_space_t *parent, vm_space_t *child)
 
     if (vm_user_space_create(child) != VM_OK)
         return -1;
-    for (va = ELF_PROG_BASE; va < ELF_VA_END; va += VM_PAGE_SIZE) {
+    for (va = USER_VA_PROG_BASE; va < USER_VA_END; va += VM_PAGE_SIZE) {
         uint64_t pphys = 0, cphys = 0;
         uint8_t *src, *dst;
         unsigned i;
@@ -1301,7 +1301,7 @@ static int proc_prepare_fork_space(vm_space_t *space,
 
     if (!space || !regs || !frame_out)
         return -1;
-    if (!vm_translate(space, ELF_CTX_PAGE, &phys, &flags) ||
+    if (!vm_translate(space, USER_VA_CTX_PAGE, &phys, &flags) ||
         !(flags & VM_PAGE_WRITABLE))
         return -1;
     page = (uint8_t *)(uintptr_t)(phys & VM_PAGE_MASK);
@@ -1313,7 +1313,7 @@ static int proc_prepare_fork_space(vm_space_t *space,
      * frame itself is copied into supervisor-only scheduler storage. */
     for (i = 0; i < 23; i++)
         frame_out[i] = 0;
-    frame_out[0] = ELF_CTX_PAGE + 0x100u;
+    frame_out[0] = USER_VA_CTX_PAGE + 0x100u;
     frame_out[18] = (uint64_t)(uintptr_t)user_resume_ctx;
     frame_out[19] = GDT_SEL_RING0_CODE;
     frame_out[20] = 0x002u; /* IF=0 until user_resume_ctx irets to ring3 */
@@ -1663,8 +1663,8 @@ void proc_user_fault_current(uint32_t vector, uint32_t err_code, uint64_t cr2)
     int pid = proc_current_pid();
     int status = 128 + (int)vector;
 
-    if (vector == 14u && cr2 >= (uint64_t)ELF_STACK_GUARD &&
-        cr2 < (uint64_t)ELF_STACK_GUARD + (uint64_t)VM_PAGE_SIZE) {
+    if (vector == 14u && cr2 >= (uint64_t)USER_VA_STACK_GUARD &&
+        cr2 < (uint64_t)USER_VA_STACK_GUARD + (uint64_t)VM_PAGE_SIZE) {
         klog_print(KLOG_WARNING,
                    "[userfault] pid=%d stack-overflow: cr2=0x%llx in user stack guard page\n",
                    pid, (unsigned long long)cr2);
@@ -1842,10 +1842,10 @@ static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
 
     if (!vm || !base_out || pages == 0)
         return -1;
-    if (pages > (ELF_LOAD_LIMIT - ELF_PROG_BASE) / VM_PAGE_SIZE)
+    if (!user_va_regular_size_valid((uint64_t)pages * VM_PAGE_SIZE))
         return -1;
-    va = ELF_LOAD_LIMIT;
-    while (va > ELF_PROG_BASE) {
+    va = USER_VA_LOAD_LIMIT;
+    while (va > USER_VA_PROG_BASE) {
         va -= VM_PAGE_SIZE;
         if (vm_translate(vm, va, 0, 0)) {
             run = 0;
@@ -1870,8 +1870,8 @@ static int proc_find_free_block(vm_space_t *vm, uint32_t pages,
 }
 
 /* Отдельный аллокатор для больших MMIO-маппингов (VRAM/FB/PCI BAR).
- * Ищет непрерывный блок в [ELF_MMIO_BASE, ELF_MMIO_LIMIT) — regular-область
- * не тратится на VRAM и остаётся для ELF/heap/stack. */
+ * Ищет непрерывный блок в [USER_VA_MMIO_BASE, USER_VA_MMIO_LIMIT) —
+ * regular-область не тратится на VRAM и остаётся для ELF/heap/stack. */
 static int proc_find_free_mmio_block(vm_space_t *vm, uint32_t pages,
                                      uint32_t *base_out)
 {
@@ -1882,10 +1882,10 @@ static int proc_find_free_mmio_block(vm_space_t *vm, uint32_t pages,
 
     if (!vm || !base_out || pages == 0)
         return -1;
-    if (pages > (ELF_MMIO_LIMIT - ELF_MMIO_BASE) / VM_PAGE_SIZE)
+    if (!user_va_mmio_size_valid((uint64_t)pages * VM_PAGE_SIZE))
         return -1;
-    va = ELF_MMIO_LIMIT;
-    while (va > ELF_MMIO_BASE) {
+    va = USER_VA_MMIO_LIMIT;
+    while (va > USER_VA_MMIO_BASE) {
         va -= VM_PAGE_SIZE;
         if (vm_translate(vm, va, 0, 0)) {
             run = 0;
@@ -1985,7 +1985,7 @@ int proc_user_map_phys_current(uint64_t phys, uint32_t length,
     if (!p || !p->is_user || !p->vm || !addr_out ||
         !vm_size_to_pages(length, &pages))
         return -1;
-    if (!vm_pages_to_bytes(pages, &span) || span > ELF_MMIO_MAP_MAX ||
+    if (!vm_pages_to_bytes(pages, &span) || span > USER_VA_MMIO_MAP_MAX ||
         !vm_phys_range_ok(phys, pages))
         return -1;
     vm = (vm_space_t *)p->vm;
@@ -2020,7 +2020,7 @@ int proc_user_map_fb_current(uint64_t phys, uint32_t length,
     if (!p || !p->is_user || !p->vm || !addr_out ||
         !vm_size_to_pages(length, &pages))
         return -1;
-    if (!vm_pages_to_bytes(pages, &span) || span > ELF_MMIO_MAP_MAX ||
+    if (!vm_pages_to_bytes(pages, &span) || span > USER_VA_MMIO_MAP_MAX ||
         !vm_phys_range_ok(phys, pages))
         return -1;
     vm = (vm_space_t *)p->vm;
@@ -2106,8 +2106,7 @@ static int proc_mmap_range_free(vm_space_t *vm, uint32_t base, uint32_t pages,
 
     if (!vm_pages_to_bytes(pages, &span))
         return 0;
-    if (base < ELF_PROG_BASE ||
-        !vm_range_within_limit(base, span, ELF_LOAD_LIMIT))
+    if (!user_va_regular_range_valid(base, span))
         return 0;
     if ((base & (VM_PAGE_SIZE - 1u)) != 0)
         return 0;
@@ -2154,7 +2153,7 @@ int proc_user_mmap_current(const void *src, uint32_t src_size,
     if (p->mmap_count >= PROC_MMAP_MAX)
         return -1;
     if (!vm_pages_to_bytes(pages, &span) ||
-        span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+        !user_va_regular_size_valid(span))
         return -1;
     vm = (vm_space_t *)p->vm;
     is_anon = (flags & DELTA_MAP_ANONYMOUS) != 0;
@@ -2231,7 +2230,7 @@ int proc_user_munmap_current(uint32_t addr, uint32_t length)
     if (!vm_size_to_pages(length, &pages) ||
         !vm_pages_to_bytes(pages, &span))
         return -1;
-    if (!vm_range_within_limit(addr, span, (uint64_t)UINT32_MAX))
+    if (!user_va_regular_range_valid(addr, span))
         return -1;
     end = (uint64_t)addr + span;
     vm = (vm_space_t *)p->vm;
@@ -2313,7 +2312,7 @@ int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out)
         !vm_size_to_pages(size, &pages))
         return -1;
     if (!vm_pages_to_bytes(pages, &span) ||
-        span > ELF_LOAD_LIMIT - ELF_PROG_BASE)
+        !user_va_regular_size_valid(span))
         return -1;
     if (proc_heap_reserve(p, p->heap_count + 1u) != 0)
         return -1;

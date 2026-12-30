@@ -26,14 +26,33 @@ spinlock_t;
 
 static inline uint32_t spin_lock_irqsave(spinlock_t *lock)
 {
-    (void)lock;
+    if (lock) {
+        if (lock->owner == 1u) {
+            lock->depth++;
+        } else {
+            lock->owner = 1u;
+            lock->depth = 1u;
+        }
+    }
     return 0u;
 }
 
 static inline void spin_unlock_irqrestore(spinlock_t *lock, uint32_t flags)
 {
-    (void)lock;
     (void)flags;
+    if (!lock || lock->owner != 1u)
+        return;
+    if (lock->depth > 1u) {
+        lock->depth--;
+    } else {
+        lock->depth = 0u;
+        lock->owner = 0u;
+    }
+}
+
+static inline int spin_lock_owned(const spinlock_t *lock)
+{
+    return lock && lock->owner == 1u && lock->depth != 0u;
 }
 
 static inline int spin_cpu_waiting(uint32_t cpu)
@@ -125,6 +144,14 @@ static inline void spin_unlock_irqrestore(spinlock_t *lock, uint32_t flags)
     __atomic_store_n(&lock->depth, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&lock->owner, 0u, __ATOMIC_RELEASE);
     spin_irq_restore(flags);
+}
+
+static inline int spin_lock_owned(const spinlock_t *lock)
+{
+    return lock &&
+           __atomic_load_n(&lock->owner, __ATOMIC_ACQUIRE) ==
+               delta_cpu_id() + 1u &&
+           __atomic_load_n(&lock->depth, __ATOMIC_ACQUIRE) != 0u;
 }
 
 #endif /* __STDC_HOSTED__ */

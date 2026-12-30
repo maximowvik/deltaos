@@ -173,6 +173,16 @@ void sched_tick(void);
 int sched_tick_cpu(int cpu);
 int sched_yield_cpu(int cpu);
 
+/* Scheduler IPI (LAPIC_RESCHED_VECTOR): немедленно пересматривает решение
+ * планировщика на текущем CPU — переключает на более приоритетную
+ * READY-задачу, будит idle-цепочку или мигрирует RUNNING-задачу с
+ * migrate_pending на разрешённый CPU. */
+void sched_handle_resched_trap(uint64_t *regs);
+/* То же для явно заданного CPU без аппаратного переключения (host-тесты). */
+int sched_resched_cpu(int cpu);
+uint32_t sched_live_migration_count(void);
+uint32_t sched_ipi_notify_count(void);
+
 /* Cooperative yield: executes int 0x81; returns after this task is
  * scheduled again. Does not demote the yielding task. */
 void sched_yield(void);
@@ -246,5 +256,11 @@ extern volatile uintptr_t sched_switch_esp;
  * with shared kernel mappings). */
 extern volatile uint64_t sched_switch_cr3;
 extern volatile void *sched_switch_space;
+
+#ifdef SCHED_HOST_TEST
+/* Тестовый хук: перевести задачу в BLOCKED (без trap/переключения),
+ * чтобы проверить межпроцессорное пробуждение через sched_wake_*(). */
+void sched_test_block_task(int task_id, uint32_t kind, uint32_t deadline);
+#endif
 
 #endif /* KERNEL_SCHED_H */

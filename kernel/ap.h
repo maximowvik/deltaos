@@ -21,5 +21,7 @@ uint32_t smp_tlb_shootdown_count(void);
 int smp_runtime_selftest(void);
 /* Boot-time стресс-тест миграции задач CPU0<->CPU1; 1 = PASS. */
 int smp_sched_migration_selftest(void);
+/* Boot-time стресс-тест live-миграции RUNNING-задачи через scheduler IPI. */
+int smp_sched_live_selftest(void);
 
 #endif /* KERNEL_AP_H */

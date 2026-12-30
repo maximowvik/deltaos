@@ -17,6 +17,7 @@ SECTIONS
     {
         *(.text)          /* Весь код */
         *(.text.*)
+        _code_end = .;    /* конец исполняемого кода: граница для stack trace BSOD */
         *(.rodata)        /* read-only данные — рядом с кодом, чтобы образ был компактным */
         *(.rodata.*)
     } :text

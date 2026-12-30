@@ -29,11 +29,10 @@ void tss_init(uint64_t boot_rsp0);
 /* Инициализировать TSS для указанного CPU. */
 void tss_init_cpu(unsigned cpu, uint64_t rsp0);
 
-/* Обновить TSS.RSP0 (верх kernel-стека текущей задачи). */
+/* Обновить TSS.RSP0 (верх kernel-стека текущей задачи) и per-CPU зеркало
+ * cpu_local.syscall_kernel_rsp0, из которого syscall_entry берёт стек. */
 int tss_set_rsp0(unsigned cpu, uint64_t rsp0);
 
-/* Зеркало TSS.RSP0 CPU0 для asm-входа syscall (kernel/syscall_asm.S). */
-extern volatile uint64_t syscall_kernel_rsp0;
 uint64_t tss_get_rsp0(unsigned cpu);
 /* IST1..IST7 (ist=1..7) — верх стека для IDT-гейта с тем же IST-индексом. */
 int tss_set_ist(unsigned cpu, unsigned ist, uint64_t top);

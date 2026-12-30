@@ -165,6 +165,17 @@ int vm_cow_mark_shared(vm_space_t *space, uintptr_t virt);
 int vm_cow_resolve(vm_space_t *space, uintptr_t virt);
 bool vm_handle_page_fault(vm_space_t *space, uintptr_t addr, uint32_t err_code);
 
+/* SYS-004: копирование одного user-байтового чанка под g_vmem_lock.
+ * Функция валидирует страницу (present/user; для write — writable или
+ * разрешает CoW), удерживает VM-lock на время вызова callback и не даёт
+ * конкурентному unmap/free освободить кадр до конца копирования.
+ * Callback получает базу страницы, смещение внутри страницы и максимум
+ * байт до её конца; возвращает число скопированных байт или <0. */
+typedef int (*vm_user_copy_page_fn)(void *ctx, void *page, uint32_t page_off,
+                                    uint32_t max_len);
+int vm_user_copy_page(vm_space_t *space, uintptr_t virt, int write,
+                      vm_user_copy_page_fn fn, void *ctx);
+
 bool vmem_init(void);
 bool vmem_ready(void);
 bool vmem_paging_enabled(void);

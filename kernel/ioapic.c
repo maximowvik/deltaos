@@ -13,18 +13,17 @@
 #define IOAPIC_REG_VER    0x01u
 #define IOAPIC_REG_REDTBL 0x10u
 
-static volatile uint32_t *g_bases[SMP_MAX_IOAPICS];
+static uint32_t g_base_addrs[SMP_MAX_IOAPICS];
 static uint32_t g_gsi_bases[SMP_MAX_IOAPICS];
-static uint32_t g_entries[SMP_MAX_IOAPICS];
-static uint32_t g_ids[SMP_MAX_IOAPICS];
-static uint32_t g_addrs[SMP_MAX_IOAPICS];
+static uint16_t g_entries[SMP_MAX_IOAPICS];
 static int g_count;
 static int g_active;
 static volatile uint32_t g_routed_mask;
 
 static inline void ioapic_wr32(int index, uint32_t reg, uint32_t value)
 {
-    volatile uint32_t *base = g_bases[index];
+    uint32_t addr = g_base_addrs[index];
+    volatile uint32_t *base = (volatile uint32_t *)(uintptr_t)addr;
 
     if (!base)
         return;
@@ -36,7 +35,8 @@ static inline void ioapic_wr32(int index, uint32_t reg, uint32_t value)
 
 static inline uint32_t ioapic_rd32(int index, uint32_t reg)
 {
-    volatile uint32_t *base = g_bases[index];
+    uint32_t addr = g_base_addrs[index];
+    volatile uint32_t *base = (volatile uint32_t *)(uintptr_t)addr;
     uint32_t value;
 
     if (!base)
@@ -52,7 +52,7 @@ static int ioapic_find_gsi(uint32_t gsi, int *idx, uint32_t *pin)
 {
     for (int i = 0; i < g_count; i++) {
         if (gsi >= g_gsi_bases[i] &&
-            gsi < g_gsi_bases[i] + g_entries[i]) {
+            gsi < g_gsi_bases[i] + (uint32_t)g_entries[i]) {
             if (idx)
                 *idx = i;
             if (pin)
@@ -75,7 +75,7 @@ uint32_t ioapic_routed_mask(void)
 
 uint32_t ioapic_entries(void)
 {
-    return g_count > 0 ? g_entries[0] : 0u;
+    return g_count > 0 ? (uint32_t)g_entries[0] : 0u;
 }
 
 int ioapic_route_irq(uint8_t irq)
@@ -186,17 +186,15 @@ int ioapic_init_bsp(void)
 
         if (!io || !io->addr)
             continue;
-        g_bases[g_count] = (volatile uint32_t *)(uintptr_t)io->addr;
+        g_base_addrs[g_count] = io->addr;
         g_gsi_bases[g_count] = io->gsi_base;
-        g_ids[g_count] = io->id;
-        g_addrs[g_count] = io->addr;
         ver = ioapic_rd32(g_count, IOAPIC_REG_VER);
         entries = ((ver >> 16) & 0xFFu) + 1u;
         if (entries == 0u || entries > 256u) {
-            g_bases[g_count] = 0;
+            g_base_addrs[g_count] = 0;
             continue;
         }
-        g_entries[g_count] = entries;
+        g_entries[g_count] = (uint16_t)entries;
         if (g_count == 0) {
             first_addr = io->addr;
             first_id = io->id;

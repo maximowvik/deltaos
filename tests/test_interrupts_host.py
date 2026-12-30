@@ -69,6 +69,37 @@ def run():
     ok &= check("ICW2_SLAVE" in pic_c,
                 "pic.c: ICW2 slave = 0x28 (вектор 40)")
 
+    # 4b. Проверяем классификацию spurious IRQ7/IRQ15 (ISR)
+    pic_h = (ROOT / "kernel/pic.h").read_text()
+    ok &= check("pic_spurious_action" in pic_h,
+                "pic.h: pic_spurious_action")
+    ok &= check("pic_irq_spurious_action" in pic_c,
+                "pic.c: pic_irq_spurious_action")
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "pic_spurious_test.c"
+        exe = Path(td) / "pic_spurious_test"
+        src.write_text(
+            '#include <assert.h>\n'
+            '#include "kernel/pic.h"\n'
+            'int main(void) {\n'
+            '    assert(pic_spurious_action(7u, 0x00u) == 1);\n'
+            '    assert(pic_spurious_action(7u, 0x80u) == 0);\n'
+            '    assert(pic_spurious_action(15u, 0x00u) == 2);\n'
+            '    assert(pic_spurious_action(15u, 0x80u) == 0);\n'
+            '    assert(pic_spurious_action(3u, 0x00u) == 0);\n'
+            '    return 0;\n'
+            '}\n'
+        )
+        r = subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-I", str(ROOT), str(src), "-o", str(exe)],
+                           capture_output=True, text=True)
+        ok &= check(r.returncode == 0,
+                    f"pic_spurious_action компилируется: {r.stderr.strip()}")
+        if r.returncode == 0:
+            rr = subprocess.run([str(exe)], capture_output=True, text=True)
+            ok &= check(rr.returncode == 0,
+                        "pic_spurious_action: неверная классификация")
+
     # 5. Проверяем timer PIT настройку
     timer_c = (ROOT / "kernel/timer.c").read_text()
     ok &= check("0x43" in timer_c and "0x36" in timer_c,
@@ -89,6 +120,16 @@ def run():
     idt_c = (ROOT / "kernel/idt.c").read_text()
     ok &= check("irq_handler_entry" in idt_c,
                 "idt.c: вызывает irq_handler_entry для векторов >= 32")
+    ok &= check("pic_irq_spurious_action" in idt_c,
+                "idt.c: проверяет spurious IRQ7/15 по ISR")
+    ok &= check("LAPIC_SPURIOUS_VECTOR" in idt_c,
+                "idt.c: классифицирует spurious LAPIC vector")
+    ok &= check("idt[2].ist" in idt_c and "idt[8].ist" in idt_c and
+                "idt[18].ist" in idt_c,
+                "idt.c: отдельные IST для NMI/#DF/#MC")
+    exc_c = (ROOT / "kernel/exceptions.c").read_text()
+    ok &= check("EXC_VEC_NMI" in exc_c and "EXC_VEC_DOUBLE_FAULT" in exc_c,
+                "exceptions.c: явные пути NMI/#DF")
 
     # 8. Проверяем sti в kernel.c
     kernel_c = (ROOT / "kernel/kernel.c").read_text()

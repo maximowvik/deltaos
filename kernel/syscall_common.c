@@ -405,7 +405,6 @@ int syscall_selftest(void)
 
 /* --- Standard services (TODO 1.2.4) --------------------------------- */
 
-#define SYS_FILE_MAX 0x400000u /* 4 MiB per open file */
 
 typedef struct sys_file {
     int used;
@@ -442,8 +441,6 @@ void sys_memzero(void *dst, uint32_t n)
     while (n--) *p++ = 0;
 }
 
-#define SYS_USER_RANGE_END ((uint64_t)ELF_CTX_PAGE + VM_PAGE_SIZE)
-
 void sys_serial_putc(char c);
 
 __attribute__((noinline)) vm_space_t *sys_user_space(void)
@@ -479,9 +476,7 @@ __attribute__((noinline)) int sys_user_range_valid(uintptr_t addr, uint64_t size
     uint64_t end;
     vm_space_t *space;
 
-    if (addr < ELF_PROG_BASE || addr >= SYS_USER_RANGE_END)
-        return 0;
-    if (size > SYS_USER_RANGE_END - addr)
+    if (!user_va_syscall_range_valid(addr, size))
         return 0;
     if (size == 0)
         return 1;
@@ -497,6 +492,20 @@ __attribute__((noinline)) int sys_user_range_valid(uintptr_t addr, uint64_t size
     return 1;
 }
 
+static int sys_user_byte(vm_space_t *space, uintptr_t va, char *out)
+{
+    uint64_t phys = 0;
+    uint32_t flags = 0;
+
+    if (!space || !user_va_syscall_range_valid(va, 1u))
+        return -1;
+    if (!vm_translate(space, va, &phys, &flags) ||
+        !(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER))
+        return -1;
+    *out = *(const char *)(uintptr_t)phys;
+    return 0;
+}
+
 __attribute__((noinline)) int is_user_ptr_valid(const void *ptr, uint32_t size)
 {
     return sys_user_range_valid((uintptr_t)ptr, size, 0);
@@ -507,6 +516,44 @@ __attribute__((noinline)) int is_user_ptr_writable(const void *ptr, uint32_t siz
     return sys_user_range_valid((uintptr_t)ptr, size, 1);
 }
 
+typedef struct sys_user_copy_ctx {
+    uint8_t *dst;
+    const uint8_t *src;
+    uint32_t remaining;
+} sys_user_copy_ctx_t;
+
+static int sys_copy_from_user_page(void *ctx, void *page, uint32_t page_off,
+                                   uint32_t max_len)
+{
+    sys_user_copy_ctx_t *c = (sys_user_copy_ctx_t *)ctx;
+    uint32_t chunk = c->remaining < max_len ? c->remaining : max_len;
+    for (uint32_t i = 0; i < chunk; i++)
+        c->dst[i] = ((const uint8_t *)page)[page_off + i];
+    return (int)chunk;
+}
+
+static int sys_copy_to_user_page(void *ctx, void *page, uint32_t page_off,
+                                 uint32_t max_len)
+{
+    sys_user_copy_ctx_t *c = (sys_user_copy_ctx_t *)ctx;
+    uint32_t chunk = c->remaining < max_len ? c->remaining : max_len;
+    for (uint32_t i = 0; i < chunk; i++)
+        ((uint8_t *)page)[page_off + i] = c->src[i];
+    return (int)chunk;
+}
+
+/* SYS-004: контракт copy_from_user/copy_to_user:
+ *  - len == 0 -> 0, указатели не трогаются;
+ *  - len > SYS_USER_COPY_MAX или исходный диапазон невалиден -> -1,
+ *    память destination не изменяется;
+ *  - копирование идёт page-чанками под vmem_lock (vm_user_copy_page):
+ *    конкурентный unmap/free не может освободить страницу во время
+ *    копирования;
+ *  - если mapping исчез/стал недоступен уже во время копирования,
+ *    copy_from_user возвращает -1 и обнуляет весь dst (нет частичных
+ *    данных в kernel-буфере), copy_to_user возвращает -1; уже записанный
+ *    префикс user-памяти остаётся (частичная запись возможна только при
+ *    конкурентном изменении mapping). */
 __attribute__((noinline)) int copy_from_user(void *dst, uintptr_t src, uint32_t len)
 {
     vm_space_t *space;
@@ -514,50 +561,53 @@ __attribute__((noinline)) int copy_from_user(void *dst, uintptr_t src, uint32_t 
 
     if (len == 0)
         return 0;
-    if (!dst || !sys_user_range_valid(src, len, 0))
+    if (!dst || len > SYS_USER_COPY_MAX ||
+        !sys_user_range_valid(src, len, 0))
         return -1;
     space = sys_user_space();
     if (!space)
         return -1;
     while (off < len) {
-        uint64_t phys = 0;
-        uint32_t flags = 0, chunk;
-        uintptr_t va = src + off;
-        if (!vm_translate(space, va, &phys, &flags))
+        sys_user_copy_ctx_t c;
+        int n;
+        c.dst = (uint8_t *)dst + off;
+        c.src = 0;
+        c.remaining = len - off;
+        n = vm_user_copy_page(space, src + off, 0,
+                              sys_copy_from_user_page, &c);
+        if (n <= 0 || (uint32_t)n > len - off) {
+            sys_memzero(dst, len);
             return -1;
-        chunk = (uint32_t)(VM_PAGE_SIZE - (va & (VM_PAGE_SIZE - 1u)));
-        if (chunk > len - off)
-            chunk = len - off;
-        for (uint32_t i = 0; i < chunk; i++)
-            ((uint8_t *)dst)[off + i] =
-                ((const uint8_t *)(uintptr_t)phys)[i];
-        off += chunk;
+        }
+        off += (uint32_t)n;
     }
     return 0;
 }
 
 __attribute__((noinline)) int copy_to_user(uintptr_t dst, const void *src, uint32_t len)
 {
+    vm_space_t *space;
     uint32_t off = 0;
 
     if (len == 0)
         return 0;
-    if (!src || !sys_user_range_valid(dst, len, 1))
+    if (!src || len > SYS_USER_COPY_MAX ||
+        !sys_user_range_valid(dst, len, 1))
+        return -1;
+    space = sys_user_space();
+    if (!space)
         return -1;
     while (off < len) {
-        vm_space_t *space = sys_user_space();
-        uint64_t phys = 0;
-        uint32_t flags = 0, chunk;
-        uintptr_t va = dst + off;
-        if (!space || !vm_translate(space, va, &phys, &flags))
+        sys_user_copy_ctx_t c;
+        int n;
+        c.dst = 0;
+        c.src = (const uint8_t *)src + off;
+        c.remaining = len - off;
+        n = vm_user_copy_page(space, dst + off, 1,
+                              sys_copy_to_user_page, &c);
+        if (n <= 0 || (uint32_t)n > len - off)
             return -1;
-        chunk = (uint32_t)(VM_PAGE_SIZE - (va & (VM_PAGE_SIZE - 1u)));
-        if (chunk > len - off)
-            chunk = len - off;
-        for (uint32_t i = 0; i < chunk; i++)
-            ((uint8_t *)(uintptr_t)phys)[i] =
-                ((const uint8_t *)src)[off + i];
-        off += chunk;
+        off += (uint32_t)n;
     }
     return 0;
 }
@@ -569,20 +619,15 @@ __attribute__((noinline)) int copy_user_string(char *dst, uint32_t cap, uintptr_
 
     if (!dst || cap == 0)
         return -1;
+    if (cap > SYS_USER_COPY_MAX + 1u)
+        cap = SYS_USER_COPY_MAX + 1u;
     space = sys_user_space();
     if (!space)
         return -1;
     while (i + 1u < cap) {
-        uintptr_t va = src + i;
-        uint64_t phys = 0;
-        uint32_t flags = 0;
         char c;
-        if (va < ELF_PROG_BASE || va >= SYS_USER_RANGE_END)
+        if (sys_user_byte(space, src + i, &c) != 0)
             return -1;
-        if (!vm_translate(space, va, &phys, &flags) ||
-            !(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER))
-            return -1;
-        c = *(const char *)(uintptr_t)phys;
         dst[i++] = c;
         if (c == '\0')
             return (int)(i - 1u);
@@ -597,17 +642,10 @@ __attribute__((noinline)) int user_write_string(uintptr_t addr, int serial)
 
     if (!space)
         return -1;
-    for (uint32_t i = 0; i < 0x100000u; i++) {
-        uintptr_t va = addr + i;
-        uint64_t phys = 0;
-        uint32_t flags = 0;
+    for (uint32_t i = 0; i < SYS_USER_COPY_MAX; i++) {
         char c;
-        if (va < ELF_PROG_BASE || va >= SYS_USER_RANGE_END)
+        if (sys_user_byte(space, addr + i, &c) != 0)
             return -1;
-        if (!vm_translate(space, va, &phys, &flags) ||
-            !(flags & VM_PAGE_PRESENT) || !(flags & VM_PAGE_USER))
-            return -1;
-        c = *(const char *)(uintptr_t)phys;
         if (c == '\0')
             return 0;
         if (serial || vga_fallback_com1())
@@ -957,8 +995,20 @@ int sys_fd_read(int fd, void *buffer, uint32_t count)
     uint32_t n;
 
     if (!f || !buffer) return -1;
-    if (f->pipe_dir == 1)
-        return ipc_pipe_read(f->pipe_id, buffer, count);
+    if (count == 0) return 0;
+    if (f->pipe_dir == 1) {
+        uint8_t tmp[IPC_PIPE_BUF];
+        uint32_t want = count < sizeof(tmp) ? count : (uint32_t)sizeof(tmp);
+        int r;
+        if (!is_user_ptr_writable(buffer, want))
+            return -1;
+        r = ipc_pipe_read(f->pipe_id, tmp, want);
+        if (r <= 0)
+            return r;
+        if (copy_to_user((uintptr_t)buffer, tmp, (uint32_t)r) != 0)
+            return -1;
+        return r;
+    }
     if (f->pipe_dir != 0) return -1;
     if (f->writable && !(f->flags & SYS_O_RDWR)) return -1;
     if (f->pos >= f->size) return 0;
@@ -976,8 +1026,27 @@ int sys_fd_write(int fd, const void *buffer, uint32_t count)
     uint32_t new_size;
 
     if (!f || !buffer) return -1;
-    if (f->pipe_dir == 2)
-        return ipc_pipe_write(f->pipe_id, buffer, count);
+    if (f->pipe_dir == 2) {
+        uint32_t off = 0;
+        uint8_t tmp[IPC_PIPE_BUF];
+        while (off < count) {
+            uint32_t chunk = count - off;
+            int w;
+            if (chunk > sizeof(tmp))
+                chunk = (uint32_t)sizeof(tmp);
+            if (copy_from_user(tmp, (uintptr_t)buffer + off, chunk) != 0)
+                return off ? (int)off : -1;
+            w = ipc_pipe_write(f->pipe_id, tmp, chunk);
+            if (w < 0)
+                return off ? (int)off : -1;
+            if (w == 0)
+                return (int)off;
+            off += (uint32_t)w;
+            if ((uint32_t)w < chunk)
+                return (int)off;
+        }
+        return (int)off;
+    }
     if (f->pipe_dir != 0) return -1;
     if (!f->writable) return -1;
     if (count == 0) return 0;
@@ -1203,7 +1272,15 @@ int sys_ioctl(int fd, int request, void *arg)
         }
         return -1;
     }
-    return devfs_device_ioctl(fd, request, arg);
+    if (request == DELTA_DEV_IOCTL_GET_INFO) {
+        blockdev_info_t info;
+        if (!arg || !is_user_ptr_writable(arg, sizeof(info)) ||
+            devfs_device_ioctl(fd, request, &info) != 0 ||
+            copy_to_user((uintptr_t)arg, &info, sizeof(info)) != 0)
+            return -1;
+        return 0;
+    }
+    return devfs_device_ioctl(fd, request, NULL);
 }
 
 /* Keyboard stdin for read(0): one call returns the bytes of the next key

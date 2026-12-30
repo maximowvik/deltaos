@@ -33,7 +33,10 @@ idt_common_stub:
 	movq 136(%rsp), %rsi
 	movq 128(%rsp), %rdi
 	call idt_exception_handler
-	/* SYS-002: switch-поля принадлежат текущему CPU (GS.base). */
+	/* SYS-002: switch-поля принадлежат текущему CPU (GS.base).
+	 * Особые входы не трогают временные поля syscall (offset 8..40):
+	 * NMI/#DF/#MC используют отдельные IST-стеки и фатально
+	 * завершаются, а IRQ/исключения пишут только switch-поля и irq_frame. */
 	movq %gs:56, %rax
 	testq %rax, %rax
 	jz .Lno_sched_switch

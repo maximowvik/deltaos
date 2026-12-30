@@ -8,6 +8,8 @@
 #define LAPIC_TIMER_VECTOR   32u   /* тот же вектор, что IRQ0 (sched_tick) */
 #define LAPIC_TLB_VECTOR     0xFBu /* IPI TLB shootdown */
 #define LAPIC_TEST_VECTOR    0xFCu /* IPI самопроверки */
+#define LAPIC_RESCHED_VECTOR 0xFAu /* scheduler IPI: resched/migration */
+#define LAPIC_SPURIOUS_VECTOR 0xFFu /* spurious interrupt LAPIC (без EOI) */
 
 void lapic_init_bsp(void);
 void lapic_init_ap(void);

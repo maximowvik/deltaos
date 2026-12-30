@@ -35,13 +35,12 @@ static exc_stats_t g_stats;
  * per-CPU: на AP планировщик переключает задачи и обновляет границы
  * только своего CPU, не ломая проверку стека на BSP. */
 #define EXC_MAX_CPUS 8u
-typedef struct exc_cpu_stack {
+typedef struct __attribute__((packed)) exc_cpu_stack {
     uint64_t stack_low;
     uint64_t stack_high;
     uint64_t guard_low;
     uint64_t guard_high;
-    bool guard_active;
-    bool check_enabled;
+    uint8_t flags; /* bit0 guard_active, bit1 check_enabled */
 } exc_cpu_stack_t;
 
 static exc_cpu_stack_t g_exc_stacks[EXC_MAX_CPUS];
@@ -56,12 +55,17 @@ static unsigned exc_current_cpu(void)
 #endif
 }
 
+static bool exc_uses_ist(uint32_t vector)
+{
+    return vector == EXC_VEC_NMI || vector == EXC_VEC_DOUBLE_FAULT ||
+           vector == EXC_VEC_MACHINE_CHECK;
+}
+
 #define g_stack_low    (g_exc_stacks[exc_current_cpu()].stack_low)
 #define g_stack_high   (g_exc_stacks[exc_current_cpu()].stack_high)
 #define g_guard_low    (g_exc_stacks[exc_current_cpu()].guard_low)
 #define g_guard_high   (g_exc_stacks[exc_current_cpu()].guard_high)
-#define g_guard_active (g_exc_stacks[exc_current_cpu()].guard_active)
-#define g_stack_check_enabled (g_exc_stacks[exc_current_cpu()].check_enabled)
+#define g_stack_flags  (g_exc_stacks[exc_current_cpu()].flags)
 
 #if defined(__x86_64__) && !defined(EXC_HOST_TEST)
 /* В ядре остановка не возвращается: cli + бесконечный hlt. */
@@ -93,14 +97,16 @@ void exc_init(void)
     g_stats.last_cr2 = 0;
     g_stats.last_eip = 0;
     for (unsigned cpu = 0; cpu < EXC_MAX_CPUS; cpu++) {
-        g_exc_stacks[cpu].check_enabled = true;
-        g_exc_stacks[cpu].guard_active = false;
+        g_exc_stacks[cpu].flags = 2u; /* check_enabled=true, guard=false */
     }
 }
 
 void exc_set_stack_check_enabled(int enabled)
 {
-    g_stack_check_enabled = enabled ? true : false;
+    if (enabled)
+        g_stack_flags |= 2u;
+    else
+        g_stack_flags &= (uint8_t)~2u;
 }
 
 static void exc_write_stack_bounds(uint64_t low, uint64_t high,
@@ -120,7 +126,7 @@ void exc_set_stack_bounds(uint64_t low, uint64_t high,
                           uint64_t guard_low, uint64_t guard_high)
 {
     exc_write_stack_bounds(low, high, guard_low, guard_high);
-    g_guard_active = false;
+    g_stack_flags &= (uint8_t)~1u;
 }
 
 void exc_set_task_stack_bounds(uint64_t low, uint64_t high,
@@ -217,7 +223,7 @@ bool exc_stack_canary_intact(void)
 
 bool exc_guard_page_active(void)
 {
-    return g_guard_active;
+    return (g_stack_flags & 1u) != 0u;
 }
 
 uint64_t exc_stack_guard_address(void)
@@ -307,10 +313,27 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
     g_stats.last_cr2 = (uint32_t)cr2;
     g_stats.last_eip = frame ? (uint32_t)frame[18] : 0;
 
+    /* NMI и #DF приходят на IST-стек и всегда фатальны для ядра: не
+     * классифицируем их как user-fault и не проверяем RSP task-стека. */
+    if (vector == EXC_VEC_NMI) {
+        klog_print(KLOG_EMERG,
+                   "![exc] NMI vector=%u (%s) err=0x%x rip=0x%llx cs=0x%llx\n",
+                   vector, exception_name(vector), err_code,
+                   (unsigned long long)(frame ? frame[18] : 0),
+                   (unsigned long long)(frame ? frame[19] : 0));
+        return exc_fatal(frame);
+    }
+    if (vector == EXC_VEC_DOUBLE_FAULT) {
+        klog_print(KLOG_EMERG,
+                   "![exc] double-fault vector=%u err=0x%x (IST stack/frame suspect)\n",
+                   vector, err_code);
+        return exc_fatal(frame);
+    }
+
     /* Переполнение kernel-стека видно и до разбора вектора: кадр уже не
      * умещается. Для ring3 RSP пользовательский — границы kernel-стека к
      * нему неприменимы (проверка идёт по CR2 guard-страницы ниже). */
-    if (frame && !from_user && esp != 0 &&
+    if (frame && !from_user && !exc_uses_ist(vector) && esp != 0 &&
         exc_stack_pointer_overflowed(esp)) {
         g_stats.stack_faults++;
         stack_counted = true;
@@ -410,11 +433,6 @@ exc_result_t exc_dispatch(uint32_t vector, uint32_t err_code,
     case EXC_VEC_INVALID_TSS:
         exc_log_segment_error("invalid-tss", vector, err_code);
         return exc_fatal(frame);
-    case EXC_VEC_DOUBLE_FAULT:
-        klog_print(KLOG_EMERG,
-                   "![exc] double-fault vector=8 err=0x%x (stack/frame suspect)\n",
-                   err_code);
-        return exc_fatal(frame);
     default:
         klog_print(KLOG_EMERG, "![exc] FATAL vector=%u (%s) err=0x%x\n",
                    vector, exception_name(vector), err_code);
@@ -461,20 +479,23 @@ void exc_init_kernel_stack(void)
     }
 
     exc_set_stack_bounds(low, high, guard_low, guard_high);
-    g_guard_active = guard_ok;
+    if (guard_ok)
+        g_stack_flags |= 1u;
+    else
+        g_stack_flags &= (uint8_t)~1u;
 
     klog_print(KLOG_INFO,
                "[exc] stack 0x%llx-0x%llx guard=0x%llx(%s) canary=ok\n",
                (unsigned long long)low, (unsigned long long)high,
                (unsigned long long)guard_low,
-               g_guard_active ? "on" : "off");
+               (g_stack_flags & 1u) ? "on" : "off");
 }
 
 bool exc_stack_check_now(void)
 {
     uint64_t esp;
 
-    if (!g_stack_check_enabled || g_stack_low == 0)
+    if (!(g_stack_flags & 2u) || g_stack_low == 0)
         return true;
     esp = exc_current_esp();
     if (exc_stack_pointer_critical(esp) || !exc_stack_canary_intact()) {

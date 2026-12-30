@@ -22,6 +22,7 @@
 /* Векторы x86 (только используемые/именованные здесь). */
 #define EXC_VEC_DIVIDE_ERROR     0u  /* #DE */
 #define EXC_VEC_DEBUG            1u  /* #DB */
+#define EXC_VEC_NMI              2u  /* NMI */
 #define EXC_VEC_BREAKPOINT       3u  /* #BP */
 #define EXC_VEC_INVALID_OPCODE   6u  /* #UD */
 #define EXC_VEC_DOUBLE_FAULT     8u  /* #DF */
@@ -31,6 +32,7 @@
 #define EXC_VEC_GENERAL_PROT     13u /* #GP */
 #define EXC_VEC_PAGE_FAULT       14u /* #PF */
 #define EXC_VEC_ALIGNMENT_CHECK  17u /* #AC */
+#define EXC_VEC_MACHINE_CHECK    18u /* #MC */
 
 #define EXC_VECTOR_COUNT 32u
 

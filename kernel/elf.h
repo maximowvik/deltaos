@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "vmem.h"
+#include "user_va.h"
 
 /* User program virtual layout (private window ELF_PROG_BASE..ELF_VA_END):
  * regular region [ELF_PROG_BASE, ELF_LOAD_LIMIT) holds the ELF image, heap,
@@ -10,26 +11,27 @@
  * dedicated region [ELF_MMIO_BASE, ELF_MMIO_LIMIT) — the naive layout mapped
  * the whole reported VRAM inside the same window and could not fit.
  * Окно 60 МиБ вмещает ELF/BSS, стек, fork context page и scratch-буфер
- * загрузчика; свободная область резервируется под large-MMIO (VRAM/FB). */
-#define ELF_PROG_BASE        0x400000u
-#define ELF_LOAD_LIMIT       0x1F00000u
-#define ELF_STACK_TOP        0x1F00000u
-#define ELF_STACK_PAGES      16u
+ * загрузчика; свободная область резервируется под large-MMIO (VRAM/FB).
+ * Источник истины для констант и валидаторов — kernel/user_va.h (SYS-005). */
+#define ELF_PROG_BASE        USER_VA_PROG_BASE
+#define ELF_LOAD_LIMIT       USER_VA_LOAD_LIMIT
+#define ELF_STACK_TOP        USER_VA_STACK_TOP
+#define ELF_STACK_PAGES      USER_VA_STACK_PAGES
 /* Самая нижняя страница стека не маппится (guard page): переполнение
  * стека даёт #PF по ELF_STACK_GUARD вместо тихой порчи памяти. */
-#define ELF_STACK_GUARD      (ELF_STACK_TOP - ELF_STACK_PAGES * VM_PAGE_SIZE)
-#define ELF_CTX_PAGE         0x1F10000u
-#define ELF_MMIO_BASE        0x2000000u
-#define ELF_MMIO_LIMIT       0x4000000u
-#define ELF_VA_END           0x4000000u
+#define ELF_STACK_GUARD      USER_VA_STACK_GUARD
+#define ELF_CTX_PAGE         USER_VA_CTX_PAGE
+#define ELF_MMIO_BASE        USER_VA_MMIO_BASE
+#define ELF_MMIO_LIMIT       USER_VA_MMIO_LIMIT
+#define ELF_VA_END           USER_VA_END
 /* Scratch-буфер ELF-загрузчика (kernel-only), внутри регулярной области. */
-#define ELF_SCRATCH_BASE     0x1000000u
-#define ELF_SCRATCH_SIZE     0x200000u
+#define ELF_SCRATCH_BASE     USER_VA_SCRATCH_BASE
+#define ELF_SCRATCH_SIZE     USER_VA_SCRATCH_SIZE
 
 /* Ограничение на размер одного large-MMIO маппинга. Вся VRAM не маппится:
  * система резервирует только нужный объём (кадр + double-buffering +
  * cursor/overlay), адаптер может иметь и 2 GiB, и 512 MiB. */
-#define ELF_MMIO_MAP_MAX     0x2000000u
+#define ELF_MMIO_MAP_MAX     USER_VA_MMIO_MAP_MAX
 
 /* Load ELF32 PT_LOAD segments into a fresh user vm_space (allocating and
  * mapping every page); also maps the user stack and fork context page.

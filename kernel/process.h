@@ -221,7 +221,8 @@ int proc_user_map_fb_current(uint64_t phys, uint32_t length,
 int proc_user_dma_alloc_current(uint32_t length, uint32_t *virt_out,
                                 uint64_t *phys_out);
 /* SYS_MEM_ALLOC/FREE/REALLOC: allocate pages in the current user process
- * (ELF_PROG_BASE..ELF_LOAD_LIMIT) and map them via vm_user_ensure_page. */
+ * regular-область (USER_VA_PROG_BASE..USER_VA_LOAD_LIMIT) and map them
+ * via vm_user_ensure_page. */
 int proc_user_heap_alloc_current(uint32_t size, uint32_t *addr_out);
 int proc_user_heap_free_current(uint32_t addr);
 int proc_user_heap_realloc_current(uint32_t addr, uint32_t size,

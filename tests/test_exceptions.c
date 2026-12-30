@@ -120,6 +120,7 @@ static void test_names_and_decode(void)
     uint32_t v;
 
     assert(strcmp(exception_name(0), "divide-error") == 0);
+    assert(strcmp(exception_name(2), "non-maskable-interrupt") == 0);
     assert(strcmp(exception_name(8), "double-fault") == 0);
     assert(strcmp(exception_name(12), "stack-segment-fault") == 0);
     assert(strcmp(exception_name(13), "general-protection") == 0);
@@ -308,6 +309,43 @@ static void test_null_frame(void)
     puts("null frame: OK");
 }
 
+static void test_nmi_and_double_fault(void)
+{
+    uint64_t frame[23];
+    exc_stats_t st;
+
+    reset_all();
+    make_frame(frame, stack_high - 512u);
+    assert(exc_dispatch(2, 0, frame, 0) == EXC_FATAL);
+    assert(halt_called);
+    assert(strstr(capture, "NMI vector=2") != NULL);
+    assert(strstr(capture, "non-maskable-interrupt") != NULL);
+    exc_get_stats(&st);
+    assert(st.per_vector[2] == 1u && st.fatal == 1u);
+
+    /* NMI из ring3 тоже фатален, а не завершает процесс как user-fault. */
+    reset_all();
+    make_frame(frame, stack_high - 512u);
+    frame[19] = 0x23ULL; /* CS RPL=3 */
+    assert(exc_dispatch(2, 0, frame, 0) == EXC_FATAL);
+    assert(halt_called);
+    assert(strstr(capture, "NMI vector=2") != NULL);
+    assert(strstr(capture, "user-fault") == NULL);
+
+    /* #DF на IST-стеке: RSP вне task-стека не должен давать stack-overflow. */
+    reset_all();
+    make_frame(frame, 0xFFFF800000380000ULL);
+    assert(exc_dispatch(8, 0, frame, 0) == EXC_FATAL);
+    assert(halt_called);
+    assert(strstr(capture, "double-fault") != NULL);
+    assert(strstr(capture, "stack-overflow: esp=") == NULL);
+    exc_get_stats(&st);
+    assert(st.per_vector[8] == 1u && st.fatal == 1u &&
+           st.stack_faults == 0u);
+
+    puts("NMI/double-fault paths: OK");
+}
+
 int main(void)
 {
     setup_stack();
@@ -319,6 +357,7 @@ int main(void)
     test_divide_and_gp();
     test_stack_segment_and_esp();
     test_null_frame();
+    test_nmi_and_double_fault();
     puts("Exceptions tests passed (1.3.2)");
     return 0;
 }
