@@ -11,9 +11,18 @@
 #define MD_IPC_MAGIC       0x4D444950u /* "MDIP" */
 #define MD_IPC_VERSION     3u
 #define MD_IPC_WIRE_SIZE   56u
-#define MD_IPC_MAX_DAMAGE  4u
+#define MD_IPC_MAX_DAMAGE  8u
 #define MD_IPC_DAMAGE_WIRE 8u /* int16 x,y + uint16 w,h */
 #define MD_IPC_MAX_WIRE    (MD_IPC_WIRE_SIZE + MD_IPC_MAX_DAMAGE * MD_IPC_DAMAGE_WIRE)
+
+/* GFX-012: версионированный расширенный провод (v4). Заголовок содержит
+ * version и length; старый v3-провод остаётся байт-в-байт совместимым. */
+#define MD_IPC_V4_MAGIC       0x4D444934u /* "MDI4" */
+#define MD_IPC_V4_VERSION     4u
+#define MD_IPC_V4_WIRE_SIZE   64u
+#define MD_IPC_V4_MAX_WIRE    (MD_IPC_V4_WIRE_SIZE + \
+                               MD_IPC_MAX_DAMAGE * MD_IPC_DAMAGE_WIRE)
+#define MD_IPC_MAX_MESSAGE    MD_IPC_V4_MAX_WIRE
 #define MD_IPC_REQ_TYPE    0x4D440001u
 #define MD_IPC_RESP_TYPE   0x4D440002u
 #define MD_IPC_EVENT_TYPE  0x4D440003u
@@ -50,6 +59,26 @@
 #define MD_OP_SET_BUTTONS    22u
 #define MD_OP_GET_STATS_EXT  23u /* v[0]=page -> 6 полей расширенной статистики */
 #define MD_OP_SET_CURSOR     24u /* v[0]=surface_id, v[1]=MD_CURSOR_* */
+
+/* GFX-012 (§17.5): явные сообщения управления поверхностью/кадром. */
+#define MD_OP_HELLO          48u /* v[0]=max_version, v[1]=caps */
+#define MD_OP_ATTACH         49u /* синоним MD_OP_ATTACH_MEM для v4 */
+#define MD_OP_DAMAGE         50u /* v[0]=surface_id, damage[] -> pending */
+
+/* Возможности HELLO. */
+#define MD_IPC_CAP_DAMAGE        0x00000001u
+#define MD_IPC_CAP_BUFFER_RELEASE 0x00000002u
+#define MD_IPC_CAP_INPUT         0x00000004u
+#define MD_IPC_CAP_V4            0x00000008u
+#define MD_IPC_CAP_ALL           (MD_IPC_CAP_DAMAGE | \
+                                  MD_IPC_CAP_BUFFER_RELEASE | \
+                                  MD_IPC_CAP_INPUT | MD_IPC_CAP_V4)
+
+/* Результаты приёма сообщения (GFX-012: отличаем пустой mailbox от
+ * некорректного сообщения, чтобы отключить только плохого клиента). */
+#define MD_IPC_RECV_OK       0
+#define MD_IPC_RECV_NONE     1
+#define MD_IPC_RECV_INVALID  2
 
 /* 5.2: протокол клиента политики meteorit-wm <-> сервер meteoritd.
  * ATTACH/COUNT/SURFACE — чтение состояния (SURFACE: v[0]=index,
@@ -109,6 +138,22 @@
 #define MD_OP_STATS_V2        METEORIT_WIRE_OP_STATS
 #define MD_EVENT_SURFACE_LOST 0x0101u
 #define MD_EVENT_FRAME_DONE   0x0102u
+/* GFX-012 (§17.5): v4-события композитор -> клиент. */
+#define MD_EVENT_BUFFER_RELEASE 0x010Au /* v[0]=sid,v[1]=seq,v[2]=fence,v[3]=buf */
+#define MD_EVENT_INPUT          0x010Bu /* v[0]=sid,v[1]=type,v[2]=code,
+                                         * v[3]=value,v[4]=x,v[5]=y; status=buttons */
+
+/* GFX-012: конечная очередь/частота. Токен-бакет на клиента: медленный
+ * клиент не блокирует compositor, а поток запросов сверх burst отклоняется. */
+#define MD_IPC_RATE_WINDOW_MS  1000u
+#define MD_IPC_RATE_BURST      512u
+#define MD_IPC_MAX_REQUEST_SIZE  MD_IPC_MAX_WIRE
+
+typedef struct md_ipc_rate {
+    uint32_t window_ms;
+    uint32_t count;
+    uint32_t dropped;
+} md_ipc_rate_t;
 
 typedef struct md_ipc_msg {
     uint32_t magic;
@@ -131,10 +176,18 @@ int md_ipc_decode(const void *buf, unsigned len, md_ipc_msg_t *out);
 /* 10.1.1: wire v2 и приёмник с legacy-shim. */
 unsigned md_ipc_encode_v2(const md_ipc_msg_t *m, void *buf, unsigned cap);
 int md_ipc_decode_v2(const void *buf, unsigned len, md_ipc_msg_t *out);
+/* GFX-012: v4-провод с version/length, новый приёмник с различением
+ * пустого mailbox и некорректного сообщения. */
+unsigned md_ipc_encode_v4(const md_ipc_msg_t *m, void *buf, unsigned cap);
+int md_ipc_decode_v4(const void *buf, unsigned len, md_ipc_msg_t *out);
 int md_ipc_decode_any(const void *buf, unsigned len, md_ipc_msg_t *out);
 int md_ipc_send_msg(int dst_pid, uint32_t type, const md_ipc_msg_t *m);
 int md_ipc_recv_msg(uint32_t type, md_ipc_msg_t *m);
 int md_ipc_recv_msg_from(uint32_t type, md_ipc_msg_t *m, int32_t *sender_out);
+int md_ipc_recv_msg_from_ex(uint32_t type, md_ipc_msg_t *m,
+                            int32_t *sender_out);
+void md_ipc_rate_reset(md_ipc_rate_t *r);
+int md_ipc_rate_allow(md_ipc_rate_t *r, uint32_t now_ms, uint32_t cost);
 int md_ipc_recv_exit(int32_t *pid_out, int32_t *status_out);
 int md_ipc_call(int dst_pid, uint16_t op, const uint32_t args[6],
                 int32_t *status_out, uint32_t reply[6], uint32_t timeout_ms);

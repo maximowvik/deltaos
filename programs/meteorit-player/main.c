@@ -19,6 +19,7 @@
 #include "meterorit_widgets.h"
 #include "system/audio/delta_audio_client.h"
 #include "meteorit_audio.h"
+#include "meteorit_audio_decoder.h"
 #include "meteorit_lang.h"
 
 #include <string.h>
@@ -73,6 +74,7 @@ enum {
     ID_MENU_OPEN_FILE,
     ID_MENU_BROWSE_FILES,
     ID_DISPLAY,
+    ID_VIDEO,
     ID_BACK,
     ID_DRIVES,
     ID_MAX
@@ -140,6 +142,12 @@ static int g_shuffle;
 static uint32_t g_rng = 0x12345u;
 static uint32_t g_last_poll_ms;
 static uint32_t g_seek_hold_ms;
+static int g_video_handle;
+static mad_media_info_t g_video_info;
+static int g_video_active;
+static int g_video_eos;
+static uint32_t g_video_next_ms;
+static volatile int g_silent_audio;
 
 /* --- Строковые помощники ------------------------------------------------ */
 static int pl_len(const char *s)
@@ -611,6 +619,8 @@ static int pl_is_media_name(const char *name)
            pl_ends_ci(name, ".aiff") || pl_ends_ci(name, ".aif") ||
            pl_ends_ci(name, ".au") || pl_ends_ci(name, ".flac") ||
            pl_ends_ci(name, ".ogg") || pl_ends_ci(name, ".oga") ||
+           pl_ends_ci(name, ".mpg") || pl_ends_ci(name, ".mpeg") ||
+           pl_ends_ci(name, ".mpe") ||
            pl_ends_ci(name, ".m3u") || pl_ends_ci(name, ".m3u8") ||
            pl_ends_ci(name, ".pls");
 }
@@ -913,6 +923,8 @@ static int pl_import_playlist(const char *path)
 
 /* --- Аудио-callback и управление воспроизведением ---------------------- */
 static void pl_audio_cb(float *buf, uint32_t frames, void *user);
+static void pl_video_teardown(void);
+static void pl_video_update(int force);
 
 static void pl_refresh_labels(void);
 static void pl_update_time_and_seek(void);
@@ -926,6 +938,7 @@ static void pl_seek_relative(int32_t delta_ms);
 static void pl_set_volume(int v);
 static void pl_handle_track_end(void);
 static void pl_poll_progress(void);
+static void pl_show_panel(int panel);
 
 static void pl_audio_quiesce(void)
 {
@@ -937,6 +950,7 @@ static void pl_audio_quiesce(void)
 static void pl_audio_teardown(void)
 {
     pl_audio_quiesce();
+    pl_video_teardown();
     if (g_stream) {
         delta_audio_stream_t *s = g_stream;
         g_stream = 0;
@@ -951,6 +965,74 @@ static void pl_audio_teardown(void)
     __atomic_store_n(&g_total_frames, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_paused, 0, __ATOMIC_RELAXED);
+}
+
+static void pl_video_teardown(void)
+{
+    if (g_video_handle > 0)
+        mad_close(g_video_handle);
+    g_video_handle = 0;
+    g_video_active = 0;
+    g_video_eos = 0;
+    g_video_next_ms = 0u;
+    __atomic_store_n(&g_silent_audio, 0, __ATOMIC_RELAXED);
+    if (g_w[ID_VIDEO]) {
+        mw_set_image_pixels(g_w[ID_VIDEO], 0, 0, 0);
+        mw_set_visible(g_w[ID_VIDEO], 0);
+    }
+}
+
+static void pl_video_update(int force)
+{
+    uint32_t pos_ms, interval_ms, decoded = 0u;
+    mad_frame_t best;
+    int have_best = 0;
+
+    if (!g_video_active || g_video_handle <= 0)
+        return;
+    if (!force && (__atomic_load_n(&g_paused, __ATOMIC_RELAXED) ||
+                   __atomic_load_n(&g_finished, __ATOMIC_RELAXED)))
+        return;
+    pos_ms = (uint32_t)(((uint64_t)__atomic_load_n(&g_pos_frames,
+                                                   __ATOMIC_RELAXED) * 1000u) /
+                        48000u);
+    interval_ms = 40u;
+    if (g_video_info.fps_milli > 0u)
+        interval_ms = (1000u + g_video_info.fps_milli / 2u) /
+                      g_video_info.fps_milli;
+    if (interval_ms == 0u)
+        interval_ms = 40u;
+    memset(&best, 0, sizeof(best));
+    while (decoded < 8u) {
+        mad_frame_t f;
+        int eos = 0;
+        if (!mad_next_frame(g_video_handle, &f, &eos)) {
+            if (eos)
+                g_video_eos = 1;
+            break;
+        }
+        decoded++;
+        if (have_best && best.pixels)
+            delta_free(best.pixels);
+        best = f;
+        have_best = 1;
+        g_video_next_ms = f.time_ms + interval_ms;
+        if (force)
+            break;
+        if (f.time_ms + interval_ms >= pos_ms)
+            break;
+    }
+    if (have_best) {
+        if (g_w[ID_VIDEO]) {
+            if (g_panel == PL_PANEL_DISPLAY)
+                mw_set_visible(g_w[ID_VIDEO], 1);
+            mw_set_image_pixels(g_w[ID_VIDEO], best.width, best.height,
+                                best.pixels);
+        } else if (best.pixels) {
+            delta_free(best.pixels);
+        }
+        g_redraw = 1;
+    }
 }
 
 static void pl_audio_cb(float *buf, uint32_t frames, void *user)
@@ -979,6 +1061,27 @@ static void pl_audio_cb(float *buf, uint32_t frames, void *user)
         __atomic_load_n(&g_finished, __ATOMIC_RELAXED)) {
         for (i = 0u; i < total_samples; i++)
             buf[i] = 0.0f;
+        __atomic_fetch_sub(&g_cb_busy, 1, __ATOMIC_ACQ_REL);
+        return;
+    }
+    if (__atomic_load_n(&g_silent_audio, __ATOMIC_RELAXED)) {
+        uint32_t want = frames;
+        if (want > PL_PERIOD_MAX)
+            want = PL_PERIOD_MAX;
+        start = __atomic_load_n(&g_pos_frames, __ATOMIC_RELAXED);
+        total = __atomic_load_n(&g_total_frames, __ATOMIC_RELAXED);
+        for (i = 0u; i < total_samples; i++)
+            buf[i] = 0.0f;
+        if (start < total) {
+            uint32_t newpos = start + want;
+            if (newpos > total)
+                newpos = total;
+            __atomic_store_n(&g_pos_frames, newpos, __ATOMIC_RELAXED);
+            if (newpos >= total)
+                __atomic_store_n(&g_finished, 1, __ATOMIC_RELAXED);
+        } else {
+            __atomic_store_n(&g_finished, 1, __ATOMIC_RELAXED);
+        }
         __atomic_fetch_sub(&g_cb_busy, 1, __ATOMIC_ACQ_REL);
         return;
     }
@@ -1039,9 +1142,107 @@ static void pl_play_index(int idx)
         return;
     }
     pl_audio_quiesce();
+    pl_video_teardown();
     __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_seek_req, -1, __ATOMIC_RELAXED);
     memset(&ns, 0, sizeof(ns));
+
+    if (mad_is_video_path(g_pl_paths[idx])) {
+        mad_media_info_t info;
+        int handle;
+        int16_t *pcm = 0;
+        uint32_t aframes = 0u, arate = 0u, ach = 0u;
+        int silent = 0;
+        memset(&info, 0, sizeof(info));
+        handle = mad_open(g_pl_paths[idx], &info);
+        if (handle > 0 && info.has_video) {
+            if (info.has_audio) {
+                if (!mad_fetch_audio(handle, &pcm, &aframes, &arate, &ach) ||
+                    !pcm || aframes == 0u) {
+                    if (pcm)
+                        delta_free(pcm);
+                    pcm = 0;
+                    info.has_audio = 0;
+                }
+            }
+            if (g_sound_valid) {
+                meteorit_audio_free(&g_sound);
+                g_sound_valid = 0;
+            }
+            if (info.has_audio && pcm) {
+                ns.format = METEORIT_AUDIO_FORMAT_PCM_S16;
+                ns.rate = arate ? arate : 48000u;
+                ns.channels = ach ? ach : 2u;
+                ns.bits = 16u;
+                ns.frames = aframes;
+                ns.data = (const uint8_t *)pcm;
+                ns.data_bytes = aframes * ns.channels * 2u;
+                ns.file_data = (uint8_t *)pcm;
+                ns.file_size = ns.data_bytes;
+                total = (uint32_t)(((uint64_t)ns.frames * 48000u +
+                                    ns.rate - 1u) / ns.rate);
+                g_sound = ns;
+                g_sound_valid = 1;
+            } else {
+                uint32_t dm = info.duration_ms;
+                if (dm == 0u)
+                    dm = 1000u;
+                total = (uint32_t)((uint64_t)dm * 48u);
+                silent = 1;
+            }
+            if (total == 0u)
+                total = 1u;
+            __atomic_store_n(&g_silent_audio, silent, __ATOMIC_RELAXED);
+            g_video_handle = handle;
+            g_video_info = info;
+            g_video_active = 1;
+            g_video_eos = 0;
+            g_video_next_ms = 0u;
+            __atomic_store_n(&g_total_frames, total, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_pos_frames, 0u, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_paused, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_seek_req, -1, __ATOMIC_RELAXED);
+            if (!pl_ensure_stream()) {
+                pl_video_teardown();
+                if (g_sound_valid) {
+                    meteorit_audio_free(&g_sound);
+                    g_sound_valid = 0;
+                }
+                __atomic_store_n(&g_total_frames, 0u, __ATOMIC_RELAXED);
+                pl_status(ml_get("pl_audio_unavail",
+                                 "Audio server unavailable"));
+                pl_refresh_labels();
+                return;
+            }
+            __atomic_store_n(&g_loaded, 1, __ATOMIC_RELEASE);
+            g_cur_idx = idx;
+            g_sel_pl = idx;
+            g_seek_hold_ms = 0u;
+            pl_show_panel(g_panel);
+            pl_video_update(1);
+            pl_playlist_sync();
+            pl_refresh_labels();
+            pl_status_track(ml_get("pl_playing", "Playing: "), idx);
+            g_redraw = 1;
+            return;
+        }
+        if (handle > 0)
+            mad_close(handle);
+        if (g_sound_valid) {
+            meteorit_audio_free(&g_sound);
+            g_sound_valid = 0;
+        }
+        __atomic_store_n(&g_total_frames, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_pos_frames, 0u, __ATOMIC_RELAXED);
+        pl_set_text_widget(ID_NOW, ml_get("pl_decode_error", "Decode error"));
+        pl_set_text_widget(ID_META, "");
+        pl_set_text_widget(ID_TIME, "0:00 / 0:00");
+        pl_status(ml_get("pl_decode_failed", "Failed to decode file"));
+        g_redraw = 1;
+        return;
+    }
+
     if (!meteorit_audio_decode_file(g_pl_paths[idx], &ns)) {
         if (g_sound_valid) {
             meteorit_audio_free(&g_sound);
@@ -1103,6 +1304,11 @@ static void pl_toggle_play(void)
                 __atomic_store_n(&g_seek_req, 0, __ATOMIC_RELAXED);
                 __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
                 __atomic_store_n(&g_pos_frames, 0u, __ATOMIC_RELAXED);
+                if (g_video_active && g_video_handle > 0) {
+                    (void)mad_seek(g_video_handle, 0u);
+                    g_video_eos = 0;
+                    pl_video_update(1);
+                }
             }
             __atomic_store_n(&g_paused, 0, __ATOMIC_RELAXED);
             pl_status(ml_get("pl_playing_status", "Playing"));
@@ -1242,6 +1448,15 @@ static void pl_seek_ms(uint32_t ms)
         target = total > 1u ? total - 1u : 0u;
     __atomic_store_n(&g_seek_req, (int32_t)target, __ATOMIC_RELEASE);
     __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
+    if (g_video_active && g_video_handle > 0) {
+        uint32_t actual_ms =
+            (uint32_t)(((uint64_t)target * 1000u) / 48000u);
+        if (mad_seek(g_video_handle, actual_ms)) {
+            g_video_eos = 0;
+            g_video_next_ms = actual_ms;
+            pl_video_update(1);
+        }
+    }
     g_seek_hold_ms = delta_uptime_ms() + 300u;
     g_redraw = 1;
 }
@@ -1330,7 +1545,7 @@ static void pl_refresh_labels(void)
                 ml_get("pl_nothing", "Nothing is playing"));
     }
     pl_set_text_widget(ID_NOW, now);
-    if (g_loaded) {
+    if (g_loaded && g_sound_valid) {
         int pos = 0;
         char tbuf[24];
         pl_app(meta, (int)sizeof(meta), &pos,
@@ -1345,6 +1560,17 @@ static void pl_refresh_labels(void)
         pl_app(meta, (int)sizeof(meta), &pos, "  ");
         pl_format_time(meteorit_audio_duration_ms(&g_sound), tbuf,
                        (int)sizeof(tbuf));
+        pl_app(meta, (int)sizeof(meta), &pos, tbuf);
+    } else if (g_loaded && g_video_active) {
+        int pos = 0;
+        char tbuf[24];
+        pl_app_uint(meta, (int)sizeof(meta), &pos,
+                    (unsigned)g_video_info.width);
+        pl_app(meta, (int)sizeof(meta), &pos, "x");
+        pl_app_uint(meta, (int)sizeof(meta), &pos,
+                    (unsigned)g_video_info.height);
+        pl_app(meta, (int)sizeof(meta), &pos, "  mpeg1  ");
+        pl_format_time(g_video_info.duration_ms, tbuf, (int)sizeof(tbuf));
         pl_app(meta, (int)sizeof(meta), &pos, tbuf);
     }
     pl_set_text_widget(ID_META, meta);
@@ -1361,9 +1587,11 @@ static void pl_refresh_labels(void)
 static void pl_poll_progress(void)
 {
     uint32_t now = delta_uptime_ms();
-    if ((int32_t)(now - g_last_poll_ms) < 50)
+    if ((int32_t)(now - g_last_poll_ms) < (g_video_active ? 20 : 50))
         return;
     g_last_poll_ms = now;
+    if (g_video_active)
+        pl_video_update(0);
     if (g_stream && g_loaded) {
         int fin = __atomic_exchange_n(&g_finished, 0, __ATOMIC_ACQ_REL);
         uint32_t pos = __atomic_load_n(&g_pos_frames, __ATOMIC_RELAXED);
@@ -1648,6 +1876,9 @@ static void pl_show_panel(int panel)
     for (i = 0; disp_ids[i] >= 0; i++)
         if (g_w[disp_ids[i]])
             mw_set_visible(g_w[disp_ids[i]], panel == PL_PANEL_DISPLAY);
+    if (g_w[ID_VIDEO])
+        mw_set_visible(g_w[ID_VIDEO],
+                       panel == PL_PANEL_DISPLAY && g_video_active);
     for (i = 0; pl_ids[i] >= 0; i++)
         if (g_w[pl_ids[i]])
             mw_set_visible(g_w[pl_ids[i]], panel == PL_PANEL_PLAYLIST);
@@ -1708,6 +1939,9 @@ static void pl_create_ui(void)
     p = pl_add(MW_STATIC, ID_META, 24, 184, 712, 24);
     p->style = MW_STATIC_DISPLAY;
     mw_set_text(p, "");
+    p = pl_add(MW_IMAGE, ID_VIDEO, 12, 32, 736, 296);
+    p->style = MW_IMAGE_FIT;
+    mw_set_visible(p, 0);
 
     /* Панель плейлиста (открывается через View). */
     p = pl_add(MW_STATIC, ID_PLLBL, 16, 36, 300, 22);

@@ -8,7 +8,7 @@ int md_policy_generation_allowed(uint16_t op, uint32_t req_gen,
     if (server_gen == 0u)
         return 0;
     if (op == MD_OP_PING || op == MD_OP_GET_INFO || op == MD_OP_GET_STATS ||
-        op == MD_OP_ABI_INFO || op == MD_OP_STATS_V2 ||
+        op == MD_OP_ABI_INFO || op == MD_OP_STATS_V2 || op == MD_OP_HELLO ||
         op == MD_OP_WM_ATTACH || op == MD_OP_WM_LAUNCH ||
         op == MD_OP_SERVICE_REGISTER ||
         /* Чтение списка окон и управление ими из внешнего shell:
@@ -24,7 +24,9 @@ int md_policy_generation_allowed(uint16_t op, uint32_t req_gen,
 static uint32_t md_policy_right_for_op(uint16_t op)
 {
     switch (op) {
+    case MD_OP_ATTACH:
     case MD_OP_ATTACH_MEM:
+    case MD_OP_DAMAGE:
     case MD_OP_COMMIT:
     case MD_OP_DESTROY_SURFACE:
     case MD_OP_MOVE:
@@ -65,6 +67,7 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_GET_STATS:
     case MD_OP_ABI_INFO:
     case MD_OP_STATS_V2:
+    case MD_OP_HELLO:
     case MD_OP_WM_ATTACH:
     case MD_OP_WM_COUNT:
     case MD_OP_WM_SURFACE:
@@ -90,7 +93,9 @@ int md_policy_authorize(const md_compositor_t *c, int32_t sender_pid,
     case MD_OP_FENCE_SIGNAL:
         return MD_OK;
     case MD_OP_DESTROY_SURFACE:
+    case MD_OP_ATTACH:
     case MD_OP_ATTACH_MEM:
+    case MD_OP_DAMAGE:
     case MD_OP_COMMIT:
     case MD_OP_FRAME_DONE:
     case MD_OP_FENCE_WAIT:
@@ -127,9 +132,27 @@ static int md_policy_size_ok(uint32_t w, uint32_t h)
            (uint64_t)w * h <= (uint64_t)MD_MAX_BUFFER_BYTES / 4u;
 }
 
-int md_policy_validate_request(const md_ipc_msg_t *req)
+static int md_policy_damage_ok(const md_ipc_msg_t *req)
 {
     uint32_t i;
+    if (!req || req->damage_count > MD_IPC_MAX_DAMAGE)
+        return 0;
+    for (i = 0; i < req->damage_count; i++) {
+        int32_t x = req->damage[i][0], y = req->damage[i][1];
+        int32_t w = req->damage[i][2], h = req->damage[i][3];
+        if (w < 0 || h < 0 || w > 16384 || h > 16384)
+            return 0;
+        if ((int64_t)x + (int64_t)w > 0x7FFFFFFFLL ||
+            (int64_t)y + (int64_t)h > 0x7FFFFFFFLL ||
+            (int64_t)x + (int64_t)w < -0x7FFFFFFFLL ||
+            (int64_t)y + (int64_t)h < -0x7FFFFFFFLL)
+            return 0;
+    }
+    return 1;
+}
+
+int md_policy_validate_request(const md_ipc_msg_t *req)
+{
     if (!req)
         return MD_ERR_INVALID;
     if (req->magic != MD_IPC_MAGIC ||
@@ -144,6 +167,12 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
     case MD_OP_GET_INFO:
     case MD_OP_GET_STATS:
     case MD_OP_ABI_INFO:
+        return MD_OK;
+    case MD_OP_HELLO:
+        if (req->v[0] == 0u || req->v[0] > MD_IPC_V4_VERSION)
+            return MD_ERR_INVALID;
+        if (req->v[1] & ~MD_IPC_CAP_ALL)
+            return MD_ERR_INVALID;
         return MD_OK;
     case MD_OP_STATS_V2:
         return req->v[0] <= 2u ? MD_OK : MD_ERR_INVALID;
@@ -226,6 +255,7 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
         return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
     case MD_OP_FENCE_SIGNAL:
         return req->v[0] != 0u ? MD_OK : MD_ERR_INVALID;
+    case MD_OP_ATTACH:
     case MD_OP_ATTACH_MEM:
         if (req->v[0] == 0u || req->v[1] == 0u || req->v[2] == 0u ||
             req->v[2] > MD_MAX_BUFFER_BYTES)
@@ -237,22 +267,15 @@ int md_policy_validate_request(const md_ipc_msg_t *req)
         if (req->v[4] > DELTA_FMT_ARGB8888_LE)
             return MD_ERR_INVALID;
         return MD_OK;
+    case MD_OP_DAMAGE:
+        if (req->v[0] == 0u || req->damage_count == 0u)
+            return MD_ERR_INVALID;
+        return md_policy_damage_ok(req) ? MD_OK : MD_ERR_INVALID;
     case MD_OP_COMMIT:
         if (req->v[0] == 0u || req->v[1] == 0u ||
             req->v[3] >= MD_MAX_BUFFERS)
             return MD_ERR_INVALID;
-        for (i = 0; i < req->damage_count; i++) {
-            int32_t x = req->damage[i][0], y = req->damage[i][1];
-            int32_t w = req->damage[i][2], h = req->damage[i][3];
-            if (w < 0 || h < 0 || w > 16384 || h > 16384)
-                return MD_ERR_INVALID;
-            if ((int64_t)x + (int64_t)w > 0x7FFFFFFFLL ||
-                (int64_t)y + (int64_t)h > 0x7FFFFFFFLL ||
-                (int64_t)x + (int64_t)w < -0x7FFFFFFFLL ||
-                (int64_t)y + (int64_t)h < -0x7FFFFFFFLL)
-                return MD_ERR_INVALID;
-        }
-        return MD_OK;
+        return md_policy_damage_ok(req) ? MD_OK : MD_ERR_INVALID;
     case MD_OP_FENCE_WAIT:
         return (req->v[0] != 0u && req->v[1] != 0u) ? MD_OK
                                                        : MD_ERR_INVALID;

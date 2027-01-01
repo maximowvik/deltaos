@@ -64,7 +64,8 @@ static int ma_is_pcm_s16(meteorit_audio_format_t format)
 {
     return format == METEORIT_AUDIO_FORMAT_MP3 ||
            format == METEORIT_AUDIO_FORMAT_FLAC ||
-           format == METEORIT_AUDIO_FORMAT_OGG;
+           format == METEORIT_AUDIO_FORMAT_OGG ||
+           format == METEORIT_AUDIO_FORMAT_PCM_S16;
 }
 
 const char *meteorit_audio_format_name(meteorit_audio_format_t format)
@@ -76,6 +77,7 @@ const char *meteorit_audio_format_name(meteorit_audio_format_t format)
     case METEORIT_AUDIO_FORMAT_MP3: return "mp3";
     case METEORIT_AUDIO_FORMAT_FLAC: return "flac";
     case METEORIT_AUDIO_FORMAT_OGG: return "ogg";
+    case METEORIT_AUDIO_FORMAT_PCM_S16: return "pcm";
     default: return "unknown";
     }
 }

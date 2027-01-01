@@ -69,7 +69,7 @@ SYSTEM_LIB_OUT := $(SYSTEM_OUT_DIR)/lib
 SYSTEM_METEORIT_BIN_OUT := $(SYSTEM_BIN_OUT)/meteorit
 SYSTEM_DECODERS_BIN_OUT := $(SYSTEM_BIN_OUT)/decoders
 SYSTEM_APPS_BIN_OUT := $(SYSTEM_BIN_OUT)/apps
-METEORIT_BIN_NAMES := meteorit-wm meteorit-shell meteorit-shell-sound meteorit-widgets meteoritGL meteoritVulkan meteorit-power-dialog meteorit-wm-dialogs meteorit_bench meteorit-audio meteorit-palette meteorit-sound meteorit-player meteorit-viewer
+METEORIT_BIN_NAMES := meteorit-wm meteorit-shell meteorit-shell-sound meteorit-widgets meteoritGL meteoritVulkan meteorit-power-dialog meteorit-wm-dialogs meteorit_bench meteorit-audio meteorit-audio-decoder meteorit-palette meteorit-sound meteorit-player meteorit-viewer
 DECODER_PROGRAM_NAMES := decoders-ico decoders-jpg decoders-png decoders-svg
 APP_PROGRAM_NAMES := notepad filemanager
 RELOCATED_PROGRAM_NAMES := $(METEORIT_BIN_NAMES) $(DECODER_PROGRAM_NAMES) $(APP_PROGRAM_NAMES)
@@ -714,7 +714,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu test-btop-qemu \
 	test-page-protection-qemu \
 	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-percpu test-smp-qemu test-process test-threads test-ipc \
-	test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-deltagfx-golden test-drm-contract test-ringpolicy meteoritd-test test-meteorit-memory \
+	test-deltaipc test-meteorit-ipc test-meteorit-ipc-fuzz test-wayland test-deltagfx test-deltagfx-golden test-drm-contract test-ringpolicy meteoritd-test test-meteorit-memory \
 	test-meteorit-compute test-gpu-contract test-svga3 test-blitter test-meteorit2d test-meteorit-gui \
 	test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-drm-render test-client-damage \
 	test-meteorit-registry test-delta-fmt test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu \
@@ -729,7 +729,7 @@ test-host: \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-amd-drivers test-gdt-tss test-driver-entry test-driver-packages \
 	test-panic test-bsod test-printk test-physmem test-vmem test-elf test-syscall test-heap test-ringpolicy test-sched \
-	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-deltagfx-golden test-drm-contract \
+	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-meteorit-ipc-fuzz test-wayland test-deltagfx test-deltagfx-golden test-drm-contract \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-svga3 test-meteorit-sdk \
 	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-llvmpipe test-drm-render test-client-damage test-meteorit-registry test-delta-fmt
@@ -914,6 +914,12 @@ test-deltaipc: $(BUILD_DIR)/deltaipc-test
 
 test-meteorit-ipc: $(BUILD_DIR)/meteorit-ipc-test
 	$<
+
+test-meteorit-ipc-fuzz: $(BUILD_DIR)/meteorit-ipc-fuzz-test
+	$<
+
+$(BUILD_DIR)/meteorit-ipc-fuzz-test: $(SRC_DIR)/tests/test_meteorit_ipc_fuzz.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.h $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.h $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteoritd/meteoritd.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d.h $(SRC_DIR)/system/meteorit2d/include/meteorit2d_region.h $(SRC_DIR)/system/meteorit2d/src/region.c | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DMETEORITD_HOST_TEST -I$(SRC_DIR) -I$(SRC_DIR)/system/meteorit/include -I$(SRC_DIR)/system/meteorit2d/include $(SRC_DIR)/tests/test_meteorit_ipc_fuzz.c $(SRC_DIR)/system/meteoritd/meteoritd_ipc.c $(SRC_DIR)/system/meteoritd/meteoritd_policy.c $(SRC_DIR)/system/meteoritd/meteoritd_core.c $(SRC_DIR)/system/meteorit2d/src/region.c -o $@
 
 $(BUILD_DIR)/meteorit-ipc-test: $(SRC_DIR)/tests/test_meteorit_ipc.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.c $(PROG_COMMON_DIR)/deltaipc.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTAIPC_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_meteorit_ipc.c $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/deltaipc.c -o $@

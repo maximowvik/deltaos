@@ -223,6 +223,12 @@ static uint32_t ma_link_create_locked(uint32_t out_port_id,
     return 0u;
 }
 
+static void ma_ensure_decoder(void)
+{
+    if (delta_find_process("meteorit-audio-decoder.elf") <= 0)
+        (void)delta_spawn("/system/bin/meteorit/meteorit-audio-decoder.elf", 0u);
+}
+
 static void ma_server_init(void)
 {
     unsigned i;
@@ -1662,6 +1668,7 @@ static void *ma_worker(void *arg)
             any = 1;
         if ((int32_t)(delta_uptime_ms() - last_drv_try) >= 1000) {
             last_drv_try = delta_uptime_ms();
+            ma_ensure_decoder();
             (void)ma_try_open_drivers();
         }
         if (any) {
@@ -1709,6 +1716,7 @@ int delta_main(unsigned drive)
     *p = '\0';
     delta_serial_print(line);
     ma_server_init();
+    ma_ensure_decoder();
     if (!ma_try_open_drivers() && !ma_any_driver_open())
         delta_serial_print("METEORIT-AUDIO: no output driver yet\n");
     pthread_attr_init(&attr);

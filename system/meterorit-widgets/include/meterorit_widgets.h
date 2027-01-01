@@ -336,6 +336,10 @@ void mw_ip_set(mw_widget_t *w, int a, int b, int c, int d);
  * лениво при первой отрисовке (meterorit_widgets_image.c). Освобождение
  * кэша — mw_ctx_free_images() при завершении программы. */
 void mw_set_image(mw_widget_t *w, const char *path);
+/* Установить готовые пиксели 0xAARRGGBB (владение pixels переходит
+ * виджету; освобождается через delta_free). pixels == 0 — очистить. */
+void mw_set_image_pixels(mw_widget_t *w, int width, int height,
+                         uint32_t *pixels);
 void mw_ctx_free_images(mw_context_t *ctx);
 
 /* Контейнеры и layout:

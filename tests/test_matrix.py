@@ -130,6 +130,9 @@ TARGETS = [
     dict(name="test-meteorit-ipc", type="unit", group="ipc",
          description="Meteorit IPC: конверт, сообщения, ACL, generation, очередь/SurfaceLost",
          tools=["gcc"]),
+    dict(name="test-meteorit-ipc-fuzz", type="unit", group="ipc",
+         description="GFX-012: fuzz разбора сообщений compositor, v4 version/length, rate-limit",
+         tools=["gcc"]),
 
     # --- ФС и драйверы ---
     dict(name="test-fs", type="host", group="fs",

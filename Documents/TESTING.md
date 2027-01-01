@@ -109,6 +109,7 @@ make test                 # оба агрегатора
 | `test-ipc` | unit | ipc | IPC ядра: pipes, signals, shared memory, message queues | gcc | `test-host` |
 | `test-deltaipc` | unit | ipc | DeltaIPC: протокол, сериализация, D-Bus адаптер | gcc | `test-host` |
 | `test-meteorit-ipc` | unit | ipc | Meteorit IPC: конверт, сообщения, ACL, generation, очередь/SurfaceLost | gcc | `test-host` |
+| `test-meteorit-ipc-fuzz` | unit | ipc | GFX-012: fuzz разбора сообщений compositor, v4 version/length, rate-limit | gcc | `test-host` |
 | `test-fs` | host | fs | Пути файловой системы (shell-скрипт) | sh, gcc, mkfs.fat, truncate | `test-host` |
 | `test-fs-qemu` | qemu | fs | FS-команды (mkdir/touch/ls/cat) в QEMU | python3, qemu-system-x86_64 | `test-qemu` |
 | `test-vfs` | host | fs | VFS: типы объектов, object_info_t, монтирования | sh, gcc, mkfs.fat, truncate | `test-host` |

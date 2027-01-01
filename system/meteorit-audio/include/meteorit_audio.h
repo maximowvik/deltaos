@@ -22,7 +22,8 @@ typedef enum meteorit_audio_format {
     METEORIT_AUDIO_FORMAT_AU,
     METEORIT_AUDIO_FORMAT_MP3,
     METEORIT_AUDIO_FORMAT_FLAC,
-    METEORIT_AUDIO_FORMAT_OGG
+    METEORIT_AUDIO_FORMAT_OGG,
+    METEORIT_AUDIO_FORMAT_PCM_S16
 } meteorit_audio_format_t;
 
 typedef struct meteorit_audio_sound {

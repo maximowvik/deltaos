@@ -43,6 +43,7 @@ SHELL_READY = re.compile(rb"METEORIT-SHELL: READY\n")
 AUDIO_READY = re.compile(
     rb"METEORIT-AUDIO: subsystem ready theme=default\n")
 AUDIO_THREAD = re.compile(rb"METEORIT-AUDIO: playback thread ready\n")
+DECODER_READY = re.compile(rb"METEORIT-AUDIO-DECODER: ready\n")
 SOUND_PLAY = re.compile(
     rb"METEORIT-AUDIO: event=shell_startup format=mp3 frames=(\d+) "
     rb"rate=48000 s16stereo\n")
@@ -105,7 +106,7 @@ def run(directory):
 
             data = wait_serial_patterns(
                 serial, (CHILD_AUDIO, CHILD_SHELL, SHELL_READY, AUDIO_READY,
-                         AUDIO_THREAD, SOUND_PLAY), 90)
+                         AUDIO_THREAD, DECODER_READY, SOUND_PLAY), 90)
             check(not OLD_CHILD.search(data),
                   "meteoritd still spawns children from /system/bin/shell")
             for needle in FAILURES:

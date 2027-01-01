@@ -67,6 +67,36 @@ void mw_image_release(mw_widget_t *w)
     w->image_state = 0;
 }
 
+void mw_set_image_pixels(mw_widget_t *w, int width, int height,
+                         uint32_t *pixels)
+{
+    mw_bitmap_t *bm;
+    if (!w) {
+        if (pixels)
+            delta_free(pixels);
+        return;
+    }
+    mw_image_release(w);
+    w->image_path[0] = '\0';
+    if (!pixels || width <= 0 || height <= 0) {
+        w->image_state = -1;
+        return;
+    }
+    bm = (mw_bitmap_t *)delta_alloc((unsigned)sizeof(mw_bitmap_t));
+    if (!bm) {
+        delta_free(pixels);
+        w->image_state = -1;
+        return;
+    }
+    bm->w = width;
+    bm->h = height;
+    bm->pixels = pixels;
+    w->image_w = width;
+    w->image_h = height;
+    w->image_data = bm;
+    w->image_state = 1;
+}
+
 void mw_ctx_free_images(mw_context_t *ctx)
 {
     int i;

@@ -151,8 +151,32 @@ static uint32_t g_card_format;
 #define MD_MAX_CLIENTS 16u
 static int32_t g_clients[MD_MAX_CLIENTS];
 static uint32_t g_client_count;
+static md_ipc_rate_t g_client_rates[MD_MAX_CLIENTS];
+static int32_t g_client_v4[MD_MAX_CLIENTS];
+static uint32_t g_client_caps[MD_MAX_CLIENTS];
+static md_rect_t g_ipc_damage[MD_MAX_SURFACES][MD_IPC_MAX_DAMAGE];
+static uint32_t g_ipc_damage_count[MD_MAX_SURFACES];
+static uint32_t g_ipc_damage_sid[MD_MAX_SURFACES];
+static uint32_t g_ipc_damage_gen[MD_MAX_SURFACES];
 static int32_t g_wm_client_pid;
 static int32_t g_shell_client_pid;
+
+static int md_client_index(int32_t pid)
+{
+    uint32_t i;
+    if (pid <= 0)
+        return -1;
+    for (i = 0; i < g_client_count; i++)
+        if (g_clients[i] == pid)
+            return (int)i;
+    return -1;
+}
+
+static int md_client_is_v4(int32_t pid)
+{
+    int idx = md_client_index(pid);
+    return idx >= 0 && g_client_v4[idx] != 0;
+}
 static void md_wm_set_surface_preview(const md_surface_t *s, int32_t x,
                                       int32_t y, uint32_t w, uint32_t h);
 static void md_wm_preview_to_surface(const md_surface_t *s, int32_t *x,
@@ -3175,6 +3199,9 @@ static uint32_t md_refresh_period_ns(void);
 static void md_send_frame_done(int32_t dst_pid, uint32_t surface_id,
                                uint32_t commit_seq, uint64_t present_ts_ns,
                                uint32_t refresh_period_ns, uint32_t fence);
+static void md_send_buffer_release(int32_t dst_pid, uint32_t surface_id,
+                                   uint32_t commit_seq, uint32_t buffer_index,
+                                   uint32_t fence);
 
 static void md_notify_frame_done(void)
 {
@@ -3194,6 +3221,9 @@ static void md_notify_frame_done(void)
                                now_ns, refresh_ns, fence);
             s->frame_callback_count--;
         }
+        if (s->owner_pid > 0)
+            md_send_buffer_release(s->owner_pid, s->id, s->display_seq,
+                                   s->current_buffer, fence);
     }
 }
 
@@ -3207,8 +3237,13 @@ static void md_client_register(int32_t pid)
     for (i = 0; i < g_client_count; i++)
         if (g_clients[i] == pid)
             return;
-    if (g_client_count < MD_MAX_CLIENTS)
-        g_clients[g_client_count++] = pid;
+    if (g_client_count < MD_MAX_CLIENTS) {
+        uint32_t slot = g_client_count++;
+        g_clients[slot] = pid;
+        md_ipc_rate_reset(&g_client_rates[slot]);
+        g_client_v4[slot] = 0;
+        g_client_caps[slot] = 0u;
+    }
 }
 
 static void md_client_remove(int32_t pid)
@@ -3216,7 +3251,16 @@ static void md_client_remove(int32_t pid)
     uint32_t i;
     for (i = 0; i < g_client_count; i++) {
         if (g_clients[i] == pid) {
-            g_clients[i] = g_clients[--g_client_count];
+            uint32_t last = --g_client_count;
+            if (i != last) {
+                g_clients[i] = g_clients[last];
+                g_client_rates[i] = g_client_rates[last];
+                g_client_v4[i] = g_client_v4[last];
+                g_client_caps[i] = g_client_caps[last];
+            }
+            md_ipc_rate_reset(&g_client_rates[last]);
+            g_client_v4[last] = 0;
+            g_client_caps[last] = 0u;
             return;
         }
     }
@@ -3284,6 +3328,28 @@ static void md_send_frame_done(int32_t dst_pid, uint32_t surface_id,
     ev.v[3] = (uint32_t)(present_ts_ns & 0xFFFFFFFFu);
     ev.v[4] = (uint32_t)(present_ts_ns >> 32);
     ev.v[5] = refresh_period_ns;
+    if (md_ipc_send_msg(dst_pid, MD_IPC_EVENT_TYPE, &ev) != 0)
+        g_comp.dropped_events++;
+}
+
+static void md_send_buffer_release(int32_t dst_pid, uint32_t surface_id,
+                                   uint32_t commit_seq, uint32_t buffer_index,
+                                   uint32_t fence)
+{
+    md_ipc_msg_t ev;
+    if (!md_client_is_v4(dst_pid))
+        return;
+    md_zero(&ev, (uint32_t)sizeof(ev));
+    ev.magic = MD_IPC_MAGIC;
+    ev.kind = MD_IPC_KIND_EVENT;
+    ev.op = MD_EVENT_BUFFER_RELEASE;
+    ev.pid = delta_getpid();
+    ev.generation = md_generation(&g_comp);
+    ev.wire_version = MD_IPC_V4_VERSION;
+    ev.v[0] = surface_id;
+    ev.v[1] = commit_seq;
+    ev.v[2] = fence;
+    ev.v[3] = buffer_index;
     if (md_ipc_send_msg(dst_pid, MD_IPC_EVENT_TYPE, &ev) != 0)
         g_comp.dropped_events++;
 }
@@ -4129,6 +4195,11 @@ static void md_handle_client_exit(int32_t pid)
             md_detach_surface_buffers(s);
     }
     (void)md_process_exit_ex(&g_comp, pid, lost, MD_MAX_SURFACES, &count);
+    for (i = 0; i < MD_MAX_SURFACES; i++) {
+        if (g_ipc_damage_count[i] &&
+            !md_surface_exists(&g_comp, g_ipc_damage_sid[i]))
+            g_ipc_damage_count[i] = 0u;
+    }
     md_client_remove(pid);
     /* Пожинаем только собственного потомка (неблокирующе): приложения,
      * запущенные WM, являются детьми WM, а не композитора. */
@@ -4145,6 +4216,15 @@ static void md_handle_client_exit(int32_t pid)
             if (g_clients[c] != pid)
                 md_send_surface_lost(g_clients[c], lost[i], pid, count - i);
     }
+}
+
+static void md_client_disconnect(int32_t pid)
+{
+    if (pid <= 0)
+        return;
+    md_log("METEORITD IPC: malformed client disconnected\n");
+    (void)delta_kill(pid, 9);
+    md_handle_client_exit(pid);
 }
 
 static void md_poll_exit_events(void)
@@ -4197,13 +4277,23 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     req_local = *in;
     req_local.pid = sender_pid;
     req = &req_local;
+    md_client_register(sender_pid);
+    {
+        int cidx = md_client_index(sender_pid);
+        if (cidx >= 0 &&
+            !md_ipc_rate_allow(&g_client_rates[cidx], delta_uptime_ms(), 1u)) {
+            g_comp.dropped_events++;
+            if (!(req->flags & MD_FLAG_NO_REPLY))
+                md_ipc_reply(sender_pid, req, MD_ERR_BUSY, 0);
+            return;
+        }
+    }
     st = md_policy_check_request(&g_comp, sender_pid, req);
     if (st != MD_OK) {
         if (!(req->flags & MD_FLAG_NO_REPLY))
             md_ipc_reply(sender_pid, req, st, 0);
         return;
     }
-    md_client_register(sender_pid);
     md_zero(out, (uint32_t)sizeof(out));
     {
         uint32_t commit_t0 = req->op == MD_OP_COMMIT ?
@@ -4239,6 +4329,20 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
                  METEORIT_FEATURE_WIRE_V2 |
                  METEORIT_FEATURE_BACKEND_VTABLE;
         break;
+    case MD_OP_HELLO: {
+        int cidx = md_client_index(sender_pid);
+        out[0] = MD_IPC_V4_VERSION;
+        out[1] = MD_IPC_VERSION;
+        out[2] = MD_IPC_CAP_ALL;
+        out[3] = md_generation(&g_comp);
+        out[4] = MD_MAX_SURFACES_PER_CLIENT;
+        out[5] = MD_IPC_MAX_DAMAGE;
+        if (cidx >= 0) {
+            g_client_caps[cidx] = req->v[1] & MD_IPC_CAP_ALL;
+            g_client_v4[cidx] = (req->wire_version == MD_IPC_V4_VERSION);
+        }
+        break;
+    }
     case MD_OP_GET_STATS_EXT:
     case MD_OP_STATS_V2:
         switch (req->v[0]) {
@@ -4296,10 +4400,17 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         if (ds)
             md_detach_surface_buffers(ds);
         st = md_surface_destroy(&g_comp, did);
-        if (st == MD_OK)
+        if (st == MD_OK) {
+            for (i = 0u; i < MD_MAX_SURFACES; i++) {
+                if (g_ipc_damage_count[i] &&
+                    g_ipc_damage_sid[i] == did)
+                    g_ipc_damage_count[i] = 0u;
+            }
             md_wm_send_window(2u, did, downer);
+        }
         break;
     }
+    case MD_OP_ATTACH:
     case MD_OP_ATTACH_MEM: {
         md_surface_t *s = md_surface_get(&g_comp, req->v[0]);
         void *map = 0;
@@ -4404,6 +4515,31 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         }
         break;
     }
+    case MD_OP_DAMAGE: {
+        md_surface_t *s = md_surface_get(&g_comp, req->v[0]);
+        uint32_t si;
+        if (!s) {
+            st = MD_ERR_NOT_FOUND;
+            break;
+        }
+        si = (uint32_t)(s - &g_comp.surfaces[0]);
+        if (si >= MD_MAX_SURFACES ||
+            req->damage_count > MD_IPC_MAX_DAMAGE) {
+            st = MD_ERR_INVALID;
+            break;
+        }
+        for (i = 0u; i < req->damage_count; i++) {
+            g_ipc_damage[si][i].x = req->damage[i][0];
+            g_ipc_damage[si][i].y = req->damage[i][1];
+            g_ipc_damage[si][i].w = (uint32_t)req->damage[i][2];
+            g_ipc_damage[si][i].h = (uint32_t)req->damage[i][3];
+        }
+        g_ipc_damage_count[si] = req->damage_count;
+        g_ipc_damage_sid[si] = s->id;
+        g_ipc_damage_gen[si] = s->generation;
+        out[0] = req->damage_count;
+        break;
+    }
     case MD_OP_COMMIT: {
         md_rect_t dmg[MD_IPC_MAX_DAMAGE];
         md_rect_t single;
@@ -4411,6 +4547,8 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         uint32_t dc = 0;
         uint32_t packed_wh = req->v[4];
         uint32_t packed_xy = req->v[5];
+        md_surface_t *commit_s = md_surface_get(&g_comp, req->v[0]);
+        uint32_t pending_si = MD_MAX_SURFACES;
         for (i = 0; i < req->damage_count && i < MD_IPC_MAX_DAMAGE; i++) {
             dmg[i].x = req->damage[i][0];
             dmg[i].y = req->damage[i][1];
@@ -4427,11 +4565,28 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             single.y = (int16_t)(packed_xy >> 16);
             dp = &single;
             dc = 1u;
+        } else if (commit_s) {
+            uint32_t si = (uint32_t)(commit_s - &g_comp.surfaces[0]);
+            if (si < MD_MAX_SURFACES &&
+                g_ipc_damage_count[si] > 0u &&
+                g_ipc_damage_sid[si] == commit_s->id &&
+                g_ipc_damage_gen[si] == commit_s->generation) {
+                uint32_t n = g_ipc_damage_count[si];
+                if (n > MD_IPC_MAX_DAMAGE)
+                    n = MD_IPC_MAX_DAMAGE;
+                for (i = 0u; i < n; i++)
+                    dmg[i] = g_ipc_damage[si][i];
+                dp = dmg;
+                dc = n;
+                pending_si = si;
+            }
         }
         st = md_surface_commit(&g_comp, req->v[0], req->v[1], req->v[2],
                                req->v[3], dp, dc);
         if (st == MD_OK) {
             md_surface_t *cs = md_surface_get(&g_comp, req->v[0]);
+            if (pending_si < MD_MAX_SURFACES)
+                g_ipc_damage_count[pending_si] = 0u;
             /* 9.4.1/9.4.5/9.6.3: COMMIT сам планирует FRAME_DONE; клиенту
              * не нужен отдельный REQUEST_FRAME в горячем пути кадра.
              * При двух COMMIT до показа каждый последующий кадр даёт
@@ -4967,14 +5122,26 @@ static void md_dispatch_input_client(const md_input_event_t *ev)
     msg.magic = MD_IPC_MAGIC;
     msg.kind = MD_IPC_KIND_EVENT;
     msg.generation = md_generation(&g_comp);
-    msg.op = ev->type;
     msg.pid = delta_getpid();
-    msg.v[0] = ev->target_surface_id;
-    msg.v[1] = ev->code;
-    msg.v[2] = (uint32_t)ev->value;
-    msg.v[3] = (uint32_t)ev->local_x;
-    msg.v[4] = (uint32_t)ev->local_y;
-    msg.v[5] = ev->buttons;
+    if (md_client_is_v4(s->owner_pid)) {
+        msg.op = MD_EVENT_INPUT;
+        msg.wire_version = MD_IPC_V4_VERSION;
+        msg.v[0] = ev->target_surface_id;
+        msg.v[1] = ev->type;
+        msg.v[2] = ev->code;
+        msg.v[3] = (uint32_t)ev->value;
+        msg.v[4] = (uint32_t)ev->local_x;
+        msg.v[5] = (uint32_t)ev->local_y;
+        msg.status = (int32_t)ev->buttons;
+    } else {
+        msg.op = ev->type;
+        msg.v[0] = ev->target_surface_id;
+        msg.v[1] = ev->code;
+        msg.v[2] = (uint32_t)ev->value;
+        msg.v[3] = (uint32_t)ev->local_x;
+        msg.v[4] = (uint32_t)ev->local_y;
+        msg.v[5] = ev->buttons;
+    }
     /* Для событий ввода seq/flags несут младшие/старшие 32 бита ts_ns. */
     msg.seq = (uint32_t)ev->ts_ns;
     msg.flags = (uint32_t)(ev->ts_ns >> 32);
@@ -5787,12 +5954,21 @@ static void md_poll_ipc(void)
 {
     md_ipc_msg_t req;
     int guard = 0;
-    while (guard++ < 32) {
+    while (guard++ < 64) {
         int32_t sender = 0;
-        if (md_ipc_recv_msg_from(MD_IPC_REQ_TYPE, &req, &sender) != 0)
+        int rcv = md_ipc_recv_msg_from_ex(MD_IPC_REQ_TYPE, &req, &sender);
+        if (rcv == MD_IPC_RECV_NONE)
             break;
-        if (req.kind != MD_IPC_KIND_REQ || sender <= 0)
+        if (rcv == MD_IPC_RECV_INVALID) {
+            if (sender > 0)
+                md_client_disconnect(sender);
             continue;
+        }
+        if (req.kind != MD_IPC_KIND_REQ || sender <= 0) {
+            if (sender > 0)
+                md_client_disconnect(sender);
+            continue;
+        }
         md_ipc_handle(&req, sender);
     }
 }

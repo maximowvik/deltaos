@@ -1633,11 +1633,11 @@ flowchart LR
 
 ### GFX-012 — IPC-протокол compositor [P1]
 
--   [ ] Реализовать сообщения из 17.5.
--   [ ] Ограничить размеры и частоту запросов, очереди сделать конечными.
--   [ ] Добавить fuzz-тесты разбора сообщений.
+-   [x] Реализовать сообщения из 17.5. — в `system/meteoritd/meteoritd_ipc.{h,c}` добавлен версионированный v4-провод (`MD_IPC_V4_MAGIC`, version, length) и сообщения `HELLO`, `ATTACH`, `DAMAGE`, `COMMIT` (с накопленным `DAMAGE`), события `FRAME_DONE`, `BUFFER_RELEASE`, `INPUT`; legacy v3 и wire v2 сохранены. Обработчики — `programs/meteorit-compositor/main.c` и `system/meteoritd/meteoritd_policy.c`.
+-   [x] Ограничить размеры и частоту запросов, очереди сделать конечными. — v4 строго проверяет version/length/wrap-around/число damage-прямоугольников и границы; политика проверяет размеры/pitch/флаги/переполнение координат; per-client token-bucket `md_ipc_rate_allow` + конечная таблица клиентов/очередь mailbox и `MD_MAX_PENDING`/`MD_ERR_QUEUE_FULL`; медленный клиент получает `MD_ERR_BUSY`/dropped events и не блокирует цикл compositor.
+-   [x] Добавить fuzz-тесты разбора сообщений. — `tests/test_meteorit_ipc_fuzz.c`: 20 000 случайных буферов + 4096 мутаций валидного v4-сообщения, проверка version/length/unknown op/truncation/trailing bytes/damage limit и rate-limit; цель `make test-meteorit-ipc-fuzz`, матрица `tests/test_matrix.py` и `Documents/TESTING.md` обновлены.
 
-**Готово, когда:** некорректный клиент отключается, compositor продолжает работу.
+**Готово, когда:** некорректный клиент отключается, compositor продолжает работу. — `md_poll_ipc()` различает `MD_IPC_RECV_NONE` и `MD_IPC_RECV_INVALID`, при ошибке разбора вызывает `md_client_disconnect()` (kill + очистка поверхностей/буферов) и продолжает цикл; проверено `make test-meteorit-ipc`, `make test-meteorit-ipc-fuzz`, `make meteoritd-test`, `make test-abi`, `python3 tests/run_tests.py --check`, `make all`.
 
 ### GFX-013 — перенос Window Manager и Compositor [P1]
 
