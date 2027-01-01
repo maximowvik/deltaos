@@ -153,6 +153,10 @@ static int32_t g_clients[MD_MAX_CLIENTS];
 static uint32_t g_client_count;
 static int32_t g_wm_client_pid;
 static int32_t g_shell_client_pid;
+static void md_wm_set_surface_preview(const md_surface_t *s, int32_t x,
+                                      int32_t y, uint32_t w, uint32_t h);
+static void md_wm_preview_to_surface(const md_surface_t *s, int32_t *x,
+                                     int32_t *y, uint32_t *w, uint32_t *h);
 static uint32_t g_drag_id;
 static int32_t g_drag_dx, g_drag_dy;
 static uint32_t g_resize_id;
@@ -663,10 +667,10 @@ static uint32_t md_wm_shape_for_part(int part)
     case MD_HIT_MIN: case MD_HIT_MAX: case MD_HIT_CLOSE: return MD_CURSOR_HAND;
     case MD_HIT_RESIZE_E: case MD_HIT_RESIZE_W: return MD_CURSOR_SIZE_WE;
     case MD_HIT_RESIZE_N: case MD_HIT_RESIZE_S: return MD_CURSOR_SIZE_NS;
-    /* Имена файлов в наборе Windows 10 заданы по направлению стрелок,
-     * а не по главной диагонали: aero_nwse.cur рисует «/», aero_nesw.cur — «\\». */
-    case MD_HIT_RESIZE_NW: case MD_HIT_RESIZE_SE: return MD_CURSOR_SIZE_NESW;
-    case MD_HIT_RESIZE_NE: case MD_HIT_RESIZE_SW: return MD_CURSOR_SIZE_NWSE;
+    /* Курсор должен соответствовать диагонали угла: NW/SE — «\\»,
+     * NE/SW — «/» (иначе стрелка повёрнута на 90°). */
+    case MD_HIT_RESIZE_NW: case MD_HIT_RESIZE_SE: return MD_CURSOR_SIZE_NWSE;
+    case MD_HIT_RESIZE_NE: case MD_HIT_RESIZE_SW: return MD_CURSOR_SIZE_NESW;
     case MD_HIT_TITLE: return MD_CURSOR_ARROW;
     case MD_HIT_CONTENT: return MD_CURSOR_TEXT;
     default: return MD_CURSOR_ARROW;
@@ -4734,7 +4738,6 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         g_drag_id = req->v[0];
         g_drag_dx = g_comp.pointer_x - ms->x;
         g_drag_dy = g_comp.pointer_y - ms->y;
-        md_set_move_preview(&g_comp, 1, ms->x, ms->y, ms->width, ms->height);
         st = MD_OK;
         break;
     }
@@ -4761,7 +4764,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
         g_resize_y = ms->y;
         g_resize_w = ms->width;
         g_resize_h = ms->height;
-        md_set_move_preview(&g_comp, 1, ms->x, ms->y, ms->width, ms->height);
+        md_wm_set_surface_preview(ms, ms->x, ms->y, ms->width, ms->height);
         st = MD_OK;
         break;
     }
@@ -5029,6 +5032,44 @@ static void md_wm_pointer_enter_notify(uint32_t sid)
         md_wm_send_event(sid, MD_EVENT_POINTER_ENTER, 0, 0, 0, 0);
 }
 
+/* GFX: рамка предпросмотра и геометрия окна включают заголовок и
+ * рамку декорации (outer rect), а не только клиентскую область. */
+static void md_wm_set_surface_preview(const md_surface_t *s, int32_t x,
+                                      int32_t y, uint32_t w, uint32_t h)
+{
+    int32_t bw = (int32_t)g_comp.theme.border_w;
+    int32_t top = (int32_t)(g_comp.theme.titlebar_h +
+                            g_comp.theme.title_gap);
+    if (s && (s->flags & MD_SURF_DECORATED) &&
+        !(s->flags & (MD_SURF_FULLSCREEN | MD_SURF_POPUP |
+                      MD_SURF_MENU | MD_SURF_OVERRIDE_REDIRECT))) {
+        md_set_move_preview(&g_comp, 1, x - bw, y - top,
+                            w + (uint32_t)bw * 2u,
+                            h + (uint32_t)top + (uint32_t)bw);
+    } else {
+        md_set_move_preview(&g_comp, 1, x, y, w, h);
+    }
+}
+
+static void md_wm_preview_to_surface(const md_surface_t *s, int32_t *x,
+                                     int32_t *y, uint32_t *w, uint32_t *h)
+{
+    if (!x || !y || !w || !h)
+        return;
+    if (s && (s->flags & MD_SURF_DECORATED) &&
+        !(s->flags & (MD_SURF_FULLSCREEN | MD_SURF_POPUP |
+                      MD_SURF_MENU | MD_SURF_OVERRIDE_REDIRECT))) {
+        int32_t bw = (int32_t)g_comp.theme.border_w;
+        int32_t top = (int32_t)(g_comp.theme.titlebar_h +
+                                g_comp.theme.title_gap);
+        *x += bw;
+        *y += top;
+        *w = *w > (uint32_t)bw * 2u ? *w - (uint32_t)bw * 2u : 120u;
+        *h = *h > (uint32_t)top + (uint32_t)bw
+                 ? *h - (uint32_t)top - (uint32_t)bw : 80u;
+    }
+}
+
 static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
 {
     md_input_event_t out, out2;
@@ -5053,10 +5094,8 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
                     ny = (int32_t)g_comp.height - (int32_t)s->height -
                          (int32_t)g_comp.theme.taskbar_h;
                 if (ny < 0) ny = 0;
-                if (g_comp.preview_active &&
-                    (g_comp.preview_x != nx || g_comp.preview_y != ny))
-                    md_set_move_preview(&g_comp, 1, nx, ny,
-                                        s->width, s->height);
+                if (nx != s->x || ny != s->y)
+                    (void)md_surface_move(&g_comp, g_drag_id, nx, ny);
             }
             md_wm_apply_cursor_shape(MD_CURSOR_ARROW);
             return;
@@ -5137,9 +5176,9 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
                 ny = (int32_t)g_comp.height - (int32_t)s->height -
                      (int32_t)g_comp.theme.taskbar_h;
             if (ny < 0) ny = 0;
-            if (g_comp.preview_active &&
-                (g_comp.preview_x != nx || g_comp.preview_y != ny))
-                md_set_move_preview(&g_comp, 1, nx, ny, s->width, s->height);
+            /* Перемещаем само окно (вместе с заголовком), без призрака. */
+            if (nx != s->x || ny != s->y)
+                (void)md_surface_move(&g_comp, g_drag_id, nx, ny);
         }
         dispatch = 0;
     } else if (g_resize_id && (g_comp.buttons & 1u)) {
@@ -5160,14 +5199,9 @@ static void md_wm_pointer_move_common(int32_t x, int32_t y, int is_abs)
             if (ny + nh > (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h) nh = (int32_t)g_comp.height - (int32_t)g_comp.theme.taskbar_h - ny;
             if (nw < 120) nw = 120;
             if (nh < 80) nh = 80;
-            /* Ресайз тоже идёт рамкой предпросмотра: геометрия и буферы
-             * меняются один раз при отпускании кнопки. */
-            if (g_comp.preview_active &&
-                (g_comp.preview_x != nx || g_comp.preview_y != ny ||
-                 g_comp.preview_w != (uint32_t)nw ||
-                 g_comp.preview_h != (uint32_t)nh))
-                md_set_move_preview(&g_comp, 1, nx, ny,
-                                    (uint32_t)nw, (uint32_t)nh);
+            /* Ресайз идёт рамкой предпросмотра, включающей заголовок и
+             * рамку окна: геометрия и буферы меняются при отпускании. */
+            md_wm_set_surface_preview(s, nx, ny, (uint32_t)nw, (uint32_t)nh);
         }
         dispatch = 0;
     } else if (md_window_hit(&g_comp, x, y, &sid, &part)) {
@@ -5225,11 +5259,21 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
         if (!pressed && (g_drag_id || g_resize_id)) {
             uint32_t moved = g_drag_id ? g_drag_id : g_resize_id;
             int32_t px = g_comp.preview_x, py = g_comp.preview_y;
+            uint32_t pw = g_comp.preview_w, ph = g_comp.preview_h;
             int had_preview = g_comp.preview_active;
-            if (g_drag_id) {
-                md_surface_t *ms = md_surface_get(&g_comp, g_drag_id);
-                if (ms && had_preview)
-                    (void)md_surface_move(&g_comp, g_drag_id, px, py);
+            if (g_resize_id) {
+                md_surface_t *ms = md_surface_get(&g_comp, g_resize_id);
+                if (ms && had_preview) {
+                    int32_t cx = px, cy = py;
+                    uint32_t cw = pw, ch = ph;
+                    md_wm_preview_to_surface(ms, &cx, &cy, &cw, &ch);
+                    if (cx != ms->x || cy != ms->y)
+                        (void)md_surface_move(&g_comp, g_resize_id, cx, cy);
+                    if (cw != ms->width || ch != ms->height)
+                        (void)md_surface_resize_keep_buffers(&g_comp,
+                                                             g_resize_id,
+                                                             cw, ch);
+                }
             }
             if (had_preview)
                 md_set_move_preview(&g_comp, 0, 0, 0, 0, 0);
@@ -5271,8 +5315,6 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                         g_drag_id = sid;
                         g_drag_dx = g_comp.pointer_x - s->x;
                         g_drag_dy = g_comp.pointer_y - s->y;
-                        md_set_move_preview(&g_comp, 1, s->x, s->y,
-                                            s->width, s->height);
                     }
                     g_comp.buttons |= bit;
                     return;
@@ -5335,20 +5377,18 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
         int32_t px = g_comp.preview_x, py = g_comp.preview_y;
         uint32_t pw = g_comp.preview_w, ph = g_comp.preview_h;
         int had_preview = g_comp.preview_active;
-        if (g_drag_id) {
-            md_surface_t *ms = md_surface_get(&g_comp, g_drag_id);
-            if (ms && had_preview)
-                (void)md_surface_move(&g_comp, g_drag_id, px, py);
-        }
         if (g_resize_id) {
             md_surface_t *ms = md_surface_get(&g_comp, g_resize_id);
             if (ms && had_preview) {
-                if (px != ms->x || py != ms->y)
-                    (void)md_surface_move(&g_comp, g_resize_id, px, py);
-                if (pw != ms->width || ph != ms->height)
+                int32_t cx = px, cy = py;
+                uint32_t cw = pw, ch = ph;
+                md_wm_preview_to_surface(ms, &cx, &cy, &cw, &ch);
+                if (cx != ms->x || cy != ms->y)
+                    (void)md_surface_move(&g_comp, g_resize_id, cx, cy);
+                if (cw != ms->width || ch != ms->height)
                     (void)md_surface_resize_keep_buffers(&g_comp,
                                                          g_resize_id,
-                                                         pw, ph);
+                                                         cw, ch);
             }
         }
         if (had_preview)
@@ -5507,8 +5547,8 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                     g_resize_y = s->y;
                     g_resize_w = s->width;
                     g_resize_h = s->height;
-                    md_set_move_preview(&g_comp, 1, s->x, s->y,
-                                        s->width, s->height);
+                    md_wm_set_surface_preview(s, s->x, s->y,
+                                              s->width, s->height);
                 }
                 g_comp.buttons |= bit;
                 return;
@@ -5518,8 +5558,6 @@ static void md_wm_pointer_button(uint32_t btn, int pressed)
                     g_drag_id = sid;
                     g_drag_dx = g_comp.pointer_x - s->x;
                     g_drag_dy = g_comp.pointer_y - s->y;
-                    md_set_move_preview(&g_comp, 1, s->x, s->y,
-                                        s->width, s->height);
                 }
                 g_comp.buttons |= bit;
                 return;

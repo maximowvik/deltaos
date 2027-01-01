@@ -122,6 +122,7 @@ typedef enum {
 #define MW_STATIC_BANNER 3  /* вертикальная панель классического меню */
 #define MW_STATIC_EXPLORER 4 /* левая панель проводника Windows 98 */
 #define MW_STATIC_SEP    5  /* вертикальный/горизонтальный разделитель */
+#define MW_STATIC_DISPLAY 6 /* тёмный дисплей медиаплеера (чёрный фон, белый текст) */
 
 /* Стиль MW_BUTTON / MW_ICONTEXTBUTTON: плоский пункт меню вместо кнопки. */
 #define MW_BUTTON_MENU   0x10

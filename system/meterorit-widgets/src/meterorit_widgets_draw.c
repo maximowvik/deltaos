@@ -638,6 +638,13 @@ static void draw_static(mw_context_t *ctx, mg_canvas_t *cv, mw_widget_t *w)
                           t->window_light, t->window_shadow);
         return;
     }
+    if (w->style == MW_STATIC_DISPLAY) {
+        mw_d_fill(cv, x, y, wd, ht, MW_BLACK);
+        if (w->text[0])
+            mw_d_txt(cv, ctx, x + 8, y + ht / 2, w->text,
+                     MW_WHITE, MW_BLACK, wd - 16);
+        return;
+    }
     if (w->style == MW_STATIC_FRAME) {
         mw_d_panel(cv, t, &w->rect, 1);
     }

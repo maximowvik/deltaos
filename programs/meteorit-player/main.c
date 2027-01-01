@@ -19,6 +19,7 @@
 #include "meterorit_widgets.h"
 #include "system/audio/delta_audio_client.h"
 #include "meteorit_audio.h"
+#include "meteorit_lang.h"
 
 #include <string.h>
 
@@ -63,8 +64,23 @@ enum {
     ID_FILE_ADD,
     ID_FILE_PLAY,
     ID_STATUS,
+    ID_MENU_FILE,
+    ID_MENU_VIEW,
+    ID_MENU_PLAY,
+    ID_MENU_NAV,
+    ID_MENU_FAV,
+    ID_MENU_HELP,
+    ID_DISPLAY,
+    ID_BACK,
+    ID_DRIVES,
     ID_MAX
 };
+
+#define PL_MAX_VOLUMES 16
+#define PL_PANEL_DISPLAY 0
+#define PL_PANEL_PLAYLIST 1
+#define PL_PANEL_FILES 2
+#define PL_STATIC_DISPLAY 6 /* MW_STATIC_DISPLAY */
 
 static MeteoritWindow *g_win;
 static MeteoritDisplay *g_dpy;
@@ -110,6 +126,12 @@ static volatile int32_t g_seek_req = -1;
 static volatile int g_paused;
 static volatile int g_finished;
 static volatile int g_volume_pct = 80;
+static volatile int g_cb_busy;
+static volatile int g_sound_valid;
+static int g_panel = PL_PANEL_DISPLAY;
+static char g_vol_names[PL_MAX_VOLUMES][32];
+static char g_vol_locs[PL_MAX_VOLUMES][64];
+static int g_vol_count;
 static int g_repeat;
 static int g_shuffle;
 static uint32_t g_rng = 0x12345u;
@@ -257,9 +279,36 @@ static void pl_basename(const char *path, char *out, int cap)
         pl_copy(out, cap, path);
 }
 
-static void pl_dirname(const char *path, char *out, int cap)
+static int pl_is_abs(const char *p)
+{
+    int i;
+    if (!p)
+        return 0;
+    if (p[0] == '/')
+        return 1;
+    for (i = 0; p[i]; i++)
+        if (p[i] == ':' && p[i + 1] == '/')
+            return 1;
+    return 0;
+}
+
+static int pl_is_vol_root(const char *p)
 {
     int n, i;
+    if (!p)
+        return 0;
+    n = pl_len(p);
+    if (n <= 0)
+        return 0;
+    for (i = 0; i + 1 < n; i++)
+        if (p[i] == ':' && p[i + 1] == '/')
+            return 1;
+    return 0;
+}
+
+static void pl_dirname(const char *path, char *out, int cap)
+{
+    int n, i, root = -1;
     if (!out || cap <= 0)
         return;
     if (!path || !path[0]) {
@@ -267,8 +316,40 @@ static void pl_dirname(const char *path, char *out, int cap)
         return;
     }
     n = pl_len(path);
+    for (i = 0; i + 1 < n; i++)
+        if (path[i] == ':' && path[i + 1] == '/') {
+            root = i;
+            break;
+        }
+    if (root >= 0) {
+        int root_len = root + 2;
+        int slash = -1;
+        for (i = root_len; i < n; i++)
+            if (path[i] == '/') {
+                slash = i;
+                break;
+            }
+        if (slash < 0) {
+            if (root_len >= cap)
+                root_len = cap - 1;
+            for (i = 0; i < root_len; i++)
+                out[i] = path[i];
+            out[root_len] = '\0';
+            return;
+        }
+        if (slash >= cap)
+            slash = cap - 1;
+        for (i = 0; i < slash; i++)
+            out[i] = path[i];
+        out[slash] = '\0';
+        return;
+    }
     while (n > 1 && path[n - 1] == '/')
         n--;
+    if (n == 1 && path[0] == '/') {
+        pl_copy(out, cap, "/");
+        return;
+    }
     i = n - 1;
     while (i >= 0 && path[i] != '/')
         i--;
@@ -296,7 +377,7 @@ static void pl_join(const char *dir, const char *name, char *out, int cap)
         pl_copy(out, cap, dir ? dir : "/");
         return;
     }
-    if (name[0] == '/') {
+    if (pl_is_abs(name)) {
         pl_copy(out, cap, name);
         return;
     }
@@ -335,13 +416,16 @@ static void pl_format_size(uint32_t size, char *out, int cap)
     out[0] = '\0';
     if (size >= 1024u * 1024u) {
         pl_app_uint(out, cap, &pos, size / (1024u * 1024u));
-        pl_app(out, cap, &pos, " МБ");
+        pl_app(out, cap, &pos, " ");
+        pl_app(out, cap, &pos, ml_get("pl_mb", "MB"));
     } else if (size >= 1024u) {
         pl_app_uint(out, cap, &pos, size / 1024u);
-        pl_app(out, cap, &pos, " КБ");
+        pl_app(out, cap, &pos, " ");
+        pl_app(out, cap, &pos, ml_get("pl_kb", "KB"));
     } else {
         pl_app_uint(out, cap, &pos, size);
-        pl_app(out, cap, &pos, " Б");
+        pl_app(out, cap, &pos, " ");
+        pl_app(out, cap, &pos, ml_get("pl_b", "B"));
     }
 }
 
@@ -429,10 +513,12 @@ static void pl_dir_items_sync(void)
         char label[56], detail[40];
         int pos = 0;
         pl_copy(label, (int)sizeof(label), g_dir_names[i]);
-        if (g_dir_kind[i] && pl_len(label) < 53)
+        if (g_dir_kind[i] == 1u && pl_len(label) < 53)
             pl_app(label, (int)sizeof(label), &pos, "/");
-        if (g_dir_kind[i])
-            pl_copy(detail, (int)sizeof(detail), "папка");
+        if (g_dir_kind[i] == 2u)
+            pl_copy(detail, (int)sizeof(detail), ml_get("pl_drive", "drive"));
+        else if (g_dir_kind[i])
+            pl_copy(detail, (int)sizeof(detail), ml_get("pl_folder", "folder"));
         else
             pl_format_size(g_dir_sizes[i], detail, (int)sizeof(detail));
         mw_item_init(&g_dir_items[i], label, detail, 0);
@@ -467,6 +553,82 @@ static int pl_is_media_name(const char *name)
            pl_ends_ci(name, ".m3u8") || pl_ends_ci(name, ".pls");
 }
 
+static void pl_scan_volumes(void)
+{
+    static struct sys_dirent probe[1];
+    int i;
+    g_vol_count = 0;
+    for (i = 0; i < 16 && g_vol_count < PL_MAX_VOLUMES; i++) {
+        struct sys_disk_info di;
+        char nm[24];
+        if (!delta_disk_stats((unsigned)i, &di) || !di.present)
+            continue;
+        block_name(di.drive, nm, (unsigned)sizeof(nm));
+        if (di.kind == BLOCK_KIND_FLOPPY || di.kind == BLOCK_KIND_ATAPI ||
+            di.part_count == 0u) {
+            char loc[64];
+            int pos = 0;
+            pl_copy(loc, (int)sizeof(loc), nm);
+            pos = pl_len(loc);
+            pl_app(loc, (int)sizeof(loc), &pos, ":/");
+            if (delta_read_dir(loc, probe, 1) >= 0) {
+                pl_copy(g_vol_names[g_vol_count], 32, nm);
+                pl_copy(g_vol_locs[g_vol_count], 64, loc);
+                g_vol_count++;
+            }
+        } else {
+            unsigned p;
+            int added = 0;
+            for (p = 1u; p <= 16u && g_vol_count < PL_MAX_VOLUMES; p++) {
+                char pn[24], loc[64];
+                int pos;
+                block_part_name(di.drive, p, pn, (unsigned)sizeof(pn));
+                pl_copy(loc, (int)sizeof(loc), pn);
+                pos = pl_len(loc);
+                pl_app(loc, (int)sizeof(loc), &pos, ":/");
+                if (delta_read_dir(loc, probe, 1) >= 0) {
+                    pl_copy(g_vol_names[g_vol_count], 32, pn);
+                    pl_copy(g_vol_locs[g_vol_count], 64, loc);
+                    g_vol_count++;
+                    added = 1;
+                }
+            }
+            if (!added) {
+                char loc[64];
+                int pos;
+                pl_copy(loc, (int)sizeof(loc), nm);
+                pos = pl_len(loc);
+                pl_app(loc, (int)sizeof(loc), &pos, ":/");
+                if (delta_read_dir(loc, probe, 1) >= 0) {
+                    pl_copy(g_vol_names[g_vol_count], 32, nm);
+                    pl_copy(g_vol_locs[g_vol_count], 64, loc);
+                    g_vol_count++;
+                }
+            }
+        }
+    }
+}
+
+static void pl_load_volumes(void)
+{
+    int i;
+    pl_scan_volumes();
+    for (i = 0; i < g_vol_count; i++) {
+        pl_copy(g_dir_names[i], PL_NAME_MAX, g_vol_locs[i]);
+        g_dir_kind[i] = 2u;
+        g_dir_sizes[i] = 0;
+    }
+    g_dir_count = g_vol_count;
+    g_sel_file = -1;
+    g_dir_path[0] = '\0';
+    if (g_w[ID_DIREDIT]) {
+        mw_set_text(g_w[ID_DIREDIT], "");
+        mw_clear_changed(g_w[ID_DIREDIT]);
+    }
+    pl_dir_items_sync();
+    pl_status(ml_get("pl_drives", "Drives"));
+}
+
 static void pl_load_dir(const char *path)
 {
     char cand[PL_PATH_MAX], alt[PL_PATH_MAX];
@@ -477,20 +639,24 @@ static void pl_load_dir(const char *path)
 
     pl_copy(cand, (int)sizeof(cand), path ? path : "");
     pl_trim(cand);
-    if (!cand[0])
-        pl_copy(cand, (int)sizeof(cand), "/");
+    if (!cand[0] || pl_same(cand, "::") || pl_same(cand, "volumes:")) {
+        pl_load_volumes();
+        return;
+    }
     if (!fs_stat(cand, &size, &is_dir)) {
-        if (cand[0] != '/') {
+        if (!pl_is_abs(cand)) {
             pl_join(g_dir_path[0] ? g_dir_path : "/", cand, alt,
                     (int)sizeof(alt));
             if (fs_stat(alt, &size, &is_dir))
                 pl_copy(cand, (int)sizeof(cand), alt);
             else {
-                pl_status("Папка не найдена");
+                pl_status(ml_get("pl_folder_not_found", "Folder not found"));
                 return;
             }
+        } else if (pl_is_vol_root(cand)) {
+            is_dir = 1;
         } else {
-            pl_status("Папка не найдена");
+            pl_status(ml_get("pl_folder_not_found", "Folder not found"));
             return;
         }
     }
@@ -500,7 +666,7 @@ static void pl_load_dir(const char *path)
     }
     n = delta_read_dir(cand, g_ents, PL_BROWSE_MAX);
     if (n < 0) {
-        pl_status("Не удалось открыть папку");
+        pl_status(ml_get("pl_open_failed", "Cannot open folder"));
         return;
     }
     if (n > PL_BROWSE_MAX)
@@ -550,7 +716,7 @@ static void pl_load_dir(const char *path)
     }
     pl_dir_items_sync();
     msg[0] = '\0';
-    pl_app(msg, (int)sizeof(msg), &pos, "Папка: ");
+    pl_app(msg, (int)sizeof(msg), &pos, ml_get("pl_folder_prefix", "Folder: "));
     pl_app(msg, (int)sizeof(msg), &pos, g_dir_path);
     pl_status(msg);
 }
@@ -558,8 +724,9 @@ static void pl_load_dir(const char *path)
 static void pl_dir_up(void)
 {
     char up[PL_PATH_MAX];
-    if (!g_dir_path[0] || pl_same(g_dir_path, "/")) {
-        pl_load_dir("/");
+    if (!g_dir_path[0] || pl_same(g_dir_path, "/") ||
+        pl_is_vol_root(g_dir_path)) {
+        pl_load_dir("");
         return;
     }
     pl_dirname(g_dir_path, up, (int)sizeof(up));
@@ -588,11 +755,11 @@ static int pl_add_track(const char *path)
         return idx;
     }
     if (g_pl_count >= PL_MAX_TRACKS) {
-        pl_status("Плейлист заполнен");
+        pl_status(ml_get("pl_playlist_full", "Playlist is full"));
         return -1;
     }
     if (pl_len(path) >= PL_PATH_MAX) {
-        pl_status("Слишком длинный путь");
+        pl_status(ml_get("pl_too_long", "Path is too long"));
         return -1;
     }
     pl_copy(g_pl_paths[g_pl_count], PL_PATH_MAX, path);
@@ -674,9 +841,10 @@ static int pl_import_playlist(const char *path)
     }
     if (added > 0) {
         pl_playlist_sync();
-        pl_status("Плейлист загружен");
+        pl_status(ml_get("pl_playlist_loaded", "Playlist loaded"));
     } else {
-        pl_status("Плейлист пуст или недоступен");
+        pl_status(ml_get("pl_playlist_unavail",
+                         "Playlist is empty or unavailable"));
     }
     return first;
 }
@@ -697,16 +865,24 @@ static void pl_set_volume(int v);
 static void pl_handle_track_end(void);
 static void pl_poll_progress(void);
 
+static void pl_audio_quiesce(void)
+{
+    __atomic_store_n(&g_loaded, 0, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&g_cb_busy, __ATOMIC_ACQUIRE))
+        delta_sleep(1);
+}
+
 static void pl_audio_teardown(void)
 {
+    pl_audio_quiesce();
     if (g_stream) {
         delta_audio_stream_t *s = g_stream;
         g_stream = 0;
         delta_audio_stream_destroy(s);
     }
-    if (g_loaded) {
+    if (g_sound_valid) {
         meteorit_audio_free(&g_sound);
-        g_loaded = 0;
+        g_sound_valid = 0;
     }
     __atomic_store_n(&g_seek_req, -1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pos_frames, 0u, __ATOMIC_RELAXED);
@@ -721,10 +897,13 @@ static void pl_audio_cb(float *buf, uint32_t frames, void *user)
     int32_t sk;
     uint32_t start, total, want, got;
     float vol;
+    int loaded;
 
     (void)user;
     if (!buf)
         return;
+    __atomic_fetch_add(&g_cb_busy, 1, __ATOMIC_ACQ_REL);
+    loaded = __atomic_load_n(&g_loaded, __ATOMIC_ACQUIRE);
     sk = __atomic_exchange_n(&g_seek_req, -1, __ATOMIC_ACQ_REL);
     if (sk >= 0) {
         uint32_t np = (uint32_t)sk;
@@ -734,10 +913,11 @@ static void pl_audio_cb(float *buf, uint32_t frames, void *user)
         __atomic_store_n(&g_pos_frames, np, __ATOMIC_RELAXED);
         __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
     }
-    if (!g_loaded || __atomic_load_n(&g_paused, __ATOMIC_RELAXED) ||
+    if (!loaded || __atomic_load_n(&g_paused, __ATOMIC_RELAXED) ||
         __atomic_load_n(&g_finished, __ATOMIC_RELAXED)) {
         for (i = 0u; i < total_samples; i++)
             buf[i] = 0.0f;
+        __atomic_fetch_sub(&g_cb_busy, 1, __ATOMIC_ACQ_REL);
         return;
     }
     start = __atomic_load_n(&g_pos_frames, __ATOMIC_RELAXED);
@@ -746,6 +926,7 @@ static void pl_audio_cb(float *buf, uint32_t frames, void *user)
         for (i = 0u; i < total_samples; i++)
             buf[i] = 0.0f;
         __atomic_store_n(&g_finished, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_sub(&g_cb_busy, 1, __ATOMIC_ACQ_REL);
         return;
     }
     want = frames;
@@ -775,26 +956,50 @@ static void pl_audio_cb(float *buf, uint32_t frames, void *user)
         if (got < want || newpos >= total)
             __atomic_store_n(&g_finished, 1, __ATOMIC_RELAXED);
     }
+    __atomic_fetch_sub(&g_cb_busy, 1, __ATOMIC_ACQ_REL);
+}
+
+static int pl_ensure_stream(void)
+{
+    if (g_stream)
+        return 1;
+    g_stream = delta_audio_stream_create(48000u, 2u, pl_audio_cb, 0);
+    return g_stream != 0;
 }
 
 static void pl_play_index(int idx)
 {
     uint32_t total;
+    meteorit_audio_sound_t ns;
 
     if (idx < 0 || idx >= g_pl_count) {
-        pl_status("Выберите трек из плейлиста");
+        pl_status(ml_get("pl_choose_track", "Select a track from the playlist"));
         return;
     }
-    pl_audio_teardown();
-    if (!meteorit_audio_decode_file(g_pl_paths[idx], &g_sound)) {
-        pl_set_text_widget(ID_NOW, "Ошибка декодирования");
+    pl_audio_quiesce();
+    __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_seek_req, -1, __ATOMIC_RELAXED);
+    memset(&ns, 0, sizeof(ns));
+    if (!meteorit_audio_decode_file(g_pl_paths[idx], &ns)) {
+        if (g_sound_valid) {
+            meteorit_audio_free(&g_sound);
+            g_sound_valid = 0;
+        }
+        __atomic_store_n(&g_total_frames, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_pos_frames, 0u, __ATOMIC_RELAXED);
+        pl_set_text_widget(ID_NOW, ml_get("pl_decode_error", "Decode error"));
         pl_set_text_widget(ID_META, "");
         pl_set_text_widget(ID_TIME, "0:00 / 0:00");
-        pl_status("Не удалось декодировать файл");
+        pl_status(ml_get("pl_decode_failed", "Failed to decode file"));
         g_redraw = 1;
         return;
     }
-    g_loaded = 1;
+    if (g_sound_valid) {
+        meteorit_audio_free(&g_sound);
+        g_sound_valid = 0;
+    }
+    g_sound = ns;
+    g_sound_valid = 1;
     total = (uint32_t)(((uint64_t)g_sound.frames * 48000u +
                         g_sound.rate - 1u) / g_sound.rate);
     if (total == 0u)
@@ -804,21 +1009,21 @@ static void pl_play_index(int idx)
     __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_paused, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_seek_req, -1, __ATOMIC_RELAXED);
-    g_stream = delta_audio_stream_create(48000u, 2u, pl_audio_cb, 0);
-    if (!g_stream) {
+    if (!pl_ensure_stream()) {
         meteorit_audio_free(&g_sound);
-        g_loaded = 0;
+        g_sound_valid = 0;
         __atomic_store_n(&g_total_frames, 0u, __ATOMIC_RELAXED);
-        pl_status("Аудиосервер недоступен");
+        pl_status(ml_get("pl_audio_unavail", "Audio server unavailable"));
         pl_refresh_labels();
         return;
     }
+    __atomic_store_n(&g_loaded, 1, __ATOMIC_RELEASE);
     g_cur_idx = idx;
     g_sel_pl = idx;
     g_seek_hold_ms = 0u;
     pl_playlist_sync();
     pl_refresh_labels();
-    pl_status_track("Играет: ", idx);
+    pl_status_track(ml_get("pl_playing", "Playing: "), idx);
     g_redraw = 1;
 }
 
@@ -828,7 +1033,7 @@ static void pl_toggle_play(void)
         int paused = __atomic_load_n(&g_paused, __ATOMIC_RELAXED);
         if (!paused) {
             __atomic_store_n(&g_paused, 1, __ATOMIC_RELAXED);
-            pl_status("Пауза");
+            pl_status(ml_get("pl_paused", "Paused"));
         } else {
             uint32_t pos = __atomic_load_n(&g_pos_frames, __ATOMIC_RELAXED);
             uint32_t total = __atomic_load_n(&g_total_frames, __ATOMIC_RELAXED);
@@ -838,13 +1043,13 @@ static void pl_toggle_play(void)
                 __atomic_store_n(&g_pos_frames, 0u, __ATOMIC_RELAXED);
             }
             __atomic_store_n(&g_paused, 0, __ATOMIC_RELAXED);
-            pl_status("Воспроизведение");
+            pl_status(ml_get("pl_playing_status", "Playing"));
         }
         pl_refresh_labels();
         return;
     }
     if (g_pl_count <= 0) {
-        pl_status("Плейлист пуст");
+        pl_status(ml_get("pl_playlist_empty", "Playlist is empty"));
         return;
     }
     {
@@ -861,7 +1066,7 @@ static void pl_stop(void)
     int cur = g_cur_idx;
     pl_audio_teardown();
     g_cur_idx = cur;
-    pl_status("Остановлено");
+    pl_status(ml_get("pl_stopped", "Stopped"));
     pl_refresh_labels();
     g_redraw = 1;
 }
@@ -905,7 +1110,7 @@ static void pl_handle_track_end(void)
     }
     __atomic_store_n(&g_paused, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
-    pl_status("Воспроизведение завершено");
+    pl_status(ml_get("pl_finished", "Playback finished"));
     pl_refresh_labels();
 }
 
@@ -913,7 +1118,7 @@ static void pl_next(void)
 {
     int idx;
     if (g_pl_count <= 0) {
-        pl_status("Плейлист пуст");
+        pl_status(ml_get("pl_playlist_empty", "Playlist is empty"));
         return;
     }
     if (g_shuffle && g_pl_count > 1) {
@@ -930,7 +1135,7 @@ static void pl_next(void)
         if (g_repeat)
             idx = 0;
         else {
-            pl_status("Конец плейлиста");
+            pl_status(ml_get("pl_end_playlist", "End of playlist"));
             return;
         }
     }
@@ -941,7 +1146,7 @@ static void pl_prev(void)
 {
     int idx;
     if (g_pl_count <= 0) {
-        pl_status("Плейлист пуст");
+        pl_status(ml_get("pl_playlist_empty", "Playlist is empty"));
         return;
     }
     if (g_loaded && g_stream) {
@@ -1059,7 +1264,8 @@ static void pl_refresh_labels(void)
     } else if (g_sel_pl >= 0 && g_sel_pl < g_pl_count) {
         pl_basename(g_pl_paths[g_sel_pl], now, (int)sizeof(now));
     } else {
-        pl_copy(now, (int)sizeof(now), "Ничего не играет");
+        pl_copy(now, (int)sizeof(now),
+                ml_get("pl_nothing", "Nothing is playing"));
     }
     pl_set_text_widget(ID_NOW, now);
     if (g_loaded) {
@@ -1069,9 +1275,11 @@ static void pl_refresh_labels(void)
                meteorit_audio_format_name(g_sound.format));
         pl_app(meta, (int)sizeof(meta), &pos, "  ");
         pl_app_uint(meta, (int)sizeof(meta), &pos, g_sound.rate);
-        pl_app(meta, (int)sizeof(meta), &pos, " Гц  ");
+        pl_app(meta, (int)sizeof(meta), &pos, ml_get("pl_hz", " Hz"));
+        pl_app(meta, (int)sizeof(meta), &pos, "  ");
         pl_app(meta, (int)sizeof(meta), &pos,
-               g_sound.channels == 1u ? "моно" : "стерео");
+               g_sound.channels == 1u ? ml_get("pl_mono", "mono") :
+                                        ml_get("pl_stereo", "stereo"));
         pl_app(meta, (int)sizeof(meta), &pos, "  ");
         pl_format_time(meteorit_audio_duration_ms(&g_sound), tbuf,
                        (int)sizeof(tbuf));
@@ -1081,7 +1289,8 @@ static void pl_refresh_labels(void)
     pl_set_text_widget(ID_PLAY,
                        (g_stream && g_loaded &&
                         !__atomic_load_n(&g_paused, __ATOMIC_RELAXED)) ?
-                       "Пауза" : "Играть");
+                       ml_get("pl_pause", "Pause") :
+                       ml_get("pl_play", "Play"));
     pl_update_time_and_seek();
     pl_set_volume(__atomic_load_n(&g_volume_pct, __ATOMIC_RELAXED));
     g_redraw = 1;
@@ -1117,22 +1326,22 @@ static int pl_handle_path(const char *input, int play_now)
     if (pl_starts(p, "file://"))
         pl_copy(p, (int)sizeof(p), p + 7);
     if (!p[0]) {
-        pl_status("Укажите путь");
+        pl_status(ml_get("pl_enter_path", "Enter a path"));
         return -1;
     }
     pl_copy(cand, (int)sizeof(cand), p);
     if (!fs_stat(cand, &size, &is_dir)) {
-        if (cand[0] != '/') {
+        if (!pl_is_abs(cand)) {
             pl_join(g_dir_path[0] ? g_dir_path : "/", cand, alt,
                     (int)sizeof(alt));
             if (fs_stat(alt, &size, &is_dir))
                 pl_copy(cand, (int)sizeof(cand), alt);
             else {
-                pl_status("Файл или папка не найдены");
+                pl_status(ml_get("pl_not_found", "File or folder not found"));
                 return -1;
             }
         } else {
-            pl_status("Файл или папка не найдены");
+            pl_status(ml_get("pl_not_found", "File or folder not found"));
             return -1;
         }
     }
@@ -1166,19 +1375,23 @@ static void pl_dir_go(void)
     pl_copy(path, (int)sizeof(path), g_w[ID_DIREDIT]->text);
     pl_trim(path);
     if (!path[0]) {
-        pl_status("Введите путь");
+        pl_status(ml_get("pl_enter_path", "Enter a path"));
         return;
     }
     idx = pl_handle_path(path, 0);
     if (idx >= 0)
-        pl_status_track("Файл добавлен: ", idx);
+        pl_status_track(ml_get("pl_file_added", "File added: "), idx);
 }
 
 static void pl_browser_action(int play_now)
 {
     char path[PL_PATH_MAX];
     if (g_sel_file < 0 || g_sel_file >= g_dir_count) {
-        pl_status("Выберите файл или папку");
+        pl_status(ml_get("pl_select_file", "Select a file or folder"));
+        return;
+    }
+    if (g_dir_kind[g_sel_file] == 2u) {
+        pl_load_dir(g_dir_names[g_sel_file]);
         return;
     }
     pl_join(g_dir_path, g_dir_names[g_sel_file], path, (int)sizeof(path));
@@ -1191,7 +1404,7 @@ static void pl_browser_action(int play_now)
         if (idx >= 0 && !play_now) {
             g_sel_pl = idx;
             pl_playlist_sync();
-            pl_status_track("Добавлено: ", idx);
+            pl_status_track(ml_get("pl_added", "Added: "), idx);
         }
     }
 }
@@ -1203,7 +1416,7 @@ static void pl_remove_selected(void)
     if (idx < 0 || idx >= g_pl_count)
         idx = g_cur_idx;
     if (idx < 0 || idx >= g_pl_count) {
-        pl_status("Нет выбранного трека");
+        pl_status(ml_get("pl_no_track", "No track selected"));
         return;
     }
     if (idx == g_cur_idx) {
@@ -1222,7 +1435,7 @@ static void pl_remove_selected(void)
     __atomic_store_n(&g_finished, 0, __ATOMIC_RELAXED);
     pl_playlist_sync();
     pl_refresh_labels();
-    pl_status("Трек удалён");
+    pl_status(ml_get("pl_track_removed", "Track removed"));
 }
 
 static void pl_clear_playlist(void)
@@ -1233,7 +1446,7 @@ static void pl_clear_playlist(void)
     g_sel_pl = -1;
     pl_playlist_sync();
     pl_refresh_labels();
-    pl_status("Плейлист очищен");
+    pl_status(ml_get("pl_cleared", "Playlist cleared"));
 }
 
 static void pl_open_args(void)
@@ -1286,14 +1499,14 @@ static void pl_open_args(void)
             unsigned sz = 0;
             int isd = 0;
             pl_copy(path, (int)sizeof(path), tok);
-            if (!fs_stat(path, &sz, &isd) && path[0] != '/') {
+            if (!fs_stat(path, &sz, &isd) && !pl_is_abs(path)) {
                 pl_join("/system/resources/audio/default", path, alt,
                         (int)sizeof(alt));
                 if (fs_stat(alt, &sz, &isd))
                     pl_copy(path, (int)sizeof(path), alt);
             }
             if (!fs_stat(path, &sz, &isd)) {
-                pl_status("Аргумент не найден");
+                pl_status(ml_get("pl_arg_not_found", "Argument not found"));
                 continue;
             }
             if (isd) {
@@ -1318,80 +1531,153 @@ static void pl_open_args(void)
 }
 
 /* --- Создание интерфейса ------------------------------------------------- */
+static void pl_show_panel(int panel)
+{
+    static const int disp_ids[] = { ID_DISPLAY, ID_NOW, ID_META, -1 };
+    static const int pl_ids[] = {
+        ID_PLLBL, ID_PLIST, ID_PLAY_SEL, ID_PL_REMOVE,
+        ID_PL_CLEAR, ID_REPEAT, ID_SHUFFLE, -1
+    };
+    static const int file_ids[] = {
+        ID_FLDLBL, ID_DIREDIT, ID_DIRGO, ID_DRIVES, ID_FILELIST,
+        ID_DIRUP, ID_FILE_ADD, ID_FILE_PLAY, -1
+    };
+    int i;
+
+    g_panel = panel;
+    for (i = 0; disp_ids[i] >= 0; i++)
+        if (g_w[disp_ids[i]])
+            mw_set_visible(g_w[disp_ids[i]], panel == PL_PANEL_DISPLAY);
+    for (i = 0; pl_ids[i] >= 0; i++)
+        if (g_w[pl_ids[i]])
+            mw_set_visible(g_w[pl_ids[i]], panel == PL_PANEL_PLAYLIST);
+    for (i = 0; file_ids[i] >= 0; i++)
+        if (g_w[file_ids[i]])
+            mw_set_visible(g_w[file_ids[i]], panel == PL_PANEL_FILES);
+    if (g_w[ID_BACK]) {
+        mw_set_visible(g_w[ID_BACK], panel != PL_PANEL_DISPLAY);
+        if (panel == PL_PANEL_PLAYLIST) {
+            g_w[ID_BACK]->rect.x = 528;
+            g_w[ID_BACK]->rect.y = 240;
+            g_w[ID_BACK]->rect.w = 200;
+            g_w[ID_BACK]->rect.h = 28;
+        } else if (panel == PL_PANEL_FILES) {
+            g_w[ID_BACK]->rect.x = 600;
+            g_w[ID_BACK]->rect.y = 298;
+            g_w[ID_BACK]->rect.w = 144;
+            g_w[ID_BACK]->rect.h = 28;
+        }
+    }
+    mw_set_focus(&g_ctx, -1);
+    g_redraw = 1;
+}
+
 static void pl_create_ui(void)
 {
     mw_widget_t *p;
     int i;
 
-    p = pl_add(MW_STATIC, ID_TITLE, 16, 8, 728, 24);
-    mw_set_text(p, "Meteorit Player — аудиоплеер DeltaOS");
+    /* Верхняя строка меню в стиле Windows Media Player. */
+    p = pl_add(MW_BUTTON, ID_MENU_FILE, 8, 4, 52, 22);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_menu_file", "File"));
+    p = pl_add(MW_BUTTON, ID_MENU_VIEW, 64, 4, 52, 22);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_menu_view", "View"));
+    p = pl_add(MW_BUTTON, ID_MENU_PLAY, 120, 4, 52, 22);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_menu_play", "Play"));
+    p = pl_add(MW_BUTTON, ID_MENU_NAV, 176, 4, 86, 22);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_menu_navigate", "Navigate"));
+    p = pl_add(MW_BUTTON, ID_MENU_FAV, 266, 4, 86, 22);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_menu_favorites", "Favorites"));
+    p = pl_add(MW_BUTTON, ID_MENU_HELP, 356, 4, 60, 22);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_menu_help", "Help"));
 
-    p = pl_add(MW_STATIC, ID_NOW, 16, 380, 728, 22);
-    mw_set_text(p, "Ничего не играет");
-    p = pl_add(MW_STATIC, ID_META, 16, 402, 728, 18);
+    /* Тёмный дисплей как в WMP: чёрный фон и белый текст. */
+    p = pl_add(MW_STATIC, ID_DISPLAY, 12, 32, 736, 296);
+    p->style = MW_STATIC_DISPLAY;
     mw_set_text(p, "");
-    p = pl_add(MW_TRACKBAR, ID_SEEK, 16, 424, 728, 26);
-    mw_set_range(p, 0, 1000, 0);
-    mw_clear_changed(p);
-    p = pl_add(MW_STATIC, ID_TIME, 16, 454, 260, 22);
-    mw_set_text(p, "0:00 / 0:00");
+    p = pl_add(MW_STATIC, ID_NOW, 24, 150, 712, 30);
+    p->style = MW_STATIC_DISPLAY;
+    mw_set_text(p, ml_get("pl_nothing", "Nothing is playing"));
+    p = pl_add(MW_STATIC, ID_META, 24, 184, 712, 24);
+    p->style = MW_STATIC_DISPLAY;
+    mw_set_text(p, "");
 
-    p = pl_add(MW_STATIC, ID_VOLLBL, 290, 454, 100, 22);
-    mw_set_text(p, "Громкость:");
-    p = pl_add(MW_TRACKBAR, ID_VOL, 396, 452, 220, 26);
-    mw_set_range(p, 0, 100, 80);
-    mw_clear_changed(p);
-    p = pl_add(MW_STATIC, ID_VOLVAL, 624, 454, 120, 22);
-    mw_set_text(p, "80%");
-
-    p = pl_add(MW_BUTTON, ID_PREV, 16, 484, 110, 32);
-    mw_set_text(p, "Пред.");
-    p = pl_add(MW_BUTTON, ID_PLAY, 136, 484, 130, 32);
-    mw_set_text(p, "Играть");
-    p = pl_add(MW_BUTTON, ID_STOP, 276, 484, 110, 32);
-    mw_set_text(p, "Стоп");
-    p = pl_add(MW_BUTTON, ID_NEXT, 396, 484, 110, 32);
-    mw_set_text(p, "След.");
-    p = pl_add(MW_STATIC, ID_STATUS, 516, 489, 228, 22);
-    mw_set_text(p, "Готово");
-
-    p = pl_add(MW_STATIC, ID_PLLBL, 16, 40, 330, 20);
-    mw_set_text(p, "Плейлист:");
-    p = pl_add(MW_LISTBOX, ID_PLIST, 16, 64, 330, 246);
+    /* Панель плейлиста (открывается через View). */
+    p = pl_add(MW_STATIC, ID_PLLBL, 16, 36, 300, 22);
+    mw_set_text(p, ml_get("pl_playlist", "Playlist"));
+    p = pl_add(MW_LISTBOX, ID_PLIST, 16, 62, 500, 246);
     mw_set_items(p, g_pl_items, 0, PL_MAX_TRACKS);
     mw_clear_changed(p);
-    p = pl_add(MW_BUTTON, ID_PLAY_SEL, 16, 316, 140, 28);
-    mw_set_text(p, "Играть выбранное");
-    p = pl_add(MW_BUTTON, ID_PL_REMOVE, 162, 316, 84, 28);
-    mw_set_text(p, "Удалить");
-    p = pl_add(MW_BUTTON, ID_PL_CLEAR, 252, 316, 94, 28);
-    mw_set_text(p, "Очистить");
-    p = pl_add(MW_CHECKBOX, ID_REPEAT, 16, 348, 120, 24);
-    mw_set_text(p, "Повтор");
+    p = pl_add(MW_BUTTON, ID_PLAY_SEL, 528, 62, 200, 28);
+    mw_set_text(p, ml_get("pl_play_selected", "Play selected"));
+    p = pl_add(MW_BUTTON, ID_PL_REMOVE, 528, 96, 200, 28);
+    mw_set_text(p, ml_get("pl_remove", "Remove"));
+    p = pl_add(MW_BUTTON, ID_PL_CLEAR, 528, 130, 200, 28);
+    mw_set_text(p, ml_get("pl_clear", "Clear"));
+    p = pl_add(MW_CHECKBOX, ID_REPEAT, 528, 174, 200, 24);
+    mw_set_text(p, ml_get("pl_repeat", "Repeat"));
     mw_clear_changed(p);
-    p = pl_add(MW_CHECKBOX, ID_SHUFFLE, 144, 348, 202, 24);
-    mw_set_text(p, "Случайный порядок");
+    p = pl_add(MW_CHECKBOX, ID_SHUFFLE, 528, 204, 200, 24);
+    mw_set_text(p, ml_get("pl_shuffle", "Shuffle"));
     mw_clear_changed(p);
 
-    p = pl_add(MW_STATIC, ID_FLDLBL, 358, 40, 386, 20);
-    mw_set_text(p, "Обзор файлов:");
-    p = pl_add(MW_EDIT, ID_DIREDIT, 358, 64, 286, 26);
+    /* Панель файлов (открывается через File / Navigate). */
+    p = pl_add(MW_STATIC, ID_FLDLBL, 16, 36, 300, 22);
+    mw_set_text(p, ml_get("pl_files", "Files"));
+    p = pl_add(MW_EDIT, ID_DIREDIT, 16, 62, 560, 26);
     mw_set_text(p, "");
     mw_clear_changed(p);
-    p = pl_add(MW_BUTTON, ID_DIRGO, 650, 64, 94, 26);
-    mw_set_text(p, "Перейти");
-    p = pl_add(MW_LISTBOX, ID_FILELIST, 358, 96, 386, 214);
+    p = pl_add(MW_BUTTON, ID_DIRGO, 584, 62, 72, 26);
+    mw_set_text(p, ml_get("pl_go", "Go"));
+    p = pl_add(MW_BUTTON, ID_DRIVES, 664, 62, 80, 26);
+    mw_set_text(p, ml_get("pl_drives", "Drives"));
+    p = pl_add(MW_LISTBOX, ID_FILELIST, 16, 96, 728, 196);
     mw_set_items(p, g_dir_items, 0, PL_BROWSE_MAX);
     mw_clear_changed(p);
-    p = pl_add(MW_BUTTON, ID_DIRUP, 358, 316, 76, 28);
-    mw_set_text(p, "Вверх");
-    p = pl_add(MW_BUTTON, ID_FILE_ADD, 440, 316, 136, 28);
-    mw_set_text(p, "Добавить");
-    p = pl_add(MW_BUTTON, ID_FILE_PLAY, 582, 316, 162, 28);
-    mw_set_text(p, "Добавить и играть");
+    p = pl_add(MW_BUTTON, ID_DIRUP, 16, 298, 90, 28);
+    mw_set_text(p, ml_get("pl_up", "Up"));
+    p = pl_add(MW_BUTTON, ID_FILE_ADD, 114, 298, 150, 28);
+    mw_set_text(p, ml_get("pl_add", "Add"));
+    p = pl_add(MW_BUTTON, ID_FILE_PLAY, 272, 298, 180, 28);
+    mw_set_text(p, ml_get("pl_add_play", "Add and play"));
+    p = pl_add(MW_BUTTON, ID_BACK, 600, 298, 144, 28);
+    mw_set_text(p, ml_get("pl_back", "Back"));
+
+    /* Транспорт и громкость. */
+    p = pl_add(MW_TRACKBAR, ID_SEEK, 16, 334, 728, 24);
+    mw_set_range(p, 0, 1000, 0);
+    mw_clear_changed(p);
+    p = pl_add(MW_STATIC, ID_TIME, 16, 362, 110, 22);
+    mw_set_text(p, "0:00 / 0:00");
+    p = pl_add(MW_BUTTON, ID_PREV, 16, 390, 90, 40);
+    mw_set_text(p, ml_get("pl_prev", "Prev"));
+    p = pl_add(MW_BUTTON, ID_PLAY, 114, 390, 140, 40);
+    mw_set_text(p, ml_get("pl_play", "Play"));
+    p = pl_add(MW_BUTTON, ID_STOP, 262, 390, 90, 40);
+    mw_set_text(p, ml_get("pl_stop", "Stop"));
+    p = pl_add(MW_BUTTON, ID_NEXT, 360, 390, 90, 40);
+    mw_set_text(p, ml_get("pl_next", "Next"));
+    p = pl_add(MW_STATIC, ID_VOLLBL, 468, 388, 80, 20);
+    mw_set_text(p, ml_get("pl_volume", "Volume:"));
+    p = pl_add(MW_TRACKBAR, ID_VOL, 468, 412, 200, 24);
+    mw_set_range(p, 0, 100, 80);
+    mw_clear_changed(p);
+    p = pl_add(MW_STATIC, ID_VOLVAL, 676, 412, 68, 24);
+    mw_set_text(p, "80%");
+
+    p = pl_add(MW_STATIC, ID_STATUS, 12, 492, 736, 28);
+    p->style = MW_STATIC_DISPLAY;
+    mw_set_text(p, ml_get("pl_ready", "Ready"));
 
     for (i = 0; i < g_ctx.count && i < MW_MAX_WIDGETS; i++)
         mw_clear_changed(&g_ctx.widgets[i]);
+    pl_show_panel(PL_PANEL_DISPLAY);
 }
 
 /* --- Синхронизация событий ---------------------------------------------- */
@@ -1433,7 +1719,7 @@ static void pl_sync_widget(mw_widget_t *w)
             else if (g_pl_count > 0)
                 pl_play_index(0);
             else
-                pl_status("Плейлист пуст");
+                pl_status(ml_get("pl_playlist_empty", "Playlist is empty"));
         }
         break;
     case ID_PL_REMOVE:
@@ -1460,7 +1746,7 @@ static void pl_sync_widget(mw_widget_t *w)
         if (w->changed & MW_CH_SELECT) {
             g_sel_pl = w->selected;
             if (g_sel_pl >= 0 && g_sel_pl < g_pl_count)
-                pl_status_track("Выбран: ", g_sel_pl);
+                pl_status_track(ml_get("pl_selected", "Selected: "), g_sel_pl);
         }
         break;
     case ID_DIRGO:
@@ -1482,6 +1768,45 @@ static void pl_sync_widget(mw_widget_t *w)
     case ID_FILE_PLAY:
         if (w->changed & MW_CH_CLICK)
             pl_browser_action(1);
+        break;
+    case ID_MENU_FILE:
+        if (w->changed & MW_CH_CLICK)
+            pl_show_panel(g_panel == PL_PANEL_FILES ? PL_PANEL_DISPLAY :
+                                                      PL_PANEL_FILES);
+        break;
+    case ID_MENU_VIEW:
+        if (w->changed & MW_CH_CLICK)
+            pl_show_panel(g_panel == PL_PANEL_PLAYLIST ?
+                          PL_PANEL_DISPLAY : PL_PANEL_PLAYLIST);
+        break;
+    case ID_MENU_PLAY:
+        if (w->changed & MW_CH_CLICK)
+            pl_toggle_play();
+        break;
+    case ID_MENU_NAV:
+        if (w->changed & MW_CH_CLICK) {
+            pl_load_dir("");
+            pl_show_panel(PL_PANEL_FILES);
+        }
+        break;
+    case ID_MENU_FAV:
+        if (w->changed & MW_CH_CLICK) {
+            pl_load_dir("/system/resources/audio/default");
+            pl_show_panel(PL_PANEL_FILES);
+        }
+        break;
+    case ID_MENU_HELP:
+        if (w->changed & MW_CH_CLICK)
+            pl_status(ml_get("pl_help_text",
+                "Use File to browse drives, View to open the playlist, Space to play/pause"));
+        break;
+    case ID_BACK:
+        if (w->changed & MW_CH_CLICK)
+            pl_show_panel(PL_PANEL_DISPLAY);
+        break;
+    case ID_DRIVES:
+        if (w->changed & MW_CH_CLICK)
+            pl_load_dir("");
         break;
     default:
         break;
@@ -1721,6 +2046,7 @@ int delta_main(unsigned drive)
                    ws->pitch, ws->format);
     g_win_w = ws->width;
     g_win_h = ws->height;
+    ml_init();
     mw_ctx_init(&g_ctx, &g_theme);
     pl_create_ui();
 
