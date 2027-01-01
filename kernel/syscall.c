@@ -24,6 +24,9 @@ void syscall_dispatch(struct syscall_regs *regs)
     int cur_pid = proc_current_pid();
     int drv_id;
 
+    /* OOMKiller: при нехватке страниц освобождает VM завершившихся задач,
+     * затем переводит жертву в фон или завершает её. */
+    (void)proc_oom_check();
     /* usrdrv_poll()/lcompat_poll() обслуживает фоновая задача drvwatch;
      * в горячем пути syscall их больше нет. */
     drv_id = proc_driver_id(cur_pid);

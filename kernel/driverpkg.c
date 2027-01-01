@@ -19,7 +19,6 @@
 #include "usrdrv.h"
 
 #define DRIVERPKG_MANIFEST_CAP 4096u
-#define DRIVERPKG_BINARY_CAP   0x200000u /* ELF_FILE_CAP в kernel/elf.c */
 
 typedef struct driverpkg_record {
     char name[DRIVERPKG_NAME_MAX];
@@ -234,7 +233,7 @@ static int driverpkg_load_one(const char *name, unsigned index)
         (unsigned)strlen(binary_path) + 1u > LCOMPAT_PATH_MAX)
         driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "binary path");
     if (!fs_stat_path(binary_path, &file_size, &is_dir) || is_dir ||
-        file_size == 0 || file_size > DRIVERPKG_BINARY_CAP)
+        file_size == 0)
         driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "binary stat");
 
     if (manifest.has_conf) {

@@ -222,6 +222,7 @@ static int g_back_count;
 static char g_fwd[FM_HIST_MAX][FM_PATH_MAX];
 static int g_fwd_count;
 static int g_menu_open; /* 0..6 */
+static int g_pick_mode; /* --pick=audio: выбор файла для плеера */
 static fm_dlg_view_t g_dlg;
 static int g_disp_w = METEORIT_FALLBACK_WIDTH;
 static int g_disp_h = METEORIT_FALLBACK_HEIGHT;
@@ -293,6 +294,17 @@ static int fm_eq_ci(const char *a, const char *b)
         b++;
     }
     return *a == '\0' && *b == '\0';
+}
+
+static int fm_starts_with(const char *s, const char *pref)
+{
+    if (!s || !pref) return 0;
+    while (*pref) {
+        if (*s != *pref) return 0;
+        s++;
+        pref++;
+    }
+    return 1;
 }
 
 static char fm_lower(char c)
@@ -665,8 +677,12 @@ static void fm_update_display(void)
                     base && base[0] ? base : g_display);
         }
     }
+    if (g_pick_mode) {
+        fm_copy(g_banner_title, sizeof(g_banner_title), "Open File");
+    }
     if (g_win) {
-        (void)meteorit_window_set_title(g_win, g_display);
+        (void)meteorit_window_set_title(g_win,
+                                        g_pick_mode ? "Open File" : g_display);
         (void)meteorit_window_set_icon(g_win, g_window_icon);
     }
 }
@@ -675,8 +691,18 @@ static int fm_is_audio_file(const char *name)
 {
     return fm_ends_with_ci(name, ".mp3") || fm_ends_with_ci(name, ".wav") ||
            fm_ends_with_ci(name, ".aiff") || fm_ends_with_ci(name, ".aif") ||
-           fm_ends_with_ci(name, ".au") || fm_ends_with_ci(name, ".m3u") ||
-           fm_ends_with_ci(name, ".m3u8") || fm_ends_with_ci(name, ".pls");
+           fm_ends_with_ci(name, ".au") || fm_ends_with_ci(name, ".flac") ||
+           fm_ends_with_ci(name, ".ogg") || fm_ends_with_ci(name, ".oga") ||
+           fm_ends_with_ci(name, ".m3u") || fm_ends_with_ci(name, ".m3u8") ||
+           fm_ends_with_ci(name, ".pls");
+}
+
+static int fm_is_audio_playable(const char *name)
+{
+    return fm_is_audio_file(name) &&
+           !fm_ends_with_ci(name, ".m3u") &&
+           !fm_ends_with_ci(name, ".m3u8") &&
+           !fm_ends_with_ci(name, ".pls");
 }
 
 static const char *fm_entry_icon(const char *name, int is_dir)
@@ -824,6 +850,9 @@ static void fm_fill_dir_items(const char *loc, struct sys_dirent *ents, int n)
     for (i = 0; i < n && g_count < FM_MAX_ITEMS; i++) {
         fm_item_t *it;
         if (fm_eq(ents[i].name, ".") || fm_eq(ents[i].name, ".."))
+            continue;
+        if (g_pick_mode && !ents[i].is_dir &&
+            !fm_is_audio_playable(ents[i].name))
             continue;
         it = &g_items[g_count++];
         fm_copy(it->name, sizeof(it->name), ents[i].name);
@@ -1331,9 +1360,22 @@ static void fm_launch_error(const char *name)
                     "The file is not a valid DeltaOS ELF application.");
 }
 
+static void fm_append_quoted(char *dst, unsigned cap, unsigned *pos,
+                             const char *s)
+{
+    fm_append(dst, cap, pos, "\"");
+    if (s) {
+        while (*s && *pos + 1u < cap)
+            dst[(*pos)++] = *s++;
+    }
+    if (*pos < cap)
+        dst[*pos] = '\0';
+    fm_append(dst, cap, pos, "\"");
+}
+
 static void fm_open_item(int idx)
 {
-    char args[FM_PATH_MAX + 16];
+    char args[FM_PATH_MAX + 32];
     unsigned pos = 0u;
     fm_item_t *it;
     int pid;
@@ -1352,6 +1394,27 @@ static void fm_open_item(int idx)
     if (it->is_dir) {
         (void)fm_navigate(it->locator, 1);
         (void)meteorit_audio_play_event("folder_open");
+        return;
+    }
+    if (g_pick_mode) {
+        if (!fm_is_audio_playable(it->name)) {
+            fm_show_message(1, "Open File", "Select an audio file",
+                            it->display[0] ? it->display : it->name);
+            return;
+        }
+        args[0] = '\0';
+        pos = 0u;
+        fm_append(args, sizeof(args), &pos, "--play=");
+        fm_append_quoted(args, sizeof(args), &pos, it->locator);
+        (void)meteorit_audio_play_event("file_open");
+        pid = fm_spawn("/system/bin/meteorit/meteorit-player.elf", args);
+        if (pid <= 0) {
+            fm_show_message(1, "Error Playing Audio",
+                            "Cannot play this file.",
+                            "Meteorit Player could not be started.");
+            return;
+        }
+        g_running = 0;
         return;
     }
     if (fm_ends_with_ci(it->name, ".elf")) {
@@ -1374,6 +1437,10 @@ static void fm_open_item(int idx)
         return;
     }
     if (fm_is_audio_file(it->name)) {
+        args[0] = '\0';
+        pos = 0u;
+        fm_append(args, sizeof(args), &pos, "--play=");
+        fm_append_quoted(args, sizeof(args), &pos, it->locator);
         (void)meteorit_audio_play_event("file_open");
         pid = fm_spawn("/system/bin/meteorit/meteorit-player.elf", args);
         if (pid <= 0) {
@@ -2682,6 +2749,31 @@ static void fm_handle_key(int key)
     }
 }
 
+static void fm_parse_args(void)
+{
+    char args[192];
+    unsigned n, i = 0u;
+    args[0] = '\0';
+    n = delta_prog_args(args, (unsigned)sizeof(args) - 1u);
+    if (n >= sizeof(args))
+        n = (unsigned)sizeof(args) - 1u;
+    args[n] = '\0';
+    while (args[i]) {
+        char tok[48];
+        unsigned ti = 0u;
+        while (args[i] == ' ' || args[i] == '\t')
+            i++;
+        if (!args[i])
+            break;
+        while (args[i] && args[i] != ' ' && args[i] != '\t' &&
+               ti + 1u < sizeof(tok))
+            tok[ti++] = args[i++];
+        tok[ti] = '\0';
+        if (fm_eq(tok, "--pick") || fm_starts_with(tok, "--pick="))
+            g_pick_mode = 1;
+    }
+}
+
 int delta_main(unsigned drive)
 {
     MeteoritDisplayInfo di;
@@ -2689,6 +2781,7 @@ int delta_main(unsigned drive)
     int redraw = 1;
     (void)drive;
 
+    fm_parse_args();
     fm_init_menus();
     (void)delta_block_rescan();
     fm_scan_volumes();
@@ -2717,7 +2810,8 @@ int delta_main(unsigned drive)
     wd.y = ((int)di.height - (int)wd.height) / 2;
     if (wd.x < 0) wd.x = 0;
     if (wd.y < 0) wd.y = 0;
-    fm_copy(wd.title, sizeof(wd.title), "My Computer");
+    fm_copy(wd.title, sizeof(wd.title),
+            g_pick_mode ? "Open File" : "My Computer");
     fm_copy(wd.icon, sizeof(wd.icon), "MyComputer.png");
     wd.buttons = METEORIT_WINDOW_BUTTON_MIN | METEORIT_WINDOW_BUTTON_MAX |
                  METEORIT_WINDOW_BUTTON_CLOSE;
@@ -2726,7 +2820,8 @@ int delta_main(unsigned drive)
         meteorit_shutdown(g_dpy);
         return 1;
     }
-    (void)meteorit_window_set_title(g_win, "My Computer");
+    (void)meteorit_window_set_title(g_win,
+                                    g_pick_mode ? "Open File" : "My Computer");
     (void)meteorit_window_set_icon(g_win, "MyComputer.png");
     {
         MeteoritSurface *s = meteorit_window_surface(g_win);

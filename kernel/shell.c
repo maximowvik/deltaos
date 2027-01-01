@@ -877,12 +877,6 @@ static void run_elf_command(const char *cmd)
             (void)shell_debug_alias_call(alias_pid, p);
             return;
         }
-        if (alias_pid > 0 && shell_is_system_path(path)) {
-            out("exec: system program already running: ", VGA_LIGHTRED);
-            out(base, VGA_LIGHTRED);
-            out("\n", VGA_LIGHTRED);
-            return;
-        }
     }
     {
         /* Try to interpret the first argument as a device. If it is one,
@@ -1685,17 +1679,8 @@ static void shell_execute(const char* cmd) {
     if (running_pid > 0 && shell_is_bare_token(tok)) {
         const process_t *rp = proc_find(running_pid);
         if (rp && rp->system_prog) {
-            out("alias: system program already running: ", VGA_YELLOW);
-            out(running_name, VGA_LIGHTGRAY);
-            out("\n", VGA_YELLOW);
-            return;
+            /* Несколько экземпляров одной программы разрешены. */
         }
-    }
-    if (running_pid > 0 && shell_is_system_path(tok)) {
-        out("exec: system program already running: ", VGA_LIGHTRED);
-        out(running_name, VGA_LIGHTRED);
-        out("\n", VGA_LIGHTRED);
-        return;
     }
     if (str_eq(tok, "delta-driver") || str_eq(tok, "delta-driver.elf")) {
         const char *path = "/system/bin/delta-driver.elf";
@@ -1957,8 +1942,8 @@ static int shell_kill_one(int pid) {
         p->state == PROC_STATE_ZOMBIE)
         return 0;
     tid = proc_task_id(pid);
-    if (tid > 0)
-        (void)sched_terminate_task(tid);
+    if (tid > 0 && sched_terminate_task(tid) != 0)
+        return 0;
     (void)proc_exit(pid, 128 + 9);
     return 1;
 }

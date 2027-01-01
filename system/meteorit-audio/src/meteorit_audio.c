@@ -4,8 +4,15 @@
  * магии контейнера, поэтому один API обслуживает разные форматы. */
 #include "meteorit_audio.h"
 
+#include <stdlib.h>
 #include "libdelta.h"
 #include "minimp3.h"
+
+#define DR_FLAC_NO_STDIO
+#include "dr_flac.h"
+#define STB_VORBIS_NO_STDIO
+#define STB_VORBIS_HEADER_ONLY
+#include "stb_vorbis.c"
 
 static void ma_zero(void *dst, uint32_t n)
 {
@@ -53,6 +60,13 @@ static int ma_valid_pcm(uint32_t channels, uint32_t rate, uint32_t bits)
     return 1;
 }
 
+static int ma_is_pcm_s16(meteorit_audio_format_t format)
+{
+    return format == METEORIT_AUDIO_FORMAT_MP3 ||
+           format == METEORIT_AUDIO_FORMAT_FLAC ||
+           format == METEORIT_AUDIO_FORMAT_OGG;
+}
+
 const char *meteorit_audio_format_name(meteorit_audio_format_t format)
 {
     switch (format) {
@@ -60,6 +74,8 @@ const char *meteorit_audio_format_name(meteorit_audio_format_t format)
     case METEORIT_AUDIO_FORMAT_AIFF: return "aiff";
     case METEORIT_AUDIO_FORMAT_AU: return "au";
     case METEORIT_AUDIO_FORMAT_MP3: return "mp3";
+    case METEORIT_AUDIO_FORMAT_FLAC: return "flac";
+    case METEORIT_AUDIO_FORMAT_OGG: return "ogg";
     default: return "unknown";
     }
 }
@@ -76,6 +92,10 @@ meteorit_audio_format_t meteorit_audio_probe(const void *buf, uint32_t size)
         return METEORIT_AUDIO_FORMAT_AIFF;
     if (size >= 24u && ma_tag(p, ".snd"))
         return METEORIT_AUDIO_FORMAT_AU;
+    if (size >= 4u && ma_tag(p, "fLaC"))
+        return METEORIT_AUDIO_FORMAT_FLAC;
+    if (size >= 4u && ma_tag(p, "OggS"))
+        return METEORIT_AUDIO_FORMAT_OGG;
     if (size >= 3u && p[0] == 'I' && p[1] == 'D' && p[2] == '3')
         return METEORIT_AUDIO_FORMAT_MP3;
     if (size >= 4u && p[0] == 0xFFu && (p[1] & 0xE0u) == 0xE0u) {
@@ -331,6 +351,107 @@ static int ma_parse_mp3(const uint8_t *buf, uint32_t size,
     return 1;
 }
 
+static int ma_parse_flac(const uint8_t *buf, uint32_t size,
+                         meteorit_audio_sound_t *out)
+{
+    drflac *fl;
+    unsigned int channels = 0, rate = 0;
+    drflac_uint64 total, want, got;
+    const drflac_uint64 max_frames = 8000000u;
+    drflac_int16 *pcm;
+    uint32_t bytes;
+
+    if (size < 4u || !ma_tag(buf, "fLaC"))
+        return 0;
+    fl = drflac_open_memory(buf, (size_t)size, 0);
+    if (!fl)
+        return 0;
+    channels = (unsigned int)fl->channels;
+    rate = (unsigned int)fl->sampleRate;
+    total = fl->totalPCMFrameCount;
+    if (channels < 1u || channels > 2u ||
+        rate < 4000u || rate > 192000u) {
+        drflac_close(fl);
+        return 0;
+    }
+    want = total ? total : max_frames;
+    if (want > max_frames)
+        want = max_frames;
+    if (want == 0u) {
+        drflac_close(fl);
+        return 0;
+    }
+    if (want > (drflac_uint64)0xFFFFFFFFu /
+                   (channels * (unsigned int)sizeof(drflac_int16))) {
+        drflac_close(fl);
+        return 0;
+    }
+    pcm = (drflac_int16 *)delta_alloc(
+        (uint32_t)(want * channels * (unsigned int)sizeof(drflac_int16)));
+    if (!pcm) {
+        drflac_close(fl);
+        return 0;
+    }
+    got = drflac_read_pcm_frames_s16(fl, want, pcm);
+    drflac_close(fl);
+    if (!got) {
+        delta_free(pcm);
+        return 0;
+    }
+    bytes = (uint32_t)(got * channels * (unsigned int)sizeof(drflac_int16));
+    out->format = METEORIT_AUDIO_FORMAT_FLAC;
+    out->rate = rate;
+    out->channels = channels;
+    out->bits = 16u;
+    out->frames = (uint32_t)got;
+    out->data = (const uint8_t *)pcm;
+    out->data_bytes = bytes;
+    out->file_data = (uint8_t *)pcm;
+    out->file_size = bytes;
+    return 1;
+}
+
+static int ma_parse_ogg(const uint8_t *buf, uint32_t size,
+                        meteorit_audio_sound_t *out)
+{
+    int channels = 0, rate = 0, total;
+    short *pcm = 0;
+    uint8_t *dst;
+    uint32_t frames, bytes, i;
+
+    if (size < 4u || !ma_tag(buf, "OggS"))
+        return 0;
+    total = stb_vorbis_decode_memory(buf, (int)size, &channels, &rate, &pcm);
+    if (total <= 0 || !pcm || channels < 1 || channels > 2 ||
+        rate < 4000 || rate > 192000) {
+        if (pcm)
+            free(pcm);
+        return 0;
+    }
+    frames = (uint32_t)total;
+    if (frames > 8000000u)
+        frames = 8000000u;
+    bytes = frames * (uint32_t)channels * 2u;
+    dst = (uint8_t *)delta_alloc(bytes);
+    if (!dst) {
+        free(pcm);
+        return 0;
+    }
+    for (i = 0u; i < bytes; i++)
+        dst[i] = ((const uint8_t *)pcm)[i];
+    free(pcm);
+    out->format = METEORIT_AUDIO_FORMAT_OGG;
+    out->rate = (uint32_t)rate;
+    out->channels = (uint32_t)channels;
+    out->bits = 16u;
+    out->frames = frames;
+    out->data = dst;
+    out->data_bytes = bytes;
+    out->file_data = dst;
+    out->file_size = bytes;
+    return 1;
+}
+
 int meteorit_audio_decode_mem(const void *buf, uint32_t size,
                               meteorit_audio_sound_t *out)
 {
@@ -361,6 +482,14 @@ int meteorit_audio_decode_mem(const void *buf, uint32_t size,
         ok = ma_parse_au(copy, size, out);
     else if (fmt == METEORIT_AUDIO_FORMAT_MP3) {
         ok = ma_parse_mp3(copy, size, out);
+        if (ok)
+            delta_free(copy);
+    } else if (fmt == METEORIT_AUDIO_FORMAT_FLAC) {
+        ok = ma_parse_flac(copy, size, out);
+        if (ok)
+            delta_free(copy);
+    } else if (fmt == METEORIT_AUDIO_FORMAT_OGG) {
+        ok = ma_parse_ogg(copy, size, out);
         if (ok)
             delta_free(copy);
     }
@@ -420,7 +549,7 @@ static int16_t ma_sample_s16(const meteorit_audio_sound_t *s, uint32_t frame,
     const uint8_t *p;
     if (off + bytes > s->data_bytes)
         return 0;
-    if (s->format == METEORIT_AUDIO_FORMAT_MP3) {
+    if (ma_is_pcm_s16(s->format)) {
         const int16_t *pcm = (const int16_t *)(const void *)s->data;
         return pcm[frame * s->channels + c];
     }
@@ -472,7 +601,7 @@ uint32_t meteorit_audio_render_s16_range(const meteorit_audio_sound_t *s,
      * 64-битных делений в секунду, которые под эмуляцией отнимают CPU
      * у всей системы. */
     if (s->rate == out_rate) {
-        if (s->format == METEORIT_AUDIO_FORMAT_MP3) {
+        if (ma_is_pcm_s16(s->format)) {
             const int16_t *pcm = (const int16_t *)(const void *)s->data;
             if (s->channels >= 2u) {
                 for (i = 0u; i < frames; i++) {
@@ -515,7 +644,7 @@ uint32_t meteorit_audio_render_s16_range(const meteorit_audio_sound_t *s,
         uint32_t step_frac =
             (uint32_t)((((uint64_t)s->rate % out_rate) * 65536ULL) /
                        out_rate);
-        const int16_t *mp3 = s->format == METEORIT_AUDIO_FORMAT_MP3
+        const int16_t *mp3 = ma_is_pcm_s16(s->format)
                                  ? (const int16_t *)(const void *)s->data
                                  : 0;
         for (i = 0u; i < frames; i++) {

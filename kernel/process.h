@@ -66,6 +66,8 @@ typedef struct process {
     char name[PROC_NAME_MAX];
     unsigned char system_prog; /* образ из /system (одиночный запуск) */
     unsigned char protected_proc; /* наследуемая защита от kill */
+    unsigned char resources_released; /* VM/потоки/IPC уже освобождены */
+    unsigned char oom_backgrounded; /* OOMKiller уже понизил приоритет */
     unsigned char init_prog;   /* 1=deltaos_comand_line_interpretator.elf, 2=deltainit.elf (pid 1) */
     proc_entry_t entry;          /* kernel entry (NULL for ELF/init) */
     void *arg;
@@ -144,6 +146,14 @@ int proc_wait_ready(int parent_pid, int target);
  * to init (pid 1). Returns 0 or -1 for unknown process. */
 int proc_exit(int pid, int status);
 void proc_exit_current(int status);
+
+/* OOMKiller: проверка нехватки страниц, перевод процессов в фон
+ * (понижение приоритета MLFQ) и завершение жертвы с освобождением VM. */
+void proc_release_deferred_vms(void);
+int proc_oom_check(void);
+int proc_oom_background_one(void);
+int proc_oom_kill_one(void);
+uint32_t proc_oom_kill_count(void);
 
 /* Process groups. */
 int proc_getppid(int pid);

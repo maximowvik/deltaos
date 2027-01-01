@@ -652,6 +652,44 @@ __attribute__((noinline)) int copy_to_user(uintptr_t dst, const void *src, uint3
     return 0;
 }
 
+int sys_copy_from_user_large(void *dst, uintptr_t src, uint32_t len)
+{
+    uint8_t *d = (uint8_t *)dst;
+    uint32_t off = 0;
+
+    if (!dst && len)
+        return -1;
+    while (off < len) {
+        uint32_t chunk = len - off;
+        if (chunk > SYS_USER_COPY_MAX)
+            chunk = SYS_USER_COPY_MAX;
+        if (copy_from_user(d + off, src + off, chunk) != 0) {
+            sys_memzero(d, len);
+            return -1;
+        }
+        off += chunk;
+    }
+    return 0;
+}
+
+int sys_copy_to_user_large(uintptr_t dst, const void *src, uint32_t len)
+{
+    const uint8_t *s = (const uint8_t *)src;
+    uint32_t off = 0;
+
+    if (!src && len)
+        return -1;
+    while (off < len) {
+        uint32_t chunk = len - off;
+        if (chunk > SYS_USER_COPY_MAX)
+            chunk = SYS_USER_COPY_MAX;
+        if (copy_to_user(dst + off, s + off, chunk) != 0)
+            return -1;
+        off += chunk;
+    }
+    return 0;
+}
+
 __attribute__((noinline)) int copy_user_string(char *dst, uint32_t cap, uintptr_t src)
 {
     vm_space_t *space;
@@ -1022,7 +1060,6 @@ int sys_fd_open(const char *path, uint32_t flags)
         if (!fs_write_file_full(path, &dummy, 0)) return -1;
         size = 0;
     }
-    if (size > SYS_FILE_MAX) return -1;
 
     f->data = NULL;
     if (size) {
@@ -1113,7 +1150,7 @@ int sys_fd_read(int fd, void *buffer, uint32_t count)
     if (f->pos >= f->size) return 0;
     n = f->size - f->pos;
     if (n > count) n = count;
-    if (copy_to_user((uintptr_t)buffer, f->data + f->pos, n) != 0)
+    if (sys_copy_to_user_large((uintptr_t)buffer, f->data + f->pos, n) != 0)
         return -1;
     f->pos += n;
     return (int)n;
@@ -1152,7 +1189,6 @@ int sys_fd_write(int fd, const void *buffer, uint32_t count)
     if (f->flags & SYS_O_APPEND) f->pos = f->size;
     if (f->pos > 0xFFFFFFFFu - count) return -1;
     new_size = f->pos + count;
-    if (new_size > SYS_FILE_MAX) return -1;
 
     if (!f->data) {
         f->data = (char *)kmalloc(new_size);
@@ -1165,7 +1201,8 @@ int sys_fd_write(int fd, const void *buffer, uint32_t count)
 
     if (f->pos > f->size)
         sys_memzero(f->data + f->size, f->pos - f->size);
-    if (copy_from_user(f->data + f->pos, (uintptr_t)buffer, count) != 0)
+    if (sys_copy_from_user_large(f->data + f->pos,
+                                 (uintptr_t)buffer, count) != 0)
         return -1;
     f->pos = new_size;
     if (new_size > f->size) f->size = new_size;
@@ -1261,12 +1298,14 @@ int sys_fd_fork(int parent_pid, int child_pid)
             d->data = NULL;
         } else if (s->data && s->size) {
             char *copy = (char *)kmalloc(s->size);
+            uint32_t k;
             if (!copy) {
                 sys_fd_cleanup_pid(child_pid);
                 return -1;
             }
-            for (j = 0; j < (int)s->size; j++)
-                copy[j] = s->data[j];
+            (void)j;
+            for (k = 0; k < s->size; k++)
+                copy[k] = s->data[k];
             *d = *s;
             d->data = copy;
         } else {

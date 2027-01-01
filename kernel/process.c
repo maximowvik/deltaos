@@ -166,6 +166,9 @@ static void proc_clear_slot(process_t *p)
     p->priority = 0;
     p->name[0] = '\0';
     p->system_prog = 0;
+    p->protected_proc = 0;
+    p->resources_released = 0;
+    p->oom_backgrounded = 0;
     p->init_prog = 0;
     p->entry = 0;
     p->arg = 0;
@@ -268,19 +271,93 @@ static void proc_release_external_maps(process_t *p, vm_space_t *vm)
 }
 #endif
 
-static void proc_release_user_vm(process_t *p)
+#ifndef PROC_HOST_TEST
+typedef struct proc_deferred_vm {
+    vm_space_t *vm;
+    int owner_task;
+} proc_deferred_vm_t;
+
+static proc_deferred_vm_t g_deferred_vms[PROC_MAX];
+static spinlock_t g_deferred_lock = SPINLOCK_INIT;
+
+static void proc_defer_vm_destroy(vm_space_t *vm, int owner_task)
+{
+    uint32_t flags;
+    int i;
+
+    if (!vm)
+        return;
+    flags = spin_lock_irqsave(&g_deferred_lock);
+    for (i = 0; i < PROC_MAX; i++) {
+        if (!g_deferred_vms[i].vm) {
+            g_deferred_vms[i].vm = vm;
+            g_deferred_vms[i].owner_task = owner_task;
+            spin_unlock_irqrestore(&g_deferred_lock, flags);
+            return;
+        }
+    }
+    spin_unlock_irqrestore(&g_deferred_lock, flags);
+    /* Очередь переполнена — крайний случай: уничтожаем сразу. */
+    vm_space_destroy(vm);
+    kfree(vm);
+}
+
+void proc_release_deferred_vms(void)
+{
+    for (;;) {
+        vm_space_t *vm = 0;
+        uint32_t flags = spin_lock_irqsave(&g_deferred_lock);
+        int i, cpu;
+
+        for (i = 0; i < PROC_MAX; i++) {
+            int busy = 0;
+            if (!g_deferred_vms[i].vm)
+                continue;
+            for (cpu = 0; cpu < sched_cpu_count(); cpu++) {
+                if (sched_cpu_current_id(cpu) ==
+                    g_deferred_vms[i].owner_task) {
+                    busy = 1;
+                    break;
+                }
+            }
+            if (!busy) {
+                vm = g_deferred_vms[i].vm;
+                g_deferred_vms[i].vm = 0;
+                g_deferred_vms[i].owner_task = 0;
+                break;
+            }
+        }
+        spin_unlock_irqrestore(&g_deferred_lock, flags);
+        if (!vm)
+            break;
+        vm_space_destroy(vm);
+        kfree(vm);
+    }
+}
+#endif
+
+static void proc_release_user_vm_mode(process_t *p, int defer_active, int owner_task)
 {
 #ifdef PROC_HOST_TEST
     (void)p;
+    (void)defer_active;
+    (void)owner_task;
 #else
-    if (!p)
+    vm_space_t *vm;
+
+    if (!p || p->resources_released)
         return;
     ipc_process_exit(p->pid);
     thread_free_pid(p->pid);
-    if (p->vm) {
-        proc_release_external_maps(p, (vm_space_t *)p->vm);
-        vm_space_destroy((vm_space_t *)p->vm);
-        kfree(p->vm);
+    vm = (vm_space_t *)p->vm;
+    proc_release_external_maps(p, vm);
+    if (vm) {
+        if (defer_active)
+            proc_defer_vm_destroy(vm, owner_task);
+        else {
+            vm_space_destroy(vm);
+            kfree(vm);
+        }
         p->vm = 0;
     }
     if (p->vm_old) {
@@ -292,7 +369,13 @@ static void proc_release_user_vm(process_t *p)
     p->page_dir = 0;
     p->mmap_count = 0;
     proc_heap_release(p);
+    p->resources_released = 1;
 #endif
+}
+
+static void proc_release_user_vm(process_t *p)
+{
+    proc_release_user_vm_mode(p, 0, 0);
 }
 
 #ifndef PROC_HOST_TEST
@@ -589,6 +672,8 @@ static int proc_fork_impl(int parent_pid, int inherit_memory)
     child->protected_proc = (parent->protected_proc ||
         parent->pid == PROC_PID_INIT || parent->driver_id > 0 ||
         (parent->system_prog && parent->ppid == PROC_PID_INIT)) ? 1u : 0u;
+    child->resources_released = 0;
+    child->oom_backgrounded = 0;
     child->init_prog = parent->init_prog;
     child->entry = parent->entry;
     child->arg = parent->arg;
@@ -700,6 +785,25 @@ int proc_exit(int pid, int status)
     klog_print(KLOG_INFO, "[prog] pid=%d exit name=%s status=%d\n",
                p->pid, p->name, status);
 #endif
+    /* Освобождаем VM/DMA/heap сразу при закрытии, не дожидаясь wait/reap.
+     * Активную VM задачи (текущей или исполняемой на другом CPU) разрушаем
+     * только после переключения CR3. */
+    {
+        int active = (pid == proc_current_pid());
+        int owner_task = p->task_id;
+#ifndef PROC_HOST_TEST
+        if (owner_task > 0) {
+            int cpu_count = sched_cpu_count();
+            for (int cpu = 0; cpu < cpu_count; cpu++) {
+                if (sched_cpu_current_id(cpu) == owner_task) {
+                    active = 1;
+                    break;
+                }
+            }
+        }
+#endif
+        proc_release_user_vm_mode(p, active, owner_task);
+    }
     p->state = PROC_STATE_ZOMBIE;
     p->task_id = 0; /* scheduler slot is free to reuse; zombie keeps pid only */
 #ifndef PROC_HOST_TEST
@@ -1124,6 +1228,30 @@ void proc_user_fault_current(uint32_t vector, uint32_t err_code, uint64_t cr2)
     (void)err_code;
     (void)cr2;
 }
+
+void proc_release_deferred_vms(void)
+{
+}
+
+int proc_oom_check(void)
+{
+    return 0;
+}
+
+int proc_oom_background_one(void)
+{
+    return -1;
+}
+
+int proc_oom_kill_one(void)
+{
+    return -1;
+}
+
+uint32_t proc_oom_kill_count(void)
+{
+    return 0;
+}
 #else
 
 /* Layout must match user_resume_ctx in kernel/sched_asm.S. */
@@ -1209,46 +1337,6 @@ static int proc_path_is_system(const char *path)
             p[4] == 't' && p[5] == 'e' && p[6] == 'm' && p[7] == '/')
             return 1;
         p++;
-    }
-    return 0;
-}
-
-static int proc_system_duplicate(const char *path)
-{
-    const char *base = path ? path : "";
-    const char *p;
-    unsigned i;
-
-    if (!proc_path_is_system(path))
-        return 0;
-    for (p = base; *p; p++)
-        if (*p == '/' || *p == ':')
-            base = p + 1;
-    /* Терминал и deltaos_comand_line_interpretator.elf — экземплярные
-     * системные программы: у каждого окна терминала должен быть свой
-     * процесс интерпретатора команд, а не один общий shell. */
-    if (proc_ci_name_eq(base, "deltaos_comand_line_interpretator.elf") ||
-        proc_ci_name_eq(base, "cmd.elf"))
-        return 0;
-    for (i = 0; i < PROC_MAX; i++) {
-        const process_t *q = &g_procs[i];
-        if (q->state == PROC_STATE_FREE || q->state == PROC_STATE_ZOMBIE ||
-            !q->is_user)
-            continue;
-        if (!q->system_prog)
-            continue;
-        {
-            const char *qname = q->name;
-            if (q->pid == PROC_PID_INIT && q->system_prog) {
-                if (q->init_prog == 1) qname = "deltaos_comand_line_interpretator.elf";
-                else if (q->init_prog == 2) qname = "deltainit.elf";
-            }
-            const char *a = qname;
-            const char *b = base;
-            while (*a && *b && *a == *b) { a++; b++; }
-            if (*a == '\0' && *b == '\0')
-                return 1;
-        }
     }
     return 0;
 }
@@ -1398,10 +1486,6 @@ static int proc_spawn_elf_common_locked(int parent_pid, const char *path,
                        path, (unsigned)physmem_free_pages());
             return -1;
         }
-    }
-    if (proc_system_duplicate(path)) {
-        klog_print(KLOG_WARNING, "[spawn] duplicate system path=%s\n", path);
-        return -1;
     }
     pid = proc_fork_impl(parent_pid, 0);
     if (pid <= 0) {
@@ -1566,6 +1650,175 @@ int proc_shutdown_all(int keep_pid)
         count++;
     }
     return count;
+}
+
+static uint32_t g_oom_kills;
+static uint32_t g_oom_backgrounds;
+
+static uint32_t proc_oom_score(const process_t *p)
+{
+    uint32_t pages = 0;
+
+    if (!p)
+        return 0;
+    for (uint32_t i = 0; i < p->mmap_count && i < PROC_MMAP_MAX; i++)
+        pages += p->mmaps[i].pages;
+    if (p->heap) {
+        for (uint32_t i = 0; i < p->heap_count; i++)
+            pages += p->heap[i].pages;
+    }
+    if (p->dma_blocks) {
+        for (uint32_t i = 0; i < p->dma_count && i < PROC_DMA_MAX; i++)
+            pages += p->dma_blocks[i].pages;
+    }
+    if (p->ext_maps) {
+        for (uint32_t i = 0; i < p->ext_map_count && i < PROC_EXT_MAP_MAX; i++)
+            pages += p->ext_maps[i].pages;
+    }
+    return pages;
+}
+
+static int proc_oom_candidate(const process_t *p, int not_backgrounded)
+{
+    if (!p || p->state == PROC_STATE_FREE || p->state == PROC_STATE_ZOMBIE)
+        return 0;
+    if (p->pid <= PROC_PID_INIT || !p->is_user)
+        return 0;
+    if (p->protected_proc || p->system_prog || p->driver_id > 0)
+        return 0;
+    if (p->pid == proc_current_pid())
+        return 0;
+    if (not_backgrounded && p->oom_backgrounded)
+        return 0;
+    return 1;
+}
+
+static int proc_oom_pick_victim(int not_backgrounded)
+{
+    int best = -1;
+    uint32_t best_score = 0;
+    int best_prio = -1;
+
+    for (int i = 0; i < PROC_MAX; i++) {
+        process_t *p = &g_procs[i];
+        uint32_t score;
+        if (!proc_oom_candidate(p, not_backgrounded))
+            continue;
+        score = proc_oom_score(p);
+        if (best < 0 || score > best_score ||
+            (score == best_score && p->priority > best_prio)) {
+            best = i;
+            best_score = score;
+            best_prio = p->priority;
+        }
+    }
+    return best;
+}
+
+static int proc_oom_background_current(void)
+{
+    process_t *p = proc_find_mut(proc_current_pid());
+
+    if (!p || !p->is_user || p->protected_proc || p->oom_backgrounded ||
+        p->driver_id > 0 || p->pid <= PROC_PID_INIT)
+        return -1;
+    p->oom_backgrounded = 1;
+    if (p->task_id > 0)
+        (void)sched_set_priority(p->task_id, SCHED_PRIO_MAX);
+    else
+        p->priority = SCHED_PRIO_MAX;
+    g_oom_backgrounds++;
+    klog_print(KLOG_WARNING,
+               "[oom] background pid=%d name=%s pages=%u free=%u\n",
+               p->pid, p->name, (unsigned)proc_oom_score(p),
+               (unsigned)physmem_free_pages());
+    return p->pid;
+}
+
+int proc_oom_background_one(void)
+{
+    int idx = proc_oom_pick_victim(1);
+    process_t *p;
+
+    if (idx < 0)
+        return -1;
+    p = &g_procs[idx];
+    p->oom_backgrounded = 1;
+    if (p->task_id > 0)
+        (void)sched_set_priority(p->task_id, SCHED_PRIO_MAX);
+    else
+        p->priority = SCHED_PRIO_MAX;
+    g_oom_backgrounds++;
+    klog_print(KLOG_WARNING,
+               "[oom] background pid=%d name=%s pages=%u free=%u\n",
+               p->pid, p->name, (unsigned)proc_oom_score(p),
+               (unsigned)physmem_free_pages());
+    return p->pid;
+}
+
+int proc_oom_kill_one(void)
+{
+    int idx = proc_oom_pick_victim(0);
+    process_t *p;
+    char name[PROC_NAME_MAX];
+    int pid, task_id;
+    uint32_t pages;
+
+    if (idx < 0)
+        return -1;
+    p = &g_procs[idx];
+    pid = p->pid;
+    task_id = p->task_id;
+    pages = proc_oom_score(p);
+    proc_copy_name(name, p->name);
+    if (task_id > 0 && sched_terminate_task(task_id) != 0)
+        return -1;
+    (void)proc_exit(pid, 128 + 9);
+    g_oom_kills++;
+    klog_print(KLOG_WARNING,
+               "[oom] killed pid=%d name=%s pages=%u free=%u\n",
+               pid, name, (unsigned)pages,
+               (unsigned)physmem_free_pages());
+    return pid;
+}
+
+int proc_oom_check(void)
+{
+    uint32_t total, free_pages, low, critical;
+    int r;
+
+    proc_release_deferred_vms();
+    total = physmem_usable_pages();
+    if (total == 0)
+        return 0;
+    free_pages = physmem_free_pages();
+    low = total / 32u;
+    if (low < 64u)
+        low = 64u;
+    if (free_pages >= low)
+        return 0;
+    critical = low / 4u;
+    if (critical < 16u)
+        critical = 16u;
+    if (free_pages < critical) {
+        r = proc_oom_kill_one();
+        if (r < 0)
+            r = proc_oom_background_one();
+        if (r < 0)
+            r = proc_oom_background_current();
+        return r;
+    }
+    r = proc_oom_background_one();
+    if (r < 0)
+        r = proc_oom_background_current();
+    if (r < 0)
+        r = proc_oom_kill_one();
+    return r;
+}
+
+uint32_t proc_oom_kill_count(void)
+{
+    return g_oom_kills;
 }
 
 int proc_driver_id(int pid)

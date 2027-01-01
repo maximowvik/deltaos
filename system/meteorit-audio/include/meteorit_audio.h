@@ -10,16 +10,19 @@
 #define METEORIT_AUDIO_EVENT_MAX 48u
 
 /* meteorit-audio: декодеры аудио для DeltaOS.
- * Поддерживаются несжатые PCM-контейнеры WAV (RIFF), AIFF/AIFF-C и AU/SND.
- * Результат хранится в исходном буфере контейнера; рендер в S16 stereo LE
- * выполняет ресемплинг и приведение каналов. */
+ * Поддерживаются WAV (PCM), AIFF/AIFF-C, AU/SND, MP3, FLAC и OGG Vorbis.
+ * Для PCM-контейнеров результат ссылается на исходный буфер; MP3/FLAC/OGG
+ * декодируются в S16 PCM. Рендер в S16 stereo LE выполняет ресемплинг и
+ * приведение каналов. */
 
 typedef enum meteorit_audio_format {
     METEORIT_AUDIO_FORMAT_UNKNOWN = 0,
     METEORIT_AUDIO_FORMAT_WAV,
     METEORIT_AUDIO_FORMAT_AIFF,
     METEORIT_AUDIO_FORMAT_AU,
-    METEORIT_AUDIO_FORMAT_MP3
+    METEORIT_AUDIO_FORMAT_MP3,
+    METEORIT_AUDIO_FORMAT_FLAC,
+    METEORIT_AUDIO_FORMAT_OGG
 } meteorit_audio_format_t;
 
 typedef struct meteorit_audio_sound {

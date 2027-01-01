@@ -745,8 +745,8 @@ void usrdrv_shutdown_all(void)
         if (e->state == USRDRV_STATE_RUNNING ||
             e->state == USRDRV_STATE_CRASHED) {
             int task_id = proc_task_id(pid);
-            if (task_id > 0)
-                (void)sched_terminate_task(task_id);
+            if (task_id > 0 && sched_terminate_task(task_id) != 0)
+                continue;
             e->unload_requested = 1;
             (void)proc_exit(pid, 0);
         }

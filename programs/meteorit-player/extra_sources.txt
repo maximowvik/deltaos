@@ -16,3 +16,5 @@ programs/common/res_codecs.c
 programs/common/res_font.c
 system/meteorit-audio/src/meteorit_audio.c
 system/meteorit-audio/src/minimp3_impl.c
+system/meteorit-audio/src/dr_flac_impl.c
+system/meteorit-audio/src/stb_vorbis_impl.c

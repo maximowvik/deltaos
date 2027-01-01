@@ -15,6 +15,7 @@
 #include "drivers/video/vga.h"
 #include "drivers/filesystem/fs.h"
 #include "drivers/filesystem/fatfs/string.h"
+#include "heap.h"
 #include "physmem.h"
 #include "process.h"
 #include "sched.h"
@@ -22,12 +23,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Scratch area for the raw file, well clear of the program area. */
-#define ELF_FILE_BUF    ((void *)(uintptr_t)ELF_SCRATCH_BASE)
-#define ELF_FILE_CAP    ELF_SCRATCH_SIZE /* 2 MiB */
-
-/* Защита scratch-буфера от одновременной загрузки двух ELF и очистка
- * после каждой загрузки (в буфере не остаются байты кода программ). */
+/* Сериализация загрузки ELF: файл читается во временный heap-буфер
+ * точного размера, без фиксированного лимита 2 МиБ. */
 static volatile int elf_buf_locked = 0;
 
 static int elf_buf_acquire(void)
@@ -37,11 +34,6 @@ static int elf_buf_acquire(void)
 
 static void elf_buf_release(void)
 {
-    volatile uint64_t *p =
-        (volatile uint64_t *)(uintptr_t)ELF_FILE_BUF;
-    const uint32_t words = (uint32_t)(ELF_FILE_CAP / sizeof(uint64_t));
-    for (uint32_t i = 0; i < words; i++)
-        p[i] = 0;
     __sync_lock_release(&elf_buf_locked);
 }
 
@@ -63,8 +55,6 @@ void elf_reserve_memory(void)
     /* Keep kernel frames out of the user VA window (USER_VA_PROG_BASE..USER_VA_END)
      * so page tables/slabs cannot land where ELF loader writes segments/BSS. */
     physmem_reserve((uint64_t)USER_VA_PROG_BASE, (uint64_t)USER_VA_END);
-    physmem_reserve((uint64_t)(uintptr_t)ELF_FILE_BUF,
-                    (uint64_t)(uintptr_t)ELF_FILE_BUF + ELF_FILE_CAP);
     /* Временные загрузочные таблицы, GDT и переходник (boot/longmode.asm,
      * boot/efi/pm32.S) на 0x100000..0x107FFF используются до переключения
      * CR3 в vmem_init() — не отдаём их аллокатору заранее. */
@@ -137,6 +127,15 @@ static const char *elf_load_status_message(elf_load_status_t status)
     }
 }
 
+static void elf_scrub_free(uint8_t *buf, uint32_t len)
+{
+    if (!buf)
+        return;
+    for (uint32_t i = 0; i < len; i++)
+        buf[i] = 0;
+    kfree(buf);
+}
+
 static int elf_load_into_space_locked(const char *path, vm_space_t *space,
                                       uint64_t *entry_out)
 {
@@ -144,30 +143,49 @@ static int elf_load_into_space_locked(const char *path, vm_space_t *space,
     const char *verr;
     elf_load_status_t st;
     unsigned int file_len = 0;
+    uint32_t file_size = 0;
+    int is_dir = 0;
+    uint8_t *file_buf;
 
     if (!path || !*path || !space || !entry_out)
         return -1;
-    if (!fs_read_file_full(path, ELF_FILE_BUF, ELF_FILE_CAP, &file_len)) {
+    if (!fs_stat_path(path, &file_size, &is_dir) || is_dir ||
+        file_size == 0) {
+        elf_error("cannot stat file", path);
+        return -1;
+    }
+    file_buf = (uint8_t *)kmalloc(file_size);
+    if (!file_buf) {
+        elf_error("out of memory reading file", path);
+        return -1;
+    }
+    if (!fs_read_file_full(path, file_buf, file_size, &file_len) ||
+        file_len > file_size) {
         elf_error("cannot open or read file", path);
+        elf_scrub_free(file_buf, file_len);
         return -1;
     }
     /* ELF-002: весь образ проверяется до первого map/alloc. Некорректный
      * ELF не создаёт ни одной страницы адресного пространства. */
-    verr = elf_validate_image((const uint8_t *)ELF_FILE_BUF, file_len,
+    verr = elf_validate_image(file_buf, file_len,
                               (uint64_t)ELF_PROG_BASE,
                               (uint64_t)ELF_LOAD_LIMIT, &image);
     if (verr) {
         elf_error(verr, path);
+        elf_scrub_free(file_buf, file_len);
         return -1;
     }
     /* ELF-003: фактическая загрузка вынесена в elf_load_image(); при
      * ошибке она сама освобождает все ресурсы OOM/mapping/cleanup. */
-    st = elf_load_image((const uint8_t *)ELF_FILE_BUF, &image, space);
+    st = elf_load_image(file_buf, &image, space);
     if (st != ELF_LOAD_OK) {
         elf_error(elf_load_status_message(st), path);
+        elf_scrub_free(file_buf, file_len);
         return -1;
     }
     *entry_out = image.entry;
+    /* В heap не остаются байты кода/данных загруженной программы. */
+    elf_scrub_free(file_buf, file_len);
     return 0;
 }
 

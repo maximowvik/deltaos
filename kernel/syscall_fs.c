@@ -196,7 +196,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
             break;
         }
         if (!fs_stat_path(path, &size, &is_dir) || is_dir ||
-            size > cap || size > SYS_FILE_MAX) {
+            size > cap) {
             if (a4)
                 (void)copy_to_user((uintptr_t)a4, &zero, sizeof(zero));
             ret = 0;
@@ -219,7 +219,7 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
         if (len > size)
             len = size;
         ret = 1;
-        if (len && copy_to_user((uintptr_t)a2, kbuf, len) != 0)
+        if (len && sys_copy_to_user_large((uintptr_t)a2, kbuf, len) != 0)
             ret = 0;
         kfree(kbuf);
         if (ret) {
@@ -245,16 +245,12 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
             ret = fs_write_file_full(path, &dummy, 0) ? 1u : 0u;
             break;
         }
-        if (count > SYS_FILE_MAX) {
-            ret = 0;
-            break;
-        }
         kbuf = kmalloc(count);
         if (!kbuf) {
             ret = 0;
             break;
         }
-        if (copy_from_user(kbuf, (uintptr_t)a2, count) != 0) {
+        if (sys_copy_from_user_large(kbuf, (uintptr_t)a2, count) != 0) {
             kfree(kbuf);
             ret = 0;
             break;

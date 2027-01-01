@@ -1082,8 +1082,10 @@ static void kernel_idle_task(void *arg)
     /* Задача-простой: её тики учитываются как idle, а HLT отпускает CPU
      * (в т.ч. под TCG/VirtualBox), когда все остальные задачи заблокированы. */
     sched_set_waiting(1);
-    for (;;)
+    for (;;) {
+        proc_release_deferred_vms();
         __asm__ volatile("sti; hlt");
+    }
 }
 
 static void boot_runtime(boot_info_t *info)

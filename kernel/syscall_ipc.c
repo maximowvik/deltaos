@@ -47,9 +47,12 @@ int syscall_ipc_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uin
                 ipc_signal_get_handler(target, sig, &handler) == 0 &&
                 handler == IPC_SIG_DFL) {
                 int task_id = proc_task_id(target);
-                if (task_id > 0)
-                    (void)sched_terminate_task(task_id);
-                (void)proc_exit(target, 128 + sig);
+                int terminated = 1;
+                if (task_id > 0 &&
+                    sched_terminate_task(task_id) != 0)
+                    terminated = 0;
+                if (terminated)
+                    (void)proc_exit(target, 128 + sig);
             }
         }
         break;

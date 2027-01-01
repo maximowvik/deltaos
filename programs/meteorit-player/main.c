@@ -70,6 +70,8 @@ enum {
     ID_MENU_NAV,
     ID_MENU_FAV,
     ID_MENU_HELP,
+    ID_MENU_OPEN_FILE,
+    ID_MENU_BROWSE_FILES,
     ID_DISPLAY,
     ID_BACK,
     ID_DRIVES,
@@ -129,6 +131,7 @@ static volatile int g_volume_pct = 80;
 static volatile int g_cb_busy;
 static volatile int g_sound_valid;
 static int g_panel = PL_PANEL_DISPLAY;
+static int g_files_menu_open;
 static char g_vol_names[PL_MAX_VOLUMES][32];
 static char g_vol_locs[PL_MAX_VOLUMES][64];
 static int g_vol_count;
@@ -467,6 +470,63 @@ static void pl_status_track(const char *prefix, int idx)
     pl_status(msg);
 }
 
+static void pl_close_files_menu(void)
+{
+    if (g_w[ID_MENU_OPEN_FILE])
+        mw_set_visible(g_w[ID_MENU_OPEN_FILE], 0);
+    if (g_w[ID_MENU_BROWSE_FILES])
+        mw_set_visible(g_w[ID_MENU_BROWSE_FILES], 0);
+    g_files_menu_open = 0;
+    g_redraw = 1;
+}
+
+static void pl_toggle_files_menu(void)
+{
+    int show = !g_files_menu_open;
+    pl_close_files_menu();
+    if (show) {
+        if (g_w[ID_MENU_OPEN_FILE])
+            mw_set_visible(g_w[ID_MENU_OPEN_FILE], 1);
+        if (g_w[ID_MENU_BROWSE_FILES])
+            mw_set_visible(g_w[ID_MENU_BROWSE_FILES], 1);
+        g_files_menu_open = 1;
+        g_redraw = 1;
+    }
+}
+
+static void pl_reap_children(void)
+{
+    int status = 0;
+    int guard = 0;
+    while (guard++ < 16) {
+        int pid = delta_try_wait(0, &status);
+        if (pid <= 0)
+            break;
+    }
+}
+
+static void pl_open_file_picker(void)
+{
+    char saved[192];
+    char args[32];
+    unsigned n;
+    int pid;
+    saved[0] = '\0';
+    n = delta_prog_args(saved, (unsigned)sizeof(saved) - 1u);
+    if (n >= sizeof(saved))
+        n = (unsigned)sizeof(saved) - 1u;
+    saved[n] = '\0';
+    pl_copy(args, (int)sizeof(args), "--pick=audio");
+    (void)delta_set_prog_args(args);
+    pid = delta_spawn("/system/bin/apps/filemanager.elf", 0u);
+    (void)delta_set_prog_args(saved);
+    if (pid <= 0)
+        pl_status(ml_get("pl_picker_failed", "Cannot open file manager"));
+    else
+        pl_status(ml_get("pl_picker_opened",
+                         "Select an audio file in File Manager"));
+}
+
 static void pl_playlist_sync(void)
 {
     int i;
@@ -549,8 +609,10 @@ static int pl_is_media_name(const char *name)
 {
     return pl_ends_ci(name, ".mp3") || pl_ends_ci(name, ".wav") ||
            pl_ends_ci(name, ".aiff") || pl_ends_ci(name, ".aif") ||
-           pl_ends_ci(name, ".au") || pl_ends_ci(name, ".m3u") ||
-           pl_ends_ci(name, ".m3u8") || pl_ends_ci(name, ".pls");
+           pl_ends_ci(name, ".au") || pl_ends_ci(name, ".flac") ||
+           pl_ends_ci(name, ".ogg") || pl_ends_ci(name, ".oga") ||
+           pl_ends_ci(name, ".m3u") || pl_ends_ci(name, ".m3u8") ||
+           pl_ends_ci(name, ".pls");
 }
 
 static void pl_scan_volumes(void)
@@ -1449,12 +1511,45 @@ static void pl_clear_playlist(void)
     pl_status(ml_get("pl_cleared", "Playlist cleared"));
 }
 
+static int pl_arg_token(char **pp, char *out, int cap)
+{
+    char *p = *pp;
+    int n = 0;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        p++;
+    if (!*p) {
+        *pp = p;
+        return 0;
+    }
+    while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+        if (*p == '"' || *p == '\'') {
+            char q = *p++;
+            while (*p && *p != q) {
+                if (n < cap - 1)
+                    out[n++] = *p;
+                p++;
+            }
+            if (*p == q)
+                p++;
+        } else {
+            if (n < cap - 1)
+                out[n++] = *p;
+            p++;
+        }
+    }
+    out[n] = '\0';
+    *pp = p;
+    return 1;
+}
+
 static void pl_open_args(void)
 {
-    char args[512], tok[PL_PATH_MAX];
+    char args[512], tok[PL_PATH_MAX], opt[PL_PATH_MAX];
     unsigned n;
     char *p;
     int first = -1;
+    int direct = 0;
+    int cleared = 0;
 
     args[0] = '\0';
     n = delta_prog_args(args, (unsigned)sizeof(args) - 1u);
@@ -1462,43 +1557,48 @@ static void pl_open_args(void)
         n = (unsigned)sizeof(args) - 1u;
     args[n] = '\0';
     p = args;
-    while (*p) {
-        int ti = 0;
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (!*p)
-            break;
-        if (*p == '"' || *p == '\'') {
-            char q = *p++;
-            while (*p && *p != q && ti < PL_PATH_MAX - 1)
-                tok[ti++] = *p++;
-            if (*p == q)
-                p++;
-        } else {
-            while (*p && *p != ' ' && *p != '\t' && ti < PL_PATH_MAX - 1)
-                tok[ti++] = *p++;
-        }
-        tok[ti] = '\0';
-        pl_trim(tok);
-        if (!tok[0])
+    while (pl_arg_token(&p, tok, (int)sizeof(tok))) {
+        char *val = 0;
+        int this_direct = 0;
+
+        if (pl_same(tok, "--open") || pl_same(tok, "--file") ||
+            pl_same(tok, "--play") || pl_same(tok, "--exec")) {
+            if (!pl_arg_token(&p, opt, (int)sizeof(opt)))
+                break;
+            val = opt;
+            if (pl_same(tok, "--play"))
+                this_direct = 1;
+        } else if (pl_starts(tok, "--open=")) {
+            val = tok + 7;
+        } else if (pl_starts(tok, "--file=")) {
+            val = tok + 7;
+        } else if (pl_starts(tok, "--play=")) {
+            val = tok + 7;
+            this_direct = 1;
+        } else if (pl_starts(tok, "--exec=")) {
+            val = tok + 7;
+        } else if (tok[0] == '-') {
             continue;
-        if (tok[0] == '-') {
-            char *val = 0;
-            if (pl_starts(tok, "--open="))
-                val = tok + 7;
-            else if (pl_starts(tok, "--exec="))
-                val = tok + 7;
-            else
-                continue;
-            if (!val || !val[0])
-                continue;
-            pl_copy(tok, (int)sizeof(tok), val);
+        } else {
+            val = tok;
+        }
+        if (!val || !val[0])
+            continue;
+        if (pl_starts(val, "file://"))
+            val += 7;
+        if (this_direct)
+            direct = 1;
+        if (direct && !cleared) {
+            pl_clear_playlist();
+            cleared = 1;
         }
         {
             char path[PL_PATH_MAX], alt[PL_PATH_MAX];
             unsigned sz = 0;
             int isd = 0;
-            pl_copy(path, (int)sizeof(path), tok);
+            int idx;
+            pl_copy(path, (int)sizeof(path), val);
+            pl_trim(path);
             if (!fs_stat(path, &sz, &isd) && !pl_is_abs(path)) {
                 pl_join("/system/resources/audio/default", path, alt,
                         (int)sizeof(alt));
@@ -1512,11 +1612,11 @@ static void pl_open_args(void)
             if (isd) {
                 pl_load_dir(path);
             } else if (pl_is_playlist_path(path)) {
-                int idx = pl_import_playlist(path);
+                idx = pl_import_playlist(path);
                 if (idx >= 0 && first < 0)
                     first = idx;
             } else {
-                int idx = pl_add_track(path);
+                idx = pl_handle_path(path, 0);
                 if (idx >= 0 && first < 0)
                     first = idx;
             }
@@ -1554,6 +1654,7 @@ static void pl_show_panel(int panel)
     for (i = 0; file_ids[i] >= 0; i++)
         if (g_w[file_ids[i]])
             mw_set_visible(g_w[file_ids[i]], panel == PL_PANEL_FILES);
+    pl_close_files_menu();
     if (g_w[ID_BACK]) {
         mw_set_visible(g_w[ID_BACK], panel != PL_PANEL_DISPLAY);
         if (panel == PL_PANEL_PLAYLIST) {
@@ -1580,7 +1681,7 @@ static void pl_create_ui(void)
     /* Верхняя строка меню в стиле Windows Media Player. */
     p = pl_add(MW_BUTTON, ID_MENU_FILE, 8, 4, 52, 22);
     p->style = MW_BUTTON_MENU;
-    mw_set_text(p, ml_get("pl_menu_file", "File"));
+    mw_set_text(p, ml_get("pl_menu_file", "Files"));
     p = pl_add(MW_BUTTON, ID_MENU_VIEW, 64, 4, 52, 22);
     p->style = MW_BUTTON_MENU;
     mw_set_text(p, ml_get("pl_menu_view", "View"));
@@ -1674,6 +1775,14 @@ static void pl_create_ui(void)
     p = pl_add(MW_STATIC, ID_STATUS, 12, 492, 736, 28);
     p->style = MW_STATIC_DISPLAY;
     mw_set_text(p, ml_get("pl_ready", "Ready"));
+
+    /* Выпадающее меню Files -> Open file... / Browse files. */
+    p = pl_add(MW_BUTTON, ID_MENU_OPEN_FILE, 8, 28, 200, 28);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_open_file", "Open file..."));
+    p = pl_add(MW_BUTTON, ID_MENU_BROWSE_FILES, 8, 58, 200, 28);
+    p->style = MW_BUTTON_MENU;
+    mw_set_text(p, ml_get("pl_browse_files", "Browse files"));
 
     for (i = 0; i < g_ctx.count && i < MW_MAX_WIDGETS; i++)
         mw_clear_changed(&g_ctx.widgets[i]);
@@ -1771,34 +1880,54 @@ static void pl_sync_widget(mw_widget_t *w)
         break;
     case ID_MENU_FILE:
         if (w->changed & MW_CH_CLICK)
-            pl_show_panel(g_panel == PL_PANEL_FILES ? PL_PANEL_DISPLAY :
-                                                      PL_PANEL_FILES);
+            pl_toggle_files_menu();
+        break;
+    case ID_MENU_OPEN_FILE:
+        if (w->changed & MW_CH_CLICK) {
+            pl_close_files_menu();
+            pl_open_file_picker();
+        }
+        break;
+    case ID_MENU_BROWSE_FILES:
+        if (w->changed & MW_CH_CLICK) {
+            pl_close_files_menu();
+            pl_load_dir("");
+            pl_show_panel(PL_PANEL_FILES);
+        }
         break;
     case ID_MENU_VIEW:
-        if (w->changed & MW_CH_CLICK)
+        if (w->changed & MW_CH_CLICK) {
+            pl_close_files_menu();
             pl_show_panel(g_panel == PL_PANEL_PLAYLIST ?
                           PL_PANEL_DISPLAY : PL_PANEL_PLAYLIST);
+        }
         break;
     case ID_MENU_PLAY:
-        if (w->changed & MW_CH_CLICK)
+        if (w->changed & MW_CH_CLICK) {
+            pl_close_files_menu();
             pl_toggle_play();
+        }
         break;
     case ID_MENU_NAV:
         if (w->changed & MW_CH_CLICK) {
+            pl_close_files_menu();
             pl_load_dir("");
             pl_show_panel(PL_PANEL_FILES);
         }
         break;
     case ID_MENU_FAV:
         if (w->changed & MW_CH_CLICK) {
+            pl_close_files_menu();
             pl_load_dir("/system/resources/audio/default");
             pl_show_panel(PL_PANEL_FILES);
         }
         break;
     case ID_MENU_HELP:
-        if (w->changed & MW_CH_CLICK)
+        if (w->changed & MW_CH_CLICK) {
+            pl_close_files_menu();
             pl_status(ml_get("pl_help_text",
-                "Use File to browse drives, View to open the playlist, Space to play/pause"));
+                "Use Files -> Open file to pick audio, View for playlist, Space to play/pause"));
+        }
         break;
     case ID_BACK:
         if (w->changed & MW_CH_CLICK)
@@ -2088,6 +2217,7 @@ int delta_main(unsigned drive)
                 pl_event(&ev);
             }
         }
+        pl_reap_children();
         pl_poll_progress();
         if (g_redraw) {
             (void)pl_sync_surface();

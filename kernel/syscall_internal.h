@@ -47,12 +47,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* SYS-001: пределы временных kernel-буферов на границе syscall. */
-#define SYS_FILE_MAX 0x400000u /* 4 MiB: максимальный образ файла в ядре */
+/* SYS-001: размеры временных kernel-буферов на границе syscall. */
 #define SYS_IO_CHUNK 512u      /* размер чанка для device/pipe копирования */
 #define SYS_SCREEN_SNAPSHOT_MAX 131072u
 /* SYS-004: единый предел одного вызова copy_from_user/copy_to_user;
- * внутри диапазон обрабатывается page-чанками (<= 4 KiB). */
+ * внутри диапазон обрабатывается page-чанками (<= 4 KiB). Файловые
+ * операции режут крупные передачи на чанки, поэтому размер файла этим
+ * значением не ограничен. */
 #define SYS_USER_COPY_MAX 0x400000u
 
 /* SYS-002: redirect-поля принадлежат текущему CPU (GS.base). */
@@ -107,6 +108,10 @@ extern void sys_read_dir_cb(const char *name, uint32_t size, int is_dir,
                             void *ctx);
 extern __attribute__((noinline)) int copy_from_user(void *dst, uintptr_t src, uint32_t len);
 extern __attribute__((noinline)) int copy_to_user(uintptr_t dst, const void *src, uint32_t len);
+/* Копирование без ограничения SYS_USER_COPY_MAX: диапазон режется на
+ * безопасные чанки. Используется для файлов произвольного размера. */
+extern int sys_copy_from_user_large(void *dst, uintptr_t src, uint32_t len);
+extern int sys_copy_to_user_large(uintptr_t dst, const void *src, uint32_t len);
 extern __attribute__((noinline)) int copy_user_string(char *dst, uint32_t cap, uintptr_t src);
 extern __attribute__((noinline)) int is_user_ptr_valid(const void *ptr, uint32_t size);
 extern __attribute__((noinline)) int is_user_ptr_writable(const void *ptr, uint32_t size);
