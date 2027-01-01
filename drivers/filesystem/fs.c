@@ -813,13 +813,6 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
 
     trailing_slash = strlen(segment) > 0 && segment[strlen(segment) - 1] == '/';
     {
-        int allow_space = (volume_tab[vol_idx].kind == FSK_NTFS ||
-                           volume_tab[vol_idx].kind == FSK_EXFAT ||
-                           volume_tab[vol_idx].kind == FSK_ISO9660 ||
-                           volume_tab[vol_idx].kind == FSK_DELTAFS ||
-                           volume_tab[vol_idx].kind == FSK_EXT2 ||
-                           volume_tab[vol_idx].kind == FSK_EXT3 ||
-                           volume_tab[vol_idx].kind == FSK_EXT4);
         p = segment;
         while (*p) {
             const char *start;
@@ -831,8 +824,9 @@ static FRESULT resolve_path(const char *path, resolved_t *out, int check_final_s
             start = p;
             while (*p && *p != '/') {
                 unsigned char c = (unsigned char)*p++;
-                if ((c <= ' ' && !(allow_space && c == ' ')) || c == ':' ||
-                    c == '*' || c == '?' || c == '\\')
+                /* Пробел допустим во всех ФС (FAT LFN, NTFS, exFAT и т.д.);
+                 * запрещены управляющие символы и символы, недопустимые FAT. */
+                if (c < ' ' || c == ':' || c == '*' || c == '?' || c == '\\')
                     return FR_INVALID_NAME;
             }
             component_len = (size_t)(p - start);
@@ -2319,7 +2313,8 @@ typedef struct {
 static int ntfs_list_adapter(const char *name, int is_dir, void *ctx)
 {
     fs_list_adapter_t *a = (fs_list_adapter_t *)ctx;
-    if (!name || !name[0] || same(name, ".") || same(name, "..")) return 0;
+    if (!name || !name[0] || name[0] == '$' ||
+        same(name, ".") || same(name, "..")) return 0;
     a->cb(name, 0, is_dir ? 1 : 0, a->ctx);
     return 0;
 }

@@ -1,10 +1,21 @@
 # Пункт 10.1.3 — единый набор пиксельных форматов и цветовых пространств
 
+Документ описывает, как в DeltaOS представлен цвет одного пикселя в памяти.
+Для новичка: изображение в памяти — это последовательность байтов, и нужно
+чётко знать, в каком порядке идут красный, зелёный, синий и альфа-каналы
+(прозрачность). Если порядок перепутать, красный станет синим, поэтому все
+подсистемы используют один общий набор констант. В этом документе
+**LE** (little-endian) означает порядок байтов, при котором младший байт
+идёт первым.
+
 Канонический заголовок — `drivers/gpu/delta_fmt.h` (единственный источник
 правды). Он подключается из `kernel/syscall.h`, поэтому доступен и ядру,
 и драйверам, и программам, и host-тестам без копирования таблиц.
 
 ## Форматы (значения и раскладка байт в памяти)
+
+**Bpp** (bits per pixel) — число бит на один пиксель; ниже в таблице для
+наглядности указано число байт на пиксель.
 
 | Формат | Значение | Байт/пиксель | Раскладка в памяти / слово | Альфа |
 |---|---:|---:|---|---|
@@ -22,11 +33,16 @@
   `MD_FMT_RGB/BGR/ARGB`, `DMEM_FMT_RGB/BGR/ARGB`.
 - `DELTA_FMT_INVALID = 0xFFFFFFFF`, `DELTA_FMT_COUNT = 8`.
 - Синонимы: `DELTA_PIXEL_FORMAT_*` для всех 8 форматов, `DELTA_FMT_RGBA8888`
-  `(= RGBA8888_LE)`, `DELTA_FMT_YUV420SP_NV12` `(= NV12)`.
+  (`= RGBA8888_LE`), `DELTA_FMT_YUV420SP_NV12` (`= NV12`).
 
 ## Альфа-канал
 
-- `DELTA_ALPHA_IGNORE`: байт альфы отсутствует/игнорируется, при
+**Альфа-канал** задаёт непрозрачность пикселя. В режиме **straight**
+(не premultiplied) цветовые каналы хранятся без умножения на альфу, в
+режиме **premultiplied** — уже умноженными на неё; это важно при
+наложении изображений.
+
+- `DELTA_ALPHA_IGNORE`: байт альфы отсутствует или игнорируется, при
   расширении `A = 0xFF` (XRGB/XBGR/RGB565/RGB8/NV12).
 - `DELTA_ALPHA_STRAIGHT`: RGB не умножен на альфу (ARGB/RGBA/A8).
 - `DELTA_ALPHA_PREMULTIPLIED`: задаётся флагом поверхности
@@ -36,8 +52,8 @@
 
 ## Правила конверсии
 
-- `delta_fmt_pack` / `delta_fmt_unpack` работают в рамках явных раскладок
-  выше. RGB565 расширяется репликацией старших бит (`31 -> 255`,
+- Функции `delta_fmt_pack` и `delta_fmt_unpack` работают в рамках явных
+  раскладок выше. RGB565 расширяется репликацией старших бит (`31 -> 255`,
   `63 -> 255`), а не сдвигом.
 - `delta_fmt_convert_pixel(src_fmt, src_px, dst_fmt, &dst_px, surface_flags)`
   возвращает `DELTA_FMT_CONV_OK`, `DELTA_FMT_CONV_UNSUPPORTED` или
@@ -47,12 +63,12 @@
     отбрасывают альфу;
   - ARGB↔RGBA меняют порядок байт, сохраняя A;
   - A8→ARGB/RGBA даёт `RGB=0`, `A=байт`; ARGB→A8 берёт альфу;
-  - NV12 в обоих направлениях пока `UNSUPPORTED` (YUV-путь — задел под
-    будущее видео; без фиктивной конверсии).
+  - NV12 в обоих направлениях пока `UNSUPPORTED` (путь YUV оставлен как
+    задел под будущее видео; фиктивной конверсии нет).
 - `delta_fmt_convert_row` выполняет построчную конверсию packed-форматов
   без planar NV12.
-- `delta_fmt_plane_bytes`/`delta_fmt_plane_count` задают размеры Y и UV
-  плоскостей NV12: `Y=width*height`, `UV=ceil(width/2)*ceil(height/2)*2`.
+- `delta_fmt_plane_bytes`/`delta_fmt_plane_count` задают размеры Y- и
+  UV-плоскостей NV12: `Y=width*height`, `UV=ceil(width/2)*ceil(height/2)*2`.
 
 ## Миграция и устранение путаницы
 
@@ -73,13 +89,13 @@
 
 ## Тесты
 
-- `make test-delta-fmt` (`tests/test_delta_fmt.c`): значения/алиасы,
-  bytes/px и bpp, plane sizes NV12, альфа-режимы и premult-флаг,
+- `make test-delta-fmt` (`tests/test_delta_fmt.c`): значения и алиасы,
+  bytes/px и bpp, размеры плоскостей NV12, режимы альфы и premult-флаг,
   pack/unpack всех форматов, байтовая раскладка в памяти, конверсии
-  пикселей/строк, отказ от NV12 и premult-потери — PASS.
+  пикселей и строк, отказ от NV12 и premult-потери — PASS.
 - `test-gpu-contract` обновлён под явное RGB565-расширение с репликацией —
   PASS.
-- Host: `test-dgl-host`, `test-meteorit-memory`, `test-meteorit-registry`,
+- Host-тесты: `test-dgl-host`, `test-meteorit-memory`, `test-meteorit-registry`,
   `test-meteorit-compute`, `test-abi`, `test-meteorit-sdk`,
   `meteoritd-test`, `test-wayland` — PASS.
 - QEMU TCG `make BUILD_DIR=/tmp/gigatool/s1013-build test-meteoritd-qemu` —

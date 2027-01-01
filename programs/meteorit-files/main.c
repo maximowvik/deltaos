@@ -179,6 +179,8 @@ static int g_ctx_count;
 static int g_ctx_open;
 static int g_ctx_target = -1;
 static char g_clip_path[FM_PATH_MAX];
+static char g_path_clip[FM_PATH_MAX];
+static int g_clip_mode; /* 0=none, 1=copy, 2=cut */
 
 static MeteoritDisplay *g_dpy;
 static MeteoritWindow *g_win;
@@ -433,7 +435,6 @@ static void fm_scan_volumes(void)
 {
     struct sys_disk_info disks[16];
     int n = 0, i;
-    int p;
     g_vol_count = 0;
     for (i = 0; i < 16; i++) {
         struct sys_disk_info di;
@@ -452,13 +453,13 @@ static void fm_scan_volumes(void)
             fm_add_volume(di, nm, 1);
             if (g_vol_count > before) added = 1;
         } else {
-            unsigned maxpart = di->part_count;
-            if (maxpart <= 4u) maxpart = 4u;
-            if (maxpart > 16u) maxpart = 16u;
-            for (p = 1; p <= (int)maxpart; p++) {
+            /* Номера разделов — реальные слоты MBR/GPT (1..N), поэтому
+             * перебираем слоты, а не только количество разделов. */
+            unsigned p;
+            for (p = 1u; p <= 16u; p++) {
                 char pn[24];
                 int before = g_vol_count;
-                block_part_name(di->drive, (unsigned)p, pn, sizeof(pn));
+                block_part_name(di->drive, p, pn, sizeof(pn));
                 fm_add_volume(di, pn, added == 0);
                 if (g_vol_count > before) added = 1;
             }
@@ -1540,6 +1541,11 @@ static void fm_open_ctx_at(int x, int y)
         fm_set_grid_focus(idx);
         fm_update_eject_button();
         mw_item_init(&g_ctx_items[n++], "Open", "", MA_OPEN);
+        if (g_items[idx].kind == 0 || g_items[idx].kind == 1) {
+            mw_item_init(&g_ctx_items[n++], "Cut", "", MA_CUT);
+            mw_item_init(&g_ctx_items[n++], "Copy", "", MA_COPY);
+            mw_item_init(&g_ctx_items[n++], "Delete", "", MA_DELETE);
+        }
         if (g_items[idx].kind == 2 && g_items[idx].vol_idx >= 0 &&
             g_items[idx].vol_idx < g_vol_count) {
             fm_vol_t *v = &g_vols[g_items[idx].vol_idx];
@@ -1553,16 +1559,24 @@ static void fm_open_ctx_at(int x, int y)
         g_ctx_count = n;
     } else {
         g_ctx_target = -1;
-        mw_item_init(&g_ctx_items[0], "Refresh", "", MA_REFRESH);
-        mw_item_init(&g_ctx_items[1], "Up", "", MA_UP);
-        if (g_computer) g_ctx_items[1].flags = MW_ITEM_DISABLED;
-        mw_item_init(&g_ctx_items[2], "New Folder", "", MA_NEW_FOLDER);
-        if (g_computer) g_ctx_items[2].flags = MW_ITEM_DISABLED;
-        mw_item_init(&g_ctx_items[3], "", "", MA_NONE);
-        g_ctx_items[3].flags = MW_ITEM_SEPARATOR;
-        mw_item_init(&g_ctx_items[4], "Copy Path", "", MA_COPY_PATH);
-        mw_item_init(&g_ctx_items[5], "Properties", "", MA_PROPERTIES);
-        g_ctx_count = 6;
+        g_ctx_count = 0;
+        mw_item_init(&g_ctx_items[g_ctx_count++], "Refresh", "", MA_REFRESH);
+        mw_item_init(&g_ctx_items[g_ctx_count++], "Up", "", MA_UP);
+        if (g_computer) g_ctx_items[g_ctx_count - 1].flags = MW_ITEM_DISABLED;
+        mw_item_init(&g_ctx_items[g_ctx_count++], "New Folder", "",
+                     MA_NEW_FOLDER);
+        if (g_computer) g_ctx_items[g_ctx_count - 1].flags = MW_ITEM_DISABLED;
+        if (g_clip_mode) {
+            mw_item_init(&g_ctx_items[g_ctx_count++], "Paste", "", MA_PASTE);
+            if (g_computer) g_ctx_items[g_ctx_count - 1].flags =
+                MW_ITEM_DISABLED;
+        }
+        mw_item_init(&g_ctx_items[g_ctx_count++], "", "", MA_NONE);
+        g_ctx_items[g_ctx_count - 1].flags = MW_ITEM_SEPARATOR;
+        mw_item_init(&g_ctx_items[g_ctx_count++], "Copy Path", "",
+                     MA_COPY_PATH);
+        mw_item_init(&g_ctx_items[g_ctx_count++], "Properties", "",
+                     MA_PROPERTIES);
     }
     for (i = 0; i < g_ctx_count; i++) {
         int lc = (int)fm_slen(g_ctx_items[i].label);
@@ -1596,9 +1610,9 @@ static void fm_open_ctx_at(int x, int y)
 static void fm_copy_path(void)
 {
     if (g_ctx_target >= 0 && g_ctx_target < g_count)
-        fm_copy(g_clip_path, sizeof(g_clip_path), g_items[g_ctx_target].locator);
+        fm_copy(g_path_clip, sizeof(g_path_clip), g_items[g_ctx_target].locator);
     else
-        fm_copy(g_clip_path, sizeof(g_clip_path),
+        fm_copy(g_path_clip, sizeof(g_path_clip),
                 g_locator[0] ? g_locator : "My Computer");
 }
 
@@ -1672,6 +1686,269 @@ static void fm_new_folder(void)
     fm_refresh();
 }
 
+static void fm_trim_trailing_slashes(char *path)
+{
+    unsigned n;
+    if (!path) return;
+    n = fm_slen(path);
+    while (n > 1u && path[n - 1u] == '/') path[--n] = '\0';
+}
+
+static int fm_path_child(const char *base, const char *name,
+                         char *out, unsigned cap)
+{
+    unsigned blen, nlen, pos = 0u;
+    int slash;
+    if (!base || !name || !out || !cap) return 0;
+    blen = fm_slen(base);
+    nlen = fm_slen(name);
+    slash = (blen > 0u && base[blen - 1u] != '/' && base[blen - 1u] != ':');
+    if (blen + (slash ? 1u : 0u) + nlen + 1u > cap) return 0;
+    out[0] = '\0';
+    fm_append(out, cap, &pos, base);
+    if (slash || (blen > 0u && base[blen - 1u] == ':'))
+        fm_append(out, cap, &pos, "/");
+    fm_append(out, cap, &pos, name);
+    return out[0] != '\0';
+}
+
+static void fm_base_name_of(const char *path, char *out, unsigned cap)
+{
+    char tmp[FM_PATH_MAX];
+    unsigned n, i, start = 0u;
+    if (!out || !cap) return;
+    out[0] = '\0';
+    if (!path) return;
+    fm_copy(tmp, sizeof(tmp), path);
+    n = fm_slen(tmp);
+    while (n > 1u && tmp[n - 1u] == '/') tmp[--n] = '\0';
+    for (i = 0u; tmp[i]; i++)
+        if (tmp[i] == '/' || tmp[i] == ':') start = i + 1u;
+    fm_copy(out, cap, tmp + start);
+}
+
+static int fm_make_unique_path(const char *dir, const char *name,
+                               char *out, unsigned cap)
+{
+    char cand[FM_PATH_MAX];
+    char stem[128];
+    char ext[32];
+    char variant[192];
+    unsigned nlen, dot, i, k, size = 0u;
+    int is_dir = 0;
+    if (!fm_path_child(dir, name, cand, sizeof(cand))) return 0;
+    if (!fs_stat(cand, &size, &is_dir)) {
+        fm_copy(out, cap, cand);
+        return 1;
+    }
+    nlen = fm_slen(name);
+    dot = nlen;
+    for (i = nlen; i > 0u; i--) {
+        if (name[i - 1u] == '.') { dot = i - 1u; break; }
+    }
+    if (dot == 0u || nlen - dot >= sizeof(ext)) dot = nlen;
+    if (dot >= sizeof(stem)) return 0;
+    stem[0] = '\0';
+    for (i = 0u; i < dot; i++) stem[i] = name[i];
+    stem[dot] = '\0';
+    ext[0] = '\0';
+    fm_copy(ext, sizeof(ext), name + dot);
+    for (k = 2u; k < 1000u; k++) {
+        unsigned pos = 0u;
+        variant[0] = '\0';
+        fm_append(variant, sizeof(variant), &pos, stem);
+        fm_append(variant, sizeof(variant), &pos, " (");
+        fm_append_uint(variant, sizeof(variant), &pos, k);
+        fm_append(variant, sizeof(variant), &pos, ")");
+        fm_append(variant, sizeof(variant), &pos, ext);
+        if (!fm_path_child(dir, variant, cand, sizeof(cand))) return 0;
+        if (!fs_stat(cand, &size, &is_dir)) {
+            fm_copy(out, cap, cand);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int fm_path_is_under(const char *path, const char *dir)
+{
+    unsigned n, i;
+    if (!path || !dir) return 0;
+    n = fm_slen(dir);
+    if (n == 0u) return 0;
+    for (i = 0u; i < n; i++)
+        if (path[i] != dir[i]) return 0;
+    return path[n] == '\0' || path[n] == '/';
+}
+
+static int fm_copy_file(const char *src, const char *dst)
+{
+    unsigned size = 0u, got = 0u;
+    int is_dir = 0;
+    char dummy = 0;
+    char *buf;
+    int ok;
+    if (!fs_stat(src, &size, &is_dir) || is_dir) return 0;
+    if (size == 0u) return fs_file_write(dst, &dummy, 0u) != 0;
+    if (size > 4u * 1024u * 1024u) return 0;
+    buf = (char *)delta_alloc(size);
+    if (!buf) return 0;
+    ok = fs_file_read(src, buf, size, &got) != 0 && got == size &&
+         fs_file_write(dst, buf, size) != 0;
+    delta_free(buf);
+    return ok;
+}
+
+static int fm_copy_tree(const char *src, const char *dst, int depth)
+{
+    struct sys_dirent *ents;
+    unsigned size = 0u;
+    int is_dir = 0, n, i, ok = 1;
+    if (!src || !dst || depth > 16) return 0;
+    if (!fs_stat(src, &size, &is_dir)) return 0;
+    if (!is_dir) return fm_copy_file(src, dst);
+    if (!fs_mkdir(dst)) return 0;
+    ents = (struct sys_dirent *)delta_alloc(sizeof(*ents) * FM_MAX_ENTRIES);
+    if (!ents) return 0;
+    n = delta_read_dir(src, ents, FM_MAX_ENTRIES);
+    if (n < 0) { delta_free(ents); return 0; }
+    for (i = 0; i < n && ok; i++) {
+        char sp[FM_PATH_MAX], dp[FM_PATH_MAX];
+        if (fm_eq(ents[i].name, ".") || fm_eq(ents[i].name, ".."))
+            continue;
+        if (!fm_path_child(src, ents[i].name, sp, sizeof(sp)) ||
+            !fm_path_child(dst, ents[i].name, dp, sizeof(dp))) {
+            ok = 0;
+            break;
+        }
+        ok = fm_copy_tree(sp, dp, depth + 1);
+    }
+    delta_free(ents);
+    return ok;
+}
+
+static int fm_remove_tree(const char *path, int depth)
+{
+    struct sys_dirent *ents;
+    unsigned size = 0u;
+    int is_dir = 0, n, i, ok = 1;
+    if (!path || depth > 16) return 0;
+    if (!fs_stat(path, &size, &is_dir)) return 0;
+    if (is_dir) {
+        ents = (struct sys_dirent *)delta_alloc(sizeof(*ents) * FM_MAX_ENTRIES);
+        if (!ents) return 0;
+        n = delta_read_dir(path, ents, FM_MAX_ENTRIES);
+        if (n < 0) { delta_free(ents); return 0; }
+        for (i = 0; i < n && ok; i++) {
+            char child[FM_PATH_MAX];
+            if (fm_eq(ents[i].name, ".") || fm_eq(ents[i].name, ".."))
+                continue;
+            if (!fm_path_child(path, ents[i].name, child, sizeof(child))) {
+                ok = 0;
+                break;
+            }
+            ok = fm_remove_tree(child, depth + 1);
+        }
+        delta_free(ents);
+        if (!ok) return 0;
+    }
+    return fs_unlink(path) != 0;
+}
+
+static void fm_clip_selected(int cut)
+{
+    if (g_computer || g_selected < 0 || g_selected >= g_count) return;
+    if (g_items[g_selected].kind != 0 && g_items[g_selected].kind != 1)
+        return;
+    fm_copy(g_clip_path, sizeof(g_clip_path), g_items[g_selected].locator);
+    fm_trim_trailing_slashes(g_clip_path);
+    g_clip_mode = cut ? 2 : 1;
+}
+
+static void fm_delete_selected(void)
+{
+    char path[FM_PATH_MAX];
+    if (g_computer || g_selected < 0 || g_selected >= g_count) return;
+    if (g_items[g_selected].kind != 0 && g_items[g_selected].kind != 1)
+        return;
+    fm_copy(path, sizeof(path), g_items[g_selected].locator);
+    fm_trim_trailing_slashes(path);
+    if (!fm_remove_tree(path, 0))
+        fm_show_message(1, "Delete", "Cannot delete item", path);
+    fm_refresh();
+}
+
+static void fm_paste_clip(void)
+{
+    char src[FM_PATH_MAX];
+    char name[128];
+    char cand[FM_PATH_MAX];
+    char dst[FM_PATH_MAX];
+    unsigned size = 0u;
+    int is_dir = 0, ok = 0;
+
+    if (!g_clip_mode || g_computer || !g_locator[0] || !g_clip_path[0])
+        return;
+    fm_copy(src, sizeof(src), g_clip_path);
+    fm_trim_trailing_slashes(src);
+    fm_base_name_of(src, name, sizeof(name));
+    if (!name[0]) return;
+    if (!fs_stat(src, &size, &is_dir)) {
+        g_clip_mode = 0;
+        return;
+    }
+    if (is_dir && fm_path_is_under(g_locator, src)) {
+        fm_show_message(1, "Paste", "Cannot copy or move a folder into itself",
+                        name);
+        return;
+    }
+    if (!fm_path_child(g_locator, name, cand, sizeof(cand))) {
+        fm_show_message(1, "Paste", "Path is too long", name);
+        return;
+    }
+    if (fm_eq(cand, src)) {
+        if (g_clip_mode == 2) g_clip_mode = 0;
+        return;
+    }
+    if (g_clip_mode == 2) {
+        if (fs_stat(cand, &size, &is_dir)) {
+            if (!fm_make_unique_path(g_locator, name, dst, sizeof(dst))) {
+                fm_show_message(1, "Move", "Cannot paste item", name);
+                return;
+            }
+        } else {
+            fm_copy(dst, sizeof(dst), cand);
+        }
+        if (fs_rename(src, dst)) {
+            ok = 1;
+        } else if (fm_copy_tree(src, dst, 0)) {
+            if (fm_remove_tree(src, 0)) {
+                ok = 1;
+            } else {
+                fm_show_message(1, "Move",
+                                "Copied, but cannot remove the source",
+                                "The source volume may be read-only.");
+                g_clip_mode = 0;
+                fm_refresh();
+                return;
+            }
+        }
+    } else {
+        if (!fm_make_unique_path(g_locator, name, dst, sizeof(dst))) {
+            fm_show_message(1, "Copy", "Cannot paste item", name);
+            return;
+        }
+        ok = fm_copy_tree(src, dst, 0);
+    }
+    if (!ok)
+        fm_show_message(1, g_clip_mode == 2 ? "Move" : "Copy",
+                        "Cannot paste item",
+                        "Destination may be read-only, full, or path too long.");
+    else if (g_clip_mode == 2)
+        g_clip_mode = 0;
+    fm_refresh();
+}
+
 static void fm_menu_action(int action)
 {
     switch (action) {
@@ -1706,6 +1983,22 @@ static void fm_menu_action(int action)
     case MA_FAVORITE:
         fm_show_message(0, "Favorites", "Favorites",
                         "This folder is not available.");
+        break;
+    case MA_CUT:
+        fm_clip_selected(1);
+        break;
+    case MA_COPY:
+        fm_clip_selected(0);
+        break;
+    case MA_PASTE:
+        fm_paste_clip();
+        break;
+    case MA_DELETE:
+        fm_delete_selected();
+        break;
+    case MA_UNDO:
+        fm_show_message(0, "Undo", "Undo is not available",
+                        "Copy, move and delete operations cannot be undone.");
         break;
     case MA_COPY_PATH:
         fm_copy_path();
@@ -2136,6 +2429,11 @@ static void fm_handle_toolbar(int id)
     case FM_ID_BACK: fm_go_back(); break;
     case FM_ID_FORWARD: fm_go_forward(); break;
     case FM_ID_UP: fm_go_up(); break;
+    case FM_ID_CUT: fm_menu_action(MA_CUT); break;
+    case FM_ID_COPY: fm_menu_action(MA_COPY); break;
+    case FM_ID_PASTE: fm_menu_action(MA_PASTE); break;
+    case FM_ID_UNDO: fm_menu_action(MA_UNDO); break;
+    case FM_ID_DELETE: fm_menu_action(MA_DELETE); break;
     case FM_ID_EJECT: fm_eject_selected(); break;
     default: break;
     }
@@ -2169,7 +2467,10 @@ static void fm_handle_widget_click(mw_widget_t *w, int *rebuild)
         return;
     }
     if (w->id == FM_ID_BACK || w->id == FM_ID_FORWARD ||
-        w->id == FM_ID_UP || w->id == FM_ID_EJECT) {
+        w->id == FM_ID_UP || w->id == FM_ID_CUT ||
+        w->id == FM_ID_COPY || w->id == FM_ID_PASTE ||
+        w->id == FM_ID_UNDO || w->id == FM_ID_DELETE ||
+        w->id == FM_ID_EJECT) {
         fm_handle_toolbar(w->id);
         return;
     }

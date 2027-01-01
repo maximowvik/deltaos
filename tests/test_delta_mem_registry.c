@@ -32,7 +32,7 @@ typedef struct mock_map {
 } mock_map_t;
 
 typedef struct mock_state {
-    mock_shm_t shms[16];
+    mock_shm_t shms[32];
     mock_map_t maps[64];
     uint32_t next_shm;
     uint32_t next_fb;
@@ -42,6 +42,9 @@ typedef struct mock_state {
     int fb_map_count;
     int lease_ok_pid;
     int fail_shm;
+    int shm_zero_calls;
+    uint32_t shm_zero_size;
+    int fb_zero_calls;
 } mock_state_t;
 
 static mock_state_t M;
@@ -51,7 +54,7 @@ static int mock_shm_create(uint32_t size, uint32_t *shm_id, uint32_t *pages)
     int i;
     if (M.fail_shm)
         return -1;
-    for (i = 0; i < 16; i++) {
+    for (i = 0; i < 32; i++) {
         if (!M.shms[i].used) {
             M.shms[i].used = 1;
             M.shms[i].id = ++M.next_shm;
@@ -68,7 +71,7 @@ static int mock_shm_create(uint32_t size, uint32_t *shm_id, uint32_t *pages)
 static mock_shm_t *find_shm(uint32_t id)
 {
     int i;
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < 32; i++)
         if (M.shms[i].used && M.shms[i].id == id)
             return &M.shms[i];
     return 0;
@@ -197,6 +200,24 @@ static int mock_lease_check(int32_t pid)
     return pid == M.lease_ok_pid;
 }
 
+static int mock_shm_zero(uint32_t shm_id, uint32_t size)
+{
+    mock_shm_t *s = find_shm(shm_id);
+    if (!s)
+        return -1;
+    M.shm_zero_calls++;
+    M.shm_zero_size = size;
+    return 0;
+}
+
+static int mock_fb_zero(uint32_t fb_id, uint32_t size)
+{
+    (void)fb_id;
+    (void)size;
+    M.fb_zero_calls++;
+    return 0;
+}
+
 static void mock_reset(void)
 {
     memset(&M, 0, sizeof(M));
@@ -215,6 +236,8 @@ static void mock_reset(void)
         b.fb_map = mock_fb_map;
         b.fb_unmap = mock_fb_unmap;
         b.lease_check = mock_lease_check;
+        b.shm_zero = mock_shm_zero;
+        b.fb_zero = mock_fb_zero;
         check(delta_mem_registry_init(&b) == DMEM_OK, "registry init");
     }
 }
@@ -456,6 +479,7 @@ static int test_vram_and_exit(void)
     q.generation = gen;
     check(run_call(40, &q) == DMEM_OK && q.fb_id != 0u &&
           q.pitch == 512u && q.size_bytes == 512u * 64u, "bind BO");
+    check(M.fb_zero_calls == 1, "fb zero on bind");
     check(M.fb_map_count == 0, "no fb map before map op");
     call_init(&q, DMEM_OP_MAP);
     q.mem_id = mem_id;
@@ -491,10 +515,238 @@ static int test_vram_and_exit(void)
     return fails;
 }
 
+static int test_handles_transfer_quota(void)
+{
+    delta_mem_call_t c, q;
+    uint32_t mem_id, gen;
+    uint64_t handle;
+    int i, rc;
+
+    mock_reset();
+    c = make_create(64, 32, DMEM_PLACE_SYSTEM);
+    check(run_call(10, &c) == DMEM_OK, "hf create");
+    mem_id = c.mem_id;
+    gen = c.generation;
+    handle = c.handle;
+    check(M.shm_zero_calls == 1 && M.shm_zero_size == 8192u,
+          "new buffer zeroed");
+    check(handle == DMEM_HANDLE(gen, mem_id), "handle value");
+    check(delta_mem_registry_handle_count(10) == 1u, "owner handle count");
+
+    /* чужой handle отклоняется */
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    check(run_call(20, &q) == DMEM_ERR_DENIED, "foreign handle denied");
+
+    /* устаревший handle отклоняется */
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = DMEM_HANDLE(gen + 1u, mem_id);
+    check(run_call(10, &q) == DMEM_ERR_STALE_GEN, "stale handle rejected");
+
+    /* безопасная передача pid10 -> pid20 */
+    call_init(&q, DMEM_OP_TRANSFER);
+    q.handle = handle;
+    q.owner_pid = 20u;
+    q.rights = DMEM_RIGHT_READ | DMEM_RIGHT_DISPLAY;
+    q.domain_mask = DMEM_DOMAIN_DISPLAY;
+    check(run_call(10, &q) == DMEM_OK && q.handle == handle,
+          "transfer to 20");
+    check(delta_mem_registry_handle_count(20) == 1u, "target handle count");
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    check(run_call(20, &q) == DMEM_OK &&
+          q.rights == (DMEM_RIGHT_READ | DMEM_RIGHT_DISPLAY),
+          "target info via handle");
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    check(run_call(30, &q) == DMEM_ERR_DENIED, "third pid handle denied");
+    call_init(&q, DMEM_OP_TRANSFER);
+    q.handle = handle;
+    q.owner_pid = 30u;
+    q.rights = DMEM_RIGHT_WRITE;
+    q.domain_mask = DMEM_DOMAIN_DISPLAY;
+    check(run_call(20, &q) == DMEM_ERR_DENIED,
+          "transfer excess rights denied");
+    call_init(&q, DMEM_OP_MAP);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    q.rights = DMEM_RIGHT_READ;
+    q.domain_mask = DMEM_DOMAIN_DISPLAY;
+    check(run_call(20, &q) == DMEM_OK && q.map_virt != 0u,
+          "map target with handle");
+    call_init(&q, DMEM_OP_TRANSFER);
+    q.handle = handle;
+    q.owner_pid = 10u;
+    check(run_call(10, &q) == DMEM_ERR_INVALID, "transfer self invalid");
+
+    /* destroy владельца: объект жив, пока есть handles/mappings */
+    call_init(&q, DMEM_OP_DESTROY);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    check(run_call(10, &q) == DMEM_OK, "owner destroy");
+    check(delta_mem_registry_handle_count(10) == 0u, "owner handle dropped");
+    check(delta_mem_registry_owner_bytes(10) == 8192u,
+          "object kept while refs exist");
+    call_init(&q, DMEM_OP_DETACH);
+    q.handle = handle;
+    check(run_call(20, &q) == DMEM_OK, "detach target");
+    check(delta_mem_registry_handle_count(20) == 0u, "target handle dropped");
+    check(delta_mem_registry_owner_bytes(10) == 0u,
+          "object freed after last ref");
+    check(M.shm_destroyed >= 1, "shm destroyed after last ref");
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    rc = run_call(10, &q);
+    check(rc == DMEM_ERR_STALE_GEN || rc == DMEM_ERR_NOT_FOUND,
+          "old handle rejected after destroy");
+
+    /* квота объектов на процесс */
+    mock_reset();
+    for (i = 0; i < 16; i++) {
+        c = make_create(16, 16, DMEM_PLACE_SYSTEM);
+        check(run_call(50, &c) == DMEM_OK, "quota create within");
+    }
+    c = make_create(16, 16, DMEM_PLACE_SYSTEM);
+    check(run_call(50, &c) == DMEM_ERR_NO_RES, "objects quota");
+
+    /* квота handles на процесс */
+    mock_reset();
+    for (i = 0; i < 16; i++) {
+        c = make_create(16, 16, DMEM_PLACE_SYSTEM);
+        check(run_call(50, &c) == DMEM_OK, "handle quota create");
+        call_init(&q, DMEM_OP_TRANSFER);
+        q.handle = c.handle;
+        q.owner_pid = 60u;
+        q.rights = DMEM_RIGHT_READ;
+        q.domain_mask = DMEM_DOMAIN_ALL;
+        check(run_call(50, &q) == DMEM_OK, "handle quota transfer within");
+    }
+    c = make_create(16, 16, DMEM_PLACE_SYSTEM);
+    check(run_call(70, &c) == DMEM_OK, "handle quota extra create");
+    call_init(&q, DMEM_OP_TRANSFER);
+    q.handle = c.handle;
+    q.owner_pid = 60u;
+    q.rights = DMEM_RIGHT_READ;
+    q.domain_mask = DMEM_DOMAIN_ALL;
+    check(run_call(70, &q) == DMEM_ERR_NO_RES, "handles quota");
+    return fails;
+}
+
+static int test_fork_exec_crash(void)
+{
+    delta_mem_call_t c, q;
+    uint32_t mem_id, gen;
+    uint64_t handle;
+    int rc;
+
+    mock_reset();
+    c = make_create(64, 32, DMEM_PLACE_SYSTEM);
+    check(run_call(10, &c) == DMEM_OK, "fork create");
+    mem_id = c.mem_id;
+    gen = c.generation;
+    handle = c.handle;
+    check(delta_mem_registry_fork(10, 30) == DMEM_OK, "fork handles");
+    check(delta_mem_registry_handle_count(10) == 1u &&
+          delta_mem_registry_handle_count(30) == 1u,
+          "fork handle counts");
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    check(run_call(30, &q) == DMEM_OK, "child info via handle");
+    call_init(&q, DMEM_OP_MAP);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    q.rights = DMEM_RIGHT_READ;
+    q.domain_mask = DMEM_DOMAIN_ALL;
+    check(run_call(30, &q) == DMEM_OK, "child map");
+    check(delta_mem_registry_process_exit(30) == 0, "child exit removed 0");
+    check(delta_mem_registry_handle_count(30) == 0u, "child handles cleared");
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    check(run_call(10, &q) == DMEM_OK, "parent object alive after child exit");
+    check(delta_mem_registry_exec(10) == 1, "exec removes owned object");
+    check(delta_mem_registry_handle_count(10) == 0u, "exec clears handles");
+    check(delta_mem_registry_owner_bytes(10) == 0u, "exec clears bytes");
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    rc = run_call(10, &q);
+    check(rc == DMEM_ERR_STALE_GEN || rc == DMEM_ERR_NOT_FOUND,
+          "handle rejected after exec");
+    check(M.shm_destroyed >= 1, "shm destroyed after exec");
+
+    /* авария импортёра: handles/импорты/mappings сняты, объект жив */
+    mock_reset();
+    c = make_create(64, 32, DMEM_PLACE_SYSTEM);
+    check(run_call(11, &c) == DMEM_OK, "crash create");
+    mem_id = c.mem_id;
+    gen = c.generation;
+    handle = c.handle;
+    call_init(&q, DMEM_OP_ATTACH);
+    q.mem_id = mem_id;
+    q.generation = gen;
+    q.rights = DMEM_RIGHT_READ;
+    q.domain_mask = DMEM_DOMAIN_ALL;
+    check(run_call(31, &q) == DMEM_OK, "crash attach");
+    call_init(&q, DMEM_OP_MAP);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    q.rights = DMEM_RIGHT_READ;
+    q.domain_mask = DMEM_DOMAIN_ALL;
+    check(run_call(31, &q) == DMEM_OK, "crash map");
+    check(delta_mem_registry_handle_count(31) == 1u, "importer handle");
+    check(delta_mem_registry_process_exit(31) == 0, "importer crash exit");
+    check(delta_mem_registry_handle_count(31) == 0u, "importer handles gone");
+    check(delta_mem_registry_owner_bytes(11) == 8192u,
+          "owner object alive after importer crash");
+    call_init(&q, DMEM_OP_INFO);
+    q.mem_id = mem_id;
+    q.generation = gen;
+    check(run_call(11, &q) == DMEM_OK, "owner info after importer crash");
+
+    /* авария владельца: объект и чужие handles удалены, утечек нет */
+    call_init(&q, DMEM_OP_ATTACH);
+    q.mem_id = mem_id;
+    q.generation = gen;
+    q.rights = DMEM_RIGHT_READ;
+    q.domain_mask = DMEM_DOMAIN_ALL;
+    check(run_call(32, &q) == DMEM_OK, "second importer attach");
+    check(delta_mem_registry_process_exit(11) == 1, "owner crash removes");
+    check(delta_mem_registry_handle_count(32) == 0u, "other handles revoked");
+    check(delta_mem_registry_owner_bytes(11) == 0u, "owner bytes gone");
+    check(M.shm_destroyed >= 1, "shm destroyed on owner crash");
+    call_init(&q, DMEM_OP_INFO);
+    q.handle = handle;
+    q.mem_id = mem_id;
+    q.generation = gen;
+    rc = run_call(32, &q);
+    check(rc == DMEM_ERR_STALE_GEN || rc == DMEM_ERR_NOT_FOUND,
+          "old handle rejected after crash");
+    return fails;
+}
+
 int main(void)
 {
     test_core();
     test_vram_and_exit();
+    test_handles_transfer_quota();
+    test_fork_exec_crash();
     delta_mem_registry_reset();
     if (fails) {
         printf("DELTA MEM REGISTRY TEST: FAIL (%d)\n", fails);

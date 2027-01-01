@@ -4,7 +4,7 @@
 графические адаптеры.
 
 Текущий VGA/framebuffer-бэкенд и шрифт пока находятся в legacy-каталоге
-`drivers/video/` (`vga.c`, `vga.h`, `fbfont.h`, `mouse_cursor.h`). Его перенос
+`drivers/video/` (`vga.c`, `vga.h`, `fbfont.h`, `mouse_cursor.h`). Их перенос
 в `drivers/gpu/` выполняется отдельно с обновлением Makefile и путей include.
 Новые GPU-драйверы следует размещать в этом каталоге.
 
@@ -77,6 +77,6 @@ VBE/VirtIO, а также `gpu_driver_ops_t` vtable для DRM/KMS-операц�
 (`kernel/drm_ring.h`) с приоритетами и батч-операциями
 `FB_INFO_BATCH`/`FLIP_BATCH`.
 
-## 8.5 Совместимость клиентов
+## Совместимость клиентов
 
 Клиентский SDK Meteorit использует DeltaMemObject для буферов окон и per-window очереди событий; см. `Documents/os/4.5-meteorit-clients.md`.

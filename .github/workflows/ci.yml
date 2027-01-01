@@ -16,6 +16,8 @@ jobs:
         run: python3 tests/run_tests.py --check
       - name: Static checks (Python/shell syntax)
         run: make static-check
+      - name: Check documentation (links, markup, book index)
+        run: python3 tests/check_docs.py
 
   host-tests:
     runs-on: ubuntu-latest

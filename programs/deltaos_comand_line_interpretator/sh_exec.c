@@ -314,6 +314,57 @@ static void build_arg_string(int argc, char **argv, int start, char *out, int ca
     }
 }
 
+static int shell_arg_needs_quote(const char *s)
+{
+    int i;
+    for (i = 0; s && s[i]; i++)
+        if (s[i] == ' ' || s[i] == '\t') return 1;
+    return 0;
+}
+
+static void append_shell_quoted_arg(char *out, int cap, const char *arg)
+{
+    int i, has_dq = 0, has_sq = 0;
+    if (!shell_arg_needs_quote(arg)) {
+        sh_append_str(out, arg, cap);
+        return;
+    }
+    for (i = 0; arg[i]; i++) {
+        if (arg[i] == '"') has_dq = 1;
+        if (arg[i] == '\'') has_sq = 1;
+    }
+    if (!has_dq) {
+        sh_append_str(out, "\"", cap);
+        sh_append_str(out, arg, cap);
+        sh_append_str(out, "\"", cap);
+    } else if (!has_sq) {
+        sh_append_str(out, "'", cap);
+        sh_append_str(out, arg, cap);
+        sh_append_str(out, "'", cap);
+    } else {
+        sh_append_str(out, arg, cap);
+    }
+}
+
+/* kernel-shell разбирает два аргумента через shell_two_args(), поэтому
+ * для cp/mv/rename пути с пробелами нужно передать в кавычках. Одиночные
+ * команды (ls/cat/rm) получают весь остаток строки как один путь. */
+static void build_shell_line(int argc, char **argv, char *out, int cap)
+{
+    int i, quote = 0;
+    if (!argc || !argv || !argv[0]) { out[0] = '\0'; return; }
+    if (sh_strcmp(argv[0], "cp") == 0 || sh_strcmp(argv[0], "mv") == 0 ||
+        sh_strcmp(argv[0], "rename") == 0)
+        quote = 1;
+    out[0] = '\0';
+    sh_append_str(out, argv[0], cap);
+    for (i = 1; i < argc; i++) {
+        sh_append_str(out, " ", cap);
+        if (quote) append_shell_quoted_arg(out, cap, argv[i]);
+        else sh_append_str(out, argv[i], cap);
+    }
+}
+
 static int wait_child(int pid)
 {
     int st = 0;
@@ -521,7 +572,7 @@ int sh_exec_simple(sh_simple_t *sm, int exec, int in_fd, int out_fd,
         err_fd == -1 && sh_default_in == -1 && sh_default_out == -1 &&
         sh_default_err == -1 && sh_is_backend_builtin(argv[0])) {
         char line[512];
-        build_arg_string(argc, argv, 0, line, sizeof(line));
+        build_shell_line(argc, argv, line, sizeof(line));
         status = delta_shell_cmd(line);
         delta_free(abuf);
         delta_free(rbuf);

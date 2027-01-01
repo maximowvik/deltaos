@@ -71,6 +71,7 @@ typedef struct dgx_surface {
 typedef struct dgx_damage {
     dgx_rect_t rects[DGX_MAX_DAMAGE];
     uint32_t count;
+    uint32_t full; /* 1 — повреждён весь кадр, rects не используются */
 } dgx_damage_t;
 
 /* Backend-контракт: единственное место, где допустимы специфичные для
@@ -142,6 +143,10 @@ void dgx_surface_reset_clip(dgx_surface_t *s);
  * после обрезки прямоугольник не пуст, 0 — если целиком вне границ. */
 int dgx_rect_clip(dgx_rect_t *r, uint32_t bound_w, uint32_t bound_h);
 
+/* Обрезка прямоугольника по границам поверхности и её активной области clip.
+ * Возвращает 1 и обновляет r, если видимая часть не пуста. */
+int dgx_surface_clip_rect(const dgx_surface_t *s, dgx_rect_t *r);
+
 /* Заливка прямоугольника цветом (0xAARRGGBB; для XRGB8888 alpha=0xFF). */
 void dgx_fill(dgx_surface_t *dst, dgx_rect_t r, uint32_t color);
 
@@ -159,13 +164,14 @@ void dgx_blend(dgx_surface_t *dst, const dgx_surface_t *src,
 void dgx_blend_add(dgx_surface_t *dst, const dgx_surface_t *src,
                    dgx_rect_t dr, dgx_rect_t sr, uint32_t alpha);
 
-/* Damage-tracking. */
+/* Damage-tracking. Прямоугольники пересекающихся/касающихся областей
+ * объединяются; при переполнении списка выставляется full=1. */
 void dgx_damage_init(dgx_damage_t *d);
-int dgx_damage_add(dgx_damage_t *d, dgx_rect_t r); /* 1 добавлено, 0 нет места */
+int dgx_damage_add(dgx_damage_t *d, dgx_rect_t r); /* 1 добавлено/объединено, 0 нет места/full */
 void dgx_damage_clear(dgx_damage_t *d);
 
 /* Present: копирует в scanout dst только области damage из src (back buffer).
- * Если dmg == NULL или пуст — копирует весь кадр. */
+ * Если dmg == NULL, dmg->full или dmg->count == 0 — копирует весь кадр. */
 void dgx_present(dgx_surface_t *dst, const dgx_surface_t *src,
                  const dgx_damage_t *dmg);
 

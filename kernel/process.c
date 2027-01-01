@@ -151,6 +151,12 @@ static void proc_clear_slot(process_t *p)
 {
     if (p)
         proc_args_remove(p->pid);
+#ifndef PROC_HOST_TEST
+    /* GFX-011: незавершённый fork/spawn или reap не должен оставлять
+     * handles/объекты DeltaMemObject в системном реестре. */
+    if (p && p->pid > 0)
+        (void)delta_mem_registry_process_exit(p->pid);
+#endif
     p->pid = 0;
     p->ppid = 0;
     p->pgid = 0;
@@ -626,6 +632,15 @@ static int proc_fork_impl(int parent_pid, int inherit_memory)
         proc_clear_slot(child);
         return -1;
     }
+#ifndef PROC_HOST_TEST
+    /* GFX-011: обычный fork наследует handles и shared mappings;
+     * spawn/exec (inherit_memory=0) стартует с пустой таблицей. */
+    if (inherit_memory &&
+        delta_mem_registry_fork(parent_pid, pid) != DMEM_OK) {
+        proc_clear_slot(child);
+        return -1;
+    }
+#endif
     return pid;
 }
 
@@ -1790,6 +1805,11 @@ int proc_user_exec_current(const char *path, unsigned drive,
     }
     old = (vm_space_t *)p->vm;
     proc_release_external_maps(p, old);
+#ifndef PROC_HOST_TEST
+    /* GFX-011: exec заменяет адресное пространство — старые handles,
+     * mappings и объекты образа закрываются до установки новой VM. */
+    (void)delta_mem_registry_exec(pid);
+#endif
     p->vm = nvm;
     p->ext_map_count = 0;
     p->dma_count = 0;

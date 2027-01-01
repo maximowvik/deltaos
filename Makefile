@@ -53,7 +53,7 @@ program_objs = $(foreach s,$(call program_srcs,$(1)),$(PROG_BUILD_DIR)/$(1)/$(ba
 program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_DIR)/$(1)/program.ld,$(PROG_COMMON_DIR)/program.ld)
 # Общие объекты: crt0 + libdelta + deltaipc + string.c (memcpy/memset/strlen/...),
 # если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
-program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(if $(filter $(1),$(MUSL_PROGRAMS)),,$(PROG_BUILD_DIR)/common/crt0.o)) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(PROG_BUILD_DIR)/common/delta_media_decoder_client.o $(PROG_BUILD_DIR)/common/deltagfx.o $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter $(1),$(MUSL_PROGRAMS)),,$(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o))
+program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(if $(filter $(1),$(MUSL_PROGRAMS)),,$(PROG_BUILD_DIR)/common/crt0.o)) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(PROG_BUILD_DIR)/common/delta_media_decoder_client.o $(PROG_BUILD_DIR)/common/deltagfx.o $(PROG_BUILD_DIR)/common/deltagfx_render.o $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter $(1),$(MUSL_PROGRAMS)),,$(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o))
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
 PROGRAM_NAMES    := $(filter-out meteorit-files,$(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d)))))))
 # Все пользовательские программы (включая meteorit/deltaInit/decoders-*)
@@ -703,7 +703,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 # Phony targets
 # =============================================================================
 .PHONY: all clean run run-debug run-headless run-iso run-iso-headless iso uefi run-uefi run-uefi-headless help \
-	test test-host test-qemu test-matrix test-matrix-check test-report static-check \
+	test test-host test-qemu test-matrix test-matrix-check test-report static-check docs-check \
 	test-dinput test-dsys test-rtc test-rtc-format test-rtc-format-gnu test-fs test-fs-qemu \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-amd-drivers test-gdt-tss test-driver-entry test-driver-packages \
@@ -714,7 +714,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu test-btop-qemu \
 	test-page-protection-qemu \
 	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-percpu test-smp-qemu test-process test-threads test-ipc \
-	test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-drm-contract test-ringpolicy meteoritd-test test-meteorit-memory \
+	test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-deltagfx-golden test-drm-contract test-ringpolicy meteoritd-test test-meteorit-memory \
 	test-meteorit-compute test-gpu-contract test-svga3 test-blitter test-meteorit2d test-meteorit-gui \
 	test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-drm-render test-client-damage \
 	test-meteorit-registry test-delta-fmt test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu \
@@ -729,7 +729,7 @@ test-host: \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-amd-drivers test-gdt-tss test-driver-entry test-driver-packages \
 	test-panic test-bsod test-printk test-physmem test-vmem test-elf test-syscall test-heap test-ringpolicy test-sched \
-	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-drm-contract \
+	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-deltagfx-golden test-drm-contract \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-svga3 test-meteorit-sdk \
 	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-llvmpipe test-drm-render test-client-damage test-meteorit-registry test-delta-fmt
@@ -758,6 +758,10 @@ static-check:
 	$(PYTHON) -m compileall -q tests tools
 	@for f in tests/run_*.sh; do sh -n "$$f" || exit 1; done
 	@echo "static-check: OK"
+
+# Проверка документации: ссылки, код-блоки, оглавление книги, гомоглифы.
+docs-check:
+	$(PYTHON) tests/check_docs.py
 
 test-boot:
 	$(PYTHON) $(SRC_DIR)/tests/test_boot_fat32_qemu.py
@@ -928,6 +932,12 @@ test-deltagfx: $(BUILD_DIR)/deltagfx-test
 
 $(BUILD_DIR)/deltagfx-test: $(SRC_DIR)/tests/test_deltagfx.c $(PROG_COMMON_DIR)/deltagfx.c $(PROG_COMMON_DIR)/deltagfx.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_deltagfx.c $(PROG_COMMON_DIR)/deltagfx.c -o $@
+
+test-deltagfx-golden: $(BUILD_DIR)/deltagfx-golden-test
+	$<
+
+$(BUILD_DIR)/deltagfx-golden-test: $(SRC_DIR)/tests/test_deltagfx_golden.c $(PROG_COMMON_DIR)/deltagfx.c $(PROG_COMMON_DIR)/deltagfx.h $(PROG_COMMON_DIR)/deltagfx_render.c $(PROG_COMMON_DIR)/deltagfx_render.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_deltagfx_golden.c $(PROG_COMMON_DIR)/deltagfx.c $(PROG_COMMON_DIR)/deltagfx_render.c -o $@
 
 test-drm-contract: $(BUILD_DIR)/drm-contract-test
 	$<
@@ -1817,6 +1827,9 @@ $(PROG_BUILD_DIR)/common/meteorit_bus.o: $(PROG_COMMON_DIR)/meteorit_bus.c $(PRO
 $(PROG_BUILD_DIR)/common/deltagfx.o: $(PROG_COMMON_DIR)/deltagfx.c $(PROG_COMMON_DIR)/deltagfx.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -I$(PROG_COMMON_DIR) -c $< -o $@
 
+$(PROG_BUILD_DIR)/common/deltagfx_render.o: $(PROG_COMMON_DIR)/deltagfx_render.c $(PROG_COMMON_DIR)/deltagfx_render.h $(PROG_COMMON_DIR)/deltagfx.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -I$(PROG_COMMON_DIR) -c $< -o $@
+
 $(PROG_BUILD_DIR)/common/deltaway.o: $(PROG_COMMON_DIR)/deltaway.c $(PROG_COMMON_DIR)/deltaway.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
@@ -1891,6 +1904,7 @@ help:
 	@echo "  test-matrix-check - Проверить матрицу против Makefile и Documents/TESTING.md"
 	@echo "  test-report       - Запустить раннер с логами и exit code (TEST_ARGS, по умолчанию host)"
 	@echo "  static-check      - Проверка синтаксиса Python/shell-скриптов (compileall, sh -n)"
+	@echo "  docs-check        - Проверка документации: ссылки, разметка, оглавление книги"
 	@echo "  test-rtc, test-rtc-format, test-rtc-format-gnu, test-fs - Тесты"
 	@echo "  test-fs           - Тесты путей файловой системы (host)"
 	@echo "  test-fs-qemu      - Проверка FS-команд (mkdir/touch/ls/cat) в QEMU"

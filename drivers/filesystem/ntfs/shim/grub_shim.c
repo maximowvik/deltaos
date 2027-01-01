@@ -118,7 +118,7 @@ char *grub_strdup(const char *s) { return strdup(s); }
 #else
 /* Heap-backed pool allocator: keeps .bss small enough for the kernel
  * stack limit while preserving the GRUB driver's allocation contract. */
-#define GRUB_POOL_BYTES (256u * 1024u)
+#define GRUB_POOL_BYTES (1024u * 1024u)
 #define GRUB_POOL_ALIGN 16u
 
 struct grub_block {

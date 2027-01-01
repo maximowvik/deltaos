@@ -143,9 +143,48 @@ static int k_lease_check(int32_t pid)
     return drm_lease_check(pid) ? 1 : 0;
 }
 
+static void k_zero_bytes(void *ptr, uint32_t len)
+{
+    uint8_t *p = (uint8_t *)ptr;
+    while (len--)
+        *p++ = 0;
+}
+
+static int k_shm_zero(uint32_t shm_id, uint32_t size)
+{
+    uint64_t *phys;
+    uint32_t sz = 0u, p = 0u, i;
+    if (size == 0u)
+        return 0;
+    if (ipc_shm_get_info((int)shm_id, &sz, &p, 0) != 0 || p == 0u)
+        return -1;
+    phys = (uint64_t *)kmalloc(p * (uint32_t)sizeof(uint64_t));
+    if (!phys)
+        return -1;
+    if (ipc_shm_get_info((int)shm_id, &sz, &p, phys) != 0) {
+        kfree(phys);
+        return -1;
+    }
+    /* Ядро работает с identity-картой физической RAM: новые страницы
+     * shm содержали бы чужие данные, поэтому обнуляем их целиком. */
+    for (i = 0u; i < p; i++)
+        k_zero_bytes((void *)(uintptr_t)phys[i], 4096u);
+    kfree(phys);
+    return 0;
+}
+
+static int k_fb_zero(uint32_t fb_id, uint32_t size)
+{
+    /* VRAM обнуляется драйвером drm-kms при FB_CREATE. */
+    (void)fb_id;
+    (void)size;
+    return 0;
+}
+
 static const delta_mem_backend_t g_kernel_backend = {
     k_shm_create, k_shm_destroy, k_shm_info, k_shm_map, k_shm_unmap,
-    k_fb_create, k_fb_destroy, k_fb_map, k_fb_unmap, k_lease_check
+    k_fb_create, k_fb_destroy, k_fb_map, k_fb_unmap, k_lease_check,
+    k_shm_zero, k_fb_zero
 };
 
 static int dmem_kernel_ready(void)

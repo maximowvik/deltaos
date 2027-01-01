@@ -838,6 +838,9 @@ static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
         slot->size = size;
         slot->owner = owner;
         slot->flags = flags;
+        /* GFX-011: новый VRAM-буфер обнуляется до выдачи handle. */
+        if (g_drm_vram && size)
+            drm_zero(g_drm_vram + offset, size);
         return (int32_t)((uint32_t)(slot - g_drm.fbs) + 1u);
     }
     if (flags & DRM_FB_OVERLAY) {
@@ -895,6 +898,9 @@ static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
         slot->size = size;
         slot->owner = owner;
         slot->flags = DRM_FB_OVERLAY | (flags & DRM_FB_OFFSCREEN);
+        /* GFX-011: новый VRAM-буфер обнуляется до выдачи handle. */
+        if (g_drm_vram && size)
+            drm_zero(g_drm_vram + offset, size);
         return (int32_t)((uint32_t)(slot - g_drm.fbs) + 1u);
     }
     if (flags & DRM_FB_CURSOR) {
@@ -947,6 +953,9 @@ static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
         slot->size = size;
         slot->owner = owner;
         slot->flags = DRM_FB_CURSOR;
+        /* GFX-011: новый VRAM-буфер обнуляется до выдачи handle. */
+        if (g_drm_vram && size)
+            drm_zero(g_drm_vram + offset, size);
         return (int32_t)((uint32_t)(slot - g_drm.fbs) + 1u);
     }
     if (!g_drm.bga || g_drm.bpp != 32u)
@@ -1012,6 +1021,9 @@ static int32_t drm_op_fb_create(uint32_t width, uint32_t height, uint32_t bpp,
     slot->size = size;
     slot->owner = owner;
     slot->flags = DRM_FB_SCANOUT;
+    /* GFX-011: новый VRAM-буфер обнуляется до выдачи handle. */
+    if (g_drm_vram && size)
+        drm_zero(g_drm_vram + offset, size);
     return (int32_t)((uint32_t)(slot - g_drm.fbs) + 1u);
 }
 

@@ -20,11 +20,11 @@ static uint32_t px_at(const dgx_surface_t *s, uint32_t x, uint32_t y)
     const uint8_t *p = s->pixels + (size_t)y * s->stride + (size_t)x * 4u;
     uint32_t r, g, b, a;
 
-    if (s->format == DGX_FMT_XBGR8888) {
+    if (s->format == DGX_FMT_XBGR8888 || s->format == DGX_FMT_ABGR8888) {
         r = p[0];
         g = p[1];
         b = p[2];
-        a = 0xFFu;
+        a = (s->format == DGX_FMT_ABGR8888) ? (uint32_t)p[3] : 0xFFu;
     } else {
         b = p[0];
         g = p[1];
@@ -42,11 +42,11 @@ static void put_px(dgx_surface_t *s, uint32_t x, uint32_t y, uint32_t c)
     uint32_t b = c & 0xFFu;
     uint32_t a = (c >> 24) & 0xFFu;
 
-    if (s->format == DGX_FMT_XBGR8888) {
+    if (s->format == DGX_FMT_XBGR8888 || s->format == DGX_FMT_ABGR8888) {
         p[0] = (uint8_t)r;
         p[1] = (uint8_t)g;
         p[2] = (uint8_t)b;
-        p[3] = 0u;
+        p[3] = (s->format == DGX_FMT_ABGR8888) ? (uint8_t)a : 0u;
     } else {
         p[0] = (uint8_t)b;
         p[1] = (uint8_t)g;
@@ -143,7 +143,20 @@ static int test_fill(void)
           "XBGR bytes R,G,B,X");
     CHECK(px_at(&s, 0, 0) == 0xFF112233u, "XBGR pixel value");
 
+    /* ABGR8888: bytes R,G,B,A; alpha сохраняется. */
+    memset(buf, 0, sizeof(buf));
+    CHECK(dgx_surface_init(&s, buf, 2, 2, 8, DGX_FMT_ABGR8888, 0) == DGX_OK,
+          "ABGR init");
+    r.x = 0; r.y = 0; r.w = 1; r.h = 1;
+    dgx_fill(&s, r, 0x80112233u);
+    CHECK(buf[0] == 0x11 && buf[1] == 0x22 && buf[2] == 0x33 &&
+          buf[3] == 0x80, "ABGR bytes R,G,B,A preserve alpha");
+    CHECK(px_at(&s, 0, 0) == 0x80112233u, "ABGR pixel value");
+
     /* Clip поверхности ограничивает вывод. */
+    CHECK(dgx_surface_init(&s, buf, 4, 4, 16, DGX_FMT_XBGR8888, 0) == DGX_OK,
+          "XBGR init for clip");
+    dgx_fill(&s, (dgx_rect_t){ 0, 0, 4, 4 }, 0xFF112233u);
     dgx_surface_set_clip(&s, 1, 1, 2, 2);
     r.x = 0;
     r.y = 0;
@@ -306,11 +319,49 @@ static int test_damage_present(void)
     dgx_present(&dst, &src, 0);
     CHECK(px_at(&dst, 3, 3) == 0xFF222222u, "full present when damage NULL");
 
-    /* Переполнение списка damage. */
+    /* Объединение пересекающихся/касающихся damage-областей. */
     dgx_damage_init(&dmg);
-    for (unsigned i = 0; i < DGX_MAX_DAMAGE; i++)
-        CHECK(dgx_damage_add(&dmg, r) == 1, "damage add within capacity");
-    CHECK(dgx_damage_add(&dmg, r) == 0, "damage overflow rejected");
+    {
+        dgx_rect_t a = { 0, 0, 2, 2 };
+        dgx_rect_t b = { 2, 0, 1, 2 };
+        CHECK(dgx_damage_add(&dmg, a) == 1, "damage add first");
+        CHECK(dgx_damage_add(&dmg, b) == 1, "damage add adjacent merges");
+        CHECK(dmg.count == 1 && dmg.rects[0].x == 0 &&
+              dmg.rects[0].y == 0 && dmg.rects[0].w == 3 &&
+              dmg.rects[0].h == 2, "damage union merged");
+    }
+
+    /* Переполнение списка damage: 8 раздельных + 9-й -> full. */
+    dgx_damage_init(&dmg);
+    for (unsigned i = 0; i < DGX_MAX_DAMAGE; i++) {
+        dgx_rect_t one;
+        one.x = (int32_t)((i % 4u) * 2u);
+        one.y = (int32_t)((i / 4u) * 2u);
+        one.w = 1u;
+        one.h = 1u;
+        CHECK(dgx_damage_add(&dmg, one) == 1, "damage add within capacity");
+    }
+    {
+        dgx_rect_t extra = { 8, 0, 1, 1 };
+        CHECK(dgx_damage_add(&dmg, extra) == 0, "damage overflow rejected");
+        CHECK(dmg.full == 1u && dmg.count == 0u,
+              "damage overflow marks full frame");
+    }
+    /* full damage заставляет present скопировать весь кадр. */
+    {
+        uint8_t sb[4 * 4 * 4];
+        uint8_t db[4 * 4 * 4];
+        dgx_surface_t ss, dd;
+        memset(sb, 0, sizeof(sb));
+        memset(db, 0, sizeof(db));
+        CHECK(dgx_surface_init(&ss, sb, 4, 4, 16, DGX_FMT_XRGB8888, 0)
+              == DGX_OK, "full damage src init");
+        CHECK(dgx_surface_init(&dd, db, 4, 4, 16, DGX_FMT_XRGB8888, 0)
+              == DGX_OK, "full damage dst init");
+        put_px(&ss, 3, 3, 0x00112233u);
+        dgx_present(&dd, &ss, &dmg);
+        CHECK(px_at(&dd, 3, 3) == 0xFF112233u, "full damage present copies all");
+    }
     return 0;
 }
 
@@ -374,16 +425,20 @@ static int test_backend(void)
     CHECK(g_be_blend_calls == 1, "backend blend op invoked");
 
     /* Операция, отсутствующая в ops, уходит в программный fallback. */
-    r.x = 1; r.y = 1; r.w = 1; r.h = 1;
-    CHECK(dgx_backend_blit(&be, &dst, &src, r, r) == DGX_OK,
-          "backend blit fallback ok");
-    CHECK(px_at(&dst, 1, 1) == 0xFFFFFFFFu, "backend blit fallback applied");
+    {
+        dgx_rect_t dr = { 1, 1, 1, 1 };
+        dgx_rect_t sr = { 0, 0, 1, 1 };
+        CHECK(dgx_backend_blit(&be, &dst, &src, dr, sr) == DGX_OK,
+              "backend blit fallback ok");
+        CHECK(px_at(&dst, 1, 1) == 0xFFFFFFFFu, "backend blit fallback applied");
+    }
 
     /* NULL backend -> программная реализация. */
     r.x = 0; r.y = 0; r.w = 2; r.h = 2;
     CHECK(dgx_backend_fill(0, &dst, r, 0x00123456u) == DGX_OK,
           "null backend fill ok");
-    CHECK(px_at(&dst, 2, 2) == 0xFF123456u, "null backend fill applied");
+    CHECK(px_at(&dst, 1, 1) == 0xFF123456u, "null backend fill applied");
+    CHECK(px_at(&dst, 3, 3) == 0xFF000000u, "null backend fill clipped");
     return 0;
 }
 

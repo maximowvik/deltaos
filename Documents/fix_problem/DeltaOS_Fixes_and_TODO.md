@@ -9,6 +9,32 @@
 > **Статус документа:** аудит исходников и план работ. Это не отчёт о
 > выполненных исправлениях.
 
+**Как читать документ.** Сначала просмотрите раздел «Приоритеты» и сводку
+главных проблем (§2): там перечислены дефекты с идентификаторами вида
+`VM-001`, `ELF-001`. Затем идите по разделам §3–§10 — каждый посвящён своей
+теме (память, загрузчик ELF, системные вызовы, планировщик, драйверы,
+графика и т.д.). Для каждого дефекта указаны наблюдение, список шагов с
+флажками `[x]`/`[ ]`, критерий готовности и, где уже сделано, отметка
+«Выполнено» с датой и ссылками на тесты.
+
+**Короткий словарь сокращений:**
+
+- **PTE** — запись таблицы страниц (page table entry); **TLB** — кэш
+  переводов виртуальных адресов в физические; **CoW** — копирование
+  страницы при записи (copy-on-write).
+- **ELF** — формат исполняемых файлов; **ELF loader** — загрузчик программ
+  в память; **W^X** — запрет одновременной записи и исполнения страницы;
+  **NX** — аппаратный бит «страницу нельзя исполнять».
+- **VFS** — виртуальная файловая система; **syscall** — системный вызов
+  (запрос программы к ядру); **VMA/address space** — адресное пространство
+  процесса.
+- **SMP** — многопроцессорная система; **per-CPU** — данные, отдельные для
+  каждого процессора; **IRQ** — аппаратное прерывание; **heap** — куча
+  ядра.
+- **ABI** — двоичный интерфейс программ с ОС; **ACL** — список прав
+  доступа; **CI** — непрерывная интеграция (автоматическая проверка
+  изменений); **MMIO** — доступ к устройствам через адреса памяти.
+
 ------------------------------------------------------------------------
 
 ## 1. Как пользоваться этим TODO
@@ -26,26 +52,12 @@
 
 ### Приоритеты
 
-  -----------------------------------------------------------------------
-  Приоритет                           Значение
-  ----------------------------------- -----------------------------------
-  P0 --- критический                  Может нарушить изоляцию процессов,
-                                      права памяти или привести к
-                                      повреждению общего состояния.
-                                      Исправить до расширения
-                                      функциональности.
-
-  P1 --- высокий                      Ошибка корректности, надёжности или
-                                      совместимости, заметно
-                                      ограничивающая ОС.
-
-  P2 --- средний                      Недостающая функциональность,
-                                      hardening или архитектурная
-                                      подготовка.
-
-  P3 --- низкий                       Улучшение диагностики,
-                                      документации, удобства разработки.
-  -----------------------------------------------------------------------
+| Приоритет | Значение |
+|:----------|:---------|
+| P0 — критический | Может нарушить изоляцию процессов, права памяти или привести к повреждению общего состояния. Исправить до расширения функциональности. |
+| P1 — высокий | Ошибка корректности, надёжности или совместимости, заметно ограничивающая ОС. |
+| P2 — средний | Недостающая функциональность, hardening или архитектурная подготовка. |
+| P3 — низкий | Улучшение диагностики, документации, удобства разработки. |
 
 ### Обязательное правило для задач
 
@@ -59,120 +71,22 @@
 
 # 2. Сводка главных технических проблем
 
-  ----------------------------------------------------------------------------------
-  ID                           Приоритет Область          Проблема / риск
-  ---------------- --------------------- ---------------- --------------------------
-  VM-001                              P0 Virtual memory   `vm_user_alloc_page()` в
-                                                          итоге получает
-                                                          writable-флаг через
-                                                          `vm_user_ensure_page()`,
-                                                          хотя вызывающая функция
-                                                          снимает его. Запрошенная
-                                                          read-only страница может
-                                                          оказаться доступной на
-                                                          запись.
-
-  ELF-001                             P0 ELF loader       Права `PF_R/PF_W/PF_X` из
-                                                          ELF program headers не
-                                                          преобразуются в права
-                                                          страниц; сегменты
-                                                          отображаются
-                                                          writable/user. Нет
-                                                          полноценной политики W\^X
-                                                          и NX.
-
-  SYS-001                             P0 Syscalls / VFS   Часть файловых syscall
-                                                          передаёт пользовательские
-                                                          виртуальные указатели
-                                                          непосредственно в файловые
-                                                          функции вместо копирования
-                                                          через безопасный kernel
-                                                          buffer.
-
-  SMP-001                   P0 перед SMP SMP / locks      `irq_save()/cli` защищает
-                                                          только от локальных
-                                                          прерываний, но не
-                                                          синхронизирует доступ с
-                                                          другого CPU. Общие
-                                                          структуры памяти, heap и
-                                                          scheduler требуют SMP-safe
-                                                          locks.
-
-  SYS-002                   P0 перед SMP Syscall entry    Состояние syscall/exec
-                                                          redirect хранится в
-                                                          глобальных переменных. Для
-                                                          нескольких CPU это создаёт
-                                                          гонки и смешение
-                                                          контекстов. Нужны per-CPU
-                                                          данные.
-
-  VM-002                              P1 Virtual memory   Проверка уже существующего
-                                                          отображения в
-                                                          `vm_user_ensure_page()`
-                                                          может учитывать только
-                                                          user-доступ, а не
-                                                          требуемый набор прав.
-                                                          Необходимо определить
-                                                          строгий контракт функции.
-
-  VM-003                              P1 CoW / fork       При ошибке клонирования
-                                                          таблиц часть родительских
-                                                          PTE уже может быть
-                                                          переведена в COW. Нужна
-                                                          транзакционная семантика
-                                                          fork и корректный TLB
-                                                          invalidation.
-
-  ELF-002                             P1 ELF loader       Не проверяется, что entry
-                                                          point находится в
-                                                          исполняемом сегменте;
-                                                          недостаточно проверок
-                                                          `p_align`, выравнивания
-                                                          offset/vaddr и пересечений
-                                                          сегментов.
-
-  HEAP-001                            P1 Kernel heap      `slab_free()` не
-                                                          обеспечивает надёжного
-                                                          обнаружения повторного
-                                                          освобождения отдельного
-                                                          объекта. Возможна порча
-                                                          freelist при double-free.
-
-  SMP-002                             P1 SMP discovery    ACPI parsing ограничен:
-                                                          нет полноценной поддержки
-                                                          x2APIC MADT entries,
-                                                          extended RSDP checksum и
-                                                          адресов SDT выше 4 GiB.
-
-  VM-004                           P1/P2 Address space    Общий `vm_map_range()`
-                                                          содержит ограничение
-                                                          диапазона 4 GiB. Нужно
-                                                          выяснить, является ли это
-                                                          осознанным контрактом
-                                                          текущего mapper или
-                                                          ошибочным ограничением.
-
-  VM-005                              P2 Virtual memory   Низкоуровневый mapper не
-                                                          проверяет canonical
-                                                          virtual addresses для
-                                                          x86-64.
-
-  SMP-003                             P2 SMP runtime      Сейчас обнаружение CPU не
-                                                          означает реальную
-                                                          SMP-работу: AP startup,
-                                                          LAPIC timer и выполнение
-                                                          задач на AP не завершены;
-                                                          runtime фактически
-                                                          BSP-only.
-
-  TEST-001                            P1 Testing          Наличие test targets в
-                                                          Makefile само по себе не
-                                                          подтверждает, что тесты
-                                                          запускаются в CI или
-                                                          успешно проходят. Нужна
-                                                          проверяемая матрица
-                                                          тестирования.
-  ----------------------------------------------------------------------------------
+| ID | Приоритет | Область | Проблема / риск |
+|:---|:----------|:--------|:----------------|
+| VM-001 | P0 | Virtual memory | `vm_user_alloc_page()` в итоге получает writable-флаг через `vm_user_ensure_page()`, хотя вызывающая функция снимает его. Запрошенная read-only страница может оказаться доступной на запись. |
+| ELF-001 | P0 | ELF loader | Права `PF_R/PF_W/PF_X` из ELF program headers не преобразуются в права страниц; сегменты отображаются writable/user. Нет полноценной политики W\^X и NX. |
+| SYS-001 | P0 | Syscalls / VFS | Часть файловых syscall передаёт пользовательские виртуальные указатели непосредственно в файловые функции вместо копирования через безопасный kernel buffer. |
+| SMP-001 | P0 перед SMP | SMP / locks | `irq_save()/cli` защищает только от локальных прерываний, но не синхронизирует доступ с другого CPU. Общие структуры памяти, heap и scheduler требуют SMP-safe locks. |
+| SYS-002 | P0 перед SMP | Syscall entry | Состояние syscall/exec redirect хранится в глобальных переменных. Для нескольких CPU это создаёт гонки и смешение контекстов. Нужны per-CPU данные. |
+| VM-002 | P1 | Virtual memory | Проверка уже существующего отображения в `vm_user_ensure_page()` может учитывать только user-доступ, а не требуемый набор прав. Необходимо определить строгий контракт функции. |
+| VM-003 | P1 | CoW / fork | При ошибке клонирования таблиц часть родительских PTE уже может быть переведена в COW. Нужна транзакционная семантика fork и корректный TLB invalidation. |
+| ELF-002 | P1 | ELF loader | Не проверяется, что entry point находится в исполняемом сегменте; недостаточно проверок `p_align`, выравнивания offset/vaddr и пересечений сегментов. |
+| HEAP-001 | P1 | Kernel heap | `slab_free()` не обеспечивает надёжного обнаружения повторного освобождения отдельного объекта. Возможна порча freelist при double-free. |
+| SMP-002 | P1 | SMP discovery | ACPI parsing ограничен: нет полноценной поддержки x2APIC MADT entries, extended RSDP checksum и адресов SDT выше 4 GiB. |
+| VM-004 | P1/P2 | Address space | Общий `vm_map_range()` содержит ограничение диапазона 4 GiB. Нужно выяснить, является ли это осознанным контрактом текущего mapper или ошибочным ограничением. |
+| VM-005 | P2 | Virtual memory | Низкоуровневый mapper не проверяет canonical virtual addresses для x86-64. |
+| SMP-003 | P2 | SMP runtime | Сейчас обнаружение CPU не означает реальную SMP-работу: AP startup, LAPIC timer и выполнение задач на AP не завершены; runtime фактически BSP-only. |
+| TEST-001 | P1 | Testing | Наличие test targets в Makefile само по себе не подтверждает, что тесты запускаются в CI или успешно проходят. Нужна проверяемая матрица тестирования. |
 
 ------------------------------------------------------------------------
 
@@ -1693,29 +1607,29 @@ flowchart LR
 
 ### GFX-009 — независимый Graphics API [P1]
 
--   [ ] Ввести surfaces и операции fill, blit, blend, present.
--   [ ] Перевести Desktop и `drm_wm` на этот API, пока без переноса.
--   [ ] Запретить прямые обращения к VRAM вне backend.
+-   [x] Ввести surfaces и операции fill, blit, blend, present. — `programs/common/deltagfx.{h,c}` (ABI v2): `dgx_surface_t` с активной областью clip, форматы XRGB/ARGB/XBGR/ABGR (совместимы с `drivers/gpu/delta_fmt.h`), операции `dgx_fill/blit/blend/blend_add/present`, damage-tracking и backend-контракт `dgx_backend_t`/`dgx_backend_ops_t` (`dgx_sw_ops` по умолчанию).
+-   [x] Перевести Desktop и `drm_wm` на этот API, пока без переноса. — `kernel/drm_wm.c` работает только через `dgx_surface_t` и `dgx_backend_*`; `programs/meteorit-compositor/main.c` (RAM-тень и `md_shadow_flush` через `dgx_present`, `md_stage_*` для служебных/modeset-прогонов, курсор и overlay через `dgx_blit/fill`) и `programs/common/deltaway_drm.c` (`copy_rows` через `dgx_blit`).
+-   [x] Запретить прямые обращения к VRAM вне backend. — в ядре единственное место преобразования `phys_lo/phys_hi` в поверхность и записи в VRAM — `kernel/drm_gfx.c` (`drm_gfx_surface_from_fb`, backend `vram-identity`); в `kernel/drm_wm.c` удалены `wm_fb_ptr`, `volatile`-записи и `phys_lo` (поиск по коду пуст). В Desktop-коде (`meteorit-compositor`, `deltaway_drm`) нет циклов прямой записи в VRAM-маппинг — только `dgx_*`.
 
-**Готово, когда:** изображение совпадает с прежним, а поиск по коду не находит прямой записи из WM.
+**Готово, когда:** изображение совпадает с прежним, а поиск по коду не находит прямой записи из WM. — `kernel/drm_wm.c` переведён на API (поиск по `wm_fb_ptr`/`phys_lo`/`volatile`/`pixels` пуст); `make all` и `make iso` → PASS; `make test-deltagfx` → `test_deltagfx: OK`; `python3 tests/run_tests.py --check` → PASS; unit/host `--strict` → PASS=61 FAIL=0 SKIP=0 (включая `test-deltagfx`, `meteoritd-test`); `tests/ci_boot_smoke.py` (hdd/iso) → PASS. Дополнительно: QEMU-прогон до рабочего стола выявил и исправил зависание `md_server_present()` (ранний возврат при `!g_comp.fb` после перехода на RAM-тень); через меню «Пуск» → «Programs» открыты и отрисованы терминал, btop, notepad, filemanager, widgets-gallery, GL-куб, player, sound, viewer (PANIC/BSOD нет), скриншоты — `distr/test-logs/gfx009-ui/`.
 
 ### GFX-010 — Software Renderer и back buffer в RAM [P1]
 
--   [ ] Выделить renderer в отдельный модуль, собираемый и на host.
--   [ ] Реализовать clipping и damage tracking.
--   [ ] Копировать в VRAM только изменённые области, учитывая историю обоих буферов при flip.
--   [ ] Добавить golden-image tests.
+-   [x] Выделить renderer в отдельный модуль, собираемый и на host. — `programs/common/deltagfx_render.{h,c}`: `dgx_renderer_t` (target, clip, damage, backend) и `dgx_swapchain_t` (два back-буфера, retained damage, статистика present); модуль не использует syscall-ов и собирается host-тестом и в общие объекты программ.
+-   [x] Реализовать clipping и damage tracking. — `dgx_surface_clip_rect()` (boundaries + surface clip) и пересечение с clip renderer-а перед каждой операцией; `dgx_renderer_fill/blit/blend/blend_add` автоматически добавляют clipped destination в `dgx_damage_t`; прямоугольники пересекающихся/касающихся областей сливаются, при переполнении выставляется `full=1` (полный кадр).
+-   [x] Копировать в VRAM только изменённые области, учитывая историю обоих буферов при flip. — `dgx_swapchain_begin_frame()` отдаёт retained damage текущего back-буфера (или `full` для невалидного), `dgx_swapchain_flip()` копирует в scanout только damage через `dgx_backend_present()` и переносит `new_damage` текущего кадра в историю второго буфера; `md_shadow_flush()` композитора переведён на `dgx_renderer_present()`.
+-   [x] Добавить golden-image tests. — `tests/test_deltagfx_golden.c`: точное побайтовое сравнение 4x4 golden-image (fill/clip/blit/blend), clipping/damage, partial present и 4-кадровый double-buffer flip без следов старых кадров; цель `make test-deltagfx-golden`.
 
-**Готово, когда:** golden-тесты проходят, следов старых кадров нет.
+**Готово, когда:** golden-тесты проходят, следов старых кадров нет. — `make test-deltagfx` → `test_deltagfx: OK`; `make test-deltagfx-golden` → `test_deltagfx_golden: OK`; `python3 tests/run_tests.py --check` → PASS (91 цель); `make all` и `make iso` → PASS; `tests/ci_boot_smoke.py` (HDD+ISO) → PASS; QEMU-проверка смены режимов/панели с новым `md_shadow_flush` → PASS (`resize logs: 2`, `BENCH MODES: done`).
 
 ### GFX-011 — buffer handles и shared mappings [P0 перед переносом]
 
--   [ ] Ввести таблицу handles на процесс и счётчики ссылок.
--   [ ] Реализовать безопасную передачу буфера.
--   [ ] Обработать `fork`, `exec` и завершение процесса.
--   [ ] Добавить квоты и обнуление буферов.
+-   [x] Ввести таблицу handles на процесс и счётчики ссылок. — В `kernel/delta_mem.c` добавлены `dmem_handle_entry_t` и `handles[DELTA_MEM_REG_MAX_HANDLES]` с привязкой к pid; `dmem_handle_add/find/drop`, `dmem_resolve` (чужой handle → `DMEM_ERR_DENIED`, устаревший → `DMEM_ERR_STALE_GEN`), `refcount = handle_count + map_count`; `DESTROY` закрывает handle владельца и помечает объект `closing` до закрытия последней ссылки.
+-   [x] Реализовать безопасную передачу буфера. — Операция `DMEM_OP_TRANSFER = 15` (`owner_pid` — получатель, `handle` — исходный handle отправителя): ядро проверяет `DMEM_F_SHARED`, `share_rights`, что передаваемые права/домен не превышают права отправителя и объекта, квоту получателя, создаёт импорт и отдельный handle получателя; чужой handle отклоняется.
+-   [x] Обработать `fork`, `exec` и завершение процесса. — `delta_mem_registry_fork()` копирует handles/импорты/mappings и увеличивает счётчики; `delta_mem_registry_exec()` и `delta_mem_registry_process_exit()` снимают handles/импорты/mappings и принадлежащие процессу объекты. Хуки в `kernel/process.c`: `proc_fork_impl()` (только при `inherit_memory`), `proc_user_exec_current()`, `proc_clear_slot()`.
+-   [x] Добавить квоты и обнуление буферов. — Квоты `DELTA_MEM_REG_MAX_HANDLES_PER_PROC=16`, `DELTA_MEM_REG_MAX_OBJECTS_PER_PROC=16`, `DELTA_MEM_REG_MAX_MAPS_PER_PROC=32` и общий предел 96 handles; backend-колбэки `shm_zero`/`fb_zero`; `k_shm_zero()` обнуляет страницы нового shm, `drm-kms` обнуляет новый VRAM-слот при `FB_CREATE`.
 
-**Готово, когда:** чужой или устаревший handle отклоняется, утечек после аварии клиента нет.
+**Готово, когда:** чужой или устаревший handle отклоняется, утечек после аварии клиента нет. — `make test-meteorit-registry` → `DELTA MEM REGISTRY TEST: PASS` (тесты чужого/устаревшего handle, transfer, fork/exec, аварий импортёра и владельца, квот, обнуления shm/FB); `make test-meteorit-memory` → `METEORIT MEMORY TEST: PASS`; `python3 tests/run_tests.py --check` → `PASS (91 цель)`; `make all` и `make iso` → PASS; `python3 tests/ci_boot_smoke.py --hdd distr/simple_disk.img --iso distr/deltaos.iso` → PASS (HDD+ISO); `git diff --check` по изменённым файлам → RC=0.
 
 ### GFX-012 — IPC-протокол compositor [P1]
 

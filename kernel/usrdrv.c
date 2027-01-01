@@ -449,6 +449,11 @@ int usrdrv_syscall_allowed(int nr)
     case SYS_WRITE_SERIAL:
     case SYS_GET_ARGS:
     case SYS_FILE_READ:
+    /* Process-local heap: drivers (в частности NTFS GRUB shim) используют
+     * delta_alloc/delta_free для собственных структур. */
+    case SYS_MEM_ALLOC:
+    case SYS_MEM_FREE:
+    case SYS_MEM_REALLOC:
     /* Minimal syscalls required by the musl CRT/TLS layer in drivers. */
     case SYS_THREAD_SELF:
     case SYS_TLS_GET:

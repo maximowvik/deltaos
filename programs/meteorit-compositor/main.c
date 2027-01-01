@@ -25,6 +25,7 @@
 #include "meteorit_lang.h"
 #include "kernel/meteorit_perf.h"
 #include "deltagfx.h"
+#include "deltagfx_render.h"
 
 #define MD_EVENT_CLOSE      0x0103u
 #define MD_EVENT_CONFIGURE  0x0104u
@@ -94,6 +95,7 @@ static void *g_shadow_map_c;
 static uint32_t g_shadow_pitch;
 static uint32_t g_shadow_w;
 static uint32_t g_shadow_h;
+static int g_shadow_count;
 static int g_fb_double;
 static int g_fb_count = 1;
 static int g_fb_front;
@@ -1210,6 +1212,7 @@ static void md_shadow_free(void)
         delta_free(g_shadow_map_c);
         g_shadow_map_c = 0;
     }
+    g_shadow_count = 0;
     g_shadow_pitch = 0u;
     g_shadow_w = 0u;
     g_shadow_h = 0u;
@@ -1222,48 +1225,54 @@ static int md_shadow_ensure(uint32_t w, uint32_t h, uint32_t pitch,
                             int want_n)
 {
     uint64_t bytes;
+    int got = 0;
     if (want_n < 1)
         want_n = 1;
     if (want_n > 3)
         want_n = 3;
     if (g_shadow_map && g_shadow_w == w && g_shadow_h == h &&
-        g_shadow_pitch == pitch &&
-        (want_n < 2 || g_shadow_map_b) &&
-        (want_n < 3 || g_shadow_map_c))
+        g_shadow_pitch == pitch)
         return 0;
     md_shadow_free();
     if (!w || !h || !pitch || (uint64_t)pitch * h > 0x7FFFFFFFu)
         return -1;
     bytes = (uint64_t)pitch * h;
+    /* На большом разрешении памяти процесса может не хватить на все
+     * RAM-тени: выделяем сколько помещается (минимум одну) и даём
+     * композитору перейти на один FB вместо отказа от показа кадров. */
     g_shadow_map = delta_alloc((unsigned)bytes);
     if (!g_shadow_map)
         return -1;
+    got = 1;
     if (want_n >= 2) {
         g_shadow_map_b = delta_alloc((unsigned)bytes);
-        if (!g_shadow_map_b) {
-            delta_free(g_shadow_map);
-            g_shadow_map = 0;
-            return -1;
-        }
+        if (g_shadow_map_b)
+            got = 2;
     }
-    if (want_n >= 3) {
+    if (want_n >= 3 && got == 2) {
         g_shadow_map_c = delta_alloc((unsigned)bytes);
-        if (!g_shadow_map_c) {
-            delta_free(g_shadow_map_b);
-            delta_free(g_shadow_map);
-            g_shadow_map_b = 0;
-            g_shadow_map = 0;
-            return -1;
-        }
+        if (g_shadow_map_c)
+            got = 3;
     }
+    if (got < want_n) {
+        char line[96];
+        unsigned pos = 0u;
+        md_put_str(line, &pos, sizeof(line), "METEORITD SHADOW: fallback ");
+        md_put_uint(line, &pos, sizeof(line), (uint32_t)got);
+        md_put_str(line, &pos, sizeof(line), "/");
+        md_put_uint(line, &pos, sizeof(line), (uint32_t)want_n);
+        md_put_str(line, &pos, sizeof(line), "\n");
+        md_log(line);
+    }
+    g_shadow_count = got;
     g_shadow_pitch = pitch;
     g_shadow_w = w;
     g_shadow_h = h;
     return 1;
 }
 
-/* Сбросить в VRAM накопленный damage из RAM-тени через Graphics API
- * (dgx_present). Запись пикселей в scanout-поверхность выполняет только
+/* Сбросить в VRAM накопленный damage из RAM-тени через software renderer
+ * (GFX-010). Запись пикселей в scanout-поверхность выполняет только
  * backend libdeltagfx; композитор не пишет в VRAM напрямую. */
 static void md_shadow_flush(void *vram, uint32_t vram_pitch,
                             const void *shadow, uint32_t shadow_pitch,
@@ -1283,19 +1292,27 @@ static void md_shadow_flush(void *vram, uint32_t vram_pitch,
                          g_card_h, shadow_pitch, fmt, 0) != DGX_OK)
         return;
     if (full || !rects || n == 0u) {
-        (void)dgx_present(&dst, &src, 0);
+        dgx_renderer_t rend;
+        dgx_renderer_init(&rend, 0);
+        dgx_renderer_set_target(&rend, &src);
+        dgx_renderer_invalidate(&rend);
+        (void)dgx_renderer_present(&rend, &dst);
         return;
     }
     for (i = 0u; i < n; i += DGX_MAX_DAMAGE) {
-        dgx_damage_t dmg;
+        dgx_renderer_t rend;
         uint32_t k;
-        dgx_damage_init(&dmg);
+        dgx_renderer_init(&rend, 0);
+        dgx_renderer_set_target(&rend, &src);
         for (k = 0u; k < DGX_MAX_DAMAGE && i + k < n; k++) {
             dgx_rect_t r = { rects[i + k].x, rects[i + k].y,
                              rects[i + k].w, rects[i + k].h };
-            (void)dgx_damage_add(&dmg, r);
+            dgx_rect_t clipped = r;
+            if (!dgx_surface_clip_rect(&src, &clipped))
+                continue;
+            (void)dgx_renderer_note_damage(&rend, clipped);
         }
-        (void)dgx_present(&dst, &src, &dmg);
+        (void)dgx_renderer_present(&rend, &dst);
     }
 }
 
@@ -1977,7 +1994,9 @@ static int md_server_present(void)
     uint32_t frame_t0 = delta_perf_now_us();
     void *back_map, *back_shadow, *target;
 
-    if (!g_drm_active || !g_comp.fb)
+    /* GFX-009: g_comp.fb больше не указывает на VRAM при старте —
+     * цель (RAM-тень) выставляется через md_set_target() ниже. */
+    if (!g_drm_active)
         return 0;
     {
         uint32_t apply_t0 = delta_perf_now_us();
@@ -1995,6 +2014,12 @@ static int md_server_present(void)
         /* Тень только что выделена: содержимое не определено -> полный кадр. */
         md_damage_reset(&g_comp);
         g_comp.damage_full = 1;
+    }
+    if (use_shadow && g_fb_count > 1 && g_shadow_count < g_fb_count) {
+        /* Теней на все FB не хватило — работаем с одним FB и одной тенью.
+         * Оставшиеся FB не уничтожаем: они понадобятся после смены режима. */
+        g_fb_count = 1;
+        g_fb_front = 0;
     }
     /* Синхронизация overlay-плоскостей нужна всегда, включая пустой damage:
      * аппаратный курсор/overlay иначе «зависает» на старом месте, пока
@@ -2367,6 +2392,7 @@ static int md_test_modeset(void)
     uint32_t orig_w = 0, orig_h = 0, orig_format = 1u;
     uint32_t i;
     int rc = 0;
+    void *stage = 0;
 
     if (delta_drm_info(0, &info) != 1 || info.width == 0)
         return -1;
@@ -2376,14 +2402,21 @@ static int md_test_modeset(void)
     (void)delta_drm_lease_acquire("meteoritd", 0u);
     if (md_drm_open(&g_card_w, &g_card_h, &g_card_pitch, &g_card_format) != 0)
         return -1;
-    md_comp_init(g_card_w, g_card_h, g_card_pitch, g_card_format,
-            g_fb_map);
+    stage = md_stage_alloc(g_card_w, g_card_h, g_card_pitch);
+    if (!stage) {
+        md_drm_close();
+        return -1;
+    }
+    md_comp_init(g_card_w, g_card_h, g_card_pitch, g_card_format, stage);
     if (md_scene_init(g_card_w, g_card_h) != 0) {
+        delta_free(stage);
         md_drm_close();
         return -1;
     }
     (void)md_apply_pending_commits(&g_comp);
     md_compose(&g_comp);
+    md_stage_present(g_fb_map, g_card_pitch, stage, g_card_pitch,
+                     g_card_w, g_card_h, g_card_format);
     md_drm_flip();
     (void)md_flip_wait_done();
 
@@ -2392,6 +2425,7 @@ static int md_test_modeset(void)
         uint32_t new_id = 0;
         struct sys_drm_fb_info fi;
         void *new_map;
+        void *new_stage = 0;
         uint32_t old_id = g_fb_id;
         void *old_map = g_fb_map;
 
@@ -2428,9 +2462,17 @@ static int md_test_modeset(void)
             rc = -6;
             break;
         }
+        new_stage = md_stage_alloc(info.width, info.height, fi.pitch);
+        if (!new_stage) {
+            delta_drm_fb_unmap(0, new_id, new_map);
+            delta_drm_fb_destroy(0, new_id);
+            rc = -7;
+            break;
+        }
         /* Атомарный шаг 1: новый FB полностью готов внутри композитора. */
         if (md_modeset_prepare(&g_comp, info.width, info.height, fi.pitch,
-                               md_fmt_from_drm(info.format), new_map) != MD_OK) {
+                               md_fmt_from_drm(info.format), new_stage) != MD_OK) {
+            delta_free(new_stage);
             delta_drm_fb_unmap(0, new_id, new_map);
             delta_drm_fb_destroy(0, new_id);
             rc = -7;
@@ -2439,12 +2481,15 @@ static int md_test_modeset(void)
         /* Атомарный шаг 2: переключаем output и рисуем кадр только в новый FB. */
         if (md_modeset_commit(&g_comp) != MD_OK) {
             md_modeset_release(&g_comp);
+            delta_free(new_stage);
             delta_drm_fb_unmap(0, new_id, new_map);
             delta_drm_fb_destroy(0, new_id);
             rc = -8;
             break;
         }
         md_compose(&g_comp);
+        md_stage_present(new_map, fi.pitch, new_stage, fi.pitch,
+                         info.width, info.height, md_fmt_from_drm(info.format));
         {
             struct sys_drm_flip_req req;
             for (unsigned k = 0; k < sizeof(req); k++)
@@ -2458,7 +2503,8 @@ static int md_test_modeset(void)
                 /* Переключение не удалось: возвращаем старый output. */
                 md_modeset_release(&g_comp);
                 md_set_output(&g_comp, g_card_w, g_card_h, g_card_pitch,
-                              g_card_format, old_map);
+                              g_card_format, stage);
+                delta_free(new_stage);
                 delta_drm_fb_unmap(0, new_id, new_map);
                 delta_drm_fb_destroy(0, new_id);
                 rc = -9;
@@ -2470,6 +2516,9 @@ static int md_test_modeset(void)
          * совпасть с только что созданным — такой FB не трогаем. */
         if (old_id && old_id != new_id)
             delta_drm_fb_destroy(0, old_id);
+        if (stage)
+            delta_free(stage);
+        stage = new_stage;
         g_fb_id = new_id;
         g_fb_map = new_map;
         g_card_w = info.width;
@@ -2495,9 +2544,18 @@ static int md_test_modeset(void)
                 uint32_t old_id = g_fb_id;
                 void *old_map = g_fb_map;
                 md_modeset_release(&g_comp);
-                md_set_output(&g_comp, orig_w, orig_h, fi.pitch,
-                              md_fmt_from_drm(orig_format), map);
-                md_compose(&g_comp);
+                {
+                    void *rstage = md_stage_alloc(orig_w, orig_h, fi.pitch);
+                    md_set_output(&g_comp, orig_w, orig_h, fi.pitch,
+                                  md_fmt_from_drm(orig_format), rstage);
+                    if (rstage) {
+                        md_compose(&g_comp);
+                        md_stage_present(map, fi.pitch, rstage, fi.pitch,
+                                         orig_w, orig_h,
+                                         md_fmt_from_drm(orig_format));
+                        delta_free(rstage);
+                    }
+                }
                 for (unsigned k = 0; k < sizeof(req); k++)
                     ((uint8_t *)&req)[k] = 0;
                 req.card = 0;
@@ -2532,6 +2590,8 @@ static int md_test_modeset(void)
         md_put_str(line, &pos, sizeof(line), "\n");
         md_log(line);
     }
+    if (stage)
+        delta_free(stage);
     md_drm_close();
     return rc;
 }
@@ -2550,12 +2610,18 @@ static int md_run_mem_test(void)
     uint32_t t0, t1;
     uint32_t sid_pad = 0;
     int rc = 0;
+    void *stage = 0;
 
     if (md_drm_open(&w, &h, &pitch, &format) != 0) {
         md_log("METEORITD MEM: FAIL drm-open\n");
         return -1;
     }
-    md_comp_init(w, h, pitch, format, g_fb_map);
+    stage = md_stage_alloc(w, h, pitch);
+    if (!stage) {
+        md_drm_close();
+        return -1;
+    }
+    md_comp_init(w, h, pitch, format, stage);
     (void)dmem_manager_init_service(&g_dmem);
     if (dmem_os_create(&g_dmem, delta_getpid(), 240u, 160u, DMEM_FMT_RGB,
                        DMEM_DOMAIN_ALL, &obj) != DMEM_OK || !obj ||
@@ -2636,9 +2702,11 @@ static int md_run_mem_test(void)
         md_apply_pending_commits(&g_comp) != 1 ||
         md_compose(&g_comp) != 1) {
         md_log("METEORITD MEM: FAIL compose\n");
+        delta_free(stage);
         md_drm_close();
         return -1;
     }
+    md_stage_present(g_fb_map, pitch, stage, pitch, w, h, format);
     md_drm_flip();
     (void)md_flip_wait_done();
     /* Zero-copy: буфер не скопирован и не испорчен. */
@@ -2671,6 +2739,8 @@ static int md_run_mem_test(void)
     (void)rc;
     md_surface_destroy(&g_comp, sid);
     dmem_os_release(&g_dmem, obj->mem_id, delta_getpid(), 1);
+    if (stage)
+        delta_free(stage);
     md_drm_close();
     return 0;
 }
@@ -2793,9 +2863,17 @@ static void md_restore_mode(uint32_t w, uint32_t h, int was_double)
         g_fb_info_b = fi_b;
     md_retained_reset();
     md_shadow_free();
-    md_set_output(&g_comp, info.width, info.height, fi.pitch, g_card_format,
-                  map);
-    (void)md_compose(&g_comp);
+    {
+        void *stage = md_stage_alloc(info.width, info.height, fi.pitch);
+        md_set_output(&g_comp, info.width, info.height, fi.pitch,
+                      g_card_format, stage);
+        if (stage) {
+            (void)md_compose(&g_comp);
+            md_stage_present(map, fi.pitch, stage, fi.pitch,
+                             info.width, info.height, g_card_format);
+            delta_free(stage);
+        }
+    }
     (void)md_drm_flip_to(id);
     (void)md_flip_wait_done();
     md_log("METEORITD MODE: restored old mode\n");
@@ -2839,6 +2917,7 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     void *old_map = g_fb_map, *old_map_b = g_fb_map_b;
     void *old_map_c = g_fb_map_c;
     void *new_map = 0, *new_map_b = 0, *new_map_c = 0;
+    void *new_stage = 0;
     int want_double = g_fb_double || g_fb_map_b != 0;
     int old_double = g_fb_map_b != 0;
 
@@ -2881,6 +2960,10 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     g_fb_id = 0;
     g_fb_id_b = 0;
     g_fb_id_c = 0;
+    /* Освободить RAM-тень старого режима до выделения нового этапа:
+     * иначе одновременно заняты старые 2–3 тени и новый stage, и
+     * delta_alloc может не найти память (METEORITD MODE: stage alloc failed). */
+    md_shadow_free();
     if (call_set) {
         /* Host-resize/ручное разрешение VirtualBox может быть вне
          * статического списка DRM-режимов (например, 1920x1080): драйвер
@@ -2939,8 +3022,13 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
             new_id_c = 0;
         }
     }
+    new_stage = md_stage_alloc(info.width, info.height, fi.pitch);
+    if (!new_stage) {
+        md_log("METEORITD MODE: stage alloc failed\n");
+        goto fail_new;
+    }
     if (md_modeset_prepare(&g_comp, info.width, info.height, fi.pitch,
-                           md_fmt_from_drm(info.format), new_map) != MD_OK) {
+                           md_fmt_from_drm(info.format), new_stage) != MD_OK) {
         md_log("METEORITD MODE: prepare failed\n");
         goto fail_new;
     }
@@ -2951,6 +3039,10 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     if (call_set && (old_w != info.width || old_h != info.height))
         md_wm_relayout_after_mode(old_w, old_h);
     (void)md_compose(&g_comp);
+    md_stage_present(new_map, fi.pitch, new_stage, fi.pitch,
+                     info.width, info.height, md_fmt_from_drm(info.format));
+    delta_free(new_stage);
+    new_stage = 0;
     md_drm_flip_to(new_id);
     (void)md_flip_wait_done();
     /* После set_mode драйвер сбросил пул FB, и старые id могли совпасть
@@ -2993,6 +3085,8 @@ static int md_server_apply_mode(uint32_t w, uint32_t h, int call_set)
     return 0;
 
 fail_new:
+    if (new_stage)
+        delta_free(new_stage);
     if (new_map) {
         (void)delta_drm_fb_unmap(0, new_id, new_map);
         new_map = 0;
@@ -3028,7 +3122,7 @@ fail_new:
         if (old_map) {
             g_fb_id = old_id;
             g_fb_map = old_map;
-            g_comp.fb = old_map;
+            g_comp.fb = 0;
             g_fb_id_b = 0;
             g_fb_map_b = 0;
             g_fb_id_c = 0;
@@ -4767,7 +4861,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
             uint32_t saved_gen = md_generation(&g_comp);
             g_fb_double = 1;
             if (md_drm_open(&aw, &ah, &ap, &af) == 0) {
-                md_comp_init(aw, ah, ap, af, g_fb_map);
+                md_comp_init(aw, ah, ap, af, 0);
                 md_set_generation(&g_comp, saved_gen ? saved_gen :
                                    md_new_generation());
                 md_wm_load_theme();
@@ -4805,7 +4899,7 @@ static void md_ipc_handle(const md_ipc_msg_t *in, int32_t sender_pid)
     /* 9.2.5: не композитим синхронно в каждом IPC-обработчике. Кадр
      * собирается один раз за проход главного цикла после батча запросов
      * и обработки ввода; ответ клиенту отправляется сразу. */
-    if (st == MD_OK && g_comp.fb && g_drm_active &&
+    if (st == MD_OK && g_drm_active &&
         (req->op == MD_OP_COMMIT || req->op == MD_OP_MOVE ||
          req->op == MD_OP_RESIZE || req->op == MD_OP_FOCUS ||
          req->op == MD_OP_RAISE || req->op == MD_OP_LOWER ||
@@ -5791,7 +5885,7 @@ int delta_main(unsigned drive)
 
         g_fb_double = 1;
         if (md_drm_open(&w, &h, &pitch, &format) == 0) {
-            md_comp_init(w, h, pitch, format, g_fb_map);
+            md_comp_init(w, h, pitch, format, 0);
             md_wm_load_theme();
             md_wm_update_taskbar();
             md_log_ready(mode_name, g_lease_gen, 1u, w, h);
@@ -5849,9 +5943,9 @@ int delta_main(unsigned drive)
             last_acquire_ms = now_ms;
             if (md_drm_open(&aw, &ah, &ap, &af) == 0) {
                 if (g_comp.width && g_comp.height)
-                    md_set_output(&g_comp, aw, ah, ap, af, g_fb_map);
+                    md_set_output(&g_comp, aw, ah, ap, af, 0);
                 else {
-                    md_comp_init(aw, ah, ap, af, g_fb_map);
+                    md_comp_init(aw, ah, ap, af, 0);
                     md_set_generation(&g_comp, saved_gen ? saved_gen :
                                        md_new_generation());
                     md_wm_load_theme();

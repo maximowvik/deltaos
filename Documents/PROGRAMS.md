@@ -2,7 +2,25 @@
 
 Документ для тех, кто пишет программу под DeltaOS: минимальный пример,
 контракт загрузки, системные вызовы, общая библиотека `libdelta` и
-унифицированная сборка через верхний `Makefile`.
+унифицированная сборка через верхний `Makefile`. Читать его удобно по
+порядку: сначала §1–§2 (как устроена программа и её запуск), затем §4–§5
+(системные вызовы и библиотека) и §6 (сборка).
+
+Короткие пояснения к терминам, которые дальше встречаются постоянно:
+
+- **ELF64** — стандартный формат исполняемых файлов для 64-битных систем;
+  загрузчик DeltaOS понимает только 64-битный x86_64-ELF.
+- **Системный вызов (syscall)** — способ попросить ядро выполнить действие
+  (прочитать файл, выделить память, вывести строку). В DeltaOS вызов идёт
+  инструкцией `syscall`, а номер вызова кладётся в регистр `RAX`.
+- **`libdelta`** — небольшая библиотека-обёртка над системными вызовами:
+  вместо ручного `syscall` программа вызывает обычные C-функции вроде
+  `vga_print()`, `fs_open()`, `delta_alloc()`.
+- **Ring0/ring3** — уровни привилегий процессора: ring0 — режим ядра,
+  ring3 — пользовательский режим, в котором работают программы.
+- **VFS** — виртуальная файловая система (единый слой над FAT32, exFAT,
+  DeltaFS и устройствами); **IPC** — межпроцессное взаимодействие;
+  **TUI** — текстовый интерфейс в окне терминала.
 
 Эталонные программы в репозитории:
 
@@ -57,7 +75,7 @@
 - Тестовые и отладочные программы (`testmenu`, `ringtest`, `memipc`,
   `badvga`, `compat-test`, `fbprobe`, `lxdrv`, `udrv`, `meteorit-*-test`)
   из поставки удалены; `/programs/debug` больше не собирается и не
-  упаковывается в образы. Ядро по-прежнему выполняет boot-самотест
+  упаковывается в образы. Ядро по-прежнему выполняет boot-camotect
   (`[done] load ...`, `[skip] ...`, `[fail] ...`,
   `BOOT SELF-TEST: PASS/FAIL`) до перехода в графический режим.
 
@@ -107,7 +125,7 @@ little-endian, `ELFCLASS64`/`ELFDATA2LSB`), который ядро загруж
 | Предел сегментов (`USER_VA_LOAD_LIMIT`/`ELF_LOAD_LIMIT`) | `< 0x1F00000` |
 | Верх стека программы (`USER_VA_STACK_TOP`/`ELF_STACK_TOP`) | `0x1F00000` (32 страницы по 4 КиБ, нижняя — guard) |
 | Страница контекста fork (`USER_VA_CTX_PAGE`/`ELF_CTX_PAGE`) | `0x1F10000` |
-| MMIO/VRAM-окно (`USER_VA_MMIO_BASE..USER_VA_MMIO_LIMIT`) | `0x2000000..0x4000000` |
+| MMIO/VRAM-okno (`USER_VA_MMIO_BASE..USER_VA_MMIO_LIMIT`) | `0x2000000..0x4000000` |
 | Размер страницы | 4 КиБ |
 | Буфер файла при загрузке | 2 МиБ (файл программы должен помещаться) |
 | Тип ELF | `ELFCLASS64`, `ELFDATA2LSB`, `ET_EXEC`, `EM_X86_64` (62) |
@@ -237,7 +255,7 @@ SYSRETQ). Кроме RAX/RCX/R11 все GP-регистры, пользоват�
 | 18 | `SYS_BLOCK_LETTER` | (drive) → 'A'.. или 0 | Номер диска → буква |
 | 19 | `SYS_FILE_READ` | (path, buffer, capacity, *out_len) → 1/0 | Прочитать целый файл (до capacity байт); число байт — в *out_len |
 | 20 | `SYS_FILE_WRITE` | (path, buffer, length) → 1/0 | Записать/пересоздать файл целиком |
-| 21 | `SYS_GET_MODS` | — → flags | Состояние клавиш-модификаторов (`MOD_CTRL`/`MOD_SHIFT`/`MOD_CAPS`): PS/2 не кодирует Ctrl в ASCII, нужно для Ctrl-хоткеев |
+| 21 | `SYS_GET_MODS` | — → flags | Состояние клавиш-модификаторов (`MOD_CTRL`/`MOD_SHIFT`/`MOD_CAPS`): PS/2 не кодирует Ctrl в ASCII, нужно для Ctrl-xotkeev |
 | 22 | `SYS_GET_ARGS` | (buffer, capacity) → len | Строка-хвост командной строки после `<program.elf> [device]`, напр. имя файла для nano |
 | 23 | `SYS_GET_TIME` | — → seconds | Unix-время по локальным часам RTC (0 при ошибке) |
 | 24 | `SYS_GET_DATETIME` | (`struct sys_datetime *`) → 1/0 | Календарная дата/время и день недели (0=вс) |
@@ -276,7 +294,7 @@ SYSRETQ). Кроме RAX/RCX/R11 все GP-регистры, пользоват�
 | 69 | `SYS_THREAD_DETACH` | (tid) → 0/-1 | Отсоединить поток |
 | 70 | `SYS_TLS_GET` | (key) → value | TLS-значение текущего потока (ключи 0..15) |
 | 71 | `SYS_TLS_SET` | (key, value) → 0/-1 | Установить TLS-значение текущего потока |
-| 72 | `SYS_MUTEX_CREATE` | — → handle/-1 | Создать kernel-мутекс для pthread |
+| 72 | `SYS_MUTEX_CREATE` | — → handle/-1 | Создать kernel-mytekc для pthread |
 | 73 | `SYS_MUTEX_LOCK` | (handle) → 0/-1 | Захватить мутекс (блокирующий yield) |
 | 74 | `SYS_MUTEX_TRYLOCK` | (handle) → 0/-1 | Попытаться захватить мутекс |
 | 75 | `SYS_MUTEX_UNLOCK` | (handle) → 0/-1 | Освободить мутекс |
@@ -345,7 +363,7 @@ SYSRETQ). Кроме RAX/RCX/R11 все GP-регистры, пользоват�
 | 209 | `SYS_LOADAVG` | `(struct sys_load_avg *) → 1/0` | Средние загрузки 1/5/15 (сотые доли) и running (`delta_loadavg`) |
 | 210 | `SYS_PROC_INFO` | `(index, struct sys_proc_info *) → 1/0` | Слот процесса: pid/ppid/pgid/state/priority/ring/threads/cpu_ticks/mem_bytes/name (`delta_proc_info`) |
 | 211 | `SYS_MEM_STATS` | `(struct sys_mem_stats *) → 1/0` | Память: total/used/free/available/cached/heap/swap, процессы/потоки (`delta_mem_stats`) |
-| 212 | `SYS_DISK_STATS` | `(index, struct sys_disk_info *) → 1/0` | Присутствующий диск: имя/модель/объём/ФС/метка/заполнение/I-O-статистика (`delta_disk_stats`) |
+| 212 | `SYS_DISK_STATS` | `(index, struct sys_disk_info *) → 1/0` | Присутствующий диск: имя/модель/объём/ФС/метка/заполнение/І-О-статистика (`delta_disk_stats`) |
 | 213 | `SYS_NET_STATS` | `(index, struct sys_net_info *) → 1/0` | Netdev: имя/MAC/MTU/up/rx/tx байты/пакеты/ошибки (`delta_net_stats`) |
 | 214 | `SYS_SLEEP_IDLE` | `(milliseconds) → 0` | Блокирующий сон: `wait_idle` задачи, тики уходят в простой CPU (`delta_sleep_idle`) |
 | 215 | `SYS_DELTA_IPC_WAIT` | `(type, timeout_ms) → 1/0` | Блокирующее ожидание сообщения в своём ящике без опроса: `type=0` — любое, `timeout_ms=0` — без таймаута (`delta_ipc_wait`) |
@@ -376,7 +394,7 @@ SYSRETQ). Кроме RAX/RCX/R11 все GP-регистры, пользоват�
   `meteoritd`
   недоступен, остаётся legacy-текстовый режим через VGA/PS2.
   Он вызывает `SYS_SHELL_INIT` (очистка экрана, сводка CPU/RAM/диска,
-  баннер и подключение FS-output), владеет prompt'ом `[sda:/] deltaos> `
+  баннер и подключение FS-output), владеет prompt'om `[sda:/] deltaos> `
   (обновляется по `delta_get_cwd_locator`), построчным редактором,
   историей (10 записей), PgUp/PgDn и прокруткой колесом мыши, затем
   запускает `/system/bin/deltaos_comand_line_interpretator.elf` через `delta_spawn`.
@@ -391,7 +409,7 @@ SYSRETQ). Кроме RAX/RCX/R11 все GP-регистры, пользоват�
   роли/пользователи не реализованы, используется системный файл в `/etc`.
 - `programs/deltaos_comand_line_interpretator/deltaos_comand_line_interpretator.c` (`/system/bin/deltaos_comand_line_interpretator.elf`) — стандартный
   обработчик команд, аналог `sh`/`cmd`: не работает с клавиатурой, экраном,
-  prompt'ом и историей. Он принимает готовые строки от `DeltaTerminal` по DeltaIPC
+  prompt'om и историей. Он принимает готовые строки от `DeltaTerminal` по DeltaIPC
   (`programs/common/dtty_proto.h`: `DTTY_IPC_CMD` фрагментами до 64 байт с
   NUL-терминатором, ответ `DTTY_IPC_DONE`), выполняет строку через
   `SYS_SHELL_CMD` и возвращает статус. Встроенные команды и запуск
@@ -405,8 +423,8 @@ SYSRETQ). Кроме RAX/RCX/R11 все GP-регистры, пользоват�
 - Если `DeltaTerminal` (`cmd.elf`) не находит `deltaos_comand_line_interpretator.elf` или обработчик завершился, он
   пересоздаёт его и продолжает обслуживать консоль.
 - Тест цепочки: `make test-dtty-qemu` (`tests/test_dtty_qemu.py`) —
-  проверяет автозапуск `meteoritd`, Win98-рамку/заголовок/панель задач,
-  `/etc/wm.css`, курсор WM и отсутствие курсора shell, обновление prompt'а,
+  проверяет автозапуск `meteoritd`, Win98-pamky/заголовок/панель задач,
+  `/etc/wm.css`, курсор WM и отсутствие курсора shell, обновление prompt'a,
   историю (Up+Enter), команды `ls`/`cd`/`pwd`/`help`; `make test-meteoritd-qemu`
   проверяет демон WM, pid-файл, page flip, сводку системы/приложений на
   панели задач и окно на экране.
@@ -548,7 +566,7 @@ void     fs_invalidate_drive(unsigned drive);     /* после ручной п�
 
 ### Файлы
 
-С версии с сисколлами 19/20 программa может читать и писать **целые файлы**
+С версии с сисколлами 19/20 программа может читать и писать **целые файлы**
 на текущем томе shell (FAT32/exFAT/DeltaFS). Пути — как в shell: относительно
 текущей директории, либо с префиксом `sda:/...` / `sda1:/...` (или `/dev/sda1:...`). NTFS доступна
 только на чтение (запись вернёт 0).
@@ -700,7 +718,7 @@ if (delta_is_file("/path")) { /* ... */ }
 if (delta_is_directory("/path")) { /* ... */ }
 ```
 
-`object_info_t` — POD-структура (`type`, `flags`, `size`, `permissions`,
+`object_info_t` — POD-ctpyktypa (`type`, `flags`, `size`, `permissions`,
 `owner_uid/gid`, `created/modified/accessed`, `reserved`, `name[64]`),
 передаваемая через syscall 98; `delta_stat()` возвращает указатель на
 внутренний буфер программы (перезаписывается следующим вызовом).
@@ -912,7 +930,7 @@ make run-headless   # без окна; вывод в debugcon — в stdio
   `EXEC`, `Entry point` в районе `0x400000`, сегменты `LOAD` в пределах
   `0x400000`..`0x1F00000`), `nm`/`objdump -d` — обычным хостовым `binutils`,
   файл не stripped по умолчанию;
-- на хост-Linux программа не запускается: она говорит с ядром DeltaOS
+- на xoct-Linux программа не запускается: она говорит с ядром DeltaOS
   через `syscall`/`sysret` с нашими номерами сисколлов, а не с Linux;
 - краш программы выглядит как зависание системы (ring 0, §1): сужай
   проблему ранними serial-сообщениями и проверяй указатели/границы
@@ -922,7 +940,7 @@ make run-headless   # без окна; вывод в debugcon — в stdio
   используйте команду `fault` или системный `SYS_BSOD` (`delta_bsod(code)`).
   BSOD рисует полноэкранный отчёт, дублирует его в COM1 маркером
   `DELTAOS_BSOD: code=... name=...` и ждёт Ctrl+Alt+Del (перезагрузка) или
-  ACPI-сигнал кнопки питания (выключение); подробности —
+  АСРІ-сигнал кнопки питания (выключение); подробности —
   `Documents/os/bsod-debug.md`.
 
 ---
@@ -1006,7 +1024,7 @@ cmdline). Подробности и результаты тестов — в
   `dgl2dBlit`) и композиторе (`md_fill_clip`); GPU-драйверы объявляют
   `GPU_DRIVER_CAP_ACCEL2D`.
 - Шрифты в `/system/fonts`: `latin.dfnt`, `cyrillic.dfnt`, `symbols.dfnt`
-  (символы/спецсимволы) и `emoji.dfnt` (BMP-пиктограммы и U+1F600..1F64F,
+  (символы/спецсимволы) и `emoji.dfnt` (ВМР-пиктограммы и U+1F600..1F64F,
   генератор `tools/make_emoji_font.py`). Загружаются ядром, `meteorit_tui`
   и GUI-приложениями (DGL-атлас расширен до 1024 глифов, codepoint до 0x1F700).
 - Пример графического рабочего стола: `/system/bin/env-desktop.elf`
@@ -1016,4 +1034,4 @@ cmdline). Подробности и результаты тестов — в
 
 ## 8.5 Клиенты Meteorit
 
-`meteorit.c` использует per-window очереди событий и DeltaMemObject-буферы; `glcube` рисует напрямую в окно, `mc`/`nano`/`dtty` — через `meteorit_tui`, X11-шим — через `meteorit_display_poll_event`. Подробности: `Documents/os/4.5-meteorit-clients.md`.
+`meteorit.c` использует per-window очереди событий и DeltaMemObject-буферы; `glcube` рисует напрямую в окно, `mc`/`nano`/`dtty` — через `meteorit_tui`, Х11-шим — через `meteorit_display_poll_event`. Подробности: `Documents/os/4.5-meteorit-clients.md`.

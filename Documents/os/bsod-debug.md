@@ -1,5 +1,9 @@
 # BSOD, диагностика исключений и ACPI-выключение
 
+Синий экран смерти (BSOD, Blue Screen of Death) показывает последний
+отчёт о фатальной ошибке и позволяет перезагрузиться или выключить
+машину. Ниже описаны его содержимое, триггеры и связанные функции ACPI.
+
 ## Синий экран смерти (BSOD)
 
 Реализация: `kernel/bsod.{h,c}`.
@@ -9,14 +13,16 @@
 - `panic()` (`kernel/panic.c`) — STOP-код `0x00000001` (`KERNEL_PANIC`);
 - фатальных CPU-исключений из ring0 — STOP-код `0x00000100 | vector`
   (`kernel/exceptions.c`);
-- syscall `SYS_BSOD` (номер 127) — код передаёт вызывающая сторона;
+- системного вызова `SYS_BSOD` (номер 127) — код передаёт вызывающая
+  сторона;
 - фатальных ошибок пакетов/загрузки драйверов (`0xC0`/`0xC1`/`0xC2`).
 
 Отчёт рисуется через `vga_put_cell` (работает в VGA text и framebuffer)
 и дублируется в COM1 строками с маркером `DELTAOS_BSOD`:
 
-- заголовок `DeltaOS ... | Kernel ...`, дата/время RTC, `DeltaOS :(`,
-  `STOP CODE`, `WHAT FAILED`, `DETAIL`, `NOTE`, `DIAG`;
+- заголовок `DeltaOS ... | Kernel ...`, дата/время RTC (часы реального
+  времени), `DeltaOS :(`, `STOP CODE`, `WHAT FAILED`, `DETAIL`, `NOTE`,
+  `DIAG`;
 - 64-битные регистры: `RIP` с кольцом (`[ring0]`/`[ring3]`), `CS`,
   `RFLAGS`, `RAX/RBX/RCX`, `RDX/RSI/RDI`, `RBP`, `RSP`, `CR2`;
 - `CPU ERROR: 0x...` — аппаратный error code (`frame[17]`) с расшифровкой
@@ -62,7 +68,8 @@ Fallback консоли:
   `TECHNICAL INFORMATION`, `STACK`, нижняя строка) всегда дублируется в
   COM1, поэтому при недоступной VGA/framebuffer-консоли
   (`vga_fallback_com1()` или нулевой размер экрана) диагностика остаётся
-  полной; вызовы `vga_put_cell` при этом безопасны (no-op/нулевые циклы);
+  полной; вызовы `vga_put_cell` при этом безопасны (no-op или нулевые
+  циклы);
 - если UART не отвечает (таймаут ожидания `THRE` в LSR COM1), вывод
   переключается на debugcon (порт `0xE9`), без бесконечного ожидания.
 
@@ -86,7 +93,7 @@ Fallback консоли:
   `fault gp`, `fault pf`) — дамп регистров, `CPU ERROR`, `DIAG`,
   stack trace, BSOD.
 - `SYS_BSOD` (127) — управляемый STOP-код из kernel-контекста.
-- Ошибки загрузчика драйверов: невалидный пакет (`0xC0`), sandbox-нарушение
+- Ошибки загрузчика драйверов: невалидный пакет (`0xC0`), Sandbox-нарушение
   (`0xC1`), падение user-space драйвера (`0xC2`).
 
 ## ACPI, SCI и сигналы виртуальной машины
@@ -102,9 +109,9 @@ Fallback консоли:
   таймаутом опрашивается `SCI_EN`; без этого VirtualBox не доставляет
   `PWRBTN`. После входа очищаются старые статусы и включается `PWRBTN_EN`
   в `PM1a_EN`/`PM1b_EN`.
-- `acpi_install_irq()` настраивает SCI (IRQ9) как level-triggered через
-  ELCR, регистрирует обработчик и разрешает IRQ в PIC (включая каскад
-  IRQ2 для IRQ 8..15). Обработчик читает/очищает `PM1_STS`, при
+- `acpi_install_irq()` настраивает SCI (обычно IRQ9) как level-triggered
+  через ELCR, регистрирует обработчик и разрешает IRQ в PIC (включая
+  каскад IRQ2 для IRQ 8..15). Обработчик читает и очищает `PM1_STS`, при
   `PWRBTN_STS` печатает `DELTAOS_ACPI: power button -> poweroff`,
   отправляет EOI и вызывает `acpi_poweroff()`.
 - `acpi_poweroff()`/`acpi_sleep()` сохраняют остальные биты `PM1a_CNT` и
@@ -115,7 +122,7 @@ Fallback консоли:
 ## Тесты
 
 - `make test-exceptions` — host-тесты `kernel/exceptions.c`: имена и
-  декодирование исключений, CoW #PF, guard/canary, фатальные #PF/#DE/#GP.
+  декодирование исключений, CoW `#PF`, guard/canary, фатальные `#PF`/`#DE`/`#GP`.
 - `make test-panic` — host-тест `kernel/panic.c`.
 - `make test-bsod` — host-тест `kernel/bsod.c` + `kernel/panic.c`:
   кадр исключения (`#PF`) с регистрами, `CPU ERROR`, `DIAG`, `TASK`,

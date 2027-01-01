@@ -28,6 +28,12 @@ static int dgx_fmt_valid(uint32_t fmt)
     return fmt < DGX_FMT_COUNT && dgx_fmt_bpp(fmt) != 0u;
 }
 
+/* Форматы с собственным альфа-каналом (остальные — XRGB/XBGR, alpha=IGNORE). */
+static int dgx_fmt_has_alpha(uint32_t fmt)
+{
+    return fmt == DGX_FMT_ARGB8888 || fmt == DGX_FMT_ABGR8888;
+}
+
 int dgx_surface_validate(const dgx_surface_t *s)
 {
     uint64_t need;
@@ -141,7 +147,7 @@ int dgx_rect_clip(dgx_rect_t *r, uint32_t bound_w, uint32_t bound_h)
 }
 
 /* Обрезка по границам поверхности и её активной области clip. */
-static int dgx_rect_clip_surface(const dgx_surface_t *s, dgx_rect_t *r)
+int dgx_surface_clip_rect(const dgx_surface_t *s, dgx_rect_t *r)
 {
     int64_t x0, y0, x1, y1, cx0, cy0, cx1, cy1;
 
@@ -216,16 +222,48 @@ static void dgx_px_put(dgx_surface_t *s, uint32_t x, uint32_t y, uint32_t c)
     }
 }
 
+/* Упаковать канонический цвет 0xAARRGGBB в 32-битное слово памяти формата
+ * (little-endian: bytes B,G,R,A/X для ARGB/XRGB; R,G,B,A/X для ABGR/XBGR). */
+static uint32_t dgx_pack_word(uint32_t fmt, uint32_t c)
+{
+    uint32_t r = (c >> 16) & 0xFFu;
+    uint32_t g = (c >> 8) & 0xFFu;
+    uint32_t b = c & 0xFFu;
+    uint32_t a = (c >> 24) & 0xFFu;
+
+    switch (fmt) {
+    case DGX_FMT_ARGB8888:
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    case DGX_FMT_ABGR8888:
+        return (a << 24) | (b << 16) | (g << 8) | r;
+    case DGX_FMT_XBGR8888:
+        return (b << 16) | (g << 8) | r;
+    default:
+        return (r << 16) | (g << 8) | b;
+    }
+}
+
 void dgx_fill(dgx_surface_t *dst, dgx_rect_t r, uint32_t color)
 {
-    uint32_t y, x;
+    uint32_t y, x, word;
 
     if (dgx_surface_validate(dst) != DGX_OK)
         return;
-    if (!dgx_rect_clip_surface(dst, &r))
+    if (!dgx_surface_clip_rect(dst, &r))
         return;
-    if (dst->format != DGX_FMT_ARGB8888)
+    if (!dgx_fmt_has_alpha(dst->format))
         color |= 0xFF000000u;
+    word = dgx_pack_word(dst->format, color);
+    if ((((uintptr_t)dst->pixels | (uintptr_t)dst->stride) & 3u) == 0u) {
+        for (y = 0; y < r.h; y++) {
+            uint32_t *row = (uint32_t *)(dst->pixels +
+                (size_t)((uint32_t)r.y + y) * dst->stride) +
+                (uint32_t)r.x;
+            for (x = 0; x < r.w; x++)
+                row[x] = word;
+        }
+        return;
+    }
     for (y = 0; y < r.h; y++) {
         uint32_t py = (uint32_t)r.y + y;
         for (x = 0; x < r.w; x++)
@@ -265,8 +303,53 @@ void dgx_blit(dgx_surface_t *dst, const dgx_surface_t *src,
     if (dr.w == 0u || dr.h == 0u || sr.w == 0u || sr.h == 0u)
         return;
     clipped = dr;
-    if (!dgx_rect_clip_surface(dst, &clipped))
+    if (!dgx_surface_clip_rect(dst, &clipped))
         return;
+    /* Быстрый путь 1:1 (present, прокрутка, копия курсора): без делений
+     * на каждый пиксель. Для одинаковых форматов — построчное копирование
+     * 32-битных слов (в 20–50 раз быстрее побитового цикла с делением). */
+    if (dr.w == sr.w && dr.h == sr.h) {
+        int64_t sy0 = (int64_t)sr.y + ((int64_t)clipped.y - dr.y);
+        int64_t sx0 = (int64_t)sr.x + ((int64_t)clipped.x - dr.x);
+        if (sy0 >= 0 && sx0 >= 0 &&
+            (uint64_t)sy0 + clipped.h <= src->height &&
+            (uint64_t)sx0 + clipped.w <= src->width) {
+            if (dst->format == src->format &&
+                (((uintptr_t)dst->pixels | (uintptr_t)src->pixels |
+                  (uintptr_t)dst->stride | (uintptr_t)src->stride) & 3u)
+                    == 0u) {
+                int has_alpha = dgx_fmt_has_alpha(dst->format);
+                uint32_t y, x;
+                for (y = 0; y < clipped.h; y++) {
+                    uint32_t *drow = (uint32_t *)(dst->pixels +
+                        (size_t)((uint32_t)clipped.y + y) * dst->stride) +
+                        (uint32_t)clipped.x;
+                    const uint32_t *srow = (const uint32_t *)(src->pixels +
+                        (size_t)((uint32_t)sy0 + y) * src->stride) +
+                        (uint32_t)sx0;
+                    if (has_alpha) {
+                        for (x = 0; x < clipped.w; x++)
+                            drow[x] = srow[x];
+                    } else {
+                        for (x = 0; x < clipped.w; x++)
+                            drow[x] = srow[x] & 0x00FFFFFFu;
+                    }
+                }
+                return;
+            }
+            {
+                uint32_t y, x;
+                for (y = 0; y < clipped.h; y++) {
+                    uint32_t dyv = (uint32_t)clipped.y + y;
+                    uint32_t syv = (uint32_t)sy0 + y;
+                    for (x = 0; x < clipped.w; x++)
+                        dgx_px_put(dst, (uint32_t)clipped.x + x, dyv,
+                                   dgx_px_get(src, (uint32_t)sx0 + x, syv));
+                }
+                return;
+            }
+        }
+    }
     for (dy = clipped.y; dy < clipped.y + (int32_t)clipped.h; dy++) {
         for (dx = clipped.x; dx < clipped.x + (int32_t)clipped.w; dx++) {
             uint32_t sx, sy;
@@ -294,7 +377,7 @@ void dgx_blend(dgx_surface_t *dst, const dgx_surface_t *src,
     if (alpha > 255u)
         alpha = 255u;
     clipped = dr;
-    if (!dgx_rect_clip_surface(dst, &clipped))
+    if (!dgx_surface_clip_rect(dst, &clipped))
         return;
     for (dy = clipped.y; dy < clipped.y + (int32_t)clipped.h; dy++) {
         for (dx = clipped.x; dx < clipped.x + (int32_t)clipped.w; dx++) {
@@ -321,7 +404,7 @@ void dgx_blend(dgx_surface_t *dst, const dgx_surface_t *src,
                 uint32_t oa = a + da * (255u - a) / 255u;
                 out = (oa << 24) | (r << 16) | (g << 8) | b;
             }
-            if (dst->format != DGX_FMT_ARGB8888)
+            if (!dgx_fmt_has_alpha(dst->format))
                 out |= 0xFF000000u;
             dgx_px_put(dst, (uint32_t)dx, (uint32_t)dy, out);
         }
@@ -342,7 +425,7 @@ void dgx_blend_add(dgx_surface_t *dst, const dgx_surface_t *src,
     if (alpha > 255u)
         alpha = 255u;
     clipped = dr;
-    if (!dgx_rect_clip_surface(dst, &clipped))
+    if (!dgx_surface_clip_rect(dst, &clipped))
         return;
     for (dy = clipped.y; dy < clipped.y + (int32_t)clipped.h; dy++) {
         for (dx = clipped.x; dx < clipped.x + (int32_t)clipped.w; dx++) {
@@ -369,7 +452,7 @@ void dgx_blend_add(dgx_surface_t *dst, const dgx_surface_t *src,
             {
                 uint32_t da = (dp >> 24) & 0xFFu;
                 uint32_t out = (da << 24) | (r << 16) | (g << 8) | b;
-                if (dst->format != DGX_FMT_ARGB8888)
+                if (!dgx_fmt_has_alpha(dst->format))
                     out |= 0xFF000000u;
                 dgx_px_put(dst, (uint32_t)dx, (uint32_t)dy, out);
             }
@@ -382,22 +465,84 @@ void dgx_damage_init(dgx_damage_t *d)
     if (!d)
         return;
     d->count = 0u;
+    d->full = 0u;
+}
+
+static int dgx_rect_touch_or_overlap(const dgx_rect_t *a, const dgx_rect_t *b)
+{
+    int64_t ax0, ay0, ax1, ay1, bx0, by0, bx1, by1;
+    if (!a || !b || a->w == 0u || a->h == 0u || b->w == 0u || b->h == 0u)
+        return 0;
+    ax0 = a->x;
+    ay0 = a->y;
+    ax1 = ax0 + (int64_t)a->w;
+    ay1 = ay0 + (int64_t)a->h;
+    bx0 = b->x;
+    by0 = b->y;
+    bx1 = bx0 + (int64_t)b->w;
+    by1 = by0 + (int64_t)b->h;
+    return ax0 <= bx1 && bx0 <= ax1 && ay0 <= by1 && by0 <= ay1;
+}
+
+static void dgx_rect_union(dgx_rect_t *a, const dgx_rect_t *b)
+{
+    int64_t x0, y0, x1, y1;
+    if (!a || !b)
+        return;
+    x0 = a->x;
+    y0 = a->y;
+    x1 = (int64_t)a->x + (int64_t)a->w;
+    y1 = (int64_t)a->y + (int64_t)a->h;
+    if ((int64_t)b->x < x0) x0 = b->x;
+    if ((int64_t)b->y < y0) y0 = b->y;
+    if ((int64_t)b->x + (int64_t)b->w > x1) x1 = (int64_t)b->x + (int64_t)b->w;
+    if ((int64_t)b->y + (int64_t)b->h > y1) y1 = (int64_t)b->y + (int64_t)b->h;
+    a->x = (int32_t)x0;
+    a->y = (int32_t)y0;
+    a->w = (uint32_t)(x1 - x0);
+    a->h = (uint32_t)(y1 - y0);
 }
 
 int dgx_damage_add(dgx_damage_t *d, dgx_rect_t r)
 {
+    uint32_t i;
+    int merged;
+
     if (!d || r.w == 0u || r.h == 0u)
         return 0;
-    if (d->count >= DGX_MAX_DAMAGE)
+    if (d->full)
         return 0;
+    /* Схлопываем пересекающиеся/касающиеся области, чтобы список не
+     * переполнялся от повторных перерисовок одного региона. */
+    do {
+        merged = 0;
+        for (i = 0u; i < d->count; i++) {
+            if (dgx_rect_touch_or_overlap(&d->rects[i], &r)) {
+                dgx_rect_t merged_rect = d->rects[i];
+                dgx_rect_union(&merged_rect, &r);
+                d->rects[i] = d->rects[d->count - 1u];
+                d->count--;
+                r = merged_rect;
+                merged = 1;
+                break;
+            }
+        }
+    } while (merged);
+    if (d->count >= DGX_MAX_DAMAGE) {
+        d->full = 1u;
+        d->count = 0u;
+        return 0;
+    }
     d->rects[d->count++] = r;
     return 1;
 }
 
 void dgx_damage_clear(dgx_damage_t *d)
 {
-    if (d)
+    if (d) {
         d->count = 0u;
+        d->full = 0u;
+    }
 }
 
 void dgx_present(dgx_surface_t *dst, const dgx_surface_t *src,
@@ -411,7 +556,7 @@ void dgx_present(dgx_surface_t *dst, const dgx_surface_t *src,
         return;
     if (dst->width != src->width || dst->height != src->height)
         return;
-    if (!dmg || dmg->count == 0u) {
+    if (!dmg || dmg->full || dmg->count == 0u) {
         full.x = 0;
         full.y = 0;
         full.w = dst->width;

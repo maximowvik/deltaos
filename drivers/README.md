@@ -3,16 +3,20 @@
 Исходники драйверов сгруппированы по классам устройств. Канонические каталоги
 классов (пункт 2.3.1):
 
+## Каталоги классов
+
 | Каталог | Класс | Текущее состояние |
 |---|---|---|
-| `drivers/input/` | Ввод: клавиатуры, мыши, touchscreen | PS/2-клавиатура (`keyboard/`), PS/2-мышь (`mouse/`) |
+| `drivers/input/` | Ввод: клавиатуры, мыши, touchscreen | PS/2-клавиатура (`keyboard/`), PS/2-мышь (`mouse/`), внешний USB HID boot mouse (`usb-mouse/`) |
 | `drivers/block/` | Блочные устройства: SATA/AHCI, NVMe, USB storage | Каталог класса; существующие реализации ATA/ATAPI, AHCI и floppy пока находятся в `drivers/storage/` |
 | `drivers/net/` | Сетевые устройства: Ethernet, Wi-Fi, Bluetooth | Каталог класса; встроенный loopback `lo` пока находится в `kernel/lcompat_types.c` |
-| `drivers/gpu/` | Графика: DRM/KMS-драйверы GPU | `qemu-vga/` — внешний драйвер QEMU std VGA (Bochs VBE); `amd-gpu/` — AMD/ATI GPU (firmware framebuffer, software 2D/cursor/vblank); `drm-kms/` — внешний DRM/KMS-сервис (режимы, page flip, VRAM-буферы); VGA/framebuffer-бэкенд ядра пока в `drivers/video/` |
+| `drivers/gpu/` | Графика: DRM/KMS-драйверы GPU | `qemu-vga/` — внешний драйвер QEMU std VGA (Bochs VBE); `amd-gpu/` — AMD/ATI GPU (firmware framebuffer, software 2D/cursor/vblank); `amd-stoney/` — каркас KMD Stoney Ridge; `vboxvideo/` — VirtualBox VBoxVideo и VMware SVGA II; `stdvga/` — fallback-драйвер видеоадаптера; `virtio-gpu/` — VirtIO GPU; `drm-kms/` — внешний DRM/KMS-сервис (режимы, page flip, VRAM-буферы); VGA/framebuffer-бэкенд ядра пока в `drivers/video/` |
 | `drivers/audio/` | Звук: HDA, USB Audio | `qemu-ac97/`, `intel-hda/` (универсальный HDA), `es1371/` (ES1370/1371/1373), `sb16/`; встроенный `sndnull` в `kernel/lcompat_types.c` |
 | `drivers/usb/` | USB-контроллеры и устройства | Встроенный UHCI-хост и HID boot-клавиатура (fallback); внешние HCD-пакеты `usb-uhci/`, `usb-ohci/`, `usb-ehci/`, `usb-xhci/` (общий `usb_core.c` для OHCI/EHCI/xHCI) и class-пакеты `usb-hub/` |
 | `drivers/virt/` | Виртуальные устройства гипервизоров | `vboxguest/` — внешний драйвер Oracle VirtualBox VMMDev (`80EE:CAFE`) |
 | `drivers/chipset/` | Чипсет: host bridge, LPC/ISA, SMBus | `intel-host/`, `intel-lpc/`, `piix4-smbus/`, `i801-smbus/` — внешние драйверы Intel i440FX/Q35/PIIX/ICH; `amd-host/`, `amd-lpc/`, `amd-smbus/` — AMD host/LPC/SMBus |
+| `drivers/fs/` | Файловые системы (внешние пакеты) | `exfat/` (exFAT на FatFs, чтение/запись), `ntfs/` (NTFS, read-only), `ext/` (ext2/ext3/ext4, read-only) |
+| `drivers/acpi/` | ACPI | ранний встроенный fallback (`acpi.c`) и внешний пакет `acpi/` (`acpi.drv`, ACPI/AML) |
 
 Вспомогательные подсистемы и существующие пути:
 
@@ -30,7 +34,7 @@
 каталоге; README каждого каталога фиксирует назначение и текущее наполнение.
 Проверка структуры: `make test-driver-dirs`.
 
-### Внешние пакеты драйверов
+## Внешние пакеты драйверов
 
 Пакет драйвера собирается из `drivers/<class>/<name>/` (рядом с
 `driver_manifest.json` и исходниками `*.c`, с SDK `drivers/common/driver_entry.{h,c}`) в ELF64-файл `<name>.drv` командой

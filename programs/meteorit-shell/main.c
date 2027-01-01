@@ -40,6 +40,11 @@ typedef struct shell_item {
 static shell_item_t g_items[SHELL_MAX_ITEMS];
 static unsigned g_item_count;
 
+/* Текущий размер экрана и панели задач (обновляется при смене разрешения). */
+static int g_screen_w;
+static int g_screen_h;
+static int g_shell_bar_h = SHELL_BAR_H;
+
 static MeteoritWindow *g_menu_win;
 static DGLContext *g_menu_ctx;
 static unsigned g_menu_frame;
@@ -1151,7 +1156,6 @@ int delta_main(unsigned drive)
     char clock[8];
     unsigned frame = 0;
     unsigned last_tick;
-    int bar_h = SHELL_BAR_H;
     int running = 1;
     (void)drive;
 
@@ -1167,10 +1171,16 @@ int delta_main(unsigned drive)
         return 1;
     }
     shell_register_service();
-    if ((unsigned)bar_h > di.height)
-        bar_h = (int)di.height;
-    bar_win = shell_create_window(dpy, 0, (int)di.height - bar_h,
-                                  di.width, (unsigned)bar_h, "meteorit-shell");
+    g_screen_w = (int)di.width;
+    g_screen_h = (int)di.height;
+    g_shell_bar_h = SHELL_BAR_H;
+    if ((unsigned)g_shell_bar_h > di.height)
+        g_shell_bar_h = (int)di.height;
+    if (g_shell_bar_h < 1)
+        g_shell_bar_h = 1;
+    bar_win = shell_create_window(dpy, 0, g_screen_h - g_shell_bar_h,
+                                  (unsigned)g_screen_w,
+                                  (unsigned)g_shell_bar_h, "meteorit-shell");
     if (!bar_win) {
         delta_serial_print("METEORIT-SHELL: FAIL window\n");
         meteorit_shutdown(dpy);
@@ -1210,6 +1220,7 @@ int delta_main(unsigned drive)
     last_tick = delta_uptime_ms();
     {
         unsigned last_tb_ms = 0u;
+        unsigned last_mode_ms = 0u;
         int bar_rebuild = 0;
     while (running) {
         MeteoritEvent ev;
@@ -1217,6 +1228,19 @@ int delta_main(unsigned drive)
         while (meteorit_window_poll_event(bar_win, &ev)) {
             if (ev.type == METEORIT_EVENT_CLOSE) {
                 running = 0;
+            } else if (ev.type == METEORIT_EVENT_CONFIGURE) {
+                /* WM/композитор изменил геометрию панели — применить размер
+                 * и перерисовать панель задач под новую ширину/высоту. */
+                if (ev.width && ev.height) {
+                    MeteoritSurface *bws = meteorit_window_surface(bar_win);
+                    if (!bws || (unsigned)bws->width != ev.width ||
+                        (unsigned)bws->height != ev.height) {
+                        (void)meteorit_window_set_rect(bar_win, ev.x, ev.y,
+                                                       ev.width, ev.height);
+                        bar_rebuild = 1;
+                        bar_dirty = 1;
+                    }
+                }
             } else {
                 mw_widget_t *ch = shell_widget_event(&g_bar_widgets, &ev);
                 if (ev.type == METEORIT_EVENT_MOUSE_MOVE ||
@@ -1228,8 +1252,8 @@ int delta_main(unsigned drive)
                         if (g_menu_win)
                             shell_close_menu();
                         else
-                            (void)shell_open_menu(dpy, font, (int)di.width,
-                                                  (int)di.height, bar_h);
+                            (void)shell_open_menu(dpy, font, g_screen_w,
+                                                  g_screen_h, g_shell_bar_h);
                     } else if (ch->id >= SHELL_TB_ID_BASE &&
                                ch->id < SHELL_TB_ID_BASE + g_tb_visible &&
                                ch->id - SHELL_TB_ID_BASE < g_tb_count) {
@@ -1267,8 +1291,8 @@ int delta_main(unsigned drive)
                     if (ch && (ch->changed & MW_CH_CLICK)) {
                         if (ch->id >= 2000 &&
                             ch->id < 2000 + SHELL_CLASSIC_ITEMS) {
-                            shell_classic_action(dpy, font, (int)di.width,
-                                                 (int)di.height, bar_h,
+                            shell_classic_action(dpy, font, g_screen_w,
+                                                 g_screen_h, g_shell_bar_h,
                                                  ch->id - 2000);
                         } else if (ch->id == 2011) {
                             shell_close_menu();
@@ -1313,6 +1337,35 @@ int delta_main(unsigned drive)
         }
         {
             unsigned now = delta_uptime_ms();
+            /* GFX-shell: автоматически подстраиваться под смену разрешения
+             * (host-resize, set-resolution, meteorit_set_mode). */
+            if (now - last_mode_ms >= 250u) {
+                MeteoritDisplayInfo cur;
+                last_mode_ms = now;
+                if (meteorit_get_display_info(dpy, &cur) == 0 &&
+                    cur.width && cur.height && cur.bpp == 32u &&
+                    ((int)cur.width != g_screen_w ||
+                     (int)cur.height != g_screen_h)) {
+                    int nw = (int)cur.width;
+                    int nh = (int)cur.height;
+                    int nbar = SHELL_BAR_H;
+                    if ((unsigned)nbar > cur.height)
+                        nbar = (int)cur.height;
+                    if (nbar < 1)
+                        nbar = 1;
+                    if (meteorit_window_set_rect(bar_win, 0, nh - nbar,
+                                                 (unsigned)nw,
+                                                 (unsigned)nbar) == 0) {
+                        g_screen_w = nw;
+                        g_screen_h = nh;
+                        g_shell_bar_h = nbar;
+                        shell_close_menu();
+                        bar_rebuild = 1;
+                        bar_dirty = 1;
+                        delta_serial_print("METEORIT-SHELL: resize\n");
+                    }
+                }
+            }
             if (now - last_tb_ms >= 250u) {
                 last_tb_ms = now;
                 if (shell_tb_refresh()) {

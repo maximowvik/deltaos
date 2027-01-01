@@ -5,6 +5,7 @@
 #include "libdelta.h"
 #include "deltaway.h"
 #include "drivers/gpu/delta_fmt.h"
+#include "deltagfx.h"
 
 static void copy_title(char *dst, uint32_t cap, const char *src)
 {
@@ -21,29 +22,28 @@ static void copy_title(char *dst, uint32_t cap, const char *src)
 }
 
 /* Копирует пиксели из SHM-буфера (ARGB8888/XRGB8888, little-endian,
- * память B,G,R,A) в VRAM-буфер DRM с учётом его формата (BGR/RGB). */
+ * память B,G,R,A) в VRAM-буфер DRM через Graphics API (dgx_blit) с учётом
+ * его формата (BGR/RGB). Прямой записи в маппинг VRAM нет. */
 static void copy_rows(const uint8_t *src, uint32_t src_stride,
                       uint32_t src_offset, uint32_t width, uint32_t height,
                       uint8_t *dst, uint32_t dst_pitch, uint32_t dst_format)
 {
-    uint32_t y, x;
-    for (y = 0; y < height; y++) {
-        const uint8_t *srow = src + src_offset + (uint64_t)y * src_stride;
-        uint8_t *drow = dst + (uint64_t)y * dst_pitch;
-        if (dst_format == DELTA_FMT_XBGR8888_LE) {
-            for (x = 0; x < width; x++) {
-                const uint8_t *sp = srow + (uint64_t)x * 4u;
-                uint8_t *dp = drow + (uint64_t)x * 4u;
-                dp[0] = sp[2];
-                dp[1] = sp[1];
-                dp[2] = sp[0];
-                dp[3] = 0;
-            }
-        } else {
-            for (x = 0; x < width * 4u; x++)
-                drow[x] = srow[x];
-        }
-    }
+    dgx_surface_t ssrc, sdst;
+    dgx_rect_t r = { 0, 0, width, height };
+    uint32_t fmt;
+
+    if (!src || !dst || width == 0u || height == 0u)
+        return;
+    fmt = (dst_format == DELTA_FMT_XBGR8888_LE) ? DGX_FMT_XBGR8888
+                                                : DGX_FMT_XRGB8888;
+    if (dgx_surface_init(&ssrc, (uint8_t *)(uintptr_t)(src + src_offset),
+                         width, height, src_stride, DGX_FMT_ARGB8888, 0)
+            != DGX_OK)
+        return;
+    if (dgx_surface_init(&sdst, dst, width, height, dst_pitch, fmt, 0)
+            != DGX_OK)
+        return;
+    dgx_blit(&sdst, &ssrc, r, r);
 }
 
 static int backend_shm_validate(void *ctx, uint32_t shmid, uint32_t size)

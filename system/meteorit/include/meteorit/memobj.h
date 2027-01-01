@@ -70,7 +70,10 @@ enum delta_mem_op {
     DMEM_OP_SET_RIGHTS = 11,
     DMEM_OP_BIND_BO    = 12,
     DMEM_OP_SET_FORMAT = 13,
-    DMEM_OP_CHECK      = 14
+    DMEM_OP_CHECK      = 14,
+    /* GFX-011: безопасная передача буфера другому процессу через ядро
+     * (owner_pid = получатель, handle = исходный handle отправителя). */
+    DMEM_OP_TRANSFER   = 15
 };
 
 /* Упакованный handle: старшие 32 бита — generation, младшие — mem_id. */

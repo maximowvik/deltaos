@@ -22,6 +22,18 @@ typedef struct dmem_import_entry {
     uint32_t domain_mask;
 } dmem_import_entry_t;
 
+/* GFX-011: handle действителен только для процесса-держателя. */
+typedef struct dmem_handle_entry {
+    int used;
+    int32_t pid;
+    uint64_t handle;
+    uint32_t mem_id;
+    uint32_t generation;
+    uint32_t rights;
+    uint32_t domain_mask;
+    uint32_t owner;
+} dmem_handle_entry_t;
+
 typedef struct dmem_obj {
     int used;
     uint32_t mem_id;
@@ -43,6 +55,8 @@ typedef struct dmem_obj {
     uint32_t pending_ops;
     uint32_t import_count;
     uint32_t map_count;
+    uint32_t handle_count;
+    uint32_t closing;
     dmem_import_entry_t imports[DELTA_MEM_REG_MAX_IMPORTS];
 } dmem_obj_t;
 
@@ -67,6 +81,7 @@ typedef struct dmem_table {
     uint32_t map_count;
     dmem_obj_t objects[DELTA_MEM_REG_MAX_OBJECTS];
     dmem_map_entry_t maps[DELTA_MEM_REG_MAX_MAPS];
+    dmem_handle_entry_t handles[DELTA_MEM_REG_MAX_HANDLES];
 } dmem_table_t;
 
 static dmem_table_t *g_table;
@@ -92,8 +107,52 @@ static uint32_t dmem_refcount(const dmem_obj_t *o)
 {
     if (!o)
         return 0u;
-    return 1u + o->import_count + o->map_count;
+    return o->handle_count + o->map_count;
 }
+
+static uint32_t dmem_used_handles(int32_t pid)
+{
+    uint32_t i, n = 0u;
+    if (!g_table)
+        return 0u;
+    for (i = 0u; i < DELTA_MEM_REG_MAX_HANDLES; i++) {
+        const dmem_handle_entry_t *h = &g_table->handles[i];
+        if (!h->used)
+            continue;
+        if (pid <= 0 || h->pid == pid)
+            n++;
+    }
+    return n;
+}
+
+static uint32_t dmem_used_maps_pid(int32_t pid)
+{
+    uint32_t i, n = 0u;
+    if (!g_table || pid <= 0)
+        return 0u;
+    for (i = 0u; i < DELTA_MEM_REG_MAX_MAPS; i++) {
+        if (g_table->maps[i].used && g_table->maps[i].pid == pid)
+            n++;
+    }
+    return n;
+}
+
+static uint32_t dmem_used_objects_pid(int32_t pid)
+{
+    uint32_t i, n = 0u;
+    if (!g_table || pid <= 0)
+        return 0u;
+    for (i = 0u; i < DELTA_MEM_REG_MAX_OBJECTS; i++) {
+        if (g_table->objects[i].used &&
+            g_table->objects[i].owner_pid == pid)
+            n++;
+    }
+    return n;
+}
+
+static dmem_obj_t *dmem_find_obj(uint32_t mem_id, uint32_t generation,
+                                 int *stale);
+static void dmem_dispose_object(dmem_obj_t *o);
 
 int delta_mem_registry_init(const delta_mem_backend_t *backend)
 {
@@ -162,6 +221,149 @@ static dmem_obj_t *dmem_alloc_slot(void)
         if (!g_table->objects[i].used)
             return &g_table->objects[i];
     return 0;
+}
+
+/* --- GFX-011: таблица handles на процесс ------------------------------ */
+
+static dmem_handle_entry_t *dmem_handle_find(int32_t pid, uint32_t mem_id,
+                                             uint32_t generation)
+{
+    uint32_t i;
+    if (!g_table || pid <= 0)
+        return 0;
+    for (i = 0u; i < DELTA_MEM_REG_MAX_HANDLES; i++) {
+        dmem_handle_entry_t *h = &g_table->handles[i];
+        if (h->used && h->pid == pid && h->mem_id == mem_id &&
+            h->generation == generation)
+            return h;
+    }
+    return 0;
+}
+
+static int dmem_handle_add(int32_t pid, dmem_obj_t *o, uint32_t rights,
+                           uint32_t domain_mask, int owner,
+                           dmem_handle_entry_t **out)
+{
+    dmem_handle_entry_t *h;
+    uint32_t i;
+    if (!o || !o->used || pid <= 0)
+        return DMEM_ERR_INVALID;
+    if (rights == 0u)
+        rights = owner ? DMEM_RIGHT_ALL : DMEM_RIGHT_READ;
+    if (domain_mask == 0u)
+        domain_mask = o->domain_mask;
+    h = dmem_handle_find(pid, o->mem_id, o->generation);
+    if (h) {
+        h->rights |= rights;
+        h->domain_mask |= domain_mask;
+        if (owner)
+            h->owner = 1u;
+        if (out)
+            *out = h;
+        return DMEM_OK;
+    }
+    if (dmem_used_handles(pid) >= DELTA_MEM_REG_MAX_HANDLES_PER_PROC ||
+        dmem_used_handles(0u) >= DELTA_MEM_REG_MAX_HANDLES)
+        return DMEM_ERR_NO_RES;
+    for (i = 0u; i < DELTA_MEM_REG_MAX_HANDLES; i++) {
+        h = &g_table->handles[i];
+        if (h->used)
+            continue;
+        h->used = 1;
+        h->pid = pid;
+        h->handle = DMEM_HANDLE(o->generation, o->mem_id);
+        h->mem_id = o->mem_id;
+        h->generation = o->generation;
+        h->rights = rights;
+        h->domain_mask = domain_mask;
+        h->owner = owner ? 1u : 0u;
+        o->handle_count++;
+        if (out)
+            *out = h;
+        return DMEM_OK;
+    }
+    return DMEM_ERR_NO_RES;
+}
+
+static void dmem_handle_drop(dmem_handle_entry_t *h)
+{
+    dmem_obj_t *o;
+    if (!h || !h->used)
+        return;
+    o = dmem_find_obj(h->mem_id, h->generation, 0);
+    dmem_zero(h, (uint32_t)sizeof(*h));
+    if (o && o->handle_count > 0u)
+        o->handle_count--;
+}
+
+static void dmem_remove_object_handles(dmem_obj_t *o)
+{
+    uint32_t i;
+    if (!g_table || !o)
+        return;
+    for (i = 0u; i < DELTA_MEM_REG_MAX_HANDLES; i++) {
+        dmem_handle_entry_t *h = &g_table->handles[i];
+        if (h->used && h->mem_id == o->mem_id &&
+            h->generation == o->generation)
+            dmem_zero(h, (uint32_t)sizeof(*h));
+    }
+    o->handle_count = 0u;
+}
+
+static void dmem_maybe_dispose(dmem_obj_t *o)
+{
+    if (o && o->used && o->closing && o->handle_count == 0u &&
+        o->map_count == 0u)
+        dmem_dispose_object(o);
+}
+
+/* Разрешение объекта по handle (чужой/устаревший отклоняется) или
+ * устаревшему пути mem_id+generation для совместимости. */
+static int dmem_resolve(int32_t caller, delta_mem_call_t *call,
+                        dmem_obj_t **out, dmem_handle_entry_t **he_out)
+{
+    dmem_handle_entry_t *he = 0;
+    dmem_obj_t *o = 0;
+    uint32_t i;
+    int rc, foreign = 0;
+    if (out)
+        *out = 0;
+    if (he_out)
+        *he_out = 0;
+    if (!g_table || !call || caller <= 0)
+        return DMEM_ERR_INVALID;
+    if (call->handle != 0u) {
+        for (i = 0u; i < DELTA_MEM_REG_MAX_HANDLES; i++) {
+            dmem_handle_entry_t *h = &g_table->handles[i];
+            if (!h->used || h->handle != call->handle)
+                continue;
+            if (h->pid == caller) {
+                he = h;
+                break;
+            }
+            foreign = 1;
+        }
+        if (!he)
+            return foreign ? DMEM_ERR_DENIED : DMEM_ERR_STALE_GEN;
+        if (call->mem_id != 0u && call->mem_id != he->mem_id)
+            return DMEM_ERR_STALE_GEN;
+        if (call->generation != 0u && call->generation != he->generation)
+            return DMEM_ERR_STALE_GEN;
+        rc = dmem_lookup(he->mem_id, he->generation, &o);
+        if (rc != DMEM_OK)
+            return rc;
+        if (out)
+            *out = o;
+        if (he_out)
+            *he_out = he;
+        return DMEM_OK;
+    }
+    rc = dmem_lookup(call->mem_id, call->generation, &o);
+    if (rc != DMEM_OK)
+        return rc;
+    if (out)
+        *out = o;
+    return DMEM_OK;
 }
 
 static dmem_import_entry_t *dmem_find_import(dmem_obj_t *o, int32_t pid)
@@ -349,6 +551,7 @@ static void dmem_dispose_object(dmem_obj_t *o)
             g_backend.fb_destroy)
             (void)g_backend.fb_destroy(o->fb_id);
     }
+    dmem_remove_object_handles(o);
     if (g_table && g_table->object_count > 0u)
         g_table->object_count--;
     dmem_zero(o, (uint32_t)sizeof(*o));
@@ -383,6 +586,8 @@ static int dmem_op_create(int32_t caller, delta_mem_call_t *call)
     if (size > DMEM_MAX_BYTES_PER_PROC ||
         used > DMEM_MAX_BYTES_PER_PROC - size)
         return DMEM_ERR_NO_RES;
+    if (dmem_used_objects_pid(caller) >= DELTA_MEM_REG_MAX_OBJECTS_PER_PROC)
+        return DMEM_ERR_NO_RES;
     o = dmem_alloc_slot();
     if (!o)
         return DMEM_ERR_NO_RES;
@@ -391,6 +596,12 @@ static int dmem_op_create(int32_t caller, delta_mem_call_t *call)
             return DMEM_ERR_UNSUPPORTED;
         if (g_backend.shm_create(size, &shm_id, &pages) != 0 || !shm_id)
             return DMEM_ERR_NO_RES;
+        /* GFX-011: новый буфер обнуляется до выдачи handle. */
+        if (g_backend.shm_zero && g_backend.shm_zero(shm_id, size) != 0) {
+            if (g_backend.shm_destroy)
+                (void)g_backend.shm_destroy(shm_id);
+            return DMEM_ERR_NO_RES;
+        }
     }
     dmem_zero(o, (uint32_t)sizeof(*o));
     o->used = 1;
@@ -424,9 +635,41 @@ static int dmem_op_create(int32_t caller, delta_mem_call_t *call)
     o->pending_ops = 0u;
     o->import_count = 0u;
     o->map_count = 0u;
+    o->handle_count = 0u;
+    o->closing = 0u;
+    if (dmem_handle_add(caller, o, DMEM_RIGHT_ALL, o->domain_mask, 1, 0) !=
+        DMEM_OK) {
+        if (o->placement == DMEM_PLACE_SYSTEM && o->shm_id && g_backend_ready &&
+            g_backend.shm_destroy)
+            (void)g_backend.shm_destroy(o->shm_id);
+        dmem_zero(o, (uint32_t)sizeof(*o));
+        return DMEM_ERR_NO_RES;
+    }
     g_table->object_count++;
     dmem_fill_obj_info(o, caller, call);
     return DMEM_OK;
+}
+
+/* GFX-011: присоединить объект и выдать вызывающему его handle. */
+static int dmem_import_grant(int32_t caller, dmem_obj_t *o, uint32_t rights,
+                             uint32_t domain_mask)
+{
+    int rc;
+    if (!o || !o->used)
+        return DMEM_ERR_INVALID;
+    if (o->closing)
+        return DMEM_ERR_BUSY;
+    if (!dmem_handle_find(caller, o->mem_id, o->generation) &&
+        (dmem_used_handles(caller) >= DELTA_MEM_REG_MAX_HANDLES_PER_PROC ||
+         dmem_used_handles(0) >= DELTA_MEM_REG_MAX_HANDLES))
+        return DMEM_ERR_NO_RES;
+    rc = dmem_attach_obj(o, caller, rights, domain_mask);
+    if (rc != DMEM_OK)
+        return rc;
+    if (o->owner_pid == caller)
+        return dmem_handle_add(caller, o, DMEM_RIGHT_ALL, o->domain_mask, 1, 0);
+    return dmem_handle_add(caller, o, rights ? rights : DMEM_RIGHT_READ,
+                           domain_mask ? domain_mask : o->domain_mask, 0, 0);
 }
 
 static int dmem_op_import(int32_t caller, delta_mem_call_t *call)
@@ -434,12 +677,12 @@ static int dmem_op_import(int32_t caller, delta_mem_call_t *call)
     uint32_t i;
     if (caller <= 0)
         return DMEM_ERR_INVALID;
-    if (call->mem_id != 0u) {
+    if (call->mem_id != 0u || call->handle != 0u) {
         dmem_obj_t *o = 0;
-        int rc = dmem_lookup(call->mem_id, call->generation, &o);
+        int rc = dmem_resolve(caller, call, &o, 0);
         if (rc != DMEM_OK)
             return rc;
-        rc = dmem_attach_obj(o, caller, call->rights, call->domain_mask);
+        rc = dmem_import_grant(caller, o, call->rights, call->domain_mask);
         if (rc != DMEM_OK)
             return rc;
         dmem_fill_obj_info(o, caller, call);
@@ -450,8 +693,8 @@ static int dmem_op_import(int32_t caller, delta_mem_call_t *call)
             dmem_obj_t *o = &g_table->objects[i];
             if (o->used && o->placement == DMEM_PLACE_SYSTEM &&
                 o->shm_id == call->shm_id) {
-                int rc = dmem_attach_obj(o, caller, call->rights,
-                                         call->domain_mask);
+                int rc = dmem_import_grant(caller, o, call->rights,
+                                           call->domain_mask);
                 if (rc != DMEM_OK)
                     return rc;
                 dmem_fill_obj_info(o, caller, call);
@@ -467,6 +710,9 @@ static int dmem_op_import(int32_t caller, delta_mem_call_t *call)
                 call->format >= DMEM_FMT_COUNT ||
                 call->domain_mask == 0u)
                 return DMEM_ERR_INVALID;
+            if (dmem_used_objects_pid(caller) >=
+                DELTA_MEM_REG_MAX_OBJECTS_PER_PROC)
+                return DMEM_ERR_NO_RES;
             pitch = call->pitch ? call->pitch : dmem_align_pitch(call->width);
             if (pitch < call->width * 4u || (pitch & 255u) != 0u)
                 return DMEM_ERR_ALIGN;
@@ -500,6 +746,13 @@ static int dmem_op_import(int32_t caller, delta_mem_call_t *call)
                               DMEM_RIGHT_ALL;
             o->shm_id = call->shm_id;
             o->shm_pages = pages;
+            o->handle_count = 0u;
+            o->closing = 0u;
+            if (dmem_handle_add(caller, o, DMEM_RIGHT_ALL, o->domain_mask,
+                                1, 0) != DMEM_OK) {
+                dmem_zero(o, (uint32_t)sizeof(*o));
+                return DMEM_ERR_NO_RES;
+            }
             g_table->object_count++;
             dmem_fill_obj_info(o, caller, call);
             return DMEM_OK;
@@ -510,8 +763,8 @@ static int dmem_op_import(int32_t caller, delta_mem_call_t *call)
             dmem_obj_t *o = &g_table->objects[i];
             if (o->used && o->placement == DMEM_PLACE_VRAM &&
                 o->fb_id == call->fb_id) {
-                int rc = dmem_attach_obj(o, caller, call->rights,
-                                         call->domain_mask);
+                int rc = dmem_import_grant(caller, o, call->rights,
+                                           call->domain_mask);
                 if (rc != DMEM_OK)
                     return rc;
                 dmem_fill_obj_info(o, caller, call);
@@ -525,10 +778,10 @@ static int dmem_op_import(int32_t caller, delta_mem_call_t *call)
 static int dmem_op_attach(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
-    rc = dmem_attach_obj(o, caller, call->rights, call->domain_mask);
+    rc = dmem_import_grant(caller, o, call->rights, call->domain_mask);
     if (rc != DMEM_OK)
         return rc;
     dmem_fill_obj_info(o, caller, call);
@@ -540,7 +793,7 @@ static int dmem_op_detach(int32_t caller, delta_mem_call_t *call)
     dmem_obj_t *o = 0;
     dmem_import_entry_t *im;
     uint32_t i;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
     if (o->owner_pid != caller) {
@@ -553,6 +806,12 @@ static int dmem_op_detach(int32_t caller, delta_mem_call_t *call)
         im->domain_mask = 0u;
         if (o->import_count > 0u)
             o->import_count--;
+        {
+            dmem_handle_entry_t *he = dmem_handle_find(caller, o->mem_id,
+                                                       o->generation);
+            if (he)
+                dmem_handle_drop(he);
+        }
     }
     for (i = 0u; i < DELTA_MEM_REG_MAX_MAPS; i++) {
         dmem_map_entry_t *m = &g_table->maps[i];
@@ -564,19 +823,31 @@ static int dmem_op_detach(int32_t caller, delta_mem_call_t *call)
         }
     }
     dmem_fill_obj_info(o, caller, call);
+    dmem_maybe_dispose(o);
     return DMEM_OK;
 }
 
 static int dmem_op_map(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
+    dmem_handle_entry_t *he = 0;
     uint32_t virt = 0u, pages = 0u, i;
     uint32_t rights = call->rights ? call->rights : DMEM_RIGHT_READ;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    uint32_t req_domain;
+    int rc = dmem_resolve(caller, call, &o, &he);
     if (rc != DMEM_OK)
         return rc;
-    rc = dmem_map_backing(o, caller, rights, call->domain_mask, &virt,
-                          &pages);
+    if (o->closing)
+        return DMEM_ERR_BUSY;
+    req_domain = call->domain_mask ? call->domain_mask : o->domain_mask;
+    if (he) {
+        if ((rights & ~he->rights) != 0u ||
+            (req_domain & ~he->domain_mask) != 0u)
+            return DMEM_ERR_DENIED;
+    }
+    if (dmem_used_maps_pid(caller) >= DELTA_MEM_REG_MAX_MAPS_PER_PROC)
+        return DMEM_ERR_NO_RES;
+    rc = dmem_map_backing(o, caller, rights, req_domain, &virt, &pages);
     if (rc != DMEM_OK)
         return rc;
     for (i = 0u; i < DELTA_MEM_REG_MAX_MAPS; i++) {
@@ -589,8 +860,7 @@ static int dmem_op_map(int32_t caller, delta_mem_call_t *call)
             m->virt = virt;
             m->pages = pages;
             m->rights = rights;
-            m->domain_mask = call->domain_mask ?
-                             call->domain_mask : o->domain_mask;
+            m->domain_mask = req_domain;
             m->placement = o->placement;
             m->shm_id = o->shm_id;
             m->fb_id = o->fb_id;
@@ -617,7 +887,7 @@ static int dmem_op_unmap(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
     uint32_t i, found = 0u;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
     for (i = 0u; i < DELTA_MEM_REG_MAX_MAPS; i++) {
@@ -640,14 +910,14 @@ static int dmem_op_unmap(int32_t caller, delta_mem_call_t *call)
         return DMEM_ERR_NOT_FOUND;
     (void)caller;
     dmem_fill_obj_info(o, caller, call);
-    call->map_virt = call->map_virt;
+    dmem_maybe_dispose(o);
     return DMEM_OK;
 }
 
 static int dmem_op_info(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
     if (dmem_access(o, caller, 0u, 0u, 0) != DMEM_OK &&
@@ -675,7 +945,7 @@ static int dmem_op_check(int32_t caller, delta_mem_call_t *call)
     dmem_obj_t *o = 0;
     int32_t target = (int32_t)call->owner_pid;
     uint32_t rights = 0u;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
     if (target <= 0)
@@ -717,7 +987,7 @@ static int dmem_op_stats(int32_t caller, delta_mem_call_t *call)
 static int dmem_op_set_rights(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
     if (o->owner_pid != caller)
@@ -741,7 +1011,7 @@ static int dmem_op_set_format(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
     uint32_t pitch, size;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
     if (o->owner_pid != caller)
@@ -772,9 +1042,11 @@ static int dmem_op_bind_bo(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
     uint32_t fb_id = 0u, pitch = 0u, size = 0u;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
+    if (o->closing)
+        return DMEM_ERR_BUSY;
     if (!g_backend_ready || !g_backend.lease_check ||
         !g_backend.lease_check(caller))
         return DMEM_ERR_DENIED;
@@ -786,6 +1058,12 @@ static int dmem_op_bind_bo(int32_t caller, delta_mem_call_t *call)
     if (g_backend.fb_create(o->width, o->height, o->format, call->flags,
                             &fb_id, &pitch, &size) != 0 || !fb_id)
         return DMEM_ERR_NO_RES;
+    if (g_backend.fb_zero &&
+        g_backend.fb_zero(fb_id, size ? size : o->size) != 0) {
+        if (g_backend.fb_destroy)
+            (void)g_backend.fb_destroy(fb_id);
+        return DMEM_ERR_NO_RES;
+    }
     o->fb_id = fb_id;
     if (pitch)
         o->pitch = pitch;
@@ -800,18 +1078,84 @@ static int dmem_op_bind_bo(int32_t caller, delta_mem_call_t *call)
     return DMEM_OK;
 }
 
+/* GFX-011: передача буфера другому процессу выполняется ядром:
+ * отправитель передаёт свой handle, ядро проверяет права и создаёт
+ * отдельный handle для получателя (owner_pid = pid получателя). */
+static int dmem_op_transfer(int32_t caller, delta_mem_call_t *call)
+{
+    dmem_obj_t *o = 0;
+    dmem_handle_entry_t *he = 0;
+    int32_t target = (int32_t)call->owner_pid;
+    uint32_t rights, domain, caller_rights;
+    int rc;
+    if (target <= 0 || target == caller)
+        return DMEM_ERR_INVALID;
+    rc = dmem_resolve(caller, call, &o, &he);
+    if (rc != DMEM_OK)
+        return rc;
+    if (o->closing)
+        return DMEM_ERR_BUSY;
+    if (!(o->flags & DMEM_F_SHARED))
+        return DMEM_ERR_DENIED;
+    rights = call->rights ? call->rights : DMEM_RIGHT_READ;
+    if ((rights & ~DMEM_RIGHT_ALL) != 0u ||
+        (rights & ~o->share_rights) != 0u)
+        return DMEM_ERR_DENIED;
+    if (he) {
+        caller_rights = he->rights;
+    } else if (o->owner_pid == caller) {
+        caller_rights = DMEM_RIGHT_ALL;
+    } else {
+        rc = dmem_access(o, caller, 0u, 0u, &caller_rights);
+        if (rc != DMEM_OK)
+            return rc;
+    }
+    if ((rights & ~caller_rights) != 0u)
+        return DMEM_ERR_DENIED;
+    domain = call->domain_mask ? call->domain_mask : o->domain_mask;
+    if ((domain & ~DMEM_DOMAIN_ALL) != 0u ||
+        (domain & ~o->domain_mask) != 0u)
+        return DMEM_ERR_DENIED;
+    if (he && (domain & ~he->domain_mask) != 0u)
+        return DMEM_ERR_DENIED;
+    if (!dmem_handle_find(target, o->mem_id, o->generation) &&
+        (dmem_used_handles(target) >= DELTA_MEM_REG_MAX_HANDLES_PER_PROC ||
+         dmem_used_handles(0) >= DELTA_MEM_REG_MAX_HANDLES))
+        return DMEM_ERR_NO_RES;
+    rc = dmem_attach_obj(o, target, rights, domain);
+    if (rc != DMEM_OK)
+        return rc;
+    rc = dmem_handle_add(target, o, rights, domain, 0, 0);
+    if (rc != DMEM_OK)
+        return rc;
+    dmem_fill_obj_info(o, caller, call);
+    call->handle = DMEM_HANDLE(o->generation, o->mem_id);
+    call->owner_pid = (uint32_t)target;
+    call->rights = rights;
+    call->domain_mask = domain;
+    return DMEM_OK;
+}
+
 static int dmem_op_destroy(int32_t caller, delta_mem_call_t *call)
 {
     dmem_obj_t *o = 0;
-    int rc = dmem_lookup(call->mem_id, call->generation, &o);
+    dmem_handle_entry_t *he;
+    int rc = dmem_resolve(caller, call, &o, 0);
     if (rc != DMEM_OK)
         return rc;
     if (o->owner_pid != caller)
         return DMEM_ERR_DENIED;
-    if (o->pending_ops != 0u)
+    if (o->closing || o->pending_ops != 0u)
         return DMEM_ERR_BUSY;
+    /* GFX-011: память освобождается после закрытия всех handles и
+     * mappings: владелец закрывает свой handle, объект помечается
+     * closing и уничтожается, когда ссылок не осталось. */
+    o->closing = 1u;
+    he = dmem_handle_find(caller, o->mem_id, o->generation);
+    if (he)
+        dmem_handle_drop(he);
     dmem_fill_obj_info(o, caller, call);
-    dmem_dispose_object(o);
+    dmem_maybe_dispose(o);
     return DMEM_OK;
 }
 
@@ -840,6 +1184,7 @@ int delta_mem_registry_call(int32_t caller_pid, delta_mem_call_t *call)
     case DMEM_OP_BIND_BO:    rc = dmem_op_bind_bo(caller_pid, call); break;
     case DMEM_OP_SET_FORMAT: rc = dmem_op_set_format(caller_pid, call); break;
     case DMEM_OP_CHECK:      rc = dmem_op_check(caller_pid, call); break;
+    case DMEM_OP_TRANSFER:   rc = dmem_op_transfer(caller_pid, call); break;
     default:                 rc = DMEM_ERR_UNSUPPORTED; break;
     }
     call->status = (uint32_t)rc;
@@ -875,6 +1220,15 @@ int delta_mem_registry_process_exit(int32_t pid)
             }
         }
     }
+    for (i = 0u; i < DELTA_MEM_REG_MAX_HANDLES; i++) {
+        dmem_handle_entry_t *h = &g_table->handles[i];
+        if (h->used && h->pid == pid) {
+            dmem_obj_t *o = dmem_find_obj(h->mem_id, h->generation, 0);
+            dmem_handle_drop(h);
+            if (o)
+                dmem_maybe_dispose(o);
+        }
+    }
     for (i = 0u; i < DELTA_MEM_REG_MAX_MAPS; i++) {
         dmem_map_entry_t *m = &g_table->maps[i];
         if (m->used && m->pid == pid) {
@@ -882,9 +1236,85 @@ int delta_mem_registry_process_exit(int32_t pid)
             (void)dmem_unmap_entry(m);
             if (o && o->map_count > 0u)
                 o->map_count--;
+            if (o)
+                dmem_maybe_dispose(o);
         }
     }
     return removed;
+}
+
+int delta_mem_registry_fork(int32_t parent_pid, int32_t child_pid)
+{
+    uint32_t i;
+    if (!g_table || parent_pid <= 0 || child_pid <= 0 ||
+        parent_pid == child_pid)
+        return DMEM_ERR_INVALID;
+    /* GFX-011: fork наследует handles, импорты и mappings родителя;
+     * счётчики ссылок увеличиваются, дочерний процесс получает
+     * собственные записи (новые handles действительны только для него). */
+    for (i = 0u; i < DELTA_MEM_REG_MAX_HANDLES; i++) {
+        dmem_handle_entry_t *src = &g_table->handles[i];
+        dmem_obj_t *o;
+        int rc;
+        if (!src->used || src->pid != parent_pid)
+            continue;
+        o = dmem_find_obj(src->mem_id, src->generation, 0);
+        if (!o)
+            continue;
+        if (o->owner_pid != child_pid) {
+            rc = dmem_attach_obj(o, child_pid, src->rights,
+                                 src->domain_mask);
+            if (rc != DMEM_OK)
+                goto fail;
+        }
+        rc = dmem_handle_add(child_pid, o, src->rights, src->domain_mask,
+                             0, 0);
+        if (rc != DMEM_OK)
+            goto fail;
+    }
+    for (i = 0u; i < DELTA_MEM_REG_MAX_MAPS; i++) {
+        dmem_map_entry_t *src = &g_table->maps[i];
+        dmem_obj_t *o;
+        uint32_t k;
+        int placed = 0;
+        if (!src->used || src->pid != parent_pid)
+            continue;
+        o = dmem_find_obj(src->mem_id, src->generation, 0);
+        if (!o)
+            continue;
+        if (dmem_used_maps_pid(child_pid) >= DELTA_MEM_REG_MAX_MAPS_PER_PROC)
+            goto fail;
+        for (k = 0u; k < DELTA_MEM_REG_MAX_MAPS; k++) {
+            if (g_table->maps[k].used)
+                continue;
+            g_table->maps[k] = *src;
+            g_table->maps[k].pid = child_pid;
+            g_table->map_count++;
+            o->map_count++;
+            placed = 1;
+            break;
+        }
+        if (!placed)
+            goto fail;
+    }
+    return DMEM_OK;
+fail:
+    (void)delta_mem_registry_process_exit(child_pid);
+    return DMEM_ERR_NO_RES;
+}
+
+int delta_mem_registry_exec(int32_t pid)
+{
+    if (!g_table || pid <= 0)
+        return 0;
+    /* exec заменяет адресное пространство: старые handles/mappings
+     * и принадлежащие образу объекты закрываются. */
+    return delta_mem_registry_process_exit(pid);
+}
+
+uint32_t delta_mem_registry_handle_count(int32_t pid)
+{
+    return dmem_used_handles(pid);
 }
 
 uint32_t delta_mem_registry_owner_bytes(int32_t pid)
