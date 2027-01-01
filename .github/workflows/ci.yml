@@ -24,7 +24,7 @@ jobs:
       - name: Install host toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential python3
+          sudo apt-get install -y build-essential python3 dosfstools
       - name: Run host-side unit and script tests
         run: python3 tests/run_tests.py --type unit --type host --strict --timeout 600
       - name: Upload host test logs
@@ -93,7 +93,7 @@ jobs:
       - name: Install build toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nasm python3
+          sudo apt-get install -y build-essential nasm python3 lld
       - name: Build bootable ISO
         run: make -j"$(nproc)" iso
       - name: Verify ISO artifact

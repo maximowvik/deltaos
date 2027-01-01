@@ -466,24 +466,46 @@ static int test_madt_malformed_and_flags(void)
     return 0;
 }
 
+static void *map_above_4gib(void)
+{
+    static const uint64_t hints[] = {
+        0x200000000ULL, 0x400000000ULL, 0x800000000ULL,
+        0x1000000000ULL, 0x2000000000ULL
+    };
+    void *p;
+    unsigned i;
+
+    /* Обычный mmap на x86_64 возвращает адрес в верхней части адресного
+     * пространства (> 4 GiB). Под ASan фиксированные области выше 4 GiB
+     * могут быть заняты, поэтому не требуем конкретный адрес. */
+    p = mmap(0, 4096, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p != MAP_FAILED) {
+        if ((uintptr_t)p > 0xFFFFFFFFULL)
+            return p;
+        munmap(p, 4096);
+    }
+    for (i = 0; i < sizeof(hints) / sizeof(hints[0]); i++) {
+        p = mmap((void *)(uintptr_t)hints[i], 4096,
+                 PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p != MAP_FAILED) {
+            if ((uintptr_t)p > 0xFFFFFFFFULL)
+                return p;
+            munmap(p, 4096);
+        }
+    }
+    return MAP_FAILED;
+}
+
 static int test_xsdt_high_address(void)
 {
-    uint64_t candidates[3] = { 0x200000000ULL, 0x400000000ULL,
-                               0x800000000ULL };
-    void *high = MAP_FAILED;
+    void *high = map_above_4gib();
     uint8_t *madt;
     uint8_t xsdt[128], rsdp[4096];
     uint64_t ent[1];
     uint64_t found;
 
-    for (int i = 0; i < 3; i++) {
-        high = mmap((void *)(uintptr_t)candidates[i], 4096,
-                    PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
-                    -1, 0);
-        if (high != MAP_FAILED)
-            break;
-    }
     CHECK(high != MAP_FAILED, "map test page above 4GiB");
 
     madt = (uint8_t *)high;

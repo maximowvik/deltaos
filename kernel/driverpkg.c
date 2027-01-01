@@ -42,8 +42,18 @@ typedef struct driverpkg_list_ctx {
     int bad_name;
 } driverpkg_list_ctx_t;
 
-static driverpkg_record_t g_driverpkgs[DRIVERPKG_MAX];
+/* Таблица пакетов (~16.9 КиБ) вынесена в кучу: ядро должно помещаться
+ * ниже 0x9F000 вместе с bootstrap-стеком, а BSS уже у лимита. */
+static driverpkg_record_t *g_driverpkgs;
 static unsigned g_driverpkg_count;
+
+static int driverpkg_table_ensure(void)
+{
+    if (!g_driverpkgs)
+        g_driverpkgs = (driverpkg_record_t *)kzalloc(
+            (uint32_t)(sizeof(driverpkg_record_t) * DRIVERPKG_MAX));
+    return g_driverpkgs != 0;
+}
 
 static int dp_streq(const char *a, const char *b)
 {
@@ -186,6 +196,8 @@ static int driverpkg_load_one(const char *name, unsigned index)
     driverpkg_manifest_t manifest;
     driverpkg_record_t *rec;
 
+    if (!driverpkg_table_ensure())
+        driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "out of memory");
     if (dp_path_join(base, sizeof(base), "/system/drivers", name, 0) != 0)
         driverpkg_fatal(BSOD_STOP_DRIVER_PACKAGE_INVALID, "package path");
     /* Канонический манифест 2.3.2 — driver_manifest.json; старый
@@ -259,7 +271,8 @@ static int driverpkg_load_one(const char *name, unsigned index)
 
 void driverpkg_init(void)
 {
-    dp_zero(g_driverpkgs, sizeof(g_driverpkgs));
+    if (driverpkg_table_ensure())
+        dp_zero(g_driverpkgs, sizeof(driverpkg_record_t) * DRIVERPKG_MAX);
     g_driverpkg_count = 0;
 }
 
@@ -299,7 +312,7 @@ static int driverpkg_find_index(const char *name)
 {
     unsigned i;
 
-    if (!name || !name[0])
+    if (!name || !name[0] || !g_driverpkgs)
         return -1;
     for (i = 0; i < g_driverpkg_count; i++) {
         if (dp_streq(g_driverpkgs[i].name, name))

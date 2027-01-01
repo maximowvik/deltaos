@@ -24,6 +24,7 @@
 #include "resources.h"
 #include "meteorit_lang.h"
 #include "kernel/meteorit_perf.h"
+#include "deltagfx.h"
 
 #define MD_EVENT_CLOSE      0x0103u
 #define MD_EVENT_CONFIGURE  0x0104u
@@ -899,6 +900,17 @@ static uint32_t md_fmt_from_drm(uint32_t fmt)
     return fmt == DELTA_FMT_XBGR8888_LE ? DELTA_FMT_XBGR8888_LE : DELTA_FMT_XRGB8888_LE;
 }
 
+/* Формат DELTA_FMT_* -> формат независимого Graphics API (deltagfx). */
+static uint32_t md_dgx_fmt(uint32_t fmt)
+{
+    switch (fmt) {
+    case DELTA_FMT_XBGR8888_LE: return DGX_FMT_XBGR8888;
+    case DELTA_FMT_ARGB8888_LE: return DGX_FMT_ARGB8888;
+    case DELTA_FMT_RGBA8888_LE: return DGX_FMT_ABGR8888;
+    default: return DGX_FMT_XRGB8888;
+    }
+}
+
 static uint32_t md_fb_id_at(int idx)
 {
     return idx == 0 ? g_fb_id : (idx == 1 ? g_fb_id_b : g_fb_id_c);
@@ -1088,8 +1100,7 @@ static void md_sync_cursor_plane(void)
 {
     struct sys_drm_plane_req req;
     struct sys_drm_plane_info pi;
-    uint32_t *dst;
-    uint32_t x, y, w, h;
+    uint32_t w, h;
     unsigned i;
 
     if (!g_drm_active || !g_cursor_plane || !g_cursor_bo_map)
@@ -1099,33 +1110,45 @@ static void md_sync_cursor_plane(void)
         return;
     /* Перерисовываем пиксели BO только при смене содержимого курсора
      * (форма/битмап), а не на каждом движении мыши: перемещение
-     * ограничивается обновлением позиции плоскости. */
+     * ограничивается обновлением позиции плоскости. Обновление BO идёт
+     * через Graphics API (deltagfx), без прямой записи в VRAM. */
     if (g_comp.cursor.content_serial != g_cursor_content_synced) {
-        dst = g_cursor_bo_map;
-        for (i = 0u; i < 64u * 64u; i++)
-            dst[i] = 0u;
-        if (g_comp.cursor.has_pixels) {
-            w = g_comp.cursor.width;
-            h = g_comp.cursor.height;
-            if (w > 64u) w = 64u;
-            if (h > 64u) h = 64u;
-            for (y = 0u; y < h; y++) {
-                const uint32_t *src = g_comp.cursor.pixels +
-                    y * g_comp.cursor.width;
-                uint32_t *row = dst + y * 64u;
-                for (x = 0u; x < w; x++)
-                    row[x] = src[x];
-            }
-        } else {
-            for (y = 0u; y < 20u; y++) {
-                for (x = 0u; x < 16u; x++) {
-                    uint8_t v = g_comp.cursor.bitmap[y][x];
-                    if (v == 1u)
-                        dst[y * 64u + x] =
-                            g_comp.cursor.color | 0xFF000000u;
-                    else if (v == 2u)
-                        dst[y * 64u + x] =
-                            g_comp.cursor.outline | 0xFF000000u;
+        dgx_surface_t cdst;
+        dgx_rect_t full = { 0, 0, 64u, 64u };
+        if (dgx_surface_init(&cdst, (uint8_t *)g_cursor_bo_map, 64u, 64u,
+                             64u * 4u, DGX_FMT_ARGB8888, 0) == DGX_OK) {
+            dgx_fill(&cdst, full, 0u);
+            if (g_comp.cursor.has_pixels) {
+                dgx_surface_t csrc;
+                dgx_rect_t sr = { 0, 0, 0, 0 };
+                w = g_comp.cursor.width;
+                h = g_comp.cursor.height;
+                if (w > 64u) w = 64u;
+                if (h > 64u) h = 64u;
+                if (w && h &&
+                    dgx_surface_init(&csrc,
+                                     (uint8_t *)g_comp.cursor.pixels,
+                                     g_comp.cursor.width,
+                                     g_comp.cursor.height,
+                                     g_comp.cursor.width * 4u,
+                                     DGX_FMT_ARGB8888, 0) == DGX_OK) {
+                    sr.w = w;
+                    sr.h = h;
+                    dgx_blit(&cdst, &csrc, sr, sr);
+                }
+            } else {
+                uint32_t x, y;
+                for (y = 0u; y < 20u; y++) {
+                    for (x = 0u; x < 16u; x++) {
+                        uint8_t v = g_comp.cursor.bitmap[y][x];
+                        if (v == 1u || v == 2u) {
+                            dgx_rect_t r = { (int32_t)x, (int32_t)y, 1u, 1u };
+                            uint32_t color = (v == 1u ? g_comp.cursor.color
+                                                      : g_comp.cursor.outline) |
+                                             0xFF000000u;
+                            dgx_fill(&cdst, r, color);
+                        }
+                    }
                 }
             }
         }
@@ -1239,63 +1262,72 @@ static int md_shadow_ensure(uint32_t w, uint32_t h, uint32_t pitch,
     return 1;
 }
 
-/* Скопировать прямоугольник из RAM-тени в VRAM (только запись). */
-static void md_shadow_copy_rect(void *dst, uint32_t dst_pitch,
-                                const void *src, uint32_t src_pitch,
-                                md_rect_t r)
-{
-    int32_t x = r.x, y = r.y;
-    uint32_t w = r.w, h = r.h, row, col;
-    uint32_t x0, y0;
-    if (!dst || !src || !w || !h)
-        return;
-    if (x < 0) {
-        if ((uint32_t)(-x) >= w)
-            return;
-        w -= (uint32_t)(-x);
-        x = 0;
-    }
-    if (y < 0) {
-        if ((uint32_t)(-y) >= h)
-            return;
-        h -= (uint32_t)(-y);
-        y = 0;
-    }
-    x0 = (uint32_t)x;
-    y0 = (uint32_t)y;
-    if (x0 >= g_card_w || y0 >= g_card_h)
-        return;
-    if (x0 + w > g_card_w)
-        w = g_card_w - x0;
-    if (y0 + h > g_card_h)
-        h = g_card_h - y0;
-    if (!w || !h)
-        return;
-    for (row = 0u; row < h; row++) {
-        uint32_t *d = (uint32_t *)((uint8_t *)dst +
-                                   (uint64_t)(y0 + row) * dst_pitch);
-        const uint32_t *s = (const uint32_t *)((const uint8_t *)src +
-                                   (uint64_t)(y0 + row) * src_pitch);
-        for (col = 0u; col < w; col++)
-            d[x0 + col] = s[x0 + col];
-    }
-}
-
-/* Сбросить в VRAM накопленный damage из RAM-тени. */
+/* Сбросить в VRAM накопленный damage из RAM-тени через Graphics API
+ * (dgx_present). Запись пикселей в scanout-поверхность выполняет только
+ * backend libdeltagfx; композитор не пишет в VRAM напрямую. */
 static void md_shadow_flush(void *vram, uint32_t vram_pitch,
                             const void *shadow, uint32_t shadow_pitch,
                             const md_rect_t *rects, uint32_t n, int full)
 {
-    uint32_t i;
+    dgx_surface_t dst, src;
+    uint32_t fmt, i;
     if (!vram || !shadow || vram == shadow)
         return;
+    if (!g_card_w || !g_card_h || !vram_pitch || !shadow_pitch)
+        return;
+    fmt = md_dgx_fmt(g_card_format);
+    if (dgx_surface_init(&dst, (uint8_t *)vram, g_card_w, g_card_h,
+                         vram_pitch, fmt, DGX_SURFACE_SCANOUT) != DGX_OK)
+        return;
+    if (dgx_surface_init(&src, (uint8_t *)(uintptr_t)shadow, g_card_w,
+                         g_card_h, shadow_pitch, fmt, 0) != DGX_OK)
+        return;
     if (full || !rects || n == 0u) {
-        md_shadow_copy_rect(vram, vram_pitch, shadow, shadow_pitch,
-                            (md_rect_t){ 0, 0, g_card_w, g_card_h });
+        (void)dgx_present(&dst, &src, 0);
         return;
     }
-    for (i = 0u; i < n; i++)
-        md_shadow_copy_rect(vram, vram_pitch, shadow, shadow_pitch, rects[i]);
+    for (i = 0u; i < n; i += DGX_MAX_DAMAGE) {
+        dgx_damage_t dmg;
+        uint32_t k;
+        dgx_damage_init(&dmg);
+        for (k = 0u; k < DGX_MAX_DAMAGE && i + k < n; k++) {
+            dgx_rect_t r = { rects[i + k].x, rects[i + k].y,
+                             rects[i + k].w, rects[i + k].h };
+            (void)dgx_damage_add(&dmg, r);
+        }
+        (void)dgx_present(&dst, &src, &dmg);
+    }
+}
+
+/* RAM-этап для служебных/тестовых DRM-прогонов (GFX-009): композитор
+ * рисует в ОЗУ, а в VRAM кадр попадает только через dgx_present. */
+static void *md_stage_alloc(uint32_t w, uint32_t h, uint32_t pitch)
+{
+    uint64_t bytes;
+    if (!w || !h || !pitch)
+        return 0;
+    bytes = (uint64_t)pitch * (uint64_t)h;
+    if (bytes == 0 || bytes > 0x7FFFFFFFu)
+        return 0;
+    return delta_alloc((unsigned)bytes);
+}
+
+static void md_stage_present(void *vram, uint32_t vram_pitch,
+                             const void *stage, uint32_t stage_pitch,
+                             uint32_t w, uint32_t h, uint32_t format)
+{
+    dgx_surface_t dst, src;
+    uint32_t fmt;
+    if (!vram || !stage || vram == stage || !w || !h)
+        return;
+    fmt = md_dgx_fmt(format);
+    if (dgx_surface_init(&dst, (uint8_t *)vram, w, h, vram_pitch, fmt,
+                         DGX_SURFACE_SCANOUT) != DGX_OK)
+        return;
+    if (dgx_surface_init(&src, (uint8_t *)(uintptr_t)stage, w, h,
+                         stage_pitch, fmt, 0) != DGX_OK)
+        return;
+    (void)dgx_present(&dst, &src, 0);
 }
 
 static int md_drm_open(uint32_t *out_w, uint32_t *out_h, uint32_t *out_pitch,
@@ -1838,15 +1870,15 @@ static void wm_sync_overlay_planes(void)
         if (o->uploaded_seq != s->display_seq ||
             o->uploaded_buf != s->current_buffer ||
             o->uploaded_seq == 0u) {
-            uint32_t y, x;
-            for (y = 0u; y < s->height; y++) {
-                const uint32_t *src = (const uint32_t *)(
-                    (const uint8_t *)b->pixels +
-                    (uint64_t)y * b->pitch);
-                uint32_t *dst = (uint32_t *)(
-                    (uint8_t *)o->map + (uint64_t)y * o->map_pitch);
-                for (x = 0u; x < s->width; x++)
-                    dst[x] = src[x];
+            dgx_surface_t osrc, odst;
+            if (dgx_surface_init(&osrc, (uint8_t *)b->pixels,
+                                 s->width, s->height, b->pitch,
+                                 md_dgx_fmt(b->format), 0) == DGX_OK &&
+                dgx_surface_init(&odst, (uint8_t *)o->map,
+                                 s->width, s->height, o->map_pitch,
+                                 md_dgx_fmt(fmt), 0) == DGX_OK) {
+                dgx_rect_t r = { 0, 0, s->width, s->height };
+                dgx_blit(&odst, &osrc, r, r);
             }
             o->uploaded_seq = s->display_seq;
             o->uploaded_buf = s->current_buffer;
@@ -1975,17 +2007,16 @@ static int md_server_present(void)
     if (g_fb_count < 2 || !g_fb_map_b) {
         uint32_t perf_c0 = delta_perf_now_us();
         int cr;
-        target = use_shadow ? g_shadow_map : g_fb_map;
-        /* Без RAM-тени композит идёт прямо в VRAM: ждём прошлый flip,
-         * чтобы не менять сканируемый буфер. С тенью композиция
-         * перекрывается с flip, ожидание — только перед записью в VRAM. */
-        if (!use_shadow && md_flip_wait_fb(0) != 0)
+        /* GFX-009: композитор не пишет в VRAM напрямую — кадр всегда
+         * собирается в RAM-тень, в VRAM уходит только через dgx_present. */
+        if (!use_shadow)
             return 0;
+        target = g_shadow_map;
         md_set_target(&g_comp, target, g_card_pitch, g_card_format);
         flush_n = md_capture_damage(flush_r, MD_MAX_DAMAGE, &flush_full);
         if (md_can_direct_scanout(&g_comp, 0)) {
             cr = md_compose_direct(&g_comp);
-            if (cr == 1 && use_shadow) {
+            if (cr == 1) {
                 if (md_flip_wait_fb(0) != 0)
                     return 0;
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
@@ -1993,7 +2024,7 @@ static int md_server_present(void)
             }
         } else {
             cr = md_compose(&g_comp);
-            if (cr == 1 && use_shadow) {
+            if (cr == 1) {
                 if (md_flip_wait_fb(0) != 0)
                     return 0;
                 md_shadow_flush(g_fb_map, g_card_pitch, g_shadow_map,
@@ -2027,13 +2058,11 @@ static int md_server_present(void)
     back_map = md_fb_map_at(back);
     back_shadow = md_shadow_at(back);
     if (!use_shadow || !back_shadow)
-        use_shadow = 0;
-    target = use_shadow ? back_shadow : back_map;
+        return 0;
+    target = back_shadow;
 
     /* С тенью: сначала композит в RAM (параллельно с flip в полёте),
      * затем ожидание fence только для переиспользуемого FB. */
-    if (!use_shadow && md_flip_wait_fb(back) != 0)
-        return 0;
     md_set_target(&g_comp, target, g_card_pitch, g_card_format);
     if (md_can_direct_scanout(&g_comp, 0)) {
         uint32_t perf_c0 = delta_perf_now_us();
@@ -2041,12 +2070,10 @@ static int md_server_present(void)
         uint32_t d_us = delta_perf_now_us() - perf_c0;
         if (dr != 1)
             return 0;
-        if (use_shadow) {
-            if (md_flip_wait_fb(back) != 0)
-                return 0;
-            md_shadow_flush(back_map, g_card_pitch, back_shadow,
-                            g_shadow_pitch, 0, 0, 1);
-        }
+        if (md_flip_wait_fb(back) != 0)
+            return 0;
+        md_shadow_flush(back_map, g_card_pitch, back_shadow,
+                        g_shadow_pitch, 0, 0, 1);
         delta_perf_record(METEORIT_PERF_COMPOSE, d_us, 0);
         md_note_frame_time(&g_comp, d_us);
         if (md_drm_flip_to(back_id) != 0) {
@@ -2092,7 +2119,7 @@ static int md_server_present(void)
         uint32_t perf_c0 = delta_perf_now_us();
         int cr = md_compose(&g_comp);
         uint32_t c_us = delta_perf_now_us() - perf_c0;
-        if (cr == 1 && use_shadow) {
+        if (cr == 1) {
             if (md_flip_wait_fb(back) != 0)
                 return 0;
             md_shadow_flush(back_map, g_card_pitch, back_shadow,
@@ -2219,6 +2246,7 @@ static int md_scene_init(uint32_t w, uint32_t h)
 static int md_run_scene(int with_drm, int verbose)
 {
     uint32_t w = 0, h = 0, pitch = 0, format = 0;
+    void *stage = 0;
     int rc;
 
     rc = md_selftest(0, 0);
@@ -2233,7 +2261,12 @@ static int md_run_scene(int with_drm, int verbose)
                 md_log("METEORITD SCENE: FAIL drm-open\n");
             return -1;
         }
-        md_comp_init(w, h, pitch, format, g_fb_map);
+        stage = md_stage_alloc(w, h, pitch);
+        if (!stage) {
+            md_drm_close();
+            return -1;
+        }
+        md_comp_init(w, h, pitch, format, stage);
     } else {
         w = 640u; h = 480u; pitch = w * 4u; format = DELTA_FMT_XRGB8888_LE;
         md_comp_init(w, h, pitch, format, 0);
@@ -2290,9 +2323,11 @@ static int md_run_scene(int with_drm, int verbose)
     if (with_drm) {
         if (md_compose(&g_comp) != 1) {
             md_log("METEORITD SCENE: FAIL compose\n");
+            delta_free(stage);
             md_drm_close();
             return -1;
         }
+        md_stage_present(g_fb_map, pitch, stage, pitch, w, h, format);
         md_drm_flip();
         (void)md_flip_wait_done();
         /* Переместим окно, соберём damage и отрисуем ещё кадр. */
@@ -2301,6 +2336,7 @@ static int md_run_scene(int with_drm, int verbose)
         (void)md_apply_pending_commits(&g_comp);
         if (md_compose(&g_comp) != 1)
             md_log("METEORITD SCENE: FAIL compose2\n");
+        md_stage_present(g_fb_map, pitch, stage, pitch, w, h, format);
         md_drm_flip();
         (void)md_flip_wait_done();
         md_frame_done(&g_comp, 2u, 1u, 0);
@@ -2314,6 +2350,8 @@ static int md_run_scene(int with_drm, int verbose)
     }
     if (with_drm) {
         md_log_ready("scene", g_lease_gen, 1u, g_card_w, g_card_h);
+        if (stage)
+            delta_free(stage);
     }
     return 0;
 }

@@ -16,7 +16,7 @@
 #define THREAD_MAX         64
 #define THREAD_NAME_MAX    32
 #define THREAD_TLS_SLOTS   16
-#define THREAD_STACK_PAGES 8u
+#define THREAD_STACK_PAGES 16u
 
 typedef enum {
     THREAD_STATE_FREE = 0,

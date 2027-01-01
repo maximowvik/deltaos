@@ -75,9 +75,9 @@ make test                 # оба агрегатора
 | `test-ipc` | unit | ipc | IPC ядра: pipes, signals, shared memory, message queues | gcc | `test-host` |
 | `test-deltaipc` | unit | ipc | DeltaIPC: протокол, сериализация, D-Bus адаптер | gcc | `test-host` |
 | `test-meteorit-ipc` | unit | ipc | Meteorit IPC: конверт, сообщения, ACL, generation, очередь/SurfaceLost | gcc | `test-host` |
-| `test-fs` | host | fs | Пути файловой системы (shell-скрипт) | sh, gcc | `test-host` |
+| `test-fs` | host | fs | Пути файловой системы (shell-скрипт) | sh, gcc, mkfs.fat, truncate | `test-host` |
 | `test-fs-qemu` | qemu | fs | FS-команды (mkdir/touch/ls/cat) в QEMU | python3, qemu-system-x86_64 | `test-qemu` |
-| `test-vfs` | host | fs | VFS: типы объектов, object_info_t, монтирования | sh, gcc | `test-host` |
+| `test-vfs` | host | fs | VFS: типы объектов, object_info_t, монтирования | sh, gcc, mkfs.fat, truncate | `test-host` |
 | `test-deltafs` | host | fs | DeltaFS | sh, gcc | `test-host` |
 | `test-devfs` | host | fs | devfs и мост к устройствам | sh, gcc | `test-host` |
 | `test-iso9660` | unit | fs | ISO9660/Joliet драйвер CD/DVD (read-only) | gcc | `test-host` |

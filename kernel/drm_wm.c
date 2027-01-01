@@ -9,18 +9,19 @@
  *   - окна: stacking и z-order (raise/lower/top/bottom/above/below),
  *     декорации (рамка + title bar), fullscreen (flip на FB окна).
  *
- * VRAM доступна ядру напрямую: kernel/vmem.c строит identity-карту
- * [2 MiB, 4 GiB) с PCD для области framebuffer, поэтому указатель
- * phys_lo|phys_hi<<32 из sys_drm_fb_info валиден в ring0 при любом CR3.
+ * Пиксельный путь (GFX-009): WM не обращается к VRAM напрямую. Framebuffer-ы
+ * описываются как dgx_surface_t backend-ом kernel/drm_gfx.c (единственное
+ * место преобразования phys_lo/phys_hi в указатель), а fill/blit/blend/present
+ * выполняются через независимый Graphics API (programs/common/deltagfx.c).
  * Внешний драйвер drm-kms по-прежнему владеет режимами, пулом FB и
  * переключением scanout (drm_kms_info/fb_info/flip). */
 
 #include "drm_wm.h"
+#include "drm_gfx.h"
 #include "meteorit_perf.h"
 
 #include <stddef.h>
 
-#include "boot/bootinfo.h"
 #include "drm.h"
 #include "drivers/video/vga.h"
 
@@ -351,136 +352,23 @@ int drm_wm_list(uint32_t card, struct sys_drm_win_info *out, uint32_t max)
     return (int)n;
 }
 
-/* --- пиксельные операции ------------------------------------------------ */
+/* --- пиксельные операции через libdeltagfx/drm_gfx backend -------------- */
 
-static volatile uint32_t *wm_fb_ptr(const struct sys_drm_fb_info *fi)
+static void wm_fill_target(dgx_backend_t *be, dgx_surface_t *target,
+                           dgx_rect_t r, uint32_t color)
 {
-    uint64_t phys = (uint64_t)fi->phys_lo | ((uint64_t)fi->phys_hi << 32);
+    uint64_t perf_t0 = meteorit_perf_now_us();
 
-    if (phys == 0)
-        return 0;
-    return (volatile uint32_t *)(uintptr_t)phys;
-}
-
-static uint32_t wm_pack_color(uint32_t format, uint32_t r, uint32_t g,
-                              uint32_t b)
-{
-    if (r > 255u) r = 255u;
-    if (g > 255u) g = 255u;
-    if (b > 255u) b = 255u;
-    if (format == FB_FORMAT_RGB)
-        return (b << 16) | (g << 8) | r;
-    return (r << 16) | (g << 8) | b;
-}
-
-static void wm_unpack_color(uint32_t raw, uint32_t format, uint32_t *r,
-                            uint32_t *g, uint32_t *b)
-{
-    if (format == FB_FORMAT_RGB) {
-        *r = raw & 0xFFu;
-        *g = (raw >> 8) & 0xFFu;
-        *b = (raw >> 16) & 0xFFu;
-    } else {
-        *r = (raw >> 16) & 0xFFu;
-        *g = (raw >> 8) & 0xFFu;
-        *b = raw & 0xFFu;
-    }
-}
-
-static uint32_t wm_raw_from_rgb24(uint32_t format, uint32_t rgb)
-{
-    return wm_pack_color(format, (rgb >> 16) & 0xFFu, (rgb >> 8) & 0xFFu,
-                         rgb & 0xFFu);
-}
-
-static void wm_fill_rect(volatile uint32_t *dst, uint32_t stride,
-                         uint32_t width, uint32_t height, int64_t x, int64_t y,
-                         uint32_t w, uint32_t h, uint32_t raw)
-{
-    int64_t x0 = x, y0 = y;
-    int64_t x1 = x0 + (int64_t)w, y1 = y0 + (int64_t)h;
-
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > (int64_t)width) x1 = (int64_t)width;
-    if (y1 > (int64_t)height) y1 = (int64_t)height;
-    if (x1 <= x0 || y1 <= y0)
-        return;
-    uint64_t pair = ((uint64_t)raw << 32) | raw;
-    for (int64_t yy = y0; yy < y1; yy++) {
-        volatile uint32_t *row = dst + (uint64_t)yy * stride;
-        int64_t xx = x0;
-        if ((xx & 1) && xx < x1) row[(uint32_t)xx++] = raw;
-        for (; xx + 1 < x1; xx += 2)
-            *(volatile uint64_t *)(row + xx) = pair;
-        if (xx < x1) row[(uint32_t)xx] = raw;
-    }
-}
-
-static uint32_t wm_blend_pixel(uint32_t dst_raw, uint32_t src_raw,
-                               uint32_t format, uint32_t blend,
-                               uint32_t alpha)
-{
-    uint32_t sr, sg, sb, dr, dg, db;
-
-    if (blend == DRM_WIN_BLEND_NONE)
-        return src_raw & 0x00FFFFFFu;
-    if (blend == DRM_WIN_BLEND_ALPHA && alpha == 255u)
-        return src_raw & 0x00FFFFFFu;
-    if (alpha == 0u)
-        return dst_raw & 0x00FFFFFFu;
-    wm_unpack_color(src_raw, format, &sr, &sg, &sb);
-    wm_unpack_color(dst_raw, format, &dr, &dg, &db);
-    if (blend == DRM_WIN_BLEND_ALPHA) {
-        uint32_t ia = 255u - alpha;
-        sr = (uint32_t)(((uint64_t)sr * alpha + (uint64_t)dr * ia) / 255u);
-        sg = (uint32_t)(((uint64_t)sg * alpha + (uint64_t)dg * ia) / 255u);
-        sb = (uint32_t)(((uint64_t)sb * alpha + (uint64_t)db * ia) / 255u);
-    } else {
-        sr = dr + (uint32_t)(((uint64_t)sr * alpha) / 255u);
-        sg = dg + (uint32_t)(((uint64_t)sg * alpha) / 255u);
-        sb = db + (uint32_t)(((uint64_t)sb * alpha) / 255u);
-    }
-    return wm_pack_color(format, sr, sg, sb);
-}
-
-static void wm_clear_rect(volatile uint32_t *dst, uint32_t stride,
-                          uint32_t width, uint32_t height,
-                          int32_t x, int32_t y, uint32_t w, uint32_t h)
-{
-    int64_t x0 = x, y0 = y;
-    int64_t x1 = x0 + (int64_t)w, y1 = y0 + (int64_t)h;
-
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > (int64_t)width) x1 = (int64_t)width;
-    if (y1 > (int64_t)height) y1 = (int64_t)height;
-    if (x1 <= x0 || y1 <= y0)
-        return;
-    {
-        uint64_t perf_t0 = meteorit_perf_now_us();
-        for (int64_t yy = y0; yy < y1; yy++) {
-            volatile uint32_t *row = dst + (uint64_t)yy * stride;
-            int64_t xx = x0;
-            if ((xx & 1) && xx < x1) row[(uint32_t)xx++] = 0;
-            for (; xx + 1 < x1; xx += 2)
-                *(volatile uint64_t *)(row + xx) = 0;
-            if (xx < x1) row[(uint32_t)xx] = 0;
-        }
-        meteorit_perf_record(METEORIT_PERF_MMIO_COPY, perf_t0,
-                             (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0) * 4ull);
-    }
+    (void)dgx_backend_fill(be, target, r, color);
+    meteorit_perf_record(METEORIT_PERF_MMIO_COPY, perf_t0,
+                         (uint64_t)r.w * (uint64_t)r.h * 4ull);
 }
 
 static void wm_draw_window(const wm_window_t *w, uint32_t frame,
-                           volatile uint32_t *dst, uint32_t stride,
-                           uint32_t width, uint32_t height, uint32_t format,
-                           int32_t clip_x, int32_t clip_y,
-                           uint32_t clip_w, uint32_t clip_h)
+                           dgx_backend_t *be, dgx_surface_t *target)
 {
-    const struct sys_drm_fb_info *sfi = &w->fi;
-    volatile uint32_t *src;
-    uint32_t sstride;
+    dgx_surface_t src;
+    dgx_rect_t cr = target->clip;
     uint32_t frames, fn, eff_alpha;
     int64_t dx, dy;
     uint32_t dw, dh, visible_dw;
@@ -495,22 +383,17 @@ static void wm_draw_window(const wm_window_t *w, uint32_t frame,
     int64_t bh = (int64_t)w->attr.h +
                  (decor ? 2 * (int64_t)DRM_WIN_DECOR_BORDER +
                           (int64_t)DRM_WIN_DECOR_TITLE_H : 0);
-    int64_t cx0 = clip_x, cy0 = clip_y;
-    int64_t cx1 = (int64_t)clip_x + clip_w;
-    int64_t cy1 = (int64_t)clip_y + clip_h;
+    int64_t cx0 = cr.x, cy0 = cr.y;
+    int64_t cx1 = cx0 + (int64_t)cr.w;
+    int64_t cy1 = cy0 + (int64_t)cr.h;
 
     if (w->attr.shader == DRM_WIN_SHADER_SLIDE)
         bw += (int64_t)w->attr.w;
-    if (clip_w == 0u || clip_h == 0u ||
+    if (cr.w == 0u || cr.h == 0u ||
         bx >= cx1 || by >= cy1 || bx + bw <= cx0 || by + bh <= cy0)
         return;
-    if (sfi->width == 0 || sfi->height == 0 || sfi->bpp != 32u ||
-        sfi->pitch < sfi->width * 4u)
+    if (drm_gfx_surface_from_fb(&w->fi, 0, &src) != DGX_OK)
         return;
-    src = wm_fb_ptr(sfi);
-    if (!src)
-        return;
-    sstride = sfi->pitch / 4u;
     frames = w->attr.shader_frames ? w->attr.shader_frames : 1u;
     fn = frame > frames ? frames : frame;
     eff_alpha = w->attr.alpha;
@@ -545,21 +428,19 @@ static void wm_draw_window(const wm_window_t *w, uint32_t frame,
     }
 
     if (decor) {
-        uint32_t decor_raw = wm_raw_from_rgb24(format, w->attr.decor_color);
+        dgx_rect_t dr;
+        uint32_t decor_color = 0xFF000000u | (w->attr.decor_color & 0xFFFFFFu);
         int64_t ox = dx - (int64_t)DRM_WIN_DECOR_BORDER;
         int64_t oy = dy - (int64_t)DRM_WIN_DECOR_BORDER -
                      (int64_t)DRM_WIN_DECOR_TITLE_H;
         int64_t ox1 = ox + (int64_t)dw + 2 * (int64_t)DRM_WIN_DECOR_BORDER;
         int64_t oy1 = oy + (int64_t)dh + 2 * (int64_t)DRM_WIN_DECOR_BORDER +
                       (int64_t)DRM_WIN_DECOR_TITLE_H;
-        if (ox < cx0) ox = cx0;
-        if (oy < cy0) oy = cy0;
-        if (ox1 > cx1) ox1 = cx1;
-        if (oy1 > cy1) oy1 = cy1;
-        if (ox1 > ox && oy1 > oy)
-            wm_fill_rect(dst, stride, width, height, ox, oy,
-                         (uint32_t)(ox1 - ox), (uint32_t)(oy1 - oy),
-                         decor_raw);
+        dr.x = (int32_t)ox;
+        dr.y = (int32_t)oy;
+        dr.w = (uint32_t)(ox1 - ox);
+        dr.h = (uint32_t)(oy1 - oy);
+        (void)dgx_backend_fill(be, target, dr, decor_color);
     }
 
     visible_dw = dw;
@@ -568,73 +449,40 @@ static void wm_draw_window(const wm_window_t *w, uint32_t frame,
     if (visible_dw == 0u || dh == 0u)
         return;
 
-    if (w->attr.blend == DRM_WIN_BLEND_NONE && eff_alpha == 255u &&
-        w->attr.shader == DRM_WIN_SHADER_NONE &&
-        dw == w->attr.src_w && dh == w->attr.src_h &&
-        dx >= 0 && dy >= 0 && dx + dw <= cx1 && dy + dh <= cy1 &&
-        (int64_t)dx >= cx0 && (int64_t)dy >= cy0) {
-        {
-            uint64_t perf_t0 = meteorit_perf_now_us();
-            for (uint32_t yy = 0; yy < dh; yy++) {
-                const volatile uint32_t *srow = src + (uint64_t)(w->attr.src_y + yy) * sstride;
-                volatile uint32_t *drow = dst + (uint64_t)(dy + yy) * stride;
-                uint32_t xx = 0;
-                if ((dx & 1) && dw > 0) { drow[dx] = srow[w->attr.src_x]; xx = 1; }
-                for (; xx + 1 < dw; xx += 2)
-                    *(volatile uint64_t *)(drow + dx + xx) =
-                        *(const volatile uint64_t *)(srow + w->attr.src_x + xx);
-                if (xx < dw) drow[dx + xx] = srow[w->attr.src_x + xx];
-            }
-            meteorit_perf_record(METEORIT_PERF_MMIO_COPY, perf_t0,
-                                 (uint64_t)dw * (uint64_t)dh * 4ull);
+    {
+        dgx_surface_t tgt = *target;
+        dgx_rect_t dr = { (int32_t)dx, (int32_t)dy, dw, dh };
+        dgx_rect_t sr = { (int32_t)w->attr.src_x, (int32_t)w->attr.src_y,
+                          w->attr.src_w, w->attr.src_h };
+        int fast_ok = w->attr.blend == DRM_WIN_BLEND_NONE &&
+                      eff_alpha == 255u &&
+                      w->attr.shader == DRM_WIN_SHADER_NONE &&
+                      dw == w->attr.src_w && dh == w->attr.src_h &&
+                      dx >= 0 && dy >= 0 &&
+                      dx + dw <= cx1 && dy + dh <= cy1 &&
+                      dx >= cx0 && dy >= cy0;
+
+        if (w->attr.shader == DRM_WIN_SHADER_WIPE) {
+            int64_t wx0 = dx;
+            int64_t wx1 = dx + (int64_t)visible_dw;
+            int64_t ix0 = wx0 > cx0 ? wx0 : cx0;
+            int64_t ix1 = wx1 < cx1 ? wx1 : cx1;
+            if (ix1 <= ix0)
+                return;
+            dgx_surface_set_clip(&tgt, (int32_t)ix0, cr.y,
+                                 (uint32_t)(ix1 - ix0), cr.h);
         }
-        return;
-    }
-    for (uint32_t yy = 0; yy < dh; yy++) {
-        int64_t sy_screen = dy + (int64_t)yy;
-        uint32_t sy_off;
-        const volatile uint32_t *srow;
-        volatile uint32_t *drow;
 
-        if (sy_screen < cy0 || sy_screen >= cy1)
-            continue;
-        if (sy_screen < 0 || sy_screen >= (int64_t)height)
-            continue;
-        if (dh == w->attr.src_h)
-            sy_off = w->attr.src_y + yy;
-        else
-            sy_off = w->attr.src_y +
-                     (uint32_t)(((uint64_t)yy * w->attr.src_h) / dh);
-        if (sy_off >= sfi->height)
-            sy_off = sfi->height - 1u;
-        srow = src + (uint64_t)sy_off * sstride;
-        drow = dst + (uint64_t)sy_screen * stride;
-
-        int64_t xx_lo = cx0 - dx;
-        int64_t xx_hi = cx1 - dx;
-        if (xx_lo < 0) xx_lo = 0;
-        if (xx_hi > (int64_t)visible_dw) xx_hi = (int64_t)visible_dw;
-        if (xx_hi > (int64_t)width - dx) xx_hi = (int64_t)width - dx;
-        if (xx_hi <= xx_lo)
-            continue;
-        for (uint32_t xx = (uint32_t)xx_lo; xx < (uint32_t)xx_hi; xx++) {
-            int64_t sx_screen = dx + (int64_t)xx;
-            uint32_t sx_off, src_raw, dst_raw;
-
-            if (sx_screen < 0 || sx_screen >= (int64_t)width)
-                continue;
-            if (dw == w->attr.src_w)
-                sx_off = w->attr.src_x + xx;
-            else
-                sx_off = w->attr.src_x +
-                         (uint32_t)(((uint64_t)xx * w->attr.src_w) / dw);
-            if (sx_off >= sfi->width)
-                sx_off = sfi->width - 1u;
-            src_raw = srow[sx_off];
-            dst_raw = drow[(uint32_t)sx_screen];
-            drow[(uint32_t)sx_screen] =
-                wm_blend_pixel(dst_raw, src_raw, format, w->attr.blend,
-                               eff_alpha);
+        if (w->attr.blend == DRM_WIN_BLEND_NONE) {
+            uint64_t perf_t0 = fast_ok ? meteorit_perf_now_us() : 0u;
+            (void)dgx_backend_blit(be, &tgt, &src, dr, sr);
+            if (fast_ok)
+                meteorit_perf_record(METEORIT_PERF_MMIO_COPY, perf_t0,
+                                     (uint64_t)dw * (uint64_t)dh * 4ull);
+        } else if (w->attr.blend == DRM_WIN_BLEND_ADD) {
+            (void)dgx_backend_blend_add(be, &tgt, &src, dr, sr, eff_alpha);
+        } else {
+            (void)dgx_backend_blend(be, &tgt, &src, dr, sr, eff_alpha);
         }
     }
 }
@@ -643,8 +491,9 @@ static int wm_compose_impl(uint32_t card, uint32_t frame, uint32_t flags)
 {
     struct sys_drm_info di;
     struct sys_drm_fb_info tfi;
-    volatile uint32_t *target;
-    uint32_t stride;
+    dgx_surface_t target;
+    dgx_backend_t *be = drm_gfx_backend();
+    dgx_rect_t full;
     uint32_t fswin_id = 0;
     uint64_t compose_t0;
 
@@ -685,24 +534,22 @@ static int wm_compose_impl(uint32_t card, uint32_t frame, uint32_t flags)
     }
     if (!wm_console_fb_info(&tfi))
         return -1;
-    if (tfi.width == 0 || tfi.height == 0 || tfi.bpp != 32u ||
-        tfi.pitch < tfi.width * 4u)
+    if (drm_gfx_surface_from_fb(&tfi, DGX_SURFACE_SCANOUT, &target) != DGX_OK)
         return -1;
-    target = wm_fb_ptr(&tfi);
-    if (!target)
-        return -1;
-    stride = tfi.pitch / 4u;
+    full.x = 0;
+    full.y = 0;
+    full.w = target.width;
+    full.h = target.height;
 
     vga_mouse_overlay_hide();
     compose_t0 = meteorit_perf_now_us();
-    wm_clear_rect(target, stride, tfi.width, tfi.height, 0, 0,
-                  tfi.width, tfi.height);
+    wm_fill_target(be, &target, full, 0);
     for (uint32_t i = 0; i < g_wm_count; i++) {
         wm_window_t *w = wm_get(g_wm_order[i]);
         if (w)
-            wm_draw_window(w, frame, target, stride, tfi.width, tfi.height,
-                           tfi.format, 0, 0, tfi.width, tfi.height);
+            wm_draw_window(w, frame, be, &target);
     }
+    dgx_backend_flush(be);
     meteorit_perf_record(METEORIT_PERF_COMPOSE, compose_t0, 0);
     vga_mouse_overlay_show();
     vga_status_invalidate();
@@ -714,8 +561,8 @@ static int wm_compose_rect_impl(uint32_t card, uint32_t frame,
 {
     struct sys_drm_info di;
     struct sys_drm_fb_info tfi;
-    volatile uint32_t *target;
-    uint32_t stride;
+    dgx_surface_t target;
+    dgx_backend_t *be = drm_gfx_backend();
     int32_t cx, cy;
     uint32_t cw, ch;
     int64_t x0, y0, x1, y1;
@@ -740,8 +587,7 @@ static int wm_compose_rect_impl(uint32_t card, uint32_t frame,
     }
     if (!wm_console_fb_info(&tfi))
         return -1;
-    if (tfi.width == 0 || tfi.height == 0 || tfi.bpp != 32u ||
-        tfi.pitch < tfi.width * 4u)
+    if (drm_gfx_surface_from_fb(&tfi, DGX_SURFACE_SCANOUT, &target) != DGX_OK)
         return -1;
 
     x0 = x;
@@ -758,11 +604,7 @@ static int wm_compose_rect_impl(uint32_t card, uint32_t frame,
     cy = (int32_t)y0;
     cw = (uint32_t)(x1 - x0);
     ch = (uint32_t)(y1 - y0);
-
-    target = wm_fb_ptr(&tfi);
-    if (!target)
-        return -1;
-    stride = tfi.pitch / 4u;
+    dgx_surface_set_clip(&target, cx, cy, cw, ch);
 
     if (g_wm_count > 0u) {
         wm_window_t *bottom = wm_get(g_wm_order[0]);
@@ -780,14 +622,16 @@ static int wm_compose_rect_impl(uint32_t card, uint32_t frame,
 
     vga_mouse_overlay_hide();
     compose_t0 = meteorit_perf_now_us();
-    if (!covered)
-        wm_clear_rect(target, stride, tfi.width, tfi.height, cx, cy, cw, ch);
+    if (!covered) {
+        dgx_rect_t cr = { cx, cy, cw, ch };
+        wm_fill_target(be, &target, cr, 0);
+    }
     for (uint32_t i = 0; i < g_wm_count; i++) {
         wm_window_t *wn = wm_get(g_wm_order[i]);
         if (wn)
-            wm_draw_window(wn, frame, target, stride, tfi.width, tfi.height,
-                           tfi.format, cx, cy, cw, ch);
+            wm_draw_window(wn, frame, be, &target);
     }
+    dgx_backend_flush(be);
     meteorit_perf_record(METEORIT_PERF_COMPOSE, compose_t0, 0);
     vga_mouse_overlay_show();
     vga_status_invalidate();

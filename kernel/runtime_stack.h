@@ -20,13 +20,13 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Отдельное 4-МиБ VA-окно для runtime-стека (рядом с kstack-окном,
- * не пересекается с identity-картой и другими VA-окнами). */
-#define RT_STACK_VA_BASE    0xFFFF800000400000ULL
+/* Отдельное 1-МиБ VA-окно для runtime-стека (сразу после 8-МиБ
+ * kstack-окна, не пересекается с identity-картой и другими VA-окнами). */
+#define RT_STACK_VA_BASE    0xFFFF800000800000ULL
 #define RT_STACK_WINDOW     0x00100000ULL  /* 1-МиБ окно */
 #define RT_STACK_GUARD_PAGES 1u
-/* 64 КиБ = 16 страниц. Guard-страница ниже стека остаётся unmapped. */
-#define RT_STACK_PAGES      16u
+/* 128 КиБ = 32 страницы. Guard-страница ниже стека остаётся unmapped. */
+#define RT_STACK_PAGES      32u
 #define RT_STACK_SIZE       (RT_STACK_PAGES * 4096u)
 
 /* Выделить runtime-стек (после vmem/кучи). 0 — успех, -1 — ошибка

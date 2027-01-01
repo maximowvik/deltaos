@@ -17,7 +17,7 @@
 
 #define SCHED_MAX_TASKS       64
 #define SCHED_MAX_CPUS        8
-#define SCHED_STACK_SIZE      16384u
+#define SCHED_STACK_SIZE      32768u
 #define SCHED_QUANTUM_TICKS   2u
 /* L1.5: квант зависит от приоритета: композитор и GPU-драйверы получают
  * больше времени до вытеснения, фоновые анимации — меньше. */

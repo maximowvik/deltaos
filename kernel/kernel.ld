@@ -43,12 +43,11 @@ SECTIONS
 
         /* Bootstrap-стек для entry -> main's early path (до включения
          * paging/кучи). Статический стек необходим физически: entry.asm
-         * не может запустить main() без стека. После рефактора .bss
-         * (fs.c/devfs.c -> heap) размер увеличен до 16 KiB;
-         * рантайм-стек для остальной работы позднее выделяется в
-         * рантайме (per-task стеки в kstack.c). */
+         * не может запустить main() без стека. Запас увеличен до 24 KiB
+         * (таблица driverpkg вынесена в кучу); рантайм-стек для остальной
+         * работы позднее выделяется в рантайме (per-task стеки в kstack.c). */
         . = ALIGN(4096);
-        _bootstrap_stack_end = . + 0x4000; /* 16 KiB bootstrap (после рефактора .bss) */
+        _bootstrap_stack_end = . + 0x6000; /* 24 KiB bootstrap */
         . = _bootstrap_stack_end;
     } :data
 

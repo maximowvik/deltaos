@@ -53,7 +53,7 @@ program_objs = $(foreach s,$(call program_srcs,$(1)),$(PROG_BUILD_DIR)/$(1)/$(ba
 program_ldscript = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/program.ld),$(PROGRAMS_DIR)/$(1)/program.ld,$(PROG_COMMON_DIR)/program.ld)
 # Общие объекты: crt0 + libdelta + deltaipc + string.c (memcpy/memset/strlen/...),
 # если программа не заменяет их своими crt0.S/libdelta.c/deltaipc.c/string.c.
-program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(if $(filter $(1),$(MUSL_PROGRAMS)),,$(PROG_BUILD_DIR)/common/crt0.o)) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(PROG_BUILD_DIR)/common/delta_media_decoder_client.o $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter $(1),$(MUSL_PROGRAMS)),,$(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o))
+program_common_objs = $(if $(wildcard $(PROGRAMS_DIR)/$(1)/crt0.S),,$(if $(filter $(1),$(MUSL_PROGRAMS)),,$(PROG_BUILD_DIR)/common/crt0.o)) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/libdelta.c),,$(PROG_BUILD_DIR)/common/libdelta.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaipc.c),,$(PROG_BUILD_DIR)/common/deltaipc.o) $(PROG_BUILD_DIR)/common/delta_media_decoder_client.o $(PROG_BUILD_DIR)/common/deltagfx.o $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway.c),,$(PROG_BUILD_DIR)/common/deltaway.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/deltaway_drm.c),,$(PROG_BUILD_DIR)/common/deltaway_drm.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dinput.c),,$(PROG_BUILD_DIR)/common/dinput.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/dsys.c),,$(PROG_BUILD_DIR)/common/dsys.o) $(if $(wildcard $(PROGRAMS_DIR)/$(1)/meteorit_bus.c),,$(PROG_BUILD_DIR)/common/meteorit_bus.o) $(if $(filter $(1),$(MUSL_PROGRAMS)),,$(if $(filter string.o,$(notdir $(call program_objs,$(1)))),,$(PROG_BUILD_DIR)/common/string.o))
 PROG_ALL_DIRS    := $(filter-out $(PROG_COMMON_DIR)/,$(sort $(dir $(wildcard $(PROGRAMS_DIR)/*/))))
 PROGRAM_NAMES    := $(filter-out meteorit-files,$(sort $(foreach d,$(PROG_ALL_DIRS),$(if $(wildcard $(d)*.c $(d)*.S $(d)*.s),$(notdir $(patsubst %/,%,$(d)))))))
 # Все пользовательские программы (включая meteorit/deltaInit/decoders-*)
@@ -325,6 +325,8 @@ LCOMPAT_O      := $(KERNEL_DIR)/lcompat.o
 LCOMPAT_TYPES_O := $(KERNEL_DIR)/lcompat_types.o
 DRM_O          := $(KERNEL_DIR)/drm.o
 DRM_WM_O       := $(KERNEL_DIR)/drm_wm.o
+DRM_GFX_O      := $(KERNEL_DIR)/drm_gfx.o
+DELTAGFX_O     := $(KERNEL_DIR)/deltagfx.o
 DRM_LEASE_O    := $(KERNEL_DIR)/drm_lease.o
 DRM_FENCE_O    := $(KERNEL_DIR)/drm_fence.o
 DRIVER_EVENT_O := $(KERNEL_DIR)/driver_event.o
@@ -373,11 +375,13 @@ EFI_CFLAGS   := --target=x86_64-windows -ffreestanding -fshort-wchar \
 # остаётся чисто BIOS-образом, как раньше.
 HAVE_EFI_TOOLS := $(shell command -v $(CLANG_EFI) >/dev/null 2>&1 && command -v $(LLD_LINK) >/dev/null 2>&1 && echo yes)
 ifeq ($(HAVE_EFI_TOOLS),yes)
-ISO_EFI_PREREQ := $(ISO_EFI_IMG)
-ISO_EFI_OPT    := --efi-image "$(ISO_EFI_IMG)"
+ISO_EFI_PREREQ   := $(ISO_EFI_IMG)
+ISO_EFI_OPT      := --efi-image "$(ISO_EFI_IMG)"
+ISO_EFI_BOOT_OPT := --system-boot-file "BOOTX64.EFI=$(EFI_APP)"
 else
-ISO_EFI_PREREQ :=
-ISO_EFI_OPT    :=
+ISO_EFI_PREREQ   :=
+ISO_EFI_OPT      :=
+ISO_EFI_BOOT_OPT :=
 endif
 
 # Freestanding string helpers for the kernel are taken from musl instead of
@@ -401,7 +405,7 @@ KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(BOO
                   $(KERNEL_DIR)/fs.o $(KERNEL_DIR)/fs_ext.o $(KERNEL_DIR)/part.o $(KERNEL_DIR)/ff.o $(KERNEL_DIR)/ffunicode.o \
                   $(KERNEL_DIR)/diskio.o $(KERNEL_DIR)/fatfs_time.o $(KERNEL_MUSL_STRING_OBJS) \
                   $(KERNEL_DIR)/ntfs.o $(KERNEL_DIR)/fshelp.o $(KERNEL_DIR)/grub_shim.o \
-                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(DRM_LEASE_O) $(DRM_FENCE_O) $(DRIVER_EVENT_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_common.o $(KERNEL_DIR)/syscall_fs.o $(KERNEL_DIR)/syscall_proc.o \
+                  $(VFS_O) $(DEVFS_O) $(HAL_O) $(USRDRV_O) $(LCOMPAT_O) $(LCOMPAT_TYPES_O) $(DRM_O) $(DRM_WM_O) $(DRM_GFX_O) $(DELTAGFX_O) $(DRM_LEASE_O) $(DRM_FENCE_O) $(DRIVER_EVENT_O) $(PERF_O) $(INPUT_O) $(DRIVERPKG_PARSE_O) $(DRIVERPKG_O) $(KERNEL_DIR)/syscall.o $(KERNEL_DIR)/syscall_common.o $(KERNEL_DIR)/syscall_fs.o $(KERNEL_DIR)/syscall_proc.o \
                   $(KERNEL_DIR)/syscall_thread.o $(KERNEL_DIR)/syscall_ipc.o $(KERNEL_DIR)/syscall_mem.o \
                   $(KERNEL_DIR)/syscall_drv.o $(KERNEL_DIR)/syscall_drm.o $(KERNEL_DIR)/syscall_dmem.o $(KERNEL_DIR)/syscall_asm.o $(KERNEL_DIR)/meteorit_abi.o $(KERNEL_DIR)/delta_mem.o $(KERNEL_DIR)/elf.o $(KERNEL_DIR)/elf_validate.o $(KERNEL_DIR)/elf_load_image.o \
                   $(KERNEL_DIR)/iso9660.o $(KERNEL_DIR)/deltafs.o $(KERNEL_DIR)/deltafs_crypt.o \
@@ -608,8 +612,16 @@ $(DRM_O): $(SRC_DIR)/kernel/drm.c $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/drm_
 $(INPUT_O): $(SRC_DIR)/kernel/input.c $(SRC_DIR)/kernel/input.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/drivers/input/keyboard/keyboard.h $(SRC_DIR)/drivers/input/keyboard/ps2.h $(SRC_DIR)/drivers/input/mouse/mouse.h $(SRC_DIR)/kernel/timer.h | $(KERNEL_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(DRM_WM_O): $(SRC_DIR)/kernel/drm_wm.c $(SRC_DIR)/kernel/drm_wm.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+$(DRM_WM_O): $(SRC_DIR)/kernel/drm_wm.c $(SRC_DIR)/kernel/drm_wm.h $(SRC_DIR)/kernel/drm.h $(SRC_DIR)/kernel/drm_gfx.h $(SRC_DIR)/programs/common/deltagfx.h $(SRC_DIR)/kernel/drm_rpc.h $(SRC_DIR)/kernel/syscall.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling drm_wm.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DRM_GFX_O): $(SRC_DIR)/kernel/drm_gfx.c $(SRC_DIR)/kernel/drm_gfx.h $(SRC_DIR)/programs/common/deltagfx.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/boot/bootinfo.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling drm_gfx.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(DELTAGFX_O): $(SRC_DIR)/programs/common/deltagfx.c $(SRC_DIR)/programs/common/deltagfx.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling deltagfx.c (kernel)..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(KERNEL_DIR)/meteorit_abi.o: $(SRC_DIR)/kernel/meteorit_abi.c $(SRC_DIR)/kernel/meteorit_abi.h $(SRC_DIR)/system/meteorit/include/meteorit/abi.h | $(KERNEL_DIR)
@@ -1295,7 +1307,7 @@ $(DISK_IMG): $(MBR_BIN) $(VBR_BIN) $(FAT32_BIN) $(EXFATFS_BIN) $(BOOT_BIN) $(KER
 $(ISO_IMG): $(KERNEL_BIN) $(BOOT_BIN) $(ISO_BOOT_BIN) $(ISO_EFI_PREREQ) $(SYSTEM_INTERPRETER_ELF) $(SYSTEM_CMD_ELF) $(SYSTEM_METEORIT_WM_ELF) $(SYSTEM_ENV_DESKTOP_ELF) $(SYSTEM_INIT_ELF) $(SYSTEM_DRIVER_ELF) $(SYSTEM_LOG_SYSTEM_ELF) $(SYSTEM_DEBUG_ELF) $(SYSTEM_COMPOSITOR_STAMP) $(SYSTEM_METEORIT_STAMP) $(SYSTEM_METEORITD_STAMP) $(ETC_DRIVERS_CONF) $(ETC_DTTY_CONF) $(ETC_WM_CSS) $(ETC_THEME_CONF) $(ETC_SERVICES) $(ETC_START_MENU) $(SYSTEM_FONTS) $(SYSTEM_AUDIO_FILES) $(SYSTEM_ICONS_FILES) $(SYSTEM_CURSOR_FILES) $(SYSTEM_RES_FONTS) $(SYSTEM_LANGUAGE_FILES) $(ALL_PROGRAM_ELFS) $(SYSTEM_DRIVER_TARGETS) $(SRC_DIR)/tools/make_iso.py $(MAKEFILE_DIR)/Makefile | $(BUILD_DIR)
 	@echo "💿 Creating bootable ISO image..."
 	@command -v $(PYTHON) >/dev/null 2>&1 || { echo "Нужен $(PYTHON) (tools/make_iso.py пишет ISO без xorriso)"; exit 1; }
-	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-interpreter "$(SYSTEM_INTERPRETER_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-shell-file "meteorit-shell.elf=$(SYSTEM_METEORIT_SHELL_ELF)" --system-shell-file "meteorit-widgets.elf=$(SYSTEM_METEORIT_WIDGETS_ELF)" --system-shell-file "meteoritGL.elf=$(SYSTEM_METEORIT_GL_ELF)" --system-shell-file "meteoritVulkan.elf=$(SYSTEM_METEORIT_VULKAN_ELF)" --system-shell-file "delta_removable_devices.elf=$(SYSTEM_REMOVABLE_DEVICES_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --system-debug "$(SYSTEM_DEBUG_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --etc-start-menu-dir "$(ETC_START_MENU_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-language-dir "$(SYSTEM_LANGUAGE_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" --system-boot-file "BOOTX64.EFI=$(EFI_APP)" --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
+	$(PYTHON) "$(SRC_DIR)/tools/make_iso.py" --kernel "$(KERNEL_BIN)" --system-interpreter "$(SYSTEM_INTERPRETER_ELF)" --system-cmd "$(SYSTEM_CMD_ELF)" --system-wm "$(SYSTEM_METEORIT_WM_ELF)" --system-shell-file "meteorit-shell.elf=$(SYSTEM_METEORIT_SHELL_ELF)" --system-shell-file "meteorit-widgets.elf=$(SYSTEM_METEORIT_WIDGETS_ELF)" --system-shell-file "meteoritGL.elf=$(SYSTEM_METEORIT_GL_ELF)" --system-shell-file "meteoritVulkan.elf=$(SYSTEM_METEORIT_VULKAN_ELF)" --system-shell-file "delta_removable_devices.elf=$(SYSTEM_REMOVABLE_DEVICES_ELF)" --system-desktop "$(SYSTEM_ENV_DESKTOP_ELF)" --system-init "$(SYSTEM_INIT_ELF)" --system-driver "$(SYSTEM_DRIVER_ELF)" --system-log "$(SYSTEM_LOG_SYSTEM_ELF)" --system-debug "$(SYSTEM_DEBUG_ELF)" --drivers-conf "$(ETC_DRIVERS_CONF)" --etc-file "dtty.conf=$(ETC_DTTY_CONF)" --etc-file "wm.css=$(ETC_WM_CSS)" --etc-file "theme.conf=$(ETC_THEME_CONF)" --etc-services-dir "$(ETC_SERVICES_DIR)" --etc-start-menu-dir "$(ETC_START_MENU_DIR)" --system-audio-dir "$(SYSTEM_AUDIO_DIR)" --system-icon-dir "$(SYSTEM_ICONS_DIR)" --system-cursor-dir "$(SYSTEM_CURSOR_DIR)" --system-language-dir "$(SYSTEM_LANGUAGE_DIR)" --system-font "$(SYSTEM_FONTS_DIR)/latin.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/cyrillic.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/symbols.dfnt" --system-font "$(SYSTEM_FONTS_DIR)/emoji.dfnt" --system-font "$(SYSTEM_RES_FONTS_DIR)/OpenSans-Regular.ttf" --drivers-dir "$(BUILD_DIR)/system/drivers" --compositor-dir "$(SYSTEM_COMPOSITOR_BUILD_DIR)" --meteorit-dir "$(SYSTEM_METEORIT_DIR)" --meteoritd-dir "$(SYSTEM_METEORITD_DIR)" --system-boot-file "BOOT.BIN=$(BOOT_BIN)" $(ISO_EFI_BOOT_OPT) --boot-image "$(ISO_BOOT_BIN)" $(ISO_EFI_OPT) $(foreach p,$(USER_PROGRAM_ELFS),--program "$(p)") --output "$@"
 	@ls -lh "$@"
 
 # UEFI-приложение: clang под x86_64-windows + lld-link /SUBSYSTEM:EFI.
@@ -1800,6 +1812,9 @@ $(PROG_BUILD_DIR)/common/delta_media_decoder_client.o: $(SRC_DIR)/system/deltaMe
 	$(CC) $(PROG_CFLAGS) -c $< -o $@
 
 $(PROG_BUILD_DIR)/common/meteorit_bus.o: $(PROG_COMMON_DIR)/meteorit_bus.c $(PROG_COMMON_DIR)/meteorit_bus.h $(PROG_COMMON_DIR)/deltaipc.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
+	$(CC) $(PROG_CFLAGS) -I$(PROG_COMMON_DIR) -c $< -o $@
+
+$(PROG_BUILD_DIR)/common/deltagfx.o: $(PROG_COMMON_DIR)/deltagfx.c $(PROG_COMMON_DIR)/deltagfx.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common
 	$(CC) $(PROG_CFLAGS) -I$(PROG_COMMON_DIR) -c $< -o $@
 
 $(PROG_BUILD_DIR)/common/deltaway.o: $(PROG_COMMON_DIR)/deltaway.c $(PROG_COMMON_DIR)/deltaway.h $(MAKEFILE_DIR)/Makefile | $(PROG_BUILD_DIR)/common

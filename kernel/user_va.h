@@ -11,7 +11,7 @@
 #define USER_VA_PROG_BASE       0x400000u
 #define USER_VA_LOAD_LIMIT      0x1F00000u
 #define USER_VA_STACK_TOP       USER_VA_LOAD_LIMIT
-#define USER_VA_STACK_PAGES     16u
+#define USER_VA_STACK_PAGES     32u
 #define USER_VA_STACK_GUARD     ((uint64_t)USER_VA_STACK_TOP - \
                                  (uint64_t)USER_VA_STACK_PAGES * \
                                  (uint64_t)USER_VA_PAGE_SIZE)

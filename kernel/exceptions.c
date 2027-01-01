@@ -457,7 +457,7 @@ void exc_init_kernel_stack(void)
     uint64_t high = rt_stack_ready() ? rt_stack_top()
                                       : (uint64_t)(uintptr_t)&_bootstrap_stack_end;
     uint64_t size = rt_stack_ready() ? rt_stack_size()
-                                     : 0x2000ULL; /* 8 KiB bootstrap-стек */
+                                     : 0x4000ULL; /* 16 KiB из 24-KiB bootstrap */
     uint64_t low = high - size;
     uint64_t guard_low = low;
     uint64_t guard_high = low;

@@ -759,9 +759,9 @@ void sched_init(void)
         g_tasks[0].stack_size = (uintptr_t)rt_stack_size();
         g_tasks[0].stack_guard = (uintptr_t)rt_stack_top() - (uintptr_t)rt_stack_size();
     } else {
-        g_tasks[0].stack_base = (uintptr_t)&_bootstrap_stack_end - 0x2000u;
-        g_tasks[0].stack_size = 0x2000u;
-        g_tasks[0].stack_guard = (uintptr_t)&_bootstrap_stack_end - 0x2000u;
+        g_tasks[0].stack_base = (uintptr_t)&_bootstrap_stack_end - 0x4000u;
+        g_tasks[0].stack_size = 0x4000u;
+        g_tasks[0].stack_guard = (uintptr_t)&_bootstrap_stack_end - 0x4000u;
     }
 #endif
     for (int i = 0; i < SCHED_MAX_CPUS; i++) {

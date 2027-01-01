@@ -105,7 +105,7 @@ little-endian, `ELFCLASS64`/`ELFDATA2LSB`), который ядро загруж
 |---|---|
 | Базовый виртуальный адрес образа (`USER_VA_PROG_BASE`/`ELF_PROG_BASE`) | `0x400000` |
 | Предел сегментов (`USER_VA_LOAD_LIMIT`/`ELF_LOAD_LIMIT`) | `< 0x1F00000` |
-| Верх стека программы (`USER_VA_STACK_TOP`/`ELF_STACK_TOP`) | `0x1F00000` (16 страниц по 4 КиБ, нижняя — guard) |
+| Верх стека программы (`USER_VA_STACK_TOP`/`ELF_STACK_TOP`) | `0x1F00000` (32 страницы по 4 КиБ, нижняя — guard) |
 | Страница контекста fork (`USER_VA_CTX_PAGE`/`ELF_CTX_PAGE`) | `0x1F10000` |
 | MMIO/VRAM-окно (`USER_VA_MMIO_BASE..USER_VA_MMIO_LIMIT`) | `0x2000000..0x4000000` |
 | Размер страницы | 4 КиБ |
@@ -156,8 +156,8 @@ int delta_main(unsigned drive)   /* drive — аргумент от shell, см.
 
 - читает файл целиком (до 2 МиБ), копирует каждый `PT_LOAD` по его
   `p_vaddr`, обнуляет хвост BSS (`p_memsz > p_filesz`) и прыгает на
-  `e_entry` на отдельном стеке программы (верх `0x7FE000`, 16 страниц по
-  4 КиБ ниже верха);
+  `e_entry` на отдельном стеке программы (верх `ELF_STACK_TOP` —
+  `0x1F00000`, 32 страницы по 4 КиБ ниже верха);
 - в RDI передаёт `arg` (длинный режим x86_64), первым слотом на стеке лежит
   «resume-адрес» в shell — этого достаточно, чтобы `crt0.S` мог вызвать
   `delta_main`.

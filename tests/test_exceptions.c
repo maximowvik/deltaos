@@ -334,7 +334,7 @@ static void test_nmi_and_double_fault(void)
 
     /* #DF на IST-стеке: RSP вне task-стека не должен давать stack-overflow. */
     reset_all();
-    make_frame(frame, 0xFFFF800000380000ULL);
+    make_frame(frame, 0xFFFF800000480000ULL);
     assert(exc_dispatch(8, 0, frame, 0) == EXC_FATAL);
     assert(halt_called);
     assert(strstr(capture, "double-fault") != NULL);
