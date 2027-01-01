@@ -10,6 +10,7 @@
  * отправляет команду запущенному сервису и печатает ответ. */
 #include "libdelta.h"
 #include "delta_debug_proto.h"
+#include "qmp.h"
 
 #define DBG_RESP_CAP IPC_MSG_MAX
 #define DBG_LINE_CAP 512u
@@ -1144,6 +1145,11 @@ int delta_main(unsigned drive)
         while (*p == ' ' || *p == '\t')
             p++;
         if (*p) {
+            /* QMP transport: delta-debug qmp -> QMP-цикл поверх serial */
+            if (dbg_ieq(p, "qmp")) {
+                qmp_service_loop();
+                return 0;
+            }
             (void)execute_line(args);
             if (g_resp_len > 0u) {
                 delta_vga_print(g_resp);
@@ -1154,4 +1160,22 @@ int delta_main(unsigned drive)
     }
     service_loop();
     return 0;
+}
+
+/* --- dbg_qmp_* exports (вызываются из qmp.c) --- */
+
+/* Выполняет одну CLI-команду через execute_line(); 0 при успехе, -1 при ошибке. */
+int dbg_qmp_execute(const char *line)
+{
+    return execute_line(line);
+}
+
+const char *dbg_qmp_resp(void)
+{
+    return g_resp;
+}
+
+unsigned dbg_qmp_resp_len(void)
+{
+    return g_resp_len;
 }

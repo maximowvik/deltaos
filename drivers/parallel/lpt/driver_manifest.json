@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "lpt",
+  "version": "1.0.0",
+  "binary": "lpt.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "PC parallel port (LPT1-LPT3) driver ported from Linux drivers/char/lp.c and drivers/parport/parport_pc.c"
+}

@@ -284,6 +284,7 @@ KERNEL_O       := $(KERNEL_DIR)/kernel.o
 SHELL_O        := $(KERNEL_DIR)/shell.o
 SELFTEST_O     := $(KERNEL_DIR)/selftest.o
 VGA_O          := $(KERNEL_DIR)/vga.o
+BOOTCONSOLE_O := $(KERNEL_DIR)/bootconsole.o
 VT_O           := $(KERNEL_DIR)/vt.o
 FONT_O         := $(KERNEL_DIR)/font.o
 POWER_O        := $(KERNEL_DIR)/power.o
@@ -392,7 +393,7 @@ KERNEL_MUSL_STRING_SRCS := \
                   $(SRC_DIR)/third_party/musl/src/string/strchrnul.c
 KERNEL_MUSL_STRING_OBJS := $(patsubst $(SRC_DIR)/third_party/musl/src/string/%.c,$(KERNEL_DIR)/musl_string_%.o,$(KERNEL_MUSL_STRING_SRCS))
 
-KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(VT_O) $(FONT_O) $(POWER_O) $(SHUTDOWN_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
+KERNEL_OBJECTS := $(ENTRY_O) $(KERNEL_O) $(SHELL_O) $(SELFTEST_O) $(VGA_O) $(BOOTCONSOLE_O) $(VT_O) $(FONT_O) $(POWER_O) $(SHUTDOWN_O) $(KERNEL_DIR)/irq.o $(KERNEL_DIR)/timer.o $(KERNEL_DIR)/pic.o \
                   $(ACPI_O) $(RTC_O) $(RTC_FORMAT_O) $(STATUS_O) $(PS2_O) $(KB_O) $(MOUSE_O) \
                   $(USB_UHCI_O) $(USB_KBD_O) $(KERNEL_DIR)/ata.o \
                   $(KERNEL_DIR)/pci.o $(KERNEL_DIR)/ahci.o $(KERNEL_DIR)/floppy.o $(KERNEL_DIR)/raid.o \
@@ -701,7 +702,7 @@ $(KERNEL_DIR)/pic.o: $(SRC_DIR)/kernel/pic.c $(SRC_DIR)/kernel/pic.h | $(KERNEL_
 	test-mouse-cursor test-shell-qemu test-shell-commands-qemu test-dtty-qemu test-mc-qemu test-btop-qemu \
 	test-page-protection-qemu \
 	test-scrollback-qemu test-shell-gl-qemu test-sched test-smp test-percpu test-smp-qemu test-process test-threads test-ipc \
-	test-deltaipc test-meteorit-ipc test-wayland test-ringpolicy meteoritd-test test-meteorit-memory \
+	test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-drm-contract test-ringpolicy meteoritd-test test-meteorit-memory \
 	test-meteorit-compute test-gpu-contract test-svga3 test-blitter test-meteorit2d test-meteorit-gui \
 	test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-drm-render test-client-damage \
 	test-meteorit-registry test-delta-fmt test-llvmpipe test-meteorit-sdk test-abi test-meteoritd-qemu \
@@ -716,7 +717,7 @@ test-host: \
 	test-vfs test-deltafs test-devfs test-hal test-lcompat test-lcompat-types \
 	test-driver-dirs test-driver-pkg test-amd-drivers test-gdt-tss test-driver-entry test-driver-packages \
 	test-panic test-bsod test-printk test-physmem test-vmem test-elf test-syscall test-heap test-ringpolicy test-sched \
-	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland \
+	test-smp test-percpu test-process test-threads test-ipc test-deltaipc test-meteorit-ipc test-wayland test-deltagfx test-drm-contract \
 	test-keyinput test-exceptions test-iso9660 test-mouse-cursor \
 	meteoritd-test test-meteorit-memory test-meteorit-compute test-gpu-contract test-svga3 test-meteorit-sdk \
 	test-abi test-blitter test-meteorit2d test-meteorit-gui test-meterorit-widgets test-meteorit-gl test-meteorit-vulkan test-dgl-host test-llvmpipe test-drm-render test-client-damage test-meteorit-registry test-delta-fmt
@@ -909,6 +910,18 @@ test-wayland: $(BUILD_DIR)/wayland-test
 
 $(BUILD_DIR)/wayland-test: $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c $(PROG_COMMON_DIR)/deltaway.h | $(BUILD_DIR)
 	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -DDELTAWAY_HOST_TEST -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_wayland.c $(PROG_COMMON_DIR)/deltaway.c -o $@
+
+test-deltagfx: $(BUILD_DIR)/deltagfx-test
+	$<
+
+$(BUILD_DIR)/deltagfx-test: $(SRC_DIR)/tests/test_deltagfx.c $(PROG_COMMON_DIR)/deltagfx.c $(PROG_COMMON_DIR)/deltagfx.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_deltagfx.c $(PROG_COMMON_DIR)/deltagfx.c -o $@
+
+test-drm-contract: $(BUILD_DIR)/drm-contract-test
+	$<
+
+$(BUILD_DIR)/drm-contract-test: $(SRC_DIR)/tests/test_drm_contract.c $(PROG_COMMON_DIR)/drm_contract.c $(PROG_COMMON_DIR)/drm_contract.h $(SRC_DIR)/drivers/gpu/delta_fmt.h $(SRC_DIR)/drivers/gpu/drm-kms/vram_alloc.h $(SRC_DIR)/kernel/syscall.h | $(BUILD_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror $(HOST_CFLAGS) -I$(SRC_DIR) -I$(PROG_COMMON_DIR) $(SRC_DIR)/tests/test_drm_contract.c $(PROG_COMMON_DIR)/drm_contract.c -o $@
 
 test-dinput: $(BUILD_DIR)/dinput-test
 	$<
@@ -1138,8 +1151,12 @@ $(SELFTEST_O): $(SELFTEST_C) $(SRC_DIR)/kernel/selftest.h $(SRC_DIR)/kernel/sche
 	@echo "🔨 Compiling selftest.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/drivers/video/font.h $(SRC_DIR)/drivers/video/mouse_cursor.h $(SRC_DIR)/kernel/vt.h $(SRC_DIR)/kernel/process.h | $(KERNEL_DIR)
+$(VGA_O): $(VGA_C) $(SRC_DIR)/drivers/video/fbfont.h $(SRC_DIR)/drivers/video/font.h $(SRC_DIR)/drivers/video/mouse_cursor.h $(SRC_DIR)/kernel/vt.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/kernel/bootconsole.h | $(KERNEL_DIR)
 	@echo "🔨 Compiling vga.c..."
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BOOTCONSOLE_O): $(SRC_DIR)/kernel/bootconsole.c $(SRC_DIR)/kernel/bootconsole.h | $(KERNEL_DIR)
+	@echo "🔨 Compiling bootconsole.c..."
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(VT_O): $(SRC_DIR)/kernel/vt.c $(SRC_DIR)/kernel/vt.h $(SRC_DIR)/kernel/syscall.h $(SRC_DIR)/kernel/heap.h $(SRC_DIR)/kernel/process.h $(SRC_DIR)/drivers/video/vga.h | $(KERNEL_DIR)
@@ -1716,6 +1733,9 @@ $(BUILD_DIR)/drm-render-test: $(SRC_DIR)/tests/test_drm_render.c $(SRC_DIR)/kern
 
 test-meteoritd-qemu:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteoritd_qemu.py
+
+test-gfx006-3d:
+	$(PYTHON) $(SRC_DIR)/tests/test_gfx006_3d.py
 
 test-meteorit-baseline:
 	$(PYTHON) $(SRC_DIR)/tests/test_meteorit_baseline.py

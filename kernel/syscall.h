@@ -329,6 +329,14 @@
 /* Минимальный fstat по fd: (fd, *size, *is_dir, *kind) -> 1 ok / 0 error.
  * kind: 0 = обычный файл, 1 = каталог, 2 = pipe/FIFO, 3 = консоль/char. */
 #define SYS_FSTAT                    269
+/* Read one (or more) byte(s) from COM1 (serial input).
+ * (buf, capacity) -> number of bytes read (0 if none ready) / -1 on error.
+ * Reads are non-blocking: returns immediately with whatever is available. */
+#define SYS_SERIAL_READ              270
+/* Write raw bytes to COM1 without the kernel timestamp prefix.
+ * (const char *) -> 0 on success / -1 on error. Used by QMP-over-serial
+ * clients which need exact JSON on the wire, not "[ts] <bytes>". */
+#define SYS_SERIAL_WRITE_RAW         271
 
 /* Zero-copy дескриптор сообщения (SYS_IPC_SEND_ZC / SYS_IPC_RECV_ZC).
  * Payload лежит в shm_id[offset..offset+length); для RECV_ZC ядро

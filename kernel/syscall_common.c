@@ -710,10 +710,77 @@ uint8_t sys_inb(uint16_t port)
 
 static int g_serial_line_start = 1;
 
+/* Silo overflow counter — counted per OpenBSD com(4) diagnostic
+ * "com0: N silo overflows". Incremented when the UART status register
+ * reports a silo overflow (overrun error, bit 0x04). */
+static unsigned g_serial_silo_overflows = 0;
+
+/* Configure the COM1 UART (NS16550/16550-compatible, per OpenBSD com(4)).
+ * Sets the divisor latch (baud rate), line control register (8N1), and
+ * FIFO enable (NS16550-style). Called lazily on first serial I/O. */
+static void sys_serial_configure(uint32_t baud)
+{
+    uint16_t divisor = baud ? (uint16_t)(115200u / baud) : 1u;
+    if (divisor == 0) divisor = 1u;
+    /* DLAB -> divisor latch access */
+    sys_outb(0x3F8 + 1, 0x80u);
+    sys_outb(0x3F8 + 0, (uint8_t)(divisor & 0xFFu));
+    sys_outb(0x3F8 + 1, (uint8_t)((divisor >> 8) & 0xFFu));
+    sys_outb(0x3F8 + 1, 0x00u);   /* clear DLAB */
+    /* Line control register: 8N1 = 0b00000011 */
+    sys_outb(0x3F8 + 3, 0x03u);
+    /* FIFO control: enable both RX and TX FIFO, clear both */
+    sys_outb(0x3F8 + 2, 0x03u);
+}
+
+/* Lazy one-shot config: caller (sys_serial_read / sys_serial_write_raw) sets
+ * the baud rate; configuration is applied once per kernel boot. */
+static int g_serial_initialized = 0;
+static void sys_serial_lazy_init(void)
+{
+    if (g_serial_initialized)
+        return;
+    g_serial_initialized = 1;
+    sys_serial_configure(115200u);
+}
+
 static void sys_serial_raw_putc(char c)
 {
     while (!(sys_inb(0x3F8 + 5) & 0x20)) { }
     sys_outb(0x3F8, (uint8_t)c);
+}
+
+/* Write bytes to COM1 without the kernel timestamp prefix. Used by QMP-over-serial
+ * clients that need exact bytes on the wire (JSON), not "[ts] <bytes>". */
+void sys_serial_write_raw(const char *s)
+{
+    if (!s)
+        return;
+    sys_serial_lazy_init();
+    while (*s)
+        sys_serial_raw_putc(*s++);
+}
+
+/* Read up to `capacity` bytes from COM1 (non-blocking).
+ * Returns number of bytes read (0 if no data ready), -1 on error.
+ * Non-blocking by contract: only returns immediately with what is
+ * available in the RX buffer; caller may poll. */
+int sys_serial_read(uint8_t *buf, uint32_t capacity)
+{
+    uint32_t n = 0;
+
+    if (!buf || capacity == 0)
+        return capacity == 0 ? 0 : -1;
+    sys_serial_lazy_init();
+    while (n < capacity) {
+        uint8_t st = sys_inb(0x3F8 + 5);
+        if (st & 0x04u)  /* overrun / silo overflow */
+            g_serial_silo_overflows++;
+        if (!(st & 0x01u))  /* not data ready */
+            break;
+        buf[n++] = sys_inb(0x3F8);
+    }
+    return (int)n;
 }
 
 static void sys_serial_put_uint(uint32_t value, unsigned width)

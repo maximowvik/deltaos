@@ -56,6 +56,7 @@
 #include "drivers/acpi/acpi.h"
 #include "drivers/rtc/rtc.h"
 #include "vbe.h"
+#include "bootconsole.h"
 #include "runtime_stack.h"
 
 extern char _bootstrap_stack_end;
@@ -109,7 +110,8 @@ static void boot_serial(const char *s)
 
 static void boot_out(const char *s)
 {
-    print_string(s, VGA_WHITE, VGA_BLACK);
+    /* Ранний boot-вывод — только через boot console (text VGA, без framebuffer) */
+    boot_console_vputs(s, VGA_WHITE, VGA_BLACK);
     boot_serial(s);
 }
 
@@ -118,6 +120,108 @@ static void boot_delay_ms(uint32_t ms)
     uint32_t start = timer_get_ticks();
     while ((uint32_t)(timer_get_ticks() - start) < ms)
         __asm__ volatile("pause");
+}
+
+/* GFX-004: распарсить static test pattern ("gfx_test" или
+ * "gfx_test=<mode>"). Вызывается один раз после готовности графики.
+ * mode_out: 0=fill, 1=vbars, 2=hbars, 3=checkerboard, 4=border,
+ *           5=rgb, 6=composite (по умолчанию). Возвращает 1 если запрошен. */
+/* GFX-004 static image mode: рисует pattern, сохраняет параметры
+ * framebuffer рядом с результатом и останавливает систему (без WM
+ * и анимаций). Не возвращается (halt). */
+static void boot_gfx_test_static(const boot_info_t *bi, uint32_t mode)
+{
+    uint64_t fb_base = (uint64_t)bi->fb.addr | ((uint64_t)bi->fb_addr_hi << 32);
+    char buf[512];
+    vga_draw_diag_pattern(mode);
+    klog_print(KLOG_INFO,
+               "[video] gfx_test: drawing static image, mode=%u\n", mode);
+    klog_print(KLOG_INFO,
+               "[video] gfx_test: params framebuffer: base=0x%llx w=%u h=%u pitch=%u bpp=%u format=%s\n",
+               (unsigned long long)fb_base, bi->fb.width, bi->fb.height,
+               bi->fb.pitch, bi->fb.bpp,
+               bi->fb.bpp == 8u ? "8-bit palette"
+                                  : (bi->fb_format == 1u
+                                     ? "XBGR8888_LE" : "XRGB8888_LE"));
+    /* Параметры также в serial-лог — канал, который захватывает ранний boot-harness. */
+    ksnprintf(buf, sizeof(buf),
+              "[video] gfx_test: drawing static image, mode=%u\n", mode);
+    boot_serial(buf);
+    ksnprintf(buf, sizeof(buf),
+              "[video] gfx_test: params framebuffer: base=0x%llx w=%u h=%u pitch=%u bpp=%u format=%s\n",
+              (unsigned long long)fb_base, bi->fb.width, bi->fb.height,
+              bi->fb.pitch, bi->fb.bpp,
+              bi->fb.bpp == 8u ? "8-bit palette"
+                                 : (bi->fb_format == 1u
+                                    ? "XBGR8888_LE" : "XRGB8888_LE"));
+    boot_serial(buf);
+    /* Статический режим: нет WM, нет анимаций — остановка до конца */
+    for (;;) __asm__ volatile("cli; hlt");
+}
+
+static int boot_gfx_test_mode(const boot_info_t *bi, uint32_t *mode_out)
+{
+    const char *cmd;
+    char buf[256];
+    unsigned i = 0;
+
+    if (!bi || bi->magic != BOOTINFO_MAGIC || bi->cmdline_ptr == 0u)
+        return 0;
+    if (bi->cmdline_ptr < 0x1000u || bi->cmdline_ptr >= 0x100000u)
+        return 0;
+    cmd = (const char *)(uintptr_t)bi->cmdline_ptr;
+    while (i + 1u < sizeof(buf) && cmd[i]) {
+        buf[i] = cmd[i];
+        i++;
+    }
+    buf[i] = '\0';
+
+    /* Поиск токена "gfx_test" или "gfx_test=<mode>" в пробелах. */
+    const char *s = buf;
+    while (*s) {
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+            s++;
+        if (!*s)
+            break;
+        const char *start_tok = s;
+        while (*s && *s != ' ' && *s != '\t' && *s != '\r' && *s != '\n' && *s != '\0')
+            s++;
+        unsigned len = (unsigned)(s - start_tok);
+        const char *word = "gfx_test";
+        unsigned wlen = 0;
+        while (word[wlen]) wlen++;
+        /* Токен начинается с "gfx_test" */
+        if (len < wlen)
+            continue;
+        unsigned k;
+        int match = 1;
+        for (k = 0; k < wlen; k++)
+            if (start_tok[k] != word[k]) { match = 0; break; }
+        if (!match)
+            continue;
+        /* Точное совпадение: режим по умолчанию — composite (6) */
+        if (len == wlen) {
+            *mode_out = 6u;
+            return 1;
+        }
+        /* "gfx_test=<mode>" */
+        if (len > wlen + 1u && start_tok[wlen] == '=') {
+            unsigned mode = 0;
+            unsigned j;
+            int ok = 1;
+            for (j = wlen + 1u; j < len; j++) {
+                char c = start_tok[j];
+                if (c < '0' || c > '9') { ok = 0; break; }
+                mode = mode * 10u + (unsigned)(c - '0');
+                if (mode > 6u) { ok = 0; break; }
+            }
+            if (ok && j == len) {
+                *mode_out = mode;
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 static int boot_probe_memory(void)
@@ -715,6 +819,10 @@ int main(void)
     uint64_t fb_addr = 0;
     bool fb_deferred = false;
 
+    /* Ранний boot console: text VGA без framebuffer, до любой инициализации
+     * видео/памяти — отдельный слой от графического renderer'а (GFX-001). */
+    boot_console_init();
+
     /* Собственная GDT ядра (ring0..ring3 + TSS64) и TSS CPU0 с RSP0
      * на верх boot-стека. Загружаем до IDT: все гейты используют селектор
      * ring0 code 0x08, который сохраняется в новой GDT. */
@@ -770,6 +878,7 @@ int main(void)
 
     /* Если прошивка/загрузчик уже оставил framebuffer (UEFI GOP) — работаем
      * в графике сразу; BIOS-путь переключится ниже, после инициализации. */
+    bool early_fb = false;
     if (info->magic == BOOTINFO_MAGIC &&
         fb_addr != 0 &&
         (info->fb.bpp == 8 || info->fb.bpp == 32) &&
@@ -783,13 +892,19 @@ int main(void)
             vga_init_framebuffer((unsigned long long)fb_addr, info->fb.pitch,
                                  info->fb.width, info->fb.height,
                                  info->fb.bpp, info->fb_format);
+            early_fb = true;
         } else {
             fb_deferred = true;
         }
     }
 
-    vga_clear_screen();
-    vga_cursor_init();
+    /* Ранний vga_clear_screen()+vga_cursor_init()+status_init() после
+     * инициализации framebuffer — двойная очистка/перерисовка, дающая
+     * мерцание. Когда framebuffer недавно включён, достаточно status_init(). */
+    if (!early_fb)
+        vga_clear_screen();
+    if (!early_fb)
+        vga_cursor_init();
     status_init();
 
     /* Физическая память (TODO 1.2.1): bitmap-аллокатор по карте памяти
@@ -854,7 +969,6 @@ int main(void)
                 vga_init_framebuffer((unsigned long long)fb_addr, info->fb.pitch,
                                      info->fb.width, info->fb.height,
                                      info->fb.bpp, info->fb_format);
-                vga_clear_screen();
                 vga_cursor_init();
                 status_init();
                 fb_deferred = false;
@@ -1085,7 +1199,10 @@ static void boot_runtime(boot_info_t *info)
                                   (uint64_t)info->fb.pitch * info->fb.height);
             status_init();
             vga_cursor_init();
-            if (mouse_present())
+            uint32_t gfx_mode = 6u;
+            if (boot_gfx_test_mode(info, &gfx_mode)) {
+                boot_gfx_test_static(info, gfx_mode);
+            } else if (mouse_present())
                 vga_mouse_center();
             klog_print(KLOG_INFO, "[video] graphics ready before shell: %ux%ux%u\n",
                        info->fb.width, info->fb.height, info->fb.bpp);
@@ -1102,7 +1219,10 @@ static void boot_runtime(boot_info_t *info)
         /* Framebuffer был включён внешним видео-драйвером (qemu-vga). */
         status_init();
         vga_cursor_init();
-        if (mouse_present())
+        uint32_t gfx_mode = 6u;
+        if (boot_gfx_test_mode(info, &gfx_mode)) {
+            boot_gfx_test_static(info, gfx_mode);
+        } else if (mouse_present())
             vga_mouse_center();
         klog_print(KLOG_INFO, "[video] graphics ready before shell: %ux%ux%u\n",
                    info->fb.width, info->fb.height, info->fb.bpp);

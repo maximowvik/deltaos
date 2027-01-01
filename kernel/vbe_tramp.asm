@@ -39,6 +39,21 @@ vbe_tramp_start:
     mov [saved_rsp], rsp
     mov rax, cr0
     mov [saved_cr0], eax
+    ; В long mode загрузка селекторов FS/GS сбрасывает их base в 0.
+    ; Сохраняем base-адреса MSR, чтобы восстановить per-CPU GS.base
+    ; после возврата из real mode.
+    mov ecx, 0xC0000100          ; IA32_FS_BASE
+    rdmsr
+    mov [saved_fs_base], eax
+    mov [saved_fs_base + 4], edx
+    mov ecx, 0xC0000101          ; IA32_GS_BASE
+    rdmsr
+    mov [saved_gs_base], eax
+    mov [saved_gs_base + 4], edx
+    mov ecx, 0xC0000102          ; IA32_KERNEL_GS_BASE
+    rdmsr
+    mov [saved_kernel_gs_base], eax
+    mov [saved_kernel_gs_base + 4], edx
     sgdt [saved_gdtr]
     sidt [saved_idtr]
     lgdt [temp_gdtr64]
@@ -301,6 +316,19 @@ return64:
     mov fs, ax
     mov gs, ax
     mov ss, ax
+    ; Загрузка селекторов 0x10 сбросила base FS/GS — возвращаем MSR.
+    mov ecx, 0xC0000100
+    mov eax, [saved_fs_base]
+    mov edx, [saved_fs_base + 4]
+    wrmsr
+    mov ecx, 0xC0000101
+    mov eax, [saved_gs_base]
+    mov edx, [saved_gs_base + 4]
+    wrmsr
+    mov ecx, 0xC0000102
+    mov eax, [saved_kernel_gs_base]
+    mov edx, [saved_kernel_gs_base + 4]
+    wrmsr
     lidt [saved_idtr]
     mov rsp, [saved_rsp]
     pop r15
@@ -341,6 +369,10 @@ compat_ptr:
 align 8
 saved_rsp:  dq 0
 saved_cr0:  dd 0
+align 8
+saved_fs_base:        dq 0
+saved_gs_base:        dq 0
+saved_kernel_gs_base: dq 0
 saved_gdtr: times 10 db 0
 saved_idtr: times 10 db 0
 real_idtr:

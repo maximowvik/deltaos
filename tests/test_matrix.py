@@ -217,6 +217,12 @@ TARGETS = [
          tools=["python3"]),
 
     # --- графика, Meteorit, Wayland ---
+    dict(name="test-deltagfx", type="unit", group="gpu",
+         description="libdeltagfx: поверхности, fill/blit/blend, clipping, damage, present (17.3)",
+         tools=["gcc"]),
+    dict(name="test-drm-contract", type="unit", group="gpu",
+         description="Единый контракт DRM/KMS: ABI, capabilities, create/map/destroy, set mode, commit, события, владелец экрана (GFX-008)",
+         tools=["gcc"]),
     dict(name="test-wayland", type="unit", group="gpu",
          description="Wayland-протокол: wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell",
          tools=["gcc"]),
@@ -282,6 +288,9 @@ TARGETS = [
          tools=["python3", "qemu-system-x86_64"]),
     dict(name="test-meteorit-baseline", type="qemu", group="gpu",
          description="Meteorit baseline-сценарий в QEMU",
+         tools=["python3", "qemu-system-x86_64"]),
+    dict(name="test-gfx006-3d", type="qemu", group="gpu",
+         description="GFX-006: 3D-окно windows_gl_cube в QEMU (анимация, закрытие, восстановление десктопа)",
          tools=["python3", "qemu-system-x86_64"]),
     dict(name="test-amd-drivers", type="host", group="drivers",
          description="AMD GPU и chipset-драйверы: манифесты, политики, ID/режимы, интеграция",

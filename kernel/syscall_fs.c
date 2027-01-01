@@ -45,6 +45,39 @@ int syscall_fs_dispatch(uint32_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint
     case SYS_WRITE_SERIAL:
         ret = user_write_string((uintptr_t)a1, 1) == 0 ? 0u : (uint32_t)-1;
         break;
+    case SYS_SERIAL_WRITE_RAW: {
+        /* (const char *) — write bytes to COM1 without timestamp prefix */
+        const char *s = (const char *)(uintptr_t)a1;
+        sys_serial_write_raw(s);
+        ret = 0u;
+        break;
+    }
+    case SYS_SERIAL_READ: {
+        /* (buf, capacity) -> number of bytes read (0 if none) / -1 on error */
+        uint32_t cap = (uint32_t)a2;
+        uint8_t tmp[1024];
+        int n;
+        if (cap > sizeof(tmp))
+            cap = sizeof(tmp);
+        if (cap == 0) {
+            ret = 0;
+            break;
+        }
+        n = sys_serial_read(tmp, cap);
+        if (n < 0) {
+            ret = (uint32_t)-1;
+            break;
+        }
+        if (n > 0) {
+            if (!is_user_ptr_writable((void *)(uintptr_t)a1, (uint32_t)n) ||
+                copy_to_user((uintptr_t)a1, tmp, (uint32_t)n) != 0) {
+                ret = (uint32_t)-1;
+                break;
+            }
+        }
+        ret = (uint32_t)n;
+        break;
+    }
     case SYS_BLOCK_READ: {
         uint8_t tmp[512];
         if (!block_read(a1, a2, tmp)) {

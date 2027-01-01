@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "name": "uart-8250",
+  "version": "1.0.0",
+  "binary": "uart-8250.drv",
+  "type": "generic",
+  "max_restarts": 0,
+  "description": "NS8250/16550 UART (COM1-COM4) driver ported from Linux drivers/tty/serial/8250"
+}

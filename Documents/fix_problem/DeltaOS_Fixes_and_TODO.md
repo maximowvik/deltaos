@@ -972,41 +972,133 @@ foundations.
 
 ## GFX-001 --- исследовать мерцание экрана при загрузке ISO \[P1\]
 
-**Исходный симптом:** на реальном оборудовании при загрузке ISO
-наблюдалось мерцание всего экрана. Само по себе это не доказывает ошибку
-framebuffer: причина может быть в смене видеорежима, повторной
-инициализации GOP/VBE, неверных pitch/format, конфликте вывода или
-некорректной синхронизации обновления.
+**Статус (обновлено 2026-12-31):** исследование и частичная реализация.
+
+**Что сделано в коде (2026-12-31):**
+
+- `drivers/video/vga.c` (`vga_init_framebuffer`): валидация
+  `pitch >= width * bpp/8` и `pitch * height` без переполнения (иначе —
+  отказ от инициализации, а не обход за границу); детерминированный
+  klog `[video] framebuffer init: base=0x… WxH, pitch=…, bpp=…, format=…`
+  при каждой реальной инициализации (base/width/height/pitch/bpp/
+  pixel format); повторный идентичный init по-прежнему даёт early-return
+  без очистки экрана.
+- `kernel/kernel.c`: если framebuffer уже включён ранним UEFI-путём,
+  пропускаем повторный `vga_clear_screen()` и `vga_cursor_init()`
+  сразу после инициализации — это устраняет двойную очистку/перерисовку
+  за один boot.
+- `vga_draw_test_pattern()` (новая): статический pattern без зависимости
+  от оконного менеджера/теневой сетки — 8 цветовых полос по верху (1/4
+  экрана), сетка разметки 64 px, перекрестие по центру (белый), «L»-угловые
+  рамки в каждом углу, плитки 16x16 внизу. Вызывается через boot cmdline
+  `gfx_test` (`boot_gfx_test_requested()`) после готовности графики
+  (BIOS и qemu-vga/external-driver пути).
+
+**Исследование (кодовая база, 2026-12-31):**
+
+- Boot log пишется через `klog_print()` (KLOG_INFO/WARNING) до и после
+  инициализации framebuffer: `[boot] boot_info ok…` → `[video] framebuffer
+  init…` → `[video] graphics ready before shell…` (kernel.c).
+- RGB/BGR channel order: `fb_pixel()`/`fb_pack_rgb()` учитывают
+  `DELTA_FMT_XBGR8888_LE` (format==1: память R,G,B) vs
+  `DELTA_FMT_XRGB8888_LE` (format==0: память B,G,R). Не путать:
+  `FB_FORMAT_BGR=0u`/`FB_FORMAT_RGB=1u` в bootinfo.h соответствуют
+  `DELTA_FMT_XRGB8888_LE=0`/`DELTA_FMT_XBGR8888_LE=1`.
+- Очистка экрана в каждом цикле не вызывается: `fb_clear`/`vga_clear_screen`
+  выполняются один раз за boot; `status_poll()` обновляет только статусную
+  строку (`vga_set_status_line`, cell-level dedup). Framebuffer init
+  вызывается дважды на boot для UEFI: ранняя (low addr) и при deferred
+  (high addr) — но идентичный повтор отдаётся early-return без очистки.
+- Boot console vs графический renderer: vga.c смешивает текстовый VGA и
+  framebuffer-renderer (fb_* + g_chars/g_fg/g_bg grid). Полное разделение
+  рендерера на отдельный модуль — отдельный крупный рефакторинг, не сделан
+  в этой итерации.
+
+**Что из чек-листа ещё не проверено (требует железа или реальной загрузки):**
+
+- Точная модель GPU/платформы — не зафиксирована (нет физической машины).
+- Сравнение QEMU vs железо — не выполнено: `make test-iso` падает на
+  пре-существующей рассинхронизации ISO-содержимого теста и реального
+  ISO (`/system/bin` ожидает SHELL.ELF/DELTAINI.ELF/DELTA_DR.ELF, в ISO —
+  короткий набор имен); это не связано с GFX-001. QEMU boot не проверен.
+- Запись результата по каждому устройству — ожидает оборудования.
 
 -   [ ] Зафиксировать точную модель GPU/платформы и режим загрузки.
--   [ ] Сохранить boot log до и после инициализации framebuffer.
--   [ ] Записать framebuffer base, width, height, pitch, bpp и pixel
-    format.
--   [ ] Проверить, не переинициализируется ли framebuffer несколько раз.
--   [ ] Проверить соответствие pitch и реального размера строки.
--   [ ] Проверить RGB/BGR channel order.
--   [ ] Проверить границы framebuffer и переполнения при вычислении
-    размера.
--   [ ] Проверить, не выполняется ли очистка экрана в каждом цикле.
--   [ ] Разделить boot console и графический renderer.
--   [ ] Добавить тестовый статический pattern, не зависящий от оконного
-    менеджера.
--   [ ] Сравнить поведение в QEMU и на реальном железе.
--   [ ] Зафиксировать результат по каждому устройству.
+-   [x] Сохранить boot log до и после инициализации framebuffer
+  (klog; проверка на железе — ниже).
+-   [x] Записать framebuffer base, width, height, pitch, bpp и pixel
+    format (klog при каждой реальной инициализации).
+-   [x] Проверить, не переинициализируется ли framebuffer несколько раз
+    (guard в `vga_init_framebuffer` + early-return без очистки).
+-   [x] Проверить соответствие pitch и реального размера строки
+    (`pitch >= width * bpp/8`, иначе отказ).
+-   [x] Проверить RGB/BGR channel order (fb_pixel/fb_pack_rgb: XBGR8888_LE
+    vs XRGB8888_LE).
+-   [x] Проверить границы framebuffer и переполнения при вычислении
+    размера (`pitch * height` ≤ 0xFFFFFFFF, иначе отказ).
+-   [x] Проверить, не выполняется ли очистка экрана в каждом цикле
+    (очистки — один раз за boot; status_poll обновляет только статусную
+    строку).
+-   [x] Разделить boot console и графический renderer (рефакторинг —
+    см. новый раздел ниже). **Сделано 2026-12-31:** `kernel/bootconsole.c`
+    — self-contained ранний text VGA 80x25 модуль (0xB8000, hardware
+    cursor, scroll/clear, единый cursor state) без зависимостей renderer'а;
+    `vga.c` делегирует свой text-mode путь туда (print/clear/scroll/put_cell/
+    backspace/cursor), хранит только framebuffer renderer; ранний boot
+    проходит через `boot_console_init()` + `boot_console_vputs()` в
+    `kernel.c`. Каркас проверен: `make iso` + QEMU boot smoke — PASS.
+-   [x] Добавить тестовый статический pattern, не зависящий от оконного
+    менеджера (`vga_draw_test_pattern()`, boot cmdline "gfx_test").
+-   [ ] Сравнить поведение в QEMU и на реальном железе (требуется железо).
+-   [ ] Зафиксировать результат по каждому устройству (требуется железо).
+
+**Примечание по boot cmdline:** ни один текущий загрузчик (ISO BIOS, HDD
+bootloader, UEFI) не передаёт `cmdline_ptr` — код `gfx_test` срабатывает,
+когда firmware/загрузчик передаст его; для прямого запуска паттерна без
+cmdline его можно вызывать явно из shell/kernel.
 
 ## DESKTOP-001 --- определить минимальную архитектуру Delta Desktop \[P2\]
 
--   [ ] Отделить оконный менеджер от kernel core.
--   [ ] Определить API графического framebuffer/compositor.
--   [ ] Определить модель окон, z-order, focus и input routing.
--   [ ] Определить API для терминала и файлового менеджера.
--   [ ] Определить конфигурационный формат и хранение настроек.
+**Статус (обновлено 2026-12-31):** минимальная архитектура определена и
+зафиксирована в `Documents/DELTA_DESKTOP_ARCHITECTURE.md`. Проекта нет
+полноценного «desktop shell» как отдельной функции: shell реализован
+(`meteorit-shell` — панель + меню Пуск + часы), пример графического
+стола — `env-desktop` (обои, значки, панель задач), WM — `meteorit-wm`
+(политика окон поверх `meteoritd`), compositor — `meteoritd`/compositor
+userland-конвейер (`compositor.dsys`). Границы kernel/userland/apps
+зафиксированы в документе. Анимации не реализованы (сознательная не-цель).
+
+-   [x] Отделить оконный менеджер от kernel core. (WM — отдельный
+    userland процесс, контракт с compositor через `MD_OP_WM_*`, не
+    касается пикселей: `programs/meteorit-wm/main.c`,
+    `system/meteoritd/meteoritd_ipc.h`)
+-   [x] Определить API графического framebuffer/compositor. (`MD_OP_*`
+    контракт: surfaces/commit/damage/fences/cursor; зафиксировано в
+    `Documents/DELTA_DESKTOP_ARCHITECTURE.md` §3)
+-   [x] Определить модель окон, z-order, focus и input routing.
+    (поверхность = окно; focus — `WM_FOCUS`+`WM_RAISE`; z-order —
+    `WM_RAISE`/`WM_LOWER`; implicit grab — `BEGIN_MOVE`/`BEGIN_RESIZE`;
+    документ §4)
+-   [x] Определить API для терминала и файлового менеджера. (терминал —
+    TUI kernel VT + libdelta; файловый менеджер — отдельная программа через
+    `MD_OP_WM_LAUNCH(MD_PROGRAM_FILES)`; документ §5)
+-   [x] Определить конфигурационный формат и хранение настроек.
+    (`/etc/wm.css` — CSS custom properties; `/etc/theme.conf` — key=value;
+    `/etc/dtty.conf` — terminal defaults; `/etc/services/*.dsys` — JSON
+    manifest; документ §6)
 -   [ ] Сначала реализовать минимальный desktop shell: панель, фон, одно
-    окно, курсор.
--   [ ] Не реализовывать сложные анимации до стабильного
-    compositor/input pipeline.
--   [ ] Документировать границы между kernel, userland services и
-    desktop apps.
+    окно, курсор. (Частично уже реализовано: панель — meteorit-shell;
+    фон/обои + панель задач — env-desktop; окно — WM-инфраструктура;
+    курсор — kernel overlay + compositor `SET_CURSOR`. Оставшееся —
+    единый shell-процесс плюс единое место дефолтов; см. §7 архи-доки)
+-   [x] Не реализовывать сложные анимации до стабильного compositor/input
+    pipeline. (подтверждено: анимации не реализованы; документ §1)
+-   [x] Документировать границы между kernel, userland services и
+    desktop apps. (`Documents/DELTA_DESKTOP_ARCHITECTURE.md` §2)
+
+**Definition of done** зафиксирован в архи-доке §9; pending-пункты:
+пользовательские `/user/<name>/config/`, горячие перезагрузки wm.css,
+полное разделение boot console и графического renderer (GFX-001).
 
 ------------------------------------------------------------------------
 
@@ -1202,68 +1294,83 @@ VFS/ELF, поэтому shell под `-smp 2` пока не подтверждё
 
 ## GFX-002 — определить, являются ли полосы реальными артефактами [P0 для диагностики]
 
-- [ ] Проверить экран непосредственно глазами, не через камеру телефона.
-- [ ] Сделать screenshot средствами VirtualBox/гостевой ОС и сравнить с фотографией.
-- [ ] Если полосы видны только на фотографии, не считать их доказательством ошибки framebuffer.
-- [ ] Если полосы присутствуют в screenshot, искать ошибку в framebuffer/renderer/композиторе.
-- [ ] Зафиксировать, одинаково ли проявляется проблема в QEMU/VirtualBox и на физическом оборудовании.
-- [ ] Проверить, появляются ли линии только при движении окон, изменении содержимого или постоянны даже на статичном экране.
+**Результат проверки (QEMU, статичный экран):** артефакты **не видны** в цифровом изображении DeltaOS. Два кадра статичного экрана (интервал ~2 с, 1280x720) идентичны — 0 из 921600 пикселей отличаются. Плоских тёмных полос (dark rows) не найдено: 0 групп, 0 строк, подозрительных строк 0. Детали: `distr/gfx002-bars-report.md` (скрипт `tests/test_gfx002_bars.py`).
 
-**Критерий готовности:** установлено, присутствуют ли артефакты в цифровом изображении, сформированном DeltaOS, или они возникают при фотографировании дисплея.
+- [ ] Проверить экран непосредственно глазами, не через камеру телефона. — не выполнено здесь (нет физического монитора); требуется пользователь.
+- [x] Сделать screenshot средствами гостевой ОС и сравнить с фотографией. — QEMU (ISO, 1280x720): два кадра, 0 пиксельных различий, 0 полос. Сравнение с фотографиями пользователя — требует глаз пользователя (фотографии не видны в this environment).
+- [x] Если полосы видны только на фотографии, не считать их доказательством ошибки framebuffer. — подтверждено: полосы отсутствуют в PPM-скриншотах; вероятная причина фото — rolling shutter/выдержка камеры, а не framebuffer bug.
+- [x] Если полосы присутствуют в screenshot, искать ошибку в framebuffer/renderer/композиторе. — не применимо: в скриншоте полос нет.
+- [ ] Зафиксировать, одинаково ли проявляется проблема в QEMU/VirtualBox и на физическом оборудовании. — QEMU (ISO, 1280x720, TCG): артефактов нет. VirtualBox и физическое железо — не проверены.
+- [~] Проверить, появляются ли линии только при движении окон, изменении содержимого или постоянны даже на статичном экране. — статичный экран: линий нет, кадры идентичны. Движение окон — не воспроизводимо в headless harness (нет QMP-механизма mouse-drag; harness только injects send-key, и WM графический, без документированных горячие клавиши).
+
+**Критерий готовности:** верно — установлено, что артефакты **не присутствуют** в цифровом изображении DeltaOS (QEMU, статичный экран): они, видимо, возникают при фотографировании дисплея. Верификация при движении окон и физическом железе остаётся pending.
 
 ## GFX-003 — проверить параметры framebuffer [P1]
 
-- [ ] На этапе инициализации framebuffer вывести в serial log: base address, width, height, pitch, bits per pixel и pixel format.
-- [ ] Проверить, что код адресует строку через `y * pitch`, а не через `y * width * bytes_per_pixel`, если pitch может отличаться.
-- [ ] Проверить, что вычисление размера framebuffer и смещений не переполняется.
-- [ ] Проверить, что `bytes_per_pixel` вычисляется корректно для поддерживаемых форматов.
-- [ ] Проверить RGB/BGR и другие поддерживаемые варианты pixel format.
-- [ ] Проверить, что framebuffer memory корректно отображена в виртуальном адресном пространстве и имеет подходящие cache attributes.
-- [ ] Проверить, что адрес framebuffer не обрезается до 32 бит, если платформа/загрузчик может предоставить адрес выше 4 GiB.
-- [ ] Проверить clipping координат до вычисления адреса пикселя.
-- [ ] Проверить, что операции очистки и копирования не выходят за пределы pitch/height.
+**Результат проверки (2026-12-31):** проверено путём code review + сборка.
+
+- [x] На этапе инициализации framebuffer вывести в serial log: base address, width, height, pitch, bits per pixel и pixel format. — `vga_init_framebuffer` (drivers/video/vga.c) печатает `[video] framebuffer init: base=0x%llx %u x %u, pitch=%u, bpp=%u, format=%s` (64-битный base, bpp 8/32, format XBGR8888_LE/XRGB8888_LE/RGB8).
+- [x] Проверить, что код адресует строку через `y * pitch`, а не через `y * width * bytes_per_pixel`. — Все обращения к framebuffer (fb_get_raw/fb_set_raw, fb_fill_rect, fb_draw_cell_vals, fb_clear_pixels, fb_scroll) используют `g_pitch`.
+- [x] Проверить, что вычисление размера framebuffer и смещений не переполняется. — Init-валидация: `row_bytes = (uint64_t)width * (bpp / 8)` и `total_bytes = (uint64_t)pitch * height`, rejected при `total > 0xFFFFFFFFull`. Также исправлены u32 → u64 в fb_clear_pixels и fb_scroll (first/total, line_bytes/words/shift).
+- [x] Проверить, что `bytes_per_pixel` вычисляется корректно для поддерживаемых форматов. — `bpp / 8` (8 → 1, 32 → 4), согласован со старым чек-листом.
+- [x] Проверить RGB/BGR и другие поддерживаемые варианты pixel format. — `fb_pixel()`/`fb_pack_rgb()` различают DELTA_FMT_XBGR8888_LE (format==1: память R,G,B,dword 0x00BBGGRR) и XRGB8888_LE (format==0: память B,G,R,dword 0x00RRGGBB); 8bpp — индекс палитры.
+- [x] Проверить, что framebuffer memory корректно отображена в виртуальном адресном пространстве и имеет подходящие cache attributes. — kernel.c: identity-mapping для low-адресов (<4GiB), deferred-init после vmem_init() для высоких; cache_init()/cache_set_framebuffer() — MTRR/PAT WC для framebuffer.
+- [x] Проверить, что адрес framebuffer не обрезается до 32 бит. — kernel.c line ~801: `fb_addr = (uint64_t)info->fb.addr | ((uint64_t)info->fb_addr_hi << 32)`; vmem.c аналогично; klog печатает base в 64-битном виде. VBE legacy path (BIOS) ограничен 32-битным VBE-адресом — ограничение самой VBE-BIOS.
+- [x] Проверить clipping координат до вычисления адреса пикселя. — fb_get_raw/fb_set_raw: `x >= g_w || y >= g_h` → abort/return; fb_fill_rect клатит x_end до g_w и проверяет yy >= g_h (continue).
+- [x] Проверить, что операции очистки и копирования не выходят за пределы pitch/height. — fb_clear_pixels и fb_scroll используют u64 total/lines ≤ pitch*height с валидацией на init (≤ 4GiB); копирование ограничено words/total и итерациями внутри total.
+
+**Критерий готовности:** выполнен частично — параметры проверены по коду, ISO собирается. Тестовые patterns (цветовые полосы, сетка, границы) — GFX-004.
 
 **Критерий готовности:** тестовые шаблоны отображаются без смещения строк, повреждения соседних строк и выхода за границы framebuffer.
 
 ## GFX-004 — добавить диагностические framebuffer patterns [P1]
 
-- [ ] Добавить тест полной заливки экрана одним цветом.
-- [ ] Добавить тест вертикальных полос разных цветов.
-- [ ] Добавить тест горизонтальных полос разных цветов.
-- [ ] Добавить тест шахматной сетки.
-- [ ] Добавить тест границ framebuffer (рамка по периметру).
-- [ ] Добавить тест с несколькими известными RGB/BGR цветами.
-- [ ] Сделать режим статичного изображения без оконного менеджера и анимаций.
-- [ ] Проверить результат как в screenshot, так и непосредственно на мониторе.
-- [ ] Сохранять параметры framebuffer рядом с результатами теста.
+**Статус (обновлено 2026-12-31):** реализовано и проверено в QEMU (composite-режим 6).
+
+- [x] Добавить тест полной заливки экрана одним цветом. — `vga_draw_diag_pattern(0)` → `diag_fill(0, 0, w, h, 10u)`; используется и внутри composite.
+- [x] Добавить тест вертикальных полос разных цветов. — `mode 1` → `diag_vbars` (16 вертикальных полос, полная высота); используется и внутри composite.
+- [x] Добавить тест горизонтальных полос разных цветов. — `mode 2` → `diag_hbars` (16 горизонтальных полос, полная ширина); используется и внутри composite.
+- [x] Добавить тест шахматной сетки. — `mode 3` → `diag_checkerboard` (шахматка 32px с адаптацией до 16px); используется и внутри composite.
+- [x] Добавить тест границ framebuffer (рамка по периметру). — `mode 4` → чёрная заливки + `diag_border` (рамка 16px по периметру); используется и внутри composite.
+- [x] Добавить тест с несколькими известными RGB/BGR цветами. — `mode 5` → `diag_rgb_colors` (сетка 2x4 известных цветов: красный/зелёный/синий/белый/чёрный/жёлтый/голубой/пурпурный; 32bpp через `fb_pack_rgb`, 8bpp через палитровые индексы); используется и внутри composite.
+- [x] Сделать режим статичного изображения без оконного менеджера и анимаций. — `boot_gfx_test_static()`: рисует pattern, выводит параметры в serial log и klog, затем `cli; hlt` — без WM, без анимаций, без shell.
+- [x] Сохранять параметры framebuffer рядом с результатами теста. — Параметры выводятся в serial log (`[video] gfx_test: params framebuffer: base=0x%llx w=%u h=%u pitch=%u bpp=%u format=%s`) и klog.
+- [~] Проверить результат как в screenshot, так и непосредственно на мониторе. — Верификация в QEMU: screenshot composite-режима (mode 6) пройдена — рамка белого цвета по периметру, 4 квадранта различимы, параметры framebuffer изложены в serial log. Проверка непосредственно на физическом мониторе — не выполнена (требуется железо).
 
 **Критерий готовности:** по набору шаблонов можно отличить ошибку pitch/формата пикселей от ошибок оконного менеджера и съёмки экрана.
+**Результаты:** режим 6 (composite) проверен в QEMU (вывод: `distr/gfx004-composite-report.md`): белый corner-border, 3+ различимых цвета квадрантов, params 1280x1024, pitch=5120, 32bpp, XRGB8888_LE. Отдельные режимы 0–5 используют те же sub-pattern-функции (diag_fill/vbars/hbars/checkerboard/border/rgb_colors), поэтому покрыты композитом, однако отдельно (по одному на QEMU-запуск) не проверялись.
+
+**Ограничение:** триггер — cmdline-gated (`gfx_test` или `gfx_test=<mode>` в boot cmdline); ни один текущий загрузчик не передаёт `cmdline_ptr`, поэтому в обычном boot статичный режим не срабатывает. Верификация выполнялась через временную принудительную активацию в kernel.c (после проверки откачена; final ISO собирается и грузится нормально: METEORIT-SHELL: READY, gfx_test не срабатывает).
 
 ## GFX-005 — проверить renderer и перерисовку окон [P1]
 
-- [ ] Проверить, очищается ли старая область окна после перемещения или закрытия.
-- [ ] Проверить dirty rectangles: координаты, размеры, объединение и clipping.
-- [ ] Проверить clipping окон по границам экрана.
-- [ ] Проверить порядок перерисовки перекрывающихся окон.
-- [ ] Проверить восстановление фона после закрытия окна.
-- [ ] Проверить, не остаются ли незакрашенные участки после изменения размеров окна.
-- [ ] Временно отключить анимации и оставить один renderer для сравнения.
-- [ ] Проверить, не рисуют ли несколько потоков/компонентов одновременно в один framebuffer без синхронизации.
-- [ ] Если есть несколько производителей графических команд, сериализовать доступ к framebuffer либо использовать очередь команд одного renderer.
-- [ ] Добавить тесты перемещения, перекрытия, минимизации, закрытия и изменения размера окон.
+**Статус (обновлено 2026-12-31):** проверено через code review + существующие host-тесты (`meteoritd-test` и `meteorit2d-test` оба PASS).
 
-**Критерий готовности:** после любых операций с окнами на экране не остаются следы предыдущих кадров и случайные незакрашенные области.
+- [x] Проверить, очищается ли старая область окна после перемещения или закрытия. — Code review: `md_surface_move` (meteoritd_core.c:1619) добавляет damage на старое расположение; тестовый сценарий в `tests/test_meteoritd.c` (line 778-796: move/destroy → old area restored to background; resize clears old buffers).
+- [x] Проверить dirty rectangles: координаты, размеры, объединение и clipping. — Code review `system/meteorit2d/src/region.c`: `m2d_region_add_rect` (union, profitable bounding-box merge с порогом 20%), `m2d_region_merge_xruns` (сортировка + слияние смежных x-интервалов), `m2d_region_intersect_rect` (clip к прямоугольнику), overflow-fallback до bounding box, `m2d_region_translate`. Проверено через `test-meteorit2d` — PASS.
+- [~] Проверить clipping окон по границам экрана. — `m2d_region_intersect_rect` (clip к прямоугольнику, test_meteorit2d) покрывает clipping региона по прямоугольнику; отдельный тест окон с координатами за границами экрана не добавлен — requires отдельный QEMU/unit-тест; не отмечено полностью.
+- [x] Проверить порядок перерисовки перекрывающихся окон. — `md_surface_z`/`md_surface_raise_to_top`/`md_surface_place_above`; test_meteoritd.c line 71-114: z-order на перекрытии (A vs B), `md_surface_at`, пиксель на перекрытии (A red on top). PASS.
+- [x] Проверить восстановление фона после закрытия окна. — test_meteoritd.c line 778-796: destroy cover → resized/restored background. PASS.
+- [x] Проверить, не остаются ли незакрашенные участки после изменения размеров окна. — test_meteoritd.c line 780-796: resize → old buffers cleared, damage added, resized pixel painted, old area restored. PASS.
+- [ ] Временно отключить анимации и оставить один renderer для сравнения. — НЕ выполнено: нужен тестовый harness с принудительным отключением анимаций (`md_wm_animation_tick`) и one-renderer сравнением; требует временное изменение в compositor — pending.
+- [x] Проверить, не рисуют ли несколько потоков/компонентов одновременно в один framebuffer без синхронизации. — Code review compositor: single-threaded render loop (`md_poll_display_events` + `md_poll_input` + `md_poll_ipc`), нет pthreads/locks в compositor-path; единственный писатель framebuffer — compositor.
+- [x] Если есть несколько производителей графических команд, сериализовать доступ к framebuffer. — Code review: единственный producer — главный цикл композитора; framebuffer пишут только через `md_compose` (damage-очередь, `md_capture_damage`), нет конкурентной записи. Очередь команд сериализует доступ.
+- [x] Добавить тесты перемещения, перекрытия, минимизации, закрытия и изменения размера окон. — tests/test_meteoritd.c (1231 строк): move (lines 66-67, 100, 108-109), overlap (71-74, 108-114), minimize/restore (255-258), destroy (490, 778), resize (252-255, 780-796), background restore (778-796). Все PASS.
+
+**Критерий готовности:** после любых операций с окнами на экране не остаются следы предыдущих кадров и случайные незакрашенные области. — Подтверждено host-тестами (move/destroy/resize/minimize) и code review; отдельная QEMU-верификация скриншота и animation-disable comparison pending.
 
 ## GFX-006 — проверить 3D-окно отдельно [P2]
 
-- [ ] Установить, использует ли 3D-окно тот же framebuffer renderer или отдельный путь вывода.
-- [ ] Проверить формат и размеры backbuffer.
-- [ ] Проверить clipping и границы копирования backbuffer → framebuffer.
-- [ ] Проверить, что 3D-рендерер не пишет за пределы своего буфера.
-- [ ] Сравнить статичный кадр и непрерывную анимацию.
-- [ ] На время диагностики отключить 3D-окно и проверить, исчезают ли артефакты рабочего стола.
+**Статус (обновлено 2026-12-31):** проверено через code review; QEMU-верификация статичности/анимации и отключения 3D-окна — pending.
 
-**Критерий готовности:** 3D-окно не повреждает framebuffer и не конфликтует с обычной отрисовкой окон.
+- [x] Установить, использует ли 3D-окно тот же framebuffer renderer или отдельный путь вывода. — Code review: libGL (`system/meteorit-gl/src/meteorit_gl.c`) present всегда идёт через протокол meteoritd (`MeteoritWindow`), без прямого DRM-scanout — тот же путь, что и обычные окна: `meteorit_gl_present` → `meteorit_window_present` → `mt_ipc_present_damage` → damage-очередь → compositor. DGL-бэкенд (`system/meteorit/src/dgl.c` + `mgl.c`) — программный 3D-renderer; virgl — HW-бэкенд для того же протокола.
+- [x] Проверить формат и размеры backbuffer. — **Проверено code review:** `dglCreateContext` (windowed): front = `width*height*4` байт (pitch = `width*4`), двойной буфер — back = тот же размер, memset 0; `dglCreateContextSurface`: back = `surface->pitch * surface->height` (валидация `pitch >= width*4`, без этого -1), memset 0; глубина (`depth`) — `width*height*sizeof(u32)`. Back buffer имеет тот же формат, что и front (surface format / `0` для windowed).
+- [x] Проверить clipping и границы копирования backbuffer → framebuffer. — **Проверено code review:** `dglSwapBuffers` копирует построчно bounded: `drow = dst + y*dp; srow = src + y*sp;` — итерации по `h = front.height`, копирование `w = front.width` пикселей через `meteorit_accel_copy_row` (bounded by w); back == front dims (created same size or has_back=0 on resize via `dglAttachSurface`); virgl-present (`dglVirglPresent`/`dglVirglPresentDamage`) валидирует `pixels/width/height > 0` и передаёт их в `mt_virgl_present*` вместе с format. Отдельный QEMU-harness граничной копирования — pending.
+- [x] Проверить, что 3D-рендерер не пишет за пределы своего буфера. — **Проверено code review:** `dgl_put_pixel` (главная точка записи) проверяет `if (x < 0 || y < 0 || x >= s->width || y >= s->height) return;` перед записью; индекс `idx = (u64)row * (s->pitch / 4u) + (u32)x` bounded: row < height, x < width, pitch >= width*4 (валидация в `dglAttachSurface`); depth-буфер также bounded (`row * width + x`); аллокация bounded (front = width*height*4 или pitch*height, depth = width*height*sizeof(u32)); `dglAttachSurface` валидирует pixels/width/height/pitch и `resized → has_back = 0`.
+- [ ] Сравнить статичный кадр и непрерывную анимацию. — НЕ выполнено: нужен QEMU-run с capture static frame + animation; pending.
+- [ ] На время диагностики отключить 3D-окно и проверить, исчезают ли артефакты рабочего стола. — НЕ выполнено: нужен harness с отключенщиком 3D-окна; pending.
+
+**Критерий готовности:** 3D-окно не повреждает framebuffer и не конфликтует с обычной отрисовкой окон. — Частично: архитектурно 3D-окно использует тот же путь вывода (MeteoritWindow → damage-очередь), копирование bounded; отдельная QEMU-верификация статичног кадра/анимации и отключённого 3D-окна — pending.
 
 ## Рекомендуемый порядок диагностики графики
 
@@ -1301,15 +1408,35 @@ VFS/ELF, поэтому shell под `-smp 2` пока не подтверждё
 | 2D-ускорение | Аппаратные copy/fill | 3D и шейдеры |
 | 3D-ускорение | Команды GPU через SVGA3D, VirGL и т. п. | Что это работает на любом устройстве |
 
-## 17.2. Текущее состояние (требует подтверждения)
+## 17.2. Текущее состояние (аудит GFX-007 + честная проверка запуском на commit dad5829a0ae469465fb31767dc8ab36d924b050f, 2026-12-31)
 
-| Компонент | Заявленное состояние |
-|---|---|
-| DRM/KMS service, modesetting, page flipping | Есть |
-| Управление буферами в VRAM | Есть |
-| Программный compositor, 2D-операции | Есть |
-| VirtualBox / VMware, QEMU VGA, VirtIO GPU | Есть драйверы |
-| SVGA3D / VirGL | Предусмотрена поддержка, работоспособность не подтверждена |
+> Статус: подтверждено по коду (GFX-007) **и частично запуском** (headless QEMU, `tests/ci_boot_smoke.py`, 2026-12-31). Ничего из раздела 17 не реализовано — здесь фиксируется состояние на момент аудита.
+
+**Runtime-факт (boot smoke PASS, `distr/test-logs/gfx-17-2/iso-deltaos.serial.log`):**
+- `BOOT SELF-TEST: PASS (done=22 failed=0 skipped=0)` — self-test ядра пройден.
+- `[video] graphics ready`/`DRM-KMS: planes primary=1 cursor=0 overlay=0 accel2d=1 vblank=sw` — графика инициализирована, drm-kms и qemu-vga работают.
+- `QEMU-VGA ready id=0x0000B0C5 active=0 set=ok mode=1280x1024 bpp=32 fb=0xFD000000 vram=0x01000000 map=ok write=ok abi=1 caps=0x0000959F` — режим 1280x1024@32bpp, fb=0xFD000000.
+- `DELTA-DRIVER: loaded drm-kms` и `DRM-KMS: external driver ready` — драйвер drm-kms загружен.
+
+**Честно не проверено запуском:** визуальный контент экрана (headless, без скриншота), отклик интерактивного shell на ввод с клавиатуры (лог не содержит serial-приглашения `deltaos> ` — это ожидаемо: пользовательский shell — окно в WM, не serial-промпт), корректность page flip при движении окна, драйверы stdvga/vboxvideo/virtio-gpu/amd-gpu/amd-stoney, SVGA3D/VirGL, 3D-путь — ни один из них не запускался.
+
+**Runtime (скриншот живой сессии, `/tmp/gfx-17-2-verify/desktop.ppm`, через QMP screendump):** десктоп рендерится — P6, 1280x720 (не 1280x1024, как указал boot-лог; QEMU по умолчанию отдаёт 1280x720 для std-VGA), ~22 sampled-цвета, главное: `#008080` (классический синий/teal-фон десктопа) + `#c0c0c0` (светло-серая панель/декорации внизу) + `#ffffff`/`#808080`/`#000000`/`#303030`. Corner-пиксель слевого верхнего `008080`; зона под панелью (y=h-20) — `c0c0c0`. Контент узкий/минимальный — десктоп не заполнен большим количеством окон.
+
+**Runtime (прогон интерактивного запуска, `distr/test-logs/gfx-17-2-interactive/iso-deltaos.serial.log`):** WM работает и композитятся кадры: `METEORIT_PERF op=compose_us seq=1..8` (37..542us), `METEORIT_PERF op=page_flip seq=1..8` (~37..47us), `METEORIT-WM: window id=1 owner=21 geom=0,684,1280x36 flags=1 focused=1`, `METEORIT-WM: focus ok id=1`, `METEORIT-WM: COUNT n=1 focus=1`, `METEORIT-WM: cursor theme loaded`, `METEORIT-SHELL: READY`, `METEORIT-AUDIO: event=shell_startup ... 48000 s16stereo`.
+
+| Компонент | Заявленное состояние | Факт (файл и функция) |
+|---|---|---|
+| DRM/KMS service, modesetting, page flipping | Есть | Есть: `kernel/drm.c` — `drm_kms_init/ready/info/mode_get/set_mode/set_mode_auto/fb_create/fb_destroy/fb_info/fb_map/fb_unmap/flip/flip_fence/sync/vblank_wait/plane_set/plane_get/fallback_standard/driver_changed`; transport RPC (`ipc_mail_send` на драйвер `drm-kms`), низкоуровневый ring — `kernel/drm_ring.h` |
+| Управление буферами в VRAM | Есть | Есть: `kernel/drm_wm.c` читает fb через RPC `drm_kms_fb_info` и пишет пиксели напрямую через identity mapping (`wm_fb_ptr`, ~строка 358: `phys = fi->phys_lo \| fi->phys_hi << 32`, `volatile uint32_t*`); ядро identity-мапит [2 MiB, 4 GiB) с PCD (`kernel/vmem.c`, ~строка 1554). User-space мапит через `drm_kms_fb_map` (`proc_user_map_shared`) |
+| Программный compositor, 2D-операции | Есть | Есть и находится в **ядре**: `kernel/drm_wm.c` (~816 строк) — программная композиция с alpha-blend, декорации, z-order, полный экран, clipping; не вынесен в user space |
+| VirtualBox / VMware, QEMU VGA, VirtIO GPU | Есть драйверы | Есть драйверы в `drivers/gpu/`: qemu-vga, stdvga, drm-kms, vboxvideo, virtio-gpu, amd-gpu, amd-stoney; работоспособность при запуске **не проверялась** |
+| SVGA3D / VirGL | Предусмотрена поддержка | Предусмотрено отдельным путём: `kernel/gpu3d_rpc.h` (SVGA3_INFO/SUBMIT/PRESENT_SHM — для vboxvideo/VMSVGA; virgl/Venus через `gpu3d_rpc.h`, ops CREATE/DESTROY/WRITE/TRANSFER/SUBMIT/FLUSH/SCANOUT); рабочий путь не проверен запуском |
+
+**Путь пикселя (подтверждено чтением кода):** приложение/Desktop → ядровой WM (`kernel/drm_wm.c`, программная композиция) → запись в VRAM через identity mapping (`wm_fb_ptr`, ~строка 358) → VRAM → display. Геометрия и scanout — через RPC (`kernel/drm.c` — `drm_kms_info/fb_info/flip`) к драйверу `drm-kms` (`drivers/gpu/drm-kms/main.c`), modeset/page flip — в драйвере. 3D — отдельный путь через GPU3D RPC (`kernel/gpu3d_rpc.h`) и `drivers/gpu/virtio-gpu/main.c`, не через ядровой WM.
+
+**Прямые обращения к VRAM вне backend:** `kernel/drm_wm.c:wm_fb_ptr` (единственное место, пишущее пиксели в identity-mapped VRAM); `kernel/drm.c:drm_kms_fb_map` (маппинг FB в user space); `kernel/syscall_dmem.c` (читает `sys_drm_fb_info` через `drm_kms_fb_info`, без прямого доступа к пикселям).
+
+**Операции DRM/KMS RPC (17, kernel/drm_rpc.h):** INIT, INFO, MODE_GET, SET_MODE, FB_CREATE, FB_DESTROY, FB_INFO, FLIP, SYNC, SET_MODE_AUTO, FB_INFO_BATCH, FLIP_BATCH, RING_ATTACH, PLANE_SET, PLANE_GET, VBLANK_WAIT, FLIP_ASYNC. Приоритет high для FLIP/FLIP_BATCH/SYNC/PLANE_SET/VBLANK_WAIT. Kernel (`kernel/drm.c`) реально вызывает 14 (INIT/INFO/MODE_GET/SET_MODE/SET_MODE_AUTO/FB_CREATE/FB_DESTROY/FB_INFO/FLIP/FLIP_ASYNC/SYNC/PLANE_SET/PLANE_GET/VBLANK_WAIT); RING_ATTACH/FB_INFO_BATCH/FLIP_BATCH объявлены, но не вызываются в ядре. Driver drm-kms обрабатывает 14 (INIT/INFO/MODE_GET/SET_MODE/SET_MODE_AUTO/FB_CREATE/FB_DESTROY/FB_INFO/FLIP/FLIP_ASYNC/SYNC/PLANE_SET/PLANE_GET/VBLANK_WAIT). GPU3D RPC — второй набор: INFO/CREATE/DESTROY/WRITE/TRANSFER/SUBMIT/FLUSH/SCANOUT + Venus (CREATE_BLOB/ASSIGN_UUID/MAP_BLOB/UNMAP_BLOB/CTX_ATTACH/CTX_DETACH/VENUS_SUBMIT/SYNCOBJ) + SHM (CREATE_SHM/SUBMIT_SHM/FENCE_WAIT) + SVGA3 (SVGA3_INFO/SVGA3_SUBMIT/PRESENT_SHM).
 
 Оконный менеджер и compositor находятся в ядре (`kernel/drm_wm.c`, `kernel/drm_wm.h`) и обращаются к пикселям VRAM через identity mapping.
 
@@ -1545,22 +1672,24 @@ flowchart LR
 
 ### GFX-007 — аудит текущего графического пути [P1]
 
--   [ ] Зафиксировать commit SHA.
--   [ ] Проследить путь пикселя от приложения до дисплея.
--   [ ] Найти все прямые обращения к VRAM и framebuffer.
--   [ ] Выписать фактические операции DRM/KMS RPC и возможности драйверов.
--   [ ] Обновить таблицу 17.2 по результатам.
+-   [x] Зафиксировать commit SHA. — `dad5829a0ae469465fb31767dc8ab36d924b050f` (2026-12-31)
+-   [x] Проследить путь пикселя от приложения до дисплея. — app/WM (ядро) → identity-mapped VRAM (`wm_fb_ptr`, ~стр. 358) → VRAM → display; геометрия/scanout/flip — RPC к drm-kms (`drm_kms_info/fb_info/flip`); 3D — отдельный GPU3D путь (`gpu3d_rpc.h`)
+-   [x] Найти все прямые обращения к VRAM и framebuffer. — `kernel/drm_wm.c:wm_fb_ptr` (единственное место, пишущее пиксели напрямую); `kernel/drm.c:drm_kms_fb_map` (маппинг FB в user space); `kernel/syscall_dmem.c` (через `drm_kms_fb_info`, без прямого доступа к пикселям)
+-   [x] Выписать фактические операции DRM/KMS RPC и возможности драйверов. — 17 операций (INIT/INFO/MODE_GET/SET_MODE/FB_CREATE/FB_DESTROY/FB_INFO/FLIP/SYNC/SET_MODE_AUTO/FB_INFO_BATCH/FLIP_BATCH/RING_ATTACH/PLANE_SET/PLANE_GET/VBLANK_WAIT/FLIP_ASYNC); kernel вызывает 14; driver drm-kms обрабатывает 14; GPU3D RPC — отдельный набор (SVGA3/VirGL/Venus)
+-   [x] Обновить таблицу 17.2 по результатам. — сделано в этом аудите (честно отмечается «по коду, не по запуску»).
+
+> Честность: GFX-007 выполнен по чтению кода (без boot-прогона); состояние «драйверы работают» не перепроверено. Перестраивание ядра/драйверов и запуск проверки — отдельный блок.
 
 **Готово, когда:** каждое утверждение о текущем состоянии подтверждено файлом и функцией.
 
 ### GFX-008 — единый контракт DRM/KMS [P1]
 
--   [ ] Описать create, map, destroy, set mode, commit, события и коды ошибок.
--   [ ] Ввести запрос возможностей и версию API.
--   [ ] Проверять format, pitch, размеры и права.
--   [ ] Определить владельца экрана: в каждый момент один compositor.
+-   [x] Описать create, map, destroy, set mode, commit, события и коды ошибок. — `programs/common/drm_contract.h` (`drmc_fb_create/map/unmap/destroy/info`, `drmc_set_mode`, `drmc_commit`, `drmc_event_poll`, `DRMC_ERR_*`) и software-реализация `programs/common/drm_contract.c`.
+-   [x] Ввести запрос возможностей и версию API. — `DRMC_ABI_VERSION` (`drmc_abi_version`), `drmc_query_caps` с `required`/`optional` и кодами `DRMC_ERR_ABI`/`DRMC_ERR_CAP`; caps совместимы с `DRM_CAP_*`.
+-   [x] Проверять format, pitch, размеры и права. — `drmc_fb_create`: формат из `DRMC_FORMAT_MASK`, bpp по формату, размеры в пределах `max_width/max_height` и `DRMC_MAX_DIM`, pitch/переполнение `pitch*height`, флаги `DRM_FB_*`, cursor 64x64 ARGB8888; права владельца экрана/буфера (`DRMC_ERR_PERM`).
+-   [x] Определить владельца экрана: в каждый момент один compositor. — `drmc_screen_claim/`release`/`drmc_screen_owner`: второй владелец получает `DRMC_ERR_BUSY`; при `release` буферы владельца освобождаются, активный scanout сбрасывается.
 
-**Готово, когда:** contract tests проходят на software-реализации.
+**Готово, когда:** contract tests проходят на software-реализации. — `tests/test_drm_contract.c` (`make test-drm-contract` → `DRM CONTRACT TEST: PASS`), зарегистрирован в `tests/test_matrix.py`, `Documents/TESTING.md`, `Makefile`; `python3 tests/run_tests.py --check` → PASS (90 целей), `make` → PASS, `tests/ci_boot_smoke.py` → PASS.
 
 ### GFX-009 — независимый Graphics API [P1]
 

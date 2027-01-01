@@ -4,9 +4,14 @@
 #include "font.h"
 #include "mouse_cursor.h"
 #include "kernel/heap.h"
+#include "kernel/printk.h"
 #include "kernel/syscall.h"
 #include "kernel/vt.h"
 #include "kernel/process.h"
+#include "kernel/bootconsole.h"
+
+/* Cursor и text-mode cells (0xB8000) владеет отдельный модуль boot console
+ * (kernel/bootconsole.c) — renderer делегирует text-mode путь туда. */
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
@@ -25,9 +30,8 @@ static int vga_vt_id(void)
 #define STATUS_BG VGA_BLUE
 #define FB_STATUS_BG 24
 
-static int cursor_x = 0;
-static int cursor_y = CONSOLE_TOP;
-static volatile unsigned short *video = (volatile unsigned short *)VGA_ADDRESS;
+/* Курсор и text-mode cells (0xB8000) владеет отдельный модуль boot console
+ * (kernel/bootconsole.c) — renderer делегирует text-mode путь туда. */
 
 /* ------------------------------------------------------------------ */
 /* Framebuffer backend (VBE linear framebuffer, 8 бит на пиксель)     */
@@ -668,18 +672,18 @@ static void fb_cursor_at(u32 cx, u32 cy, int on)
 
 static void fb_clear_pixels(u8 bg, u32 first_row)
 {
-    u32 first = g_pitch * FB_CELL_H * first_row;
-    u32 total = g_pitch * g_h;
+    uint64_t first = (uint64_t)g_pitch * FB_CELL_H * first_row;
+    uint64_t total = (uint64_t)g_pitch * g_h;
 
     if (g_gfx)
         fb_mouse_hide();
     if ((g_pitch & 3) == 0) {
         volatile u32 *p = (volatile u32 *)g_fb;
         u32 v = (g_fb_bpp == 32) ? fb_pixel(bg) : (u32)bg * 0x01010101u;
-        for (u32 i = first / 4; i < total / 4; i++)
+        for (uint64_t i = first / 4; i < total / 4; i++)
             p[i] = v;
     } else {
-        for (u32 i = first; i < total; i++)
+        for (uint64_t i = first; i < total; i++)
             g_fb[i] = bg;
     }
     if (g_gfx)
@@ -735,16 +739,16 @@ static void fb_scroll(void)
     fb_drawn_x = fb_drawn_y = -1;
 
     /* Scroll only console rows; leave the status bar's pixels untouched. */
-    u32 line_bytes = g_pitch * FB_CELL_H;
-    u32 total = g_pitch * g_rows * FB_CELL_H;
+    uint64_t line_bytes = (uint64_t)g_pitch * FB_CELL_H;
+    uint64_t total = (uint64_t)g_pitch * g_rows * FB_CELL_H;
 
     if ((g_pitch & 3) == 0) {
         volatile u32 *d = (volatile u32 *)g_fb;
-        u32 words = total / 4, shift = line_bytes / 4;
-        for (u32 i = shift * CONSOLE_TOP; i + shift < words; i++)
+        uint64_t words = total / 4, shift = line_bytes / 4;
+        for (uint64_t i = shift * CONSOLE_TOP; i + shift < words; i++)
             d[i] = d[i + shift];
     } else {
-        for (u32 i = line_bytes * CONSOLE_TOP; i + line_bytes < total; i++)
+        for (uint64_t i = line_bytes * CONSOLE_TOP; i + line_bytes < total; i++)
             g_fb[i] = g_fb[i + line_bytes];
     }
 
@@ -767,11 +771,10 @@ static void fb_scroll(void)
 
 static void fb_newline(void)
 {
-    cursor_x = 0;
-    cursor_y++;
-    if ((u32)cursor_y >= g_rows) {
+    boot_console_set_cursor(0, boot_console_cursor_y() + 1);
+    if ((u32)boot_console_cursor_y() >= g_rows) {
         fb_scroll();
-        cursor_y = (int)g_rows - 1;
+        boot_console_set_cursor(0, (int)g_rows - 1);
     }
     vga_update_cursor_hw();
 }
@@ -787,36 +790,43 @@ static void fb_put_codepoint(u32 c, unsigned short fg_color, unsigned short bg_c
     fg = (fg_color == COLOR_DEFAULT) ? FB_DEFAULT_FG : (u8)fg_color;
     u8 bg = (bg_color == COLOR_DEFAULT) ? FB_DEFAULT_BG : (u8)bg_color;
 
+    int cx = boot_console_cursor_x();
+    int cy = boot_console_cursor_y();
+
     if (c == '\n') {
         fb_newline();
         return;
     }
     if (c == '\t') {
-        int next = (cursor_x + 4) & ~3;
-        while (cursor_x < next && (u32)cursor_x < g_cols)
-            cursor_x++;
-        if ((u32)cursor_x >= g_cols) {
-            cursor_x = 0;
+        int next = (cx + 4) & ~3;
+        while (cx < next && (u32)cx < g_cols)
+            cx++;
+        if ((u32)cx >= g_cols) {
+            cx = 0;
+            boot_console_set_cursor(cx, cy);
             fb_newline();
             return;
         }
+        boot_console_set_cursor(cx, cy);
         vga_update_cursor_hw();
         return;
     }
 
-    if ((u32)cursor_x >= g_cols) {
-        cursor_x = 0;
+    if ((u32)cx >= g_cols) {
+        boot_console_set_cursor(0, cy);
         fb_newline();
+        cx = 0;
+        cy = boot_console_cursor_y();
     }
 
-    u32 idx = (u32)cursor_y * g_cols + (u32)cursor_x;
+    u32 idx = (u32)boot_console_cursor_y() * g_cols + (u32)boot_console_cursor_x();
     if (c > 0xFFFFu)
         c = 0xFFFDu;
     g_chars[idx] = (u16)c;
     g_fg[idx] = fg;
     g_bg[idx] = bg;
-    fb_draw_cell((u32)cursor_x, (u32)cursor_y);
-    cursor_x++;
+    fb_draw_cell((u32)boot_console_cursor_x(), (u32)boot_console_cursor_y());
+    boot_console_set_cursor(boot_console_cursor_x() + 1, cy);
     vga_update_cursor_hw();
 }
 
@@ -883,9 +893,9 @@ static int vga_reflow_mode(u32 new_cols, u32 new_rows)
             t_bg[di] = g_bg[si];
         }
     }
-    if (cursor_y >= (int)CONSOLE_TOP && (u32)cursor_y < old_rows) {
-        cursor_src_row = old_sb + ((u32)cursor_y - CONSOLE_TOP);
-        cursor_src_col = (u32)cursor_x < old_cols ? (u32)cursor_x :
+    if (boot_console_cursor_y() >= (int)CONSOLE_TOP && (u32)boot_console_cursor_y() < old_rows) {
+        cursor_src_row = old_sb + ((u32)boot_console_cursor_y() - CONSOLE_TOP);
+        cursor_src_col = (u32)boot_console_cursor_x() < old_cols ? (u32)boot_console_cursor_x() :
                          (old_cols ? old_cols - 1u : 0u);
     } else {
         cursor_src_row = total_in - 1u;
@@ -989,12 +999,11 @@ static int vga_reflow_mode(u32 new_cols, u32 new_rows)
         }
         if (cursor_found && cursor_live_row >= view_live_start &&
             cursor_live_row - view_live_start < new_live) {
-            cursor_y = (int)(CONSOLE_TOP +
-                             (cursor_live_row - view_live_start));
-            cursor_x = (int)cursor_col;
+            boot_console_set_cursor((int)cursor_col,
+                                    (int)(CONSOLE_TOP +
+                                        (cursor_live_row - view_live_start)));
         } else {
-            cursor_y = (int)(new_rows - 1u);
-            cursor_x = 0;
+            boot_console_set_cursor(0, (int)(new_rows - 1u));
         }
     }
     kfree(t_ch);
@@ -1016,6 +1025,36 @@ void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
         return;
     if (bpp != 8 && bpp != 32)
         return;
+    /* Pitch должен покрывать реальное содержимое строки: иначе очистка,
+     * отрисовка и вычисления размера пойдут за её границу. */
+    {
+        uint64_t row_bytes = (uint64_t)width * (bpp / 8);
+        uint64_t total_bytes = (uint64_t)pitch * height;
+        if ((uint64_t)pitch < row_bytes || total_bytes > 0xFFFFFFFFull)
+            return;
+    }
+    if (g_gfx &&
+        addr == (unsigned long long)(uintptr_t)g_fb &&
+        pitch == g_pitch &&
+        width == g_w &&
+        height == g_h &&
+        bpp == g_fb_bpp &&
+        fb_format == g_fb_format) {
+        /* Framebuffer одинаков — ничего не очищаем и не перерисовываем,
+         * чтобы избежать мерцания при повторной инициализации. */
+        fb_mouse_visible = 0;
+        fb_mouse_drawn = 0;
+        fb_mouse_nest = 0;
+        return;
+    }
+    /* Зафиксировать параметры framebuffer: base/w/h/pitch/bpp/format. */
+    klog_print(KLOG_INFO,
+               "[video] framebuffer init: base=0x%llx %u x %u, pitch=%u, "
+               "bpp=%u, format=%s\n",
+               (unsigned long long)addr, width, height, pitch, bpp,
+               bpp == 32 ?
+                   (fb_format == DELTA_FMT_XBGR8888_LE ? "XBGR8888_LE" : "XRGB8888_LE")
+                   : "RGB8(palette)");
     new_cols = width / FB_CELL_W;
     new_rows = height / FB_CELL_H;
     if (new_cols < 1 || new_rows <= CONSOLE_TOP)
@@ -1050,8 +1089,7 @@ void vga_init_framebuffer(unsigned long long addr, unsigned int pitch,
 
     fb_drawn_x = fb_drawn_y = -1;
     if (!reflow && !preserve) {
-        cursor_x = 0;
-        cursor_y = CONSOLE_TOP;
+        boot_console_set_cursor(0, CONSOLE_TOP);
         fb_clear(FB_DEFAULT_BG, 0);
     } else if (!fb_shadow_mode) {
         fb_clear_pixels(FB_DEFAULT_BG, 0);
@@ -1126,7 +1164,7 @@ void vga_set_status_line(const char *left, const char *right)
             fb_draw_cell(x, 0);
         } else {
             u16 cell = (VGA_COLOR(STATUS_FG, STATUS_BG) << 8) | (u8)ch;
-            if (video[x] != cell) video[x] = cell;
+            if (boot_console_cells()[x] != cell) boot_console_cells()[x] = cell;
         }
     }
     if (g_gfx)
@@ -1151,64 +1189,8 @@ void print_char(
         return;
     }
 
-    if (bg_color == COLOR_DEFAULT)
-        bg_color = VGA_BLACK;
-    if (fg_color == COLOR_DEFAULT)
-        fg_color = VGA_LIGHTGRAY;
-
-    // Переносы строки и табуляция обрабатываем до записи символа
-    if (symbol == '\n') {
-        if (cursor_y < VGA_HEIGHT - 1) {
-            cursor_y++;  // Переходим на следующую строку
-            cursor_x = 0; // Возвращаемся в начало строки
-        }
-        else {
-            scroll_screen();
-            cursor_x = 0;
-        }
-        vga_update_cursor_hw();
-        return;
-    }
-    else if (symbol == '\t') {
-        if (cursor_x <= VGA_WIDTH - 5) {
-            cursor_x += 4;  // Сдвигаем курсор на 4 позиции вправо
-        }
-        else {
-            if (cursor_y < VGA_HEIGHT - 1) {
-                cursor_y++;
-                cursor_x = 0;
-            }
-            else {
-                scroll_screen();
-                cursor_x = 0;
-            }
-        }
-        vga_update_cursor_hw();
-        return;
-    }
-
-    // Обычный символ (буква, цифра, знак)
-    // Если курсор упёрся в правый край — переходим на новую строку
-    if (cursor_x >= VGA_WIDTH) {
-        cursor_x = 0;
-        if (cursor_y < VGA_HEIGHT - 1)
-            cursor_y++;
-        else
-            scroll_screen();
-    }
-    // Если строка нижняя и переполняем её, прокручиваем
-    if (cursor_y >= VGA_HEIGHT - 1) {
-        if (cursor_x >= VGA_WIDTH) {
-            scroll_screen();
-            cursor_x = 0;
-            cursor_y = VGA_HEIGHT - 1;
-        }
-    }
-
-    // Записываем символ в видеопамять по текущим координатам
-    video[GET_INDEX(cursor_x, cursor_y)] = (VGA_COLOR(fg_color, bg_color) << 8) | (symbol & 0xFF);
-    cursor_x++;  // Сдвигаем курсор вправо для следующего символа
-    vga_update_cursor_hw();
+    /* Text-mode fallback: делегируем boot console (kernel/bootconsole.c) */
+    boot_console_putc(symbol, fg_color, bg_color);
 }
 
 // вывод целочисленных значений
@@ -1323,17 +1305,8 @@ void print_string(
         }
         return;
     }
-    while (*str) {
-        unsigned adv = 0;
-        unsigned cp = font_utf8_decode(str, &adv);
-        if (!adv)
-            break;
-        if (cp == '\n' || cp == '\t' || cp < 0x100u)
-            print_char((char)cp, fg_color, bg_color);
-        else
-            print_char('?', fg_color, bg_color);
-        str += adv;
-    }
+    /* Text-mode fallback: делегируем boot console (kernel/bootconsole.c) */
+    boot_console_vputs(str, fg_color, bg_color);
 }
 
 // Очищает консоль под системной панелью
@@ -1345,21 +1318,14 @@ void clear_screen(void) {
     }
     if (g_gfx) {
         fb_clear(FB_DEFAULT_BG, CONSOLE_TOP);
-        cursor_x = 0;
-        cursor_y = CONSOLE_TOP;
+        boot_console_set_cursor(0, CONSOLE_TOP);
         fb_drawn_x = fb_drawn_y = -1;
         vga_update_cursor_hw();
         return;
     }
 
-    for (int y = CONSOLE_TOP; y < VGA_HEIGHT; y++) {
-        for (int x=0; x < VGA_WIDTH; x++) {
-            video[GET_INDEX(x, y)] = (VGA_COLOR(VGA_WHITE, VGA_BLACK) << 8) | ' ';
-        }
-    }
-    cursor_x = 0;
-    cursor_y = CONSOLE_TOP;
-    vga_update_cursor_hw();
+    /* Text-mode fallback: делегируем boot console */
+    boot_console_clear();
 }
 
 // проматывает экран на строку вниз при переполнении его символами
@@ -1374,17 +1340,8 @@ void scroll_screen() {
         return;
     }
 
-    // посимвольно переносим текст на строчку вверх
-    for (int y = CONSOLE_TOP + 1; y < VGA_HEIGHT; y++) {
-        for (int x = 0; x < VGA_WIDTH; x++) {
-            video[GET_INDEX(x, y - 1)] = video[GET_INDEX(x, y)];
-        }
-    }
-    // очистка последней строки
-    for (int x = 0; x < VGA_WIDTH; x++) {
-        video[GET_INDEX(x, VGA_HEIGHT - 1)] = (VGA_COLOR(VGA_WHITE, VGA_BLACK) << 8) | ' ';
-    }
-
+    /* Text-mode fallback: делегируем boot console */
+    boot_console_scroll();
 }
 
 void vga_put_cell_cp(int x, int y, unsigned int cp,
@@ -1411,11 +1368,8 @@ void vga_put_cell_cp(int x, int y, unsigned int cp,
         fb_draw_cell((u32)x, (u32)y);
         return;
     }
-    if (x >= VGA_WIDTH || y >= VGA_HEIGHT) return;
-    if (bg_color == COLOR_DEFAULT) bg_color = VGA_BLACK;
-    if (fg_color == COLOR_DEFAULT) fg_color = VGA_LIGHTGRAY;
-    if (cp >= 0x100u) cp = '?';
-    video[GET_INDEX(x, y)] = (VGA_COLOR(fg_color, bg_color) << 8) | (u8)cp;
+    /* Text-mode fallback: делегируем boot console */
+    boot_console_put_cell(x, y, cp, fg_color, bg_color);
 }
 
 void vga_put_cell(int x, int y, char c, unsigned short fg_color, unsigned short bg_color)
@@ -1521,8 +1475,7 @@ void vga_update_cursor(int x, int y) {
     if (x > max_x) x = max_x;
     if (y < CONSOLE_TOP) y = CONSOLE_TOP;
     if (y >= max_y) y = max_y - 1;
-    cursor_x = x;
-    cursor_y = y;
+    boot_console_set_cursor(x, y);
     vga_update_cursor_hw();
 }
 
@@ -1533,8 +1486,8 @@ void vga_get_cursor(int *x, int *y) {
         vt_get_cursor(vt, x, y);
         return;
     }
-    if (x) *x = cursor_x;
-    if (y) *y = cursor_y;
+    if (x) *x = boot_console_cursor_x();
+    if (y) *y = boot_console_cursor_y();
 }
 
 // Удаление предыдущего символа на экране (бэкспейс)
@@ -1545,54 +1498,27 @@ void vga_backspace(void) {
         return;
     }
     if (g_gfx) {
-        if (cursor_x > 0) {
-            u32 idx = (u32)cursor_y * g_cols + (u32)(cursor_x - 1);
-            cursor_x--;
+        int cx = boot_console_cursor_x();
+        int cy = boot_console_cursor_y();
+        if (cx > 0) {
+            u32 idx = (u32)cy * g_cols + (u32)(cx - 1);
+            cx--;
             g_chars[idx] = ' ';
             g_fg[idx] = FB_DEFAULT_FG;
             g_bg[idx] = FB_DEFAULT_BG;
-            fb_draw_cell((u32)cursor_x, (u32)cursor_y);
+            boot_console_set_cursor(cx, cy);
+            fb_draw_cell((u32)cx, (u32)cy);
             vga_update_cursor_hw();
         }
         return;
     }
 
-    if (cursor_x > 0) {
-        cursor_x--;
-        // Стереть символ под курсором
-        video[GET_INDEX(cursor_x, cursor_y)] = (VGA_COLOR(VGA_WHITE, VGA_BLACK) << 8) | ' ';
-        vga_update_cursor_hw();
-    }
+    /* Text-mode fallback: делегируем boot console */
+    boot_console_backspace();
 }
 
-// -------------------------------------------------------------------
 // Аппаратный курсор (VGA CRT Controller, порты 0x3D4/0x3D5)
-// -------------------------------------------------------------------
-
-/* Регистры CRT Controller */
-#define VGA_CRTC_INDEX 0x3D4
-#define VGA_CRTC_DATA  0x3D5
-
-static inline void vga_outb(u16 port, u8 val) {
-    __asm__ volatile("outb %0, %1" : : "a"(val), "Nd"(port));
-}
-static inline u8 vga_inb(u16 port) {
-    u8 val;
-    __asm__ volatile("inb %1, %0" : "=a"(val) : "Nd"(port));
-    return val;
-}
-
-// Записать значение в регистр CRT Controller (index 0x0E..0x0F, 0x0A..0x0B)
-static void vga_crtc_write(u8 reg_index, u8 value) {
-    vga_outb(VGA_CRTC_INDEX, reg_index);
-    vga_outb(VGA_CRTC_DATA, value);
-}
-
-// Прочитать значение из регистра CRT Controller
-static u8 vga_crtc_read(u8 reg_index) {
-    vga_outb(VGA_CRTC_INDEX, reg_index);
-    return vga_inb(VGA_CRTC_DATA);
-}
+// жил в этом файле раньше; теперь владеет boot console (kernel/bootconsole.c).
 
 // Обновить курсор до текущей позиции (x, y)
 void vga_update_cursor_hw(void) {
@@ -1603,21 +1529,18 @@ void vga_update_cursor_hw(void) {
             (u32)fb_drawn_x < g_cols && (u32)fb_drawn_y < g_rows)
             fb_cursor_at((u32)fb_drawn_x, (u32)fb_drawn_y, 0);
 
-        if ((u32)cursor_x < g_cols && (u32)cursor_y < g_rows)
-            fb_cursor_at((u32)cursor_x, (u32)cursor_y, 1);
+        int cx = boot_console_cursor_x();
+        int cy = boot_console_cursor_y();
+        if ((u32)cx < g_cols && (u32)cy < g_rows)
+            fb_cursor_at((u32)cx, (u32)cy, 1);
 
-        fb_drawn_x = cursor_x;
-        fb_drawn_y = cursor_y;
+        fb_drawn_x = cx;
+        fb_drawn_y = cy;
         return;
     }
 
-    unsigned int pos = cursor_y * VGA_WIDTH + cursor_x;
-    // Защита от выхода за границы (80x25 = 2000 ячеек)
-    if (pos >= VGA_WIDTH * VGA_HEIGHT)
-        pos = VGA_WIDTH * VGA_HEIGHT - 1;
-
-    vga_crtc_write(0x0E, (u8)((pos >> 8) & 0xFF)); // Cursor Location High
-    vga_crtc_write(0x0F, (u8)(pos & 0xFF));       // Cursor Location Low
+    /* Text-mode fallback: делегируем boot console */
+    boot_console_update_hw();
 }
 
 // Инициализация аппаратного курсора: видимость, форма (подчёркивающий/блочный)
@@ -1628,12 +1551,8 @@ void vga_cursor_init(void) {
         return;
     }
 
-    // Форма курсора: нижние две строки (start=14, end=15) для мигающего блока
-    // Чтобы курсор был видимым: бит 5 в регистре 0x0A должен быть 0 (1 = off)
-    vga_crtc_write(0x0A, (u8)14); // Cursor Start (14)
-    vga_crtc_write(0x0B, (u8)15); // Cursor End (15)
-    vga_cursor_set_visibility(1);
-    vga_update_cursor_hw();
+    /* Text-mode fallback: делегируем boot console */
+    boot_console_cursor_init();
 }
 
 // Включить/выключить аппаратный курсор
@@ -1641,12 +1560,7 @@ void vga_cursor_set_visibility(int visible) {
     if (g_gfx)
         return; /* видимость курсора в fb-консоли всегда включена */
 
-    u8 start = vga_crtc_read(0x0A);
-    if (visible)
-        start &= ~0x20;  // бит 5 = 0 -> курсор включён
-    else
-        start |= 0x20;   // бит 5 = 1 -> курсор отключён
-    vga_crtc_write(0x0A, start);
+    boot_console_set_visibility(visible);
 }
 
 // Установить границы формы курсора (top, bottom)
@@ -1654,8 +1568,7 @@ void vga_cursor_set_shape(int top, int bottom) {
     if (g_gfx)
         return;
 
-    vga_crtc_write(0x0A, (u8)top);
-    vga_crtc_write(0x0B, (u8)bottom);
+    boot_console_set_shape(top, bottom);
 }
 
 /* -------------------------------------------------------------------
@@ -1695,8 +1608,8 @@ void vga_screen_save(void)
         return;
 
     g_snapshot->gfx = g_gfx;
-    g_snapshot->cursor_x = cursor_x;
-    g_snapshot->cursor_y = cursor_y;
+    g_snapshot->cursor_x = boot_console_cursor_x();
+    g_snapshot->cursor_y = boot_console_cursor_y();
     g_snapshot->cols = g_gfx ? g_cols : VGA_WIDTH;
     g_snapshot->rows = g_gfx ? g_rows : VGA_HEIGHT;
 
@@ -1708,8 +1621,9 @@ void vga_screen_save(void)
             g_snapshot->bg[i] = g_bg[i];
         }
     } else {
-        for (u32 i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++)
-            g_snapshot->text[i] = video[i];
+        u32 cells2 = VGA_WIDTH * VGA_HEIGHT;
+        for (u32 i = 0; i < cells2; i++)
+            g_snapshot->text[i] = boot_console_cells()[i];
     }
 }
 
@@ -1738,11 +1652,10 @@ void vga_screen_restore(void)
         }
     } else if (!g_snapshot->gfx && !g_gfx) {
         for (u32 i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++)
-            video[i] = g_snapshot->text[i];
+            boot_console_cells()[i] = g_snapshot->text[i];
     }
 
-    cursor_x = g_snapshot->cursor_x;
-    cursor_y = g_snapshot->cursor_y;
+    boot_console_set_cursor(g_snapshot->cursor_x, g_snapshot->cursor_y);
     vga_update_cursor_hw();
 
     kfree(g_snapshot);
@@ -1777,8 +1690,8 @@ uint32_t vga_screen_snapshot(void *out, uint32_t capacity)
     hdr->rows = g_rows;
     hdr->history_rows = hist;
     hdr->stream_rows = stream;
-    hdr->cursor_x = (uint32_t)cursor_x;
-    hdr->cursor_y = (uint32_t)cursor_y;
+    hdr->cursor_x = (uint32_t)boot_console_cursor_x();
+    hdr->cursor_y = (uint32_t)boot_console_cursor_y();
     hdr->sb_view = (uint32_t)(sb_view < 0 ? 0 : sb_view);
     hdr->cell_count = count;
 
@@ -1831,4 +1744,249 @@ void vga_set_shadow_mode(int enable)
     if (fb_mouse_visible)
         fb_mouse_paint();
     vga_update_cursor_hw();
+}
+
+/* Статический тестовый pattern framebuffer: цветовые полосы + сетка +
+ * перекрестие + угловые метки. Отрисовывается один раз и не зависит от
+ * оконного менеджера или теневой сетки — это прямой тест видеокарты/GOP
+ * при поднятии железа. Вызывается вручную (bootcmdline "gfx_test"). */
+void vga_draw_test_pattern(void)
+{
+    static const u8 bars[8] = {15, 14, 11, 10, 13, 12, 9, 0};
+    u32 w, h, bar_h, bar_w, grid_step, x, y;
+
+    if (!g_gfx)
+        return;
+    w = g_w;
+    h = g_h;
+
+    /* Цветовые полосы: 8 вертикальных полос по верху экрана (1/4 высоты). */
+    bar_h = h / 4u;
+    bar_w = w / 8u;
+    for (x = 0; x < 8; x++) {
+        u32 x0 = x * bar_w;
+        u32 x1 = (x == 7) ? w : (x0 + bar_w);
+        for (y = 0; y < bar_h; y++)
+            for (u32 i = x0; i < x1; i++)
+                fb_set_raw(i, y, fb_pixel(bars[x]));
+    }
+
+    /* Сетка разметки каждые 64 пикселя (серый индекс 8). */
+    grid_step = 64u;
+    if (grid_step > w || grid_step > h)
+        grid_step = (w < h ? w : h) / 8u;
+    if (grid_step < 1u)
+        grid_step = 1u;
+    for (y = 0; y < h; y += grid_step) {
+        for (x = 0; x < w; x++)
+            fb_set_raw(x, y, fb_pixel(8));
+    }
+    for (x = 0; x < w; x += grid_step) {
+        for (y = 0; y < h; y++)
+            fb_set_raw(x, y, fb_pixel(8));
+    }
+
+    /* Перекрестие по центру (белый, 2 пикселя толщиной). */
+    {
+        u32 cx = w / 2u, cy = h / 2u;
+        for (u32 i = 0; i < w; i++) {
+            fb_set_raw(i, cy, fb_pixel(15));
+            if (cy + 1u < h) fb_set_raw(i, cy + 1u, fb_pixel(15));
+        }
+        for (u32 j = 0; j < h; j++) {
+            fb_set_raw(cx, j, fb_pixel(15));
+            if (cx + 1u < w) fb_set_raw(cx + 1u, j, fb_pixel(15));
+        }
+    }
+
+    /* Угловые метки: «L»-рамка 32x3 px у каждого угла (белый). */
+    {
+        u32 gx, gy, vx, vy;
+        u32 i;
+        for (u32 c = 0; c < 4; c++) {
+            /* c: 0=top-left, 1=top-right, 2=bottom-left, 3=bottom-right */
+            u32 gx = (c == 0 || c == 2) ? 0 : (w - 32u);
+            u32 gy = (c == 0 || c == 1) ? 0 : (h - 3u);
+            u32 vx = (c == 0 || c == 2) ? 0 : (w - 3u);
+            u32 vy = (c == 0 || c == 1) ? 0 : (h - 32u);
+            if (gx > w || gy > h || vx > w || vy > h)
+                continue;
+            for (i = 0; i < 32u && gx + i < w; i++)
+                for (u32 t = 0; t < 3u && gy + t < h; t++)
+                    fb_set_raw(gx + i, gy + t, fb_pixel(15));
+            for (i = 0; i < 32u && vy + i < h; i++)
+                for (u32 t = 0; t < 3u && vx + t < w; t++)
+                    fb_set_raw(vx + t, vy + i, fb_pixel(15));
+        }
+    }
+
+    /* Плитки по нижней части: 16x16, индексы 1..7. */
+    {
+        u32 tile = 16u;
+        for (y = bar_h; y < h; y += tile) {
+            for (x = 0; x < w; x += tile) {
+                u8 idx = (u8)(((x / tile) + (y / tile)) & 7u) + 1u;
+                    for (u32 dy = 0; dy < tile && y + dy < h; dy++)
+                        for (u32 dx = 0; dx < tile && x + dx < w; dx++)
+                            fb_set_raw(x + dx, y + dy, fb_pixel(idx));
+            }
+        }
+    }
+}
+
+/* ================================================================ */
+/* GFX-004: диагностические pattern-тесты framebuffer.               */
+/* mode: 0=fill, 1=vbars, 2=hbars, 3=checkerboard, 4=border,          */
+/*       5=rgb known colors, 6=composite (по умолчанию).              */
+/* ================================================================ */
+
+/* Заливка области одним цветом. */
+static void diag_fill(u32 x0, u32 y0, u32 w, u32 h, u8 color)
+{
+    u32 px = fb_pixel(color);
+    for (u32 y = y0; y < y0 + h; y++)
+        for (u32 x = x0; x < x0 + w; x++)
+            fb_set_raw(x, y, px);
+}
+
+/* Вертикальные полосы на всю высоту region. */
+static void diag_vbars(u32 x0, u32 y0, u32 w, u32 h)
+{
+    u32 bar_w = w / 16u;
+    for (u32 i = 0; i < 16u; i++) {
+        u32 xa = x0 + i * bar_w;
+        u32 xb = (i == 15u) ? x0 + w : xa + bar_w;
+        u32 px = fb_pixel((u8)i);
+        for (u32 y = y0; y < y0 + h; y++)
+            for (u32 x = xa; x < xb; x++)
+                fb_set_raw(x, y, px);
+    }
+}
+
+/* Горизонтальные полосы на всю ширину region. */
+static void diag_hbars(u32 x0, u32 y0, u32 w, u32 h)
+{
+    u32 bar_h = h / 16u;
+    for (u32 i = 0; i < 16u; i++) {
+        u32 ya = y0 + i * bar_h;
+        u32 yb = (i == 15u) ? y0 + h : ya + bar_h;
+        u32 px = fb_pixel((u8)i);
+        for (u32 y = ya; y < yb; y++)
+            for (u32 x = x0; x < x0 + w; x++)
+                fb_set_raw(x, y, px);
+    }
+}
+
+/* Шахматная сетка 32x32 px (белый/чёрный). */
+static void diag_checkerboard(u32 x0, u32 y0, u32 w, u32 h)
+{
+    u32 cell = 32u;
+    if (cell * 2u > w || cell * 2u > h)
+        cell = 16u;
+    u32 px_a = fb_pixel(15); /* белый */
+    u32 px_b = fb_pixel(0);  /* чёрный */
+    for (u32 y = y0; y < y0 + h; y++) {
+        u32 row = (y / cell) & 1u;
+        for (u32 x = x0; x < x0 + w; x++) {
+            u32 col = (x / cell) & 1u;
+            fb_set_raw(x, y, (row ^ col) ? px_a : px_b);
+        }
+    }
+}
+
+/* Рамка по периметру region (белый, 16 px). */
+static void diag_border(u32 x0, u32 y0, u32 w, u32 h)
+{
+    u32 thick = 16u;
+    u32 px = fb_pixel(15);
+    for (u32 x = x0; x < x0 + w; x++)
+        for (u32 t = 0; t < thick && t < h; t++) {
+            fb_set_raw(x, y0 + t, px);
+            fb_set_raw(x, y0 + h - 1u - t, px);
+        }
+    for (u32 y = y0; y < y0 + h; y++)
+        for (u32 t = 0; t < thick && t < w; t++) {
+            fb_set_raw(x0 + t, y, px);
+            fb_set_raw(x0 + w - 1u - t, y, px);
+        }
+}
+
+/* Известные RGB/BGR цвета: сетка 4x2 блоков известных цветов. */
+static void diag_rgb_colors(u32 x0, u32 y0, u32 w, u32 h)
+{
+    static const struct { u8 r, g, b, idx; } known[8] = {
+        { 0xFF, 0x00, 0x00, 4  },  /* красный  */
+        { 0x00, 0xFF, 0x00, 2  },  /* зелёный  */
+        { 0x00, 0x00, 0xFF, 1  },  /* синий    */
+        { 0xFF, 0xFF, 0xFF, 15 },  /* белый    */
+        { 0x00, 0x00, 0x00, 0  },  /* чёрный   */
+        { 0xFF, 0xFF, 0x00, 14 },  /* жёлтый   */
+        { 0x00, 0xFF, 0xFF, 3  },  /* голубой  */
+        { 0xFF, 0x00, 0xFF, 5  },  /* пурпурный */
+    };
+    u32 cols = 4u, rows = 2u;
+    u32 cw = w / cols;
+    u32 ch = h / rows;
+    for (u32 i = 0; i < 8u; i++) {
+        u32 col = i % cols;
+        u32 row = i / cols;
+        u32 xa = x0 + col * cw;
+        u32 ya = y0 + row * ch;
+        u32 xb = (col == cols - 1u) ? x0 + w : xa + cw;
+        u32 yb = (row == rows - 1u) ? y0 + h : ya + ch;
+        u32 px;
+        if (g_fb_bpp == 32)
+            px = fb_pack_rgb(known[i].r, known[i].g, known[i].b);
+        else
+            px = fb_pixel(known[i].idx);
+        for (u32 y = ya; y < yb; y++)
+            for (u32 x = xa; x < xb; x++)
+                fb_set_raw(x, y, px);
+    }
+}
+
+/* Композит: фон + квадранты (vbars, hbars, checkerboard, rgb) + рамка. */
+static void diag_composite(void)
+{
+    u32 w = g_w, h = g_h;
+    u32 half_w = w / 2u;
+    u32 half_h = h / 2u;
+    diag_fill(0, 0, w, h, 0u);                 /* чёрный фон */
+    diag_vbars(0, 0, half_w, half_h);          /* верх-лево: вертикальные */
+    diag_hbars(half_w, 0, w - half_w, half_h); /* верх-право: горизонтальные */
+    diag_checkerboard(0, half_h, half_w, h - half_h);  /* низ-лево: шахматка */
+    diag_rgb_colors(half_w, half_h, w - half_w, h - half_h); /* низ-право: RGB */
+    diag_border(0, 0, w, h);                   /* рамка по периметру */
+}
+
+void vga_draw_diag_pattern(uint32_t mode)
+{
+    if (!g_gfx)
+        return;
+    switch (mode) {
+    case 0:  /* полная заливка одним цветом (лёгкий зелёный) */
+        diag_fill(0, 0, g_w, g_h, 10u);
+        break;
+    case 1:  /* вертикальные полосы */
+        diag_vbars(0, 0, g_w, g_h);
+        break;
+    case 2:  /* горизонтальные полосы */
+        diag_hbars(0, 0, g_w, g_h);
+        break;
+    case 3:  /* шахматная сетка */
+        diag_checkerboard(0, 0, g_w, g_h);
+        break;
+    case 4:  /* рамка по периметру */
+        diag_fill(0, 0, g_w, g_h, 0u);
+        diag_border(0, 0, g_w, g_h);
+        break;
+    case 5:  /* известные RGB/BGR цвета */
+        diag_fill(0, 0, g_w, g_h, 0u);
+        diag_rgb_colors(0, 0, g_w, g_h);
+        break;
+    case 6:  /* композит */
+    default:
+        diag_composite();
+        break;
+    }
 }

@@ -82,6 +82,12 @@ void vga_cursor_set_visibility(int visible);
 void vga_clear_screen(void);
 void delta_vga_print(const char *s);
 void delta_serial_print(const char *s);
+/* Read up to `capacity` bytes from COM1 RX buffer (non-blocking).
+ * Returns number of bytes read (0 if none available), -1 on error. */
+int delta_serial_read(uint8_t *buf, uint32_t capacity);
+/* Write raw bytes to COM1 without the kernel timestamp prefix.
+ * Used by QMP-over-serial clients that need exact JSON on the wire. */
+void delta_serial_write_raw(const char *s);
 #define vga_print(s)    delta_vga_print(s)
 #define serial_print(s) delta_serial_print(s)
 

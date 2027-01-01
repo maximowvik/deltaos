@@ -131,6 +131,10 @@ extern uint32_t sys_mmap(const struct sys_mmap_args *args);
 extern int sys_pipe_create_fds(int fds[2]);
 extern int sys_rtc_epoch(uint32_t *out);
 extern void sys_serial_putc(char c);
+/* Медленно неблокирующее чтение до `capacity` байт из COM1.
+ * Возвращает число прочитанных байт (0 если пусто), -1 при ошибке. */
+extern int sys_serial_read(uint8_t *buf, uint32_t capacity);
+extern void sys_serial_write_raw(const char *s);
 extern void sys_sleep_ms(uint32_t ms);
 extern int sys_stdin_read(char *dst, uint32_t count);
 extern __attribute__((noinline)) int user_write_string(uintptr_t addr, int serial);

@@ -396,7 +396,11 @@ static int amd_gpu_init(unsigned arg)
         delta_serial_print("AMD-GPU 2D: fill=0 copy=0 blit=0 cursor=0 "
                            "vblank=sw modeset=unsupported\n");
     }
-    return (active || mapped) ? 0 : 1;
+    /* Отсутствие firmware framebuffer (например, при загрузке через
+     * Ventoy/BIOS без GOP/VBE) не должно завершать процесс драйвера:
+     * для критичного usrdrv-пакета это давало BSOD 0xC2 DRIVER_CRASHED.
+     * Драйвер остаётся жив без 2D/modeset и отдаёт место fallback. */
+    return 0;
 }
 
 DELTA_DRIVER_REGISTER("amd-gpu", "1.0.0", "drm_kms", amd_gpu_init, 0);

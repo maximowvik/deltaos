@@ -143,6 +143,16 @@ void delta_serial_print(const char *s)
     (void)sys_call1(SYS_WRITE_SERIAL, (uint32_t)(uintptr_t)s);
 }
 
+int delta_serial_read(uint8_t *buf, uint32_t capacity)
+{
+    return sys_call2(SYS_SERIAL_READ, (uint32_t)(uintptr_t)buf, capacity);
+}
+
+void delta_serial_write_raw(const char *s)
+{
+    (void)sys_call1(SYS_SERIAL_WRITE_RAW, (uint32_t)(uintptr_t)s);
+}
+
 int keyboard_poll_key(void)
 {
     return sys_call1(SYS_POLL_KEY, 0);

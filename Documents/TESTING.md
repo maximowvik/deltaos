@@ -102,6 +102,8 @@ make test                 # оба агрегатора
 | `test-dinput` | unit | core | Ввод: dinput — разбор клавиш/событий ввода | gcc | `test-host` |
 | `test-dsys` | unit | core | Разбор .dsys-файлов конфигурации композитора | gcc | `test-host` |
 | `test-mouse-cursor` | host | ui | Генератор SVG-курсора и заголовка mouse_cursor.h | python3 | `test-host` |
+| `test-deltagfx` | unit | gpu | libdeltagfx: поверхности, fill/blit/blend, clipping, damage, present (17.3) | gcc | `test-host` |
+| `test-drm-contract` | unit | gpu | Единый контракт DRM/KMS: ABI, capabilities, create/map/destroy, set mode, commit, события, владелец экрана (GFX-008) | gcc | `test-host` |
 | `test-wayland` | unit | gpu | Wayland-протокол: wire, wl_display/registry, surface/buffer, wl_shm/wl_drm, xdg_shell, decorations, gtk_shell | gcc | `test-host` |
 | `test-gpu-contract` | unit | gpu | Контракт GPU-драйверов, 2D/cursor plane, vblank, DRM caps | gcc | `test-host` |
 | `test-svga3` | unit | gpu | Заголовок SVGA3 (vboxvideo) | gcc | `test-host` |
@@ -124,6 +126,7 @@ make test                 # оба агрегатора
 | `test-abi` | unit | gpu | ABI-версии, handle/generation, права, wire v2/legacy shim, backend-контексты, enum ошибок | gcc | `test-host` |
 | `test-meteoritd-qemu` | qemu | gpu | meteoritd в QEMU: DRM scene, modeset, zero-copy, perf-гейт, COMMIT p95, glcube FPS, input->present, burst ввода | python3, qemu-system-x86_64 | `test-qemu` |
 | `test-meteorit-baseline` | qemu | gpu | Meteorit baseline-сценарий в QEMU | python3, qemu-system-x86_64 | — |
+| `test-gfx006-3d` | qemu | gpu | GFX-006: 3D-окно windows_gl_cube в QEMU (анимация, закрытие, восстановление десктопа) | python3, qemu-system-x86_64 | — |
 | `test-amd-drivers` | host | drivers | AMD GPU и chipset-драйверы: манифесты, политики, ID/режимы, интеграция | python3, gcc | `test-host` |
 <!-- TEST-MATRIX:END -->
 

@@ -388,7 +388,9 @@ static int driverpkg_ensure_registered(driverpkg_record_t *rec, int fatal)
 int driverpkg_is_display_name(const char *name)
 {
     return dp_streq(name, "qemu-vga") || dp_streq(name, "vboxvideo") ||
-           dp_streq(name, "drm-kms") || dp_streq(name, "stdvga");
+           dp_streq(name, "drm-kms") || dp_streq(name, "stdvga") ||
+           dp_streq(name, "virtio-gpu") || dp_streq(name, "amd-gpu") ||
+           dp_streq(name, "amd-stoney");
 }
 
 static int dp_wait_stopped(const char *name)

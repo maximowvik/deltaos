@@ -83,7 +83,19 @@ void vga_cursor_init(void);
 void vga_cursor_set_visibility(int visible);
 /* 1: update only the text shadow grid (GL/DRM client is scanout target);
  * 0: redraw the full console framebuffer from the grid and render normally. */
+/* Выбрать режим рендеринга консоли. */
 void vga_set_shadow_mode(int enable);
+/* Статический тестовый pattern (полосы + сетка + перекрестие + угловые
+ * метки + плитки) — прямой тест framebuffer, не зависящий от оконного
+ * менеджера. Рисуется один раз; вызывается при boot cmdline "gfx_test". */
+void vga_draw_test_pattern(void);
+/* GFX-004: диагностические pattern-тесты framebuffer (статичное
+ * изображение без WM/анимаций; отрисовка один раз, затем — halt).
+ * mode: 0=fill, 1=vbars (вертикальные полосы full height),
+ *       2=hbars (горизонтальные полосы), 3=checkerboard (шахматная сетка),
+ *       4=border (рамка по периметру), 5=rgb (известные RGB/BGR цвета),
+ *       6=composite (все тесты одним изображением, режим по умолчанию). */
+void vga_draw_diag_pattern(uint32_t mode);
 void vga_set_fallback_com1(int enable);
 int vga_fallback_com1(void);
 void vga_cursor_set_shape(int top, int bottom);

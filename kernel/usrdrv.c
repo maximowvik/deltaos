@@ -428,7 +428,10 @@ int usrdrv_is_display_pid(int pid)
         if (usrdrv_name_is(e->name, "drm-kms") ||
             usrdrv_name_is(e->name, "qemu-vga") ||
             usrdrv_name_is(e->name, "vboxvideo") ||
-            usrdrv_name_is(e->name, "stdvga"))
+            usrdrv_name_is(e->name, "stdvga") ||
+            usrdrv_name_is(e->name, "virtio-gpu") ||
+            usrdrv_name_is(e->name, "amd-gpu") ||
+            usrdrv_name_is(e->name, "amd-stoney"))
             return 1;
         return 0;
     }
